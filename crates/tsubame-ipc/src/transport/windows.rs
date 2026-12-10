@@ -73,8 +73,9 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
-    GetCurrentThread, INFINITE, OpenProcessToken, OpenThreadToken, PROCESS_INFORMATION,
-    STARTUPINFOW, SetEvent, WaitForMultipleObjects,
+    GetCurrentThread, INFINITE, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, SetEvent,
+    WaitForMultipleObjects,
 };
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
@@ -164,6 +165,25 @@ impl Token {
         // SAFETY: GetCurrentProcess returns a pseudo handle that is always
         // valid; `handle` is a valid place for the result.
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut handle) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(Token(owned(handle)))
+    }
+
+    /// The token of another process, to read who it is.
+    fn of_process(pid: u32) -> io::Result<Token> {
+        // SAFETY: OpenProcess has no memory-safety preconditions; the result
+        // is checked before use.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(last_error());
+        }
+        let process = owned(process);
+        let mut handle: HANDLE = ptr::null_mut();
+        // SAFETY: `process` is a live process handle opened with the right
+        // this call needs; `handle` is a valid place for the result.
+        let ok = unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &raw mut handle) };
         if ok == 0 {
             return Err(last_error());
         }
@@ -589,30 +609,41 @@ impl Listener {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            let instance = match pending.take() {
-                Some(instance) => instance,
-                None => create_instance(&self.name, &self.descriptor, false)
-                    .map_err(|code| io::Error::from_raw_os_error(code as i32))?,
+            // The listener holds an instance at all times, from `bind` on:
+            // that is what keeps the name from becoming free for somebody
+            // else to take. Every path below puts one back.
+            let Some(instance) = pending.take() else {
+                return Err(io::Error::other("the listener has lost its pipe instance").into());
             };
-            match self.wait_for_client(&instance) {
-                Ok(true) => {
-                    // Create the next instance before handing this one out,
-                    // so that there is no moment without a listening one.
-                    *pending = create_instance(&self.name, &self.descriptor, false).ok();
-                    return Ok(Connection::new(instance, Some(self.own.clone()))?);
-                }
-                // The client connected and left before we looked. Replace
-                // the instance, creating the new one first so that the name
-                // is never free for somebody else to take.
-                Ok(false) => {
-                    let next = create_instance(&self.name, &self.descriptor, false)
-                        .map_err(|code| io::Error::from_raw_os_error(code as i32))?;
-                    drop(instance);
-                    *pending = Some(next);
-                }
+            let connected = match self.wait_for_client(&instance) {
+                Ok(connected) => connected,
                 Err(e) => {
                     *pending = Some(instance);
                     return Err(e);
+                }
+            };
+            // The next instance is created before this one is handed out or
+            // dropped. A further instance of an existing pipe can only be
+            // created by a process the pipe's descriptor allows, so creating
+            // it while holding one never lands on somebody else's pipe.
+            match create_instance(&self.name, &self.descriptor, false) {
+                Ok(next) => {
+                    *pending = Some(next);
+                    if connected {
+                        return Ok(Connection::new(instance, Some(self.own.clone()))?);
+                    }
+                    // The client connected and left before we looked: this
+                    // instance is spent.
+                    drop(instance);
+                }
+                Err(code) => {
+                    // Out of resources, most likely. Giving the instance
+                    // away now would leave the listener without one, so the
+                    // client is turned away and the instance kept.
+                    // SAFETY: `instance` is a live server pipe handle.
+                    unsafe { DisconnectNamedPipe(instance.as_raw_handle()) };
+                    *pending = Some(instance);
+                    return Err(io::Error::from_raw_os_error(code as i32).into());
                 }
             }
         }
@@ -1070,6 +1101,13 @@ fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportErro
             "the pipe's integrity label could not be read",
         ));
     };
+    // A host always labels its pipe. One without a label was created by
+    // something else.
+    let Some(label) = label else {
+        return Err(TransportError::Untrusted(
+            "the pipe carries no integrity label",
+        ));
+    };
     // A process cannot label an object above its own integrity level, so a
     // label in this process's class means the pipe's creator was at least as
     // trusted as this process. A label below it means a less trusted process
@@ -1080,14 +1118,47 @@ fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportErro
             "the pipe's integrity label is not this process's integrity class",
         ));
     }
+
+    // The descriptor says what the pipe's creator could claim. The process
+    // that created this instance says what it is, which also covers what a
+    // label cannot express: a process that runs at this integrity level
+    // with a restricted token. It must be readable and must be what this
+    // process would be as a host: same user, same session, same class.
+    let mut pid = 0u32;
+    // SAFETY: `handle` is a live pipe handle; `pid` is valid for writes.
+    if unsafe { GetNamedPipeServerProcessId(handle, &raw mut pid) } == 0 {
+        return Err(TransportError::Untrusted(
+            "the pipe's server process could not be identified",
+        ));
+    }
+    let Ok(server) = Token::of_process(pid).and_then(|token| token.identity()) else {
+        return Err(TransportError::Untrusted(
+            "the pipe's server process could not be examined",
+        ));
+    };
+    if server.sid != own.sid {
+        return Err(TransportError::Untrusted(
+            "the pipe is served by a process of another user",
+        ));
+    }
+    if server.session != own.session {
+        return Err(TransportError::Untrusted(
+            "the pipe is served by a process of a different session",
+        ));
+    }
+    if server.class != own.class {
+        return Err(TransportError::Untrusted(
+            "the pipe is served by a process of a different integrity class",
+        ));
+    }
     Ok(())
 }
 
-/// The integrity level in a SACL returned by `GetSecurityInfo`. An object
-/// without a label is treated as medium, as Windows does.
-fn label_rid(sacl: *mut ACL) -> io::Result<u32> {
+/// The integrity level in a SACL returned by `GetSecurityInfo`, if it holds
+/// a label.
+fn label_rid(sacl: *mut ACL) -> io::Result<Option<u32>> {
     if sacl.is_null() {
-        return Ok(RID_MEDIUM);
+        return Ok(None);
     }
     // SAFETY: `sacl` points to an ACL inside a live security descriptor
     // returned by the system. GetAce validates the index and returns a
@@ -1106,10 +1177,10 @@ fn label_rid(sacl: *mut ACL) -> io::Result<u32> {
             }
             let label = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
             let sid: PSID = (&raw mut (*label).SidStart).cast();
-            return last_sub_authority(sid);
+            return last_sub_authority(sid).map(Some);
         }
     }
-    Ok(RID_MEDIUM)
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------

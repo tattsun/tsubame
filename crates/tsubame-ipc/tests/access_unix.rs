@@ -18,7 +18,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{TestEndpoint, wait_for};
 use tsubame_ipc::proto::Request;
@@ -216,6 +216,121 @@ fn closing_a_listener_unblocks_accept() {
         Err(TransportError::Closed)
     ));
     assert!(started.elapsed() < TIMEOUT);
+}
+
+#[test]
+fn a_listener_whose_socket_was_deleted_says_so_and_can_still_be_closed() {
+    let test = TestEndpoint::new();
+    let mut listener = Listener::bind(&test.endpoint).unwrap();
+    listener.set_upkeep_interval(Duration::from_millis(20));
+    let socket = socket_path(&test.endpoint).unwrap();
+    listener.upkeep().unwrap();
+
+    // Somebody deletes the socket: a cleaner of temporary files, or the
+    // user. No frontend can find the host any more.
+    std::fs::remove_file(&socket).unwrap();
+    assert!(matches!(
+        listener.upkeep(),
+        Err(TransportError::EndpointLost)
+    ));
+    // A waiting accept() finds out by itself ...
+    let started = Instant::now();
+    assert!(matches!(
+        listener.accept(),
+        Err(TransportError::EndpointLost)
+    ));
+    assert!(started.elapsed() < TIMEOUT);
+
+    // ... and closing still wakes it, although there is no socket left to
+    // connect to.
+    listener.set_upkeep_interval(Duration::from_secs(3600));
+    let closer = listener.closer();
+    let accepting = std::thread::spawn(move || {
+        let result = listener.accept();
+        (listener, result)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    closer.close();
+    let (listener, result) = accepting.join().unwrap();
+    assert!(matches!(result, Err(TransportError::Closed)));
+
+    // Something else takes the name. The old listener leaves it alone when
+    // it goes.
+    let replacement = UnixListener::bind(&socket).unwrap();
+    drop(listener);
+    assert!(
+        std::fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    drop(replacement);
+}
+
+#[test]
+fn upkeep_marks_the_endpoint_as_in_use() {
+    let test = TestEndpoint::new();
+    let listener = Listener::bind(&test.endpoint).unwrap();
+    let socket = socket_path(&test.endpoint).unwrap();
+    let lock = socket.with_extension("lock");
+    let modified = |path: &Path| std::fs::symlink_metadata(path).unwrap().modified().unwrap();
+
+    // Make the files look long unused, as far as a test can: the lock's
+    // times can be set, the socket's only compared.
+    let long_ago = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(long_ago)
+                .set_modified(long_ago),
+        )
+        .unwrap();
+    let socket_before = modified(&socket);
+    std::thread::sleep(Duration::from_millis(1100));
+
+    let before = SystemTime::now() - Duration::from_secs(60);
+    listener.upkeep().unwrap();
+    assert!(modified(&lock) > before);
+    assert!(modified(&socket) > socket_before);
+    assert!(modified(socket.parent().unwrap()) > before);
+    // The socket still works, with the modes it had.
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+    let accepting = std::thread::spawn(move || listener.accept().map(|_| ()));
+    Connection::connect(&test.endpoint, TIMEOUT).unwrap();
+    accepting.join().unwrap().unwrap();
+}
+
+/// Linux makes a connecting process wait while the listener's queue is
+/// full. A frontend does not wait with it.
+#[cfg(target_os = "linux")]
+#[test]
+fn connecting_to_a_host_that_has_stopped_accepting_times_out() {
+    let test = TestEndpoint::new();
+    // A host that never accepts.
+    let _listener = Listener::bind(&test.endpoint).unwrap();
+
+    let patience = Duration::from_millis(150);
+    let mut refused = None;
+    // Connections that are closed again still fill the queue until they are
+    // accepted. The queue holds a few thousand at most.
+    for _ in 0..100_000 {
+        let started = Instant::now();
+        match Connection::connect(&test.endpoint, patience) {
+            Ok(connection) => drop(connection),
+            Err(e) => {
+                refused = Some((e, started.elapsed()));
+                break;
+            }
+        }
+    }
+    let (error, waited) = refused.expect("the queue never filled up");
+    assert!(matches!(error, TransportError::TimedOut), "{error:?}");
+    assert!(waited >= patience, "{waited:?}");
+    assert!(waited < patience + Duration::from_secs(2), "{waited:?}");
 }
 
 #[test]

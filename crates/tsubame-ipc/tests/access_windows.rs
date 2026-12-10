@@ -197,6 +197,29 @@ fn helper() {
             Ok(_) => EXIT_OK,
             Err(e) => exit_code_of(&e),
         },
+        // Like a frontend that arrives while the host is starting: wait for
+        // it, then say something.
+        "talk" => {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match Connection::connect(&endpoint(), TIMEOUT) {
+                    Ok(connection) => match connection.write_all(b"hello", TIMEOUT) {
+                        Ok(()) => {
+                            // Stay until the host has looked at who this
+                            // is and hung up.
+                            let mut buf = [0u8; 8];
+                            let _ = connection.read(&mut buf, Some(TIMEOUT));
+                            break EXIT_OK;
+                        }
+                        Err(_) => break EXIT_OTHER,
+                    },
+                    Err(TransportError::NotRunning) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => break exit_code_of(&e),
+                }
+            }
+        }
         // Like a second host.
         "bind" => match Listener::bind(&endpoint()) {
             Ok(_) => EXIT_OK,
@@ -542,6 +565,46 @@ fn an_elevated_process_does_not_use_the_ordinary_host_and_is_not_served_by_it() 
     assert_eq!(host.finish(), EXIT_PEER_REJECTED);
     let mut buf = [0u8; 16];
     assert!(matches!(pipe.read(&mut buf), Ok(0) | Err(_)));
+}
+
+/// The tests above run in the test process, which is elevated on the CI
+/// runners. This is the everyday case: host and frontend both ordinary.
+#[test]
+fn ordinary_processes_reach_the_ordinary_host() {
+    if !elevated("ordinary_processes_reach_the_ordinary_host") {
+        return;
+    }
+    let test = TestEndpoint::new();
+    let host = spawn_at(MEDIUM, "host", &[instance_parameter(&test.endpoint)]);
+    let frontend = spawn_at(MEDIUM, "talk", &[instance_parameter(&test.endpoint)]);
+    assert_eq!(frontend.finish(), EXIT_OK);
+    assert_eq!(host.finish(), EXIT_OK);
+}
+
+#[test]
+fn a_pipe_whose_server_is_not_what_its_descriptor_says_is_never_used() {
+    if !elevated("a_pipe_whose_server_is_not_what_its_descriptor_says_is_never_used") {
+        return;
+    }
+    let test = TestEndpoint::new();
+    let sid = own_sid(&test.endpoint);
+    // The ordinary host's name, owner and label, all as they should be: but
+    // the process behind the pipe is this one, which is not an ordinary
+    // process. Only looking at the server process itself tells.
+    let pipe = raw_pipe(
+        &ordinary_pipe_name(&test.endpoint),
+        Some(&format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;ME)")),
+    )
+    .unwrap();
+    assert_eq!(
+        spawn_at(MEDIUM, "connect", &[instance_parameter(&test.endpoint)]).finish(),
+        EXIT_UNTRUSTED
+    );
+    assert_eq!(
+        spawn_at(MEDIUM, "bind", &[instance_parameter(&test.endpoint)]).finish(),
+        EXIT_UNTRUSTED
+    );
+    drop(pipe);
 }
 
 #[test]

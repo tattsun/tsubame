@@ -19,7 +19,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{Composer, RomajiTable, Session};
@@ -29,8 +29,8 @@ use tsubame_ipc::proto::codec::{
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, ErrorCode, MAX_CONTEXT_BYTES,
-    MAX_READING_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, Reply, Request, Segment, Setting,
-    Status, Want,
+    MAX_READING_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Reply, Request, Segment,
+    Setting, Status, Want,
 };
 use tsubame_ipc::transport::Connection;
 
@@ -142,6 +142,72 @@ impl Conn {
             return false;
         }
         true
+    }
+
+    /// Writes one frame the frontend did not ask for, giving up after
+    /// `timeout` in total. Unlike [`Conn::send`] this never waits behind a
+    /// reply that the frontend is slow to read: the late-update thread
+    /// serves every connection, and one frontend that does not read must
+    /// not hold up the others. Returns false if nothing was sent.
+    pub(crate) fn push(&self, reply: &Reply, timeout: Duration) -> bool {
+        let mut frame = Vec::new();
+        if encode_reply(PUSH_SEQ, reply, &mut frame).is_err() {
+            return false;
+        }
+        let deadline = Instant::now() + timeout;
+        let _guard = loop {
+            match self.writer.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    if self.closed.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                        // The update is dropped; the connection is left to
+                        // whoever is writing to it.
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        if self.connection.write_all(&frame, remaining).is_err() {
+            // Part of the frame may be on the wire: the stream is no longer
+            // usable.
+            self.close();
+            return false;
+        }
+        true
+    }
+
+    /// Whether the frontend has completed the handshake.
+    fn greeted(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.version.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Gives the frontend a moment to read the last reply and close its
+    /// end, before this end is closed. Closing first can discard a reply
+    /// the frontend has not read yet (a Windows pipe does), and the reply
+    /// is how the frontend learns why it was refused.
+    fn linger(&self, patience: Duration) {
+        let deadline = Instant::now() + patience;
+        let mut sink = [0u8; 512];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            match self.connection.read(&mut sink, Some(remaining)) {
+                // Whatever else it sends is not looked at.
+                Ok(n) if n > 0 => {}
+                _ => return,
+            }
+        }
     }
 
     /// The late-update thread's re-search of this connection's reading.
@@ -431,6 +497,9 @@ impl State {
     }
 }
 
+/// How long a refused frontend is given to read the refusal.
+const LINGER: Duration = Duration::from_millis(200);
+
 /// What to do after one frame.
 enum Next {
     Continue,
@@ -443,6 +512,12 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
         // Unknown but well-formed: say so and carry on, so that a newer
         // frontend can probe for features.
         Err(DecodeError::UnknownType { seq, .. } | DecodeError::UnknownSetting { seq }) => {
+            if !conn.greeted() {
+                // Probing is for frontends that have said hello.
+                let code = ErrorCode::HandshakeRequired;
+                conn.send(seq, &Reply::Error(code), shared.timeouts.reply);
+                return Next::Close(CloseReason::Refused(code));
+            }
             return if conn.send(
                 seq,
                 &Reply::Error(ErrorCode::Unsupported),
@@ -514,6 +589,13 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
 /// Body of a connection's thread.
 pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
     let reason = read_loop(shared, conn);
+    if matches!(
+        reason,
+        CloseReason::Refused(_) | CloseReason::Malformed | CloseReason::Panicked
+    ) {
+        // An error reply has just been written.
+        conn.linger(LINGER);
+    }
     conn.close();
     shared.remove_connection(conn.id);
     shared.emit(&Event::ConnectionClosed {
@@ -600,6 +682,8 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
             };
             completed_a_frame = true;
             match handle_frame(shared, conn, body) {
+                // Only frames of a frontend that has said hello get this
+                // far, so the handshake deadline no longer applies.
                 Next::Continue => greeted = true,
                 Next::Close(reason) => return reason,
             }

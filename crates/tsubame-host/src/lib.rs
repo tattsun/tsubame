@@ -92,6 +92,9 @@ pub struct HostOptions {
     pub late_source: Option<Arc<dyn LateSource>>,
     /// Limits on slow peers.
     pub timeouts: Timeouts,
+    /// How often the host looks after its endpoint: keeps its files from
+    /// being cleaned away and checks that they still lead to it.
+    pub upkeep: Duration,
     /// Where events go. `None` discards them.
     pub events: Option<EventSink>,
 }
@@ -106,6 +109,7 @@ impl HostOptions {
             max_connections: 256,
             late_source: None,
             timeouts: Timeouts::default(),
+            upkeep: Duration::from_secs(600),
             events: None,
         }
     }
@@ -204,6 +208,19 @@ impl Shared {
     pub(crate) fn count_rejected(&self) {
         self.rejected.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Stops everything except the accepting thread: no more late updates,
+    /// every connection closed.
+    fn begin_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(lane) = &self.late {
+            lane.stop();
+        }
+        let connections: Vec<Arc<Conn>> = lock(&self.connections).values().cloned().collect();
+        for conn in connections {
+            conn.close();
+        }
+    }
 }
 
 /// A running engine host.
@@ -241,7 +258,8 @@ impl Host {
     /// Fails if another host already serves the endpoint or if something
     /// that fails the ownership checks is in its place.
     pub fn start(options: HostOptions) -> Result<Host, HostError> {
-        let listener = Listener::bind(&options.endpoint).map_err(HostError::Endpoint)?;
+        let mut listener = Listener::bind(&options.endpoint).map_err(HostError::Endpoint)?;
+        listener.set_upkeep_interval(options.upkeep);
         let closer = listener.closer();
         let shared = Arc::new(Shared {
             engine: Mutex::new(Engine::Warming),
@@ -323,7 +341,9 @@ impl Host {
         }
     }
 
-    /// Blocks the calling thread for as long as the host runs.
+    /// Blocks the calling thread for as long as the host runs: until the
+    /// process is ended, or until the host stops by itself because its
+    /// endpoint was taken away (see [`Event::EndpointLost`]).
     pub fn run(mut self) {
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -339,14 +359,7 @@ impl Host {
     fn stop(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.closer.close();
-        if let Some(lane) = &self.shared.late {
-            lane.stop();
-        }
-        let connections: Vec<Arc<Conn>> =
-            lock(&self.shared.connections).values().cloned().collect();
-        for conn in connections {
-            conn.close();
-        }
+        self.shared.begin_stop();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -416,6 +429,13 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
         let connection = match listener.accept() {
             Ok(connection) => connection,
             Err(TransportError::Closed) => return,
+            Err(TransportError::EndpointLost) => {
+                // No frontend can find this host any more, and while it
+                // lives no other can start. Make room.
+                shared.emit(&Event::EndpointLost);
+                shared.begin_stop();
+                return;
+            }
             Err(TransportError::PeerRejected(reason)) => {
                 shared.count_rejected();
                 shared.emit(&Event::PeerRejected { reason });
@@ -443,6 +463,13 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
         let id = next_id;
         let conn = {
             let mut connections = lock(&shared.connections);
+            // Checked under the lock that shutdown takes to list the
+            // connections it closes, so that none slips in behind it.
+            if shared.is_stopping() {
+                drop(connections);
+                connection.shutdown();
+                return;
+            }
             if connections.len() >= shared.max_connections {
                 drop(connections);
                 connection.shutdown();

@@ -104,6 +104,9 @@ pub enum Event {
     },
     /// The source of late updates panicked; the update was dropped.
     LateSourcePanicked,
+    /// The endpoint no longer leads to this host (its socket was deleted or
+    /// replaced). The host stops, so that another can start.
+    EndpointLost,
 }
 
 impl fmt::Display for Event {
@@ -128,6 +131,9 @@ impl fmt::Display for Event {
             Event::PeerRejected { reason } => write!(f, "client rejected: {reason}"),
             Event::ConnectionLimit => f.write_str("client disconnected: connection limit reached"),
             Event::AcceptFailed { kind } => write!(f, "accepting a connection failed: {kind}"),
+            Event::EndpointLost => {
+                f.write_str("the endpoint no longer leads to this host; stopping")
+            }
             Event::LateSourcePanicked => {
                 f.write_str("the late-update source failed; update dropped")
             }

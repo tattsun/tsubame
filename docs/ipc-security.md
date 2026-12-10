@@ -68,6 +68,19 @@ A second host fails to get the lock and exits (status 3). A socket file
 left behind by a host that crashed is removed only by a host that holds
 the lock, and only if it is a socket owned by the user.
 
+**A socket is a file, and files get deleted.** The cleaners of temporary
+directories remove what has not been used for some days, and a listening
+socket does not count as used. A host without its socket file cannot be
+found by any frontend, while its lock keeps the next host from starting.
+So every ten minutes the host marks its socket, its lock and their
+directory as used, and checks that the socket's name still leads to its
+own socket (same device and inode). If it does not, the host closes its
+connections and exits, which frees the lock; the frontends reconnect to
+the host that is started next. A host that exits removes the socket file
+only if it is still its own. Whether this is enough to keep the macOS
+cleaner away has not been observed over days; the check is there for the
+case that it is not.
+
 **Peer credentials.** The path checks are a first line. The authoritative
 check is the kernel's record of who is on the other end, read by both
 ends on every connection before a single byte is exchanged:
@@ -91,6 +104,11 @@ platform for tsubame, not a product target.
 
 **Signals.** On macOS the client sets `SO_NOSIGPIPE`, so that a host that
 has died cannot kill a frontend through `SIGPIPE`.
+
+**Connecting never waits for the host.** Linux makes a connecting process
+wait while the listener's queue is full, which is what a host that has
+stopped accepting looks like. The frontend connects without blocking and
+gives up at its deadline. macOS refuses such a connection at once.
 
 ## Windows
 
@@ -118,8 +136,9 @@ name. Everything below is what does the protecting.
 * `PIPE_REJECT_REMOTE_CLIENTS`.
 
 The host always has an instance of the pipe waiting (it creates the next
-one before it hands a connected one to a worker), so the name never
-becomes free while the host lives. Creating further instances needs
+one before it hands a connected one to a worker, and if it cannot create
+one it turns the client away and keeps the instance it has), so the name
+never becomes free while the host lives. Creating further instances needs
 `FILE_CREATE_PIPE_INSTANCE`, which the descriptor gives to the user only,
 and which the label denies to lower integrity levels because it is a write
 right.
@@ -138,7 +157,20 @@ otherwise continue with the client's identity.
 
 * the server is in the same session (`GetNamedPipeServerSessionId`);
 * the pipe's owner is the user;
-* the pipe's integrity label is in the frontend's own integrity class.
+* the pipe carries an integrity label, and it is in the frontend's own
+  integrity class (a pipe without a label is refused: a host always sets
+  one);
+* the process that created the pipe instance
+  (`GetNamedPipeServerProcessId`) can be opened, and its token shows the
+  same user, the same session and the same integrity class.
+
+The last check covers what the descriptor cannot express. A process that
+sandboxes itself with a restricted token can still run at medium integrity,
+and could then create a pipe with the right owner and the right label; its
+own token gives it away. It is a second line and not a proof: a process id
+names whoever holds it now, so a squatter that creates the pipe, hands it
+to a child and exits could wait for its id to be given to an ordinary
+process of the same user.
 
 **Impersonation of the frontend.** A pipe server can impersonate its
 clients; a frontend that connected to a hostile server would lend it its
@@ -155,6 +187,8 @@ host does. What happens then:
 |---|---|---|
 | Another user | Fails to create the first instance; the owner check fails; exits "untrusted" | Owner check fails (or the open is denied); "untrusted", sends nothing |
 | The same user, lower integrity (a sandboxed process) | As above, by the label | The label is below the frontend's class; "untrusted". A process cannot label an object above its own level, so it cannot forge this |
+| The same user, same integrity level, restricted token | As above, by the server process's token | The server process is not of the frontend's class; "untrusted" (but see the limit of that check above) |
+| The same user, higher integrity (an elevated process) | As above, by the server process's token | The server process is not of the frontend's class, or cannot be opened at all; "untrusted" |
 | The same user, same integrity | Indistinguishable from a real host | Indistinguishable. Not a boundary; see "The rule" |
 
 So squatting is a denial of service that is detected and reported, never a
@@ -307,6 +341,15 @@ outlives it:
   It has to be the same user (or, for an elevated host, an administrator)
   to do so.
 * **Denial of service by squatting** is detected, not prevented.
+* **Restricted tokens at medium integrity** are told apart from ordinary
+  processes only by looking at the server process's token, which a
+  patient squatter can get around by process-id reuse (see "A frontend
+  checks the pipe"). No test creates such a process: the check is
+  exercised with an elevated process behind an ordinary host's pipe.
+* **The macOS temporary-directory cleaner** has not been observed against
+  a host that runs for days. The host marks its files as used and exits
+  if they disappear all the same, but the better arrangement is the one
+  in the first item of this list: a `launchd` agent.
 * **Crash dumps** may contain what was being typed.
 
 ## What is tested, and where
@@ -322,16 +365,21 @@ tests run it again with a copy of the process token at a lowered level.
 | Client against a dead, silent or lying host | run | run | run |
 | Real host process: second instance, kill and reconnect, supervisor restart, log contents | run | run | run |
 | Directory and socket modes, symbolic links, non-sockets, stale socket, lock | run | run | n/a |
+| A deleted socket: the listener notices, can still be closed, and leaves a replacement alone; the host exits and the next one starts | run | run | n/a |
+| Connecting to a host that has stopped accepting times out | run | n/a (refused at once) | not tested |
 | Second user: cannot reach the socket; rejected by credentials when permissions are opened; directory or socket owned by someone else is refused | run | run | n/a |
 | Low integrity: denied by the label; the crate refuses inside such a process | n/a | n/a | run |
 | Medium cannot open the elevated host's pipe; an elevated client is refused by the ordinary host | n/a | n/a | run |
 | A pipe pre-created by a less trusted process, or with the wrong label or owner, is refused by host and frontend | n/a | n/a | run |
+| A pipe with the right owner and label whose server process is of another class is refused | n/a | n/a | run |
+| Host and frontend both at medium integrity (the everyday case; the test process itself is elevated on the runners) | n/a | n/a | run |
 | A client that hides its identity (anonymous impersonation level) is refused | n/a | n/a | run |
 
-Not tested anywhere, because the CI runners cannot produce the situation:
-a second login session; a real AppContainer process (the low-integrity
-tests cover the label, not the package entry); a second Windows user; a
-system or service account.
+Not tested anywhere, because the CI runners cannot produce the situation
+or no test was written for it: a second login session; a real AppContainer
+process (the low-integrity tests cover the label, not the package entry);
+a process with a restricted token; a second Windows user; a system or
+service account; a temporary-directory cleaner at work.
 
 ## Fuzzing
 

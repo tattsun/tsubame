@@ -5,14 +5,18 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Fixture, wait_for};
 use tsubame_host::Host;
 use tsubame_host::event::{CloseReason, Event};
+use tsubame_host::late::StubLateSource;
 use tsubame_ipc::proto::codec::{decode_reply, encode_request};
 use tsubame_ipc::proto::frame::FrameBuffer;
-use tsubame_ipc::proto::{ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, Reply, Request, Want};
+use tsubame_ipc::proto::{
+    ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, Reply, Request, Setting, Want,
+};
 use tsubame_ipc::transport::Connection;
 
 /// A client that speaks the wire format by hand.
@@ -445,4 +449,81 @@ fn readings_are_bounded() {
     assert_eq!(accepted, MAX_READING_BYTES / (64 * 3));
     drop(raw);
     assert_host_is_healthy(&fixture, &host);
+}
+
+#[test]
+fn an_unknown_message_does_not_stand_in_for_the_handshake() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let mut raw = Raw::connect(&fixture);
+
+    // Well-formed, of a type the host does not know, and sent first: it is
+    // refused like any other request before the handshake, and does not
+    // buy the connection a stay beyond the handshake deadline.
+    raw.write(&[8, 0, 0, 0, 0x60, 7, 0, 0, 0, 1, 2, 3]);
+    let took = raw.expect_close(Some(ErrorCode::HandshakeRequired));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(closed_with(
+        &fixture,
+        CloseReason::Refused(ErrorCode::HandshakeRequired)
+    ));
+    drop(raw);
+    assert_host_is_healthy(&fixture, &host);
+}
+
+#[test]
+fn a_client_that_does_not_read_does_not_delay_updates_for_others() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    // A long reply timeout, so that the host keeps trying to write to the
+    // client that does not read for the whole test.
+    options.timeouts.reply = Duration::from_secs(8);
+    options.timeouts.push = Duration::from_millis(150);
+    options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(5))));
+    let host = fixture.host_with(options);
+
+    // One frontend asks for updates, then requests large replies and never
+    // reads them, until the host is stuck writing to it.
+    let mut stuck = Raw::greeted(&fixture);
+    stuck.request(2, &Request::Configure(Setting::LateUpdates(Want::top(8))));
+    assert!(matches!(stuck.reply(), Some((2, Reply::Ack { .. }))));
+    let mut frame = Vec::new();
+    encode_request(
+        3,
+        &Request::SetReading {
+            reading: "ねこがさかなをたべる".repeat(40),
+            want: Want::top(64).with_segments(),
+        },
+        &mut frame,
+    )
+    .unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(20)
+        && stuck
+            .connection
+            .write_all(&frame, Duration::from_millis(200))
+            .is_ok()
+    {}
+
+    // Another frontend still gets its update promptly: the late-update
+    // thread does not queue behind the reply the first one is not reading.
+    let client = fixture.client();
+    client
+        .configure(Setting::LateUpdates(Want::top(3)))
+        .unwrap();
+    let asked = Instant::now();
+    let composition = client.input("neko", Want::BEST).unwrap();
+    assert!(
+        wait_for(Duration::from_secs(20), || client
+            .take_update()
+            .is_some_and(|update| update.revision == composition.revision)),
+        "no update arrived"
+    );
+    let waited = asked.elapsed();
+    assert!(
+        waited < Duration::from_secs(4),
+        "the update waited {waited:?} behind another client"
+    );
+    assert!(host.stats().open >= 1);
+    drop(stuck);
 }

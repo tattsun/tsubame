@@ -451,6 +451,52 @@ fn only_one_host_serves_an_endpoint() {
     );
 }
 
+/// The host's socket is a file, and files get deleted: by a cleaner of
+/// temporary directories, or by the user. A host nobody can find must not
+/// keep the next one from starting.
+#[cfg(unix)]
+#[test]
+fn a_host_whose_socket_was_deleted_makes_room_for_the_next() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options.upkeep = Duration::from_millis(30);
+    let first = fixture.host_with(options);
+    let client = fixture.client();
+    assert_eq!(
+        client.input("neko", Want::BEST).unwrap().candidates[0].text,
+        "猫"
+    );
+
+    let socket = tsubame_ipc::transport::socket_path(&fixture.endpoint).unwrap();
+    std::fs::remove_file(&socket).unwrap();
+
+    // The host notices, says so, lets go of its clients and stops.
+    assert!(wait_for(Duration::from_secs(20), || {
+        fixture
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::EndpointLost))
+    }));
+    assert!(wait_for(Duration::from_secs(10), || !client.is_connected()));
+    let (stopped, has_stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        first.run();
+        let _ = stopped.send(());
+    });
+    assert!(
+        has_stopped.recv_timeout(Duration::from_secs(20)).is_ok(),
+        "the host did not stop"
+    );
+
+    // The next host starts in its place and serves.
+    let _second = fixture.host();
+    let client = fixture.client();
+    assert_eq!(
+        client.input("neko", Want::BEST).unwrap().candidates[0].text,
+        "猫"
+    );
+}
+
 #[test]
 fn the_connection_limit_is_enforced() {
     let fixture = Fixture::new();

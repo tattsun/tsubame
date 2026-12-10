@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -126,15 +127,18 @@ fn main() -> ExitCode {
     // A panic message can quote the data that caused it. Report where, never
     // what.
     std::panic::set_hook(Box::new(|info| {
-        if let Some(location) = info.location() {
-            eprintln!(
+        // Written without `eprintln!`, which panics if standard error is
+        // gone (a closed pipe): a panic in here would abort the process.
+        let mut stderr = std::io::stderr();
+        let _ = match info.location() {
+            Some(location) => writeln!(
+                stderr,
                 "tsubame-host: internal error at {}:{}",
                 location.file(),
                 location.line()
-            );
-        } else {
-            eprintln!("tsubame-host: internal error");
-        }
+            ),
+            None => writeln!(stderr, "tsubame-host: internal error"),
+        };
     }));
 
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -184,7 +188,11 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
         options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(millis))));
     }
     if !args.quiet {
-        options.events = Some(Arc::new(|event: &Event| eprintln!("tsubame-host: {event}")));
+        // A log nobody reads any more (a closed pipe) must not stop the
+        // host: the write may fail, and `eprintln!` would panic.
+        options.events = Some(Arc::new(|event: &Event| {
+            let _ = writeln!(std::io::stderr(), "tsubame-host: {event}");
+        }));
     }
     match Host::start(options) {
         Ok(host) => {

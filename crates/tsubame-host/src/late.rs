@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use tsubame_core::Candidate;
 use tsubame_ipc::proto::codec::{UPDATE_OVERHEAD, fit_candidates};
-use tsubame_ipc::proto::{PUSH_SEQ, Reply, Update, UpdateSource, Want};
+use tsubame_ipc::proto::{Reply, Update, UpdateSource, Want};
 
 use crate::conn::{Conn, to_wire};
 use crate::event::Event;
@@ -129,9 +129,7 @@ impl LateJob<'_> {
         if self.is_stale() {
             return false;
         }
-        self.spec
-            .conn
-            .send(PUSH_SEQ, &update, self.shared.timeouts.push)
+        self.spec.conn.push(&update, self.shared.timeouts.push)
     }
 }
 

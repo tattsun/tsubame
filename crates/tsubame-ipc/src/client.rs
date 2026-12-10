@@ -42,9 +42,10 @@ use crate::proto::{
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
-/// A callback invoked from the client's reader thread. It must return
-/// quickly and must not call back into the client: post a message to the
-/// frontend's own thread and return.
+/// A callback invoked from the client's reader thread or, for a
+/// disconnect, from whichever thread noticed it first (which can be the one
+/// making a call). It must return quickly and must not call back into the
+/// client: post a message to the frontend's own thread and return.
 pub type Callback = Arc<dyn Fn() + Send + Sync>;
 
 /// Settings of a [`Client`].
@@ -458,6 +459,13 @@ impl Client {
         };
         calls.frame.clear();
         encode_request(seq, request, &mut calls.frame).map_err(ClientError::InvalidRequest)?;
+        // The deadline covers waiting for another thread's call as well. If
+        // that used it up, nothing has been sent and the connection is
+        // still good.
+        let to_send = deadline.saturating_duration_since(Instant::now());
+        if to_send.is_zero() {
+            return Err(ClientError::TimedOut);
+        }
 
         let previous_revision = {
             let mut state = self.shared.state();
@@ -476,7 +484,7 @@ impl Client {
             previous
         };
 
-        if let Err(e) = self.shared.connection.write_all(&calls.frame, timeout) {
+        if let Err(e) = self.shared.connection.write_all(&calls.frame, to_send) {
             let death = if e.kind() == std::io::ErrorKind::TimedOut {
                 Death::TimedOut
             } else {
@@ -681,6 +689,27 @@ struct SupervisorShared {
 }
 
 impl SupervisorShared {
+    /// Waits for `wait`, or less if the supervisor is told to stop, in
+    /// which case it returns false.
+    fn pause(&self, wait: Duration) -> bool {
+        let mut link = self.link();
+        let deadline = Instant::now() + wait;
+        loop {
+            if link.stop {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return true;
+            }
+            link = self
+                .wake
+                .wait_timeout(link, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+
     fn link(&self) -> MutexGuard<'_, Link> {
         self.link
             .lock()
@@ -879,6 +908,9 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
                     Some(client) if client.is_connected() => {}
                     _ => break,
                 }
+                // Reap hosts that exited (one that found another already
+                // running, for instance) while the link is healthy too.
+                children.retain_mut(|child| !child.has_exited());
                 link = shared
                     .wake
                     .wait_timeout(link, Duration::from_secs(1))
@@ -894,12 +926,21 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
             // thread, which may be waiting for this lock in a callback.
             drop(dead);
         }
-        if connected_at
-            .take()
-            .is_some_and(|at| at.elapsed() >= HEALTHY_AFTER)
-        {
-            spawn_pause = Duration::ZERO;
-            pause = options.retry_min;
+        match connected_at.take() {
+            Some(at) if at.elapsed() >= HEALTHY_AFTER => {
+                spawn_pause = Duration::ZERO;
+                pause = options.retry_min;
+            }
+            // A connection that did not last: a host that greets and then
+            // drops its frontends must not be reconnected to in a tight
+            // loop. Wait, and longer each time.
+            Some(_) => {
+                if !shared.pause(pause) {
+                    return;
+                }
+                pause = (pause * 2).min(options.retry_max);
+            }
+            None => {}
         }
         children.retain_mut(|child| !child.has_exited());
 
@@ -935,7 +976,6 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
                 drop(link);
                 shared.wake.notify_all();
                 connected_at = Some(Instant::now());
-                pause = options.retry_min;
                 continue;
             }
             Err(error) => {
@@ -971,30 +1011,23 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
                         spawn_pause =
                             (spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
                     }
-                    // A host that is starting is polled quickly so that the
-                    // frontend is connected as soon as it listens.
-                    wait = options.retry_min;
+                    if last_spawn.is_some_and(|at| at.elapsed() < SPAWN_GRACE) {
+                        // A host that is starting is polled quickly so that
+                        // the frontend is connected as soon as it listens.
+                        wait = options.retry_min;
+                    } else {
+                        // It did not come up (a wrong path, a host that
+                        // exits at once): look less and less often.
+                        pause = (pause * 2).min(options.retry_max);
+                    }
                 } else {
                     pause = (pause * 2).min(options.retry_max);
                 }
             }
         }
 
-        let mut link = shared.link();
-        let deadline = Instant::now() + wait;
-        loop {
-            if link.stop {
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            link = shared
-                .wake
-                .wait_timeout(link, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
+        if !shared.pause(wait) {
+            return;
         }
     }
 }

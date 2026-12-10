@@ -24,6 +24,11 @@
 //!    one, and a socket left behind by a crashed host is only removed while
 //!    holding the lock.
 //!
+//! A listener also looks after its files while it waits (see
+//! `Listener::upkeep`): it marks them as used, so that cleaners of temporary
+//! directories leave them alone, and it reports when the socket's name no
+//! longer leads to its socket.
+//!
 //! The `unsafe` in this file is limited to calls into libc that std has no
 //! equivalent for; each one says why it is sound.
 
@@ -346,6 +351,101 @@ fn map_dir_error(e: io::Error) -> TransportError {
 const LOCK_ATTEMPTS: u32 = 20;
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 
+/// How long the probe of a possibly live host waits to be connected.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// How often a listener looks after its files, unless told otherwise: often
+/// enough for the cleaners of temporary directories, which count in days.
+const UPKEEP_EVERY: Duration = Duration::from_secs(600);
+
+/// Connects to the socket at `path`, waiting at most `timeout`.
+///
+/// Linux makes a connecting process wait while the listener's queue is
+/// full, which is what a host that has stopped accepting looks like; a
+/// frontend must not wait with it. So the socket connects without blocking
+/// and the attempt is repeated until the deadline.
+#[cfg(target_os = "linux")]
+fn connect_stream(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` is plain data for which all zeroes is a valid
+    // value (an unnamed address).
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    // One byte is kept for the terminating NUL.
+    if bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket path is too long",
+        ));
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1;
+
+    // SAFETY: socket() has no memory-safety preconditions.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a socket this function has just created and nothing
+    // else owns.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        // SAFETY: `address` is a properly initialised sockaddr_un that
+        // outlives the call, and `length` covers its family, the path and
+        // the terminating NUL, all of which lie inside it.
+        let rc = unsafe {
+            libc::connect(
+                stream.as_raw_fd(),
+                (&raw const address).cast(),
+                length as libc::socklen_t,
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            // The listener's queue is full.
+            Some(libc::EAGAIN) => {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            _ => return Err(e),
+        }
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+/// Connects to the socket at `path`. macOS refuses a connection at once
+/// when the listener's queue is full, so there is nothing to wait for.
+#[cfg(not(target_os = "linux"))]
+fn connect_stream(path: &Path, _timeout: Duration) -> io::Result<UnixStream> {
+    UnixStream::connect(path)
+}
+
+/// Device and inode: what tells one file from another that has taken its
+/// name.
+fn file_id(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
 /// Whether an error from setting a socket option means that the peer has
 /// closed the connection. macOS reports `EINVAL` for that; Linux sets
 /// options on such a socket without complaint.
@@ -364,13 +464,23 @@ fn peer_has_left(e: &io::Error) -> bool {
 
 #[derive(Debug)]
 pub(super) struct Listener {
+    /// Non-blocking: `accept` waits in poll(), where it can be woken.
     listener: UnixListener,
+    dir: PathBuf,
     socket: PathBuf,
+    /// Which file the socket is, to notice when the name no longer leads to
+    /// it.
+    socket_id: (u64, u64),
     own: Identity,
     closed: Arc<AtomicBool>,
+    /// Becomes readable when the listener is closed.
+    wake: UnixStream,
+    waker: Arc<UnixStream>,
+    upkeep_every: Duration,
+    next_upkeep: Mutex<Instant>,
     /// Held for the lifetime of the listener; the kernel releases the lock
     /// when the file is closed, including when the process dies.
-    _lock: File,
+    lock: File,
 }
 
 impl Listener {
@@ -422,7 +532,7 @@ impl Listener {
             // descriptor from a dying host for the instant between fork and
             // exec: give those a moment before concluding that a host lives.
             busy += 1;
-            if busy > LOCK_ATTEMPTS || UnixStream::connect(&paths.socket).is_ok() {
+            if busy > LOCK_ATTEMPTS || connect_stream(&paths.socket, PROBE_TIMEOUT).is_ok() {
                 return Err(TransportError::AlreadyRunning);
             }
             std::thread::sleep(LOCK_RETRY);
@@ -436,14 +546,105 @@ impl Listener {
         }
         let listener = UnixListener::bind(&paths.socket)?;
         fs::set_permissions(&paths.socket, Permissions::from_mode(0o600))?;
+        let socket_id = file_id(&fs::symlink_metadata(&paths.socket)?);
+        listener.set_nonblocking(true)?;
+        let (wake, waker) = UnixStream::pair()?;
+        waker.set_nonblocking(true)?;
 
         Ok(Listener {
             listener,
+            dir: paths.dir,
             socket: paths.socket,
+            socket_id,
             own,
             closed: Arc::new(AtomicBool::new(false)),
-            _lock: lock,
+            wake,
+            waker: Arc::new(waker),
+            upkeep_every: UPKEEP_EVERY,
+            next_upkeep: Mutex::new(Instant::now() + UPKEEP_EVERY),
+            lock,
         })
+    }
+
+    pub(super) fn set_upkeep_interval(&mut self, every: Duration) {
+        let every = every.max(Duration::from_millis(1));
+        self.upkeep_every = every;
+        *self
+            .next_upkeep
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now() + every;
+    }
+
+    /// Whether the socket's name still leads to this listener's socket.
+    fn owns_socket_path(&self) -> bool {
+        fs::symlink_metadata(&self.socket).is_ok_and(|meta| file_id(&meta) == self.socket_id)
+    }
+
+    /// Looks after the files a long-running host depends on.
+    ///
+    /// Cleaners of temporary directories (the per-user one of macOS, `/tmp`
+    /// on Linux) delete what has not been used for some days, and nothing
+    /// about a listening socket counts as use. So the socket, the lock and
+    /// their directory are marked as used. And if the socket has been
+    /// deleted or replaced all the same, no frontend can find this host any
+    /// more while its lock keeps another from starting: that is reported, so
+    /// that the host can make room.
+    pub(super) fn upkeep(&self) -> Result<(), TransportError> {
+        if !self.owns_socket_path() {
+            return Err(TransportError::EndpointLost);
+        }
+        let now = fs::FileTimes::new()
+            .set_accessed(std::time::SystemTime::now())
+            .set_modified(std::time::SystemTime::now());
+        // Failing to mark a file is not worth stopping for.
+        let _ = self.lock.set_times(now);
+        if let Ok(dir) = File::open(&self.dir) {
+            let _ = dir.set_times(now);
+        }
+        if let Ok(path) = std::ffi::CString::new(self.socket.as_os_str().as_encoded_bytes()) {
+            // SAFETY: `path` is a NUL-terminated string that outlives the
+            // call; a null `times` means "now"; a symbolic link is not
+            // followed.
+            unsafe {
+                libc::utimensat(
+                    libc::AT_FDCWD,
+                    path.as_ptr(),
+                    std::ptr::null(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until a client is waiting, the listener is woken, or `wait`
+    /// has passed. `true` means that a client may be waiting.
+    fn wait_for_client(&self, wait: Duration) -> io::Result<bool> {
+        let mut fds = [
+            libc::pollfd {
+                fd: self.listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: self.wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let millis = wait.as_millis().clamp(1, 60_000) as libc::c_int;
+        // SAFETY: `fds` is an array of two initialised pollfd structures
+        // holding descriptors this listener owns, and it outlives the call.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        Ok(fds[0].revents != 0)
     }
 
     pub(super) fn accept(&self) -> Result<Connection, TransportError> {
@@ -451,13 +652,44 @@ impl Listener {
             if self.closed.load(Ordering::SeqCst) {
                 return Err(TransportError::Closed);
             }
+            let wait = {
+                let mut next = self
+                    .next_upkeep
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let now = Instant::now();
+                if now >= *next {
+                    *next = now + self.upkeep_every;
+                    drop(next);
+                    self.upkeep()?;
+                    continue;
+                }
+                *next - now
+            };
+            if !self.wait_for_client(wait)? {
+                continue;
+            }
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
                 Err(e) => return Err(TransportError::Io(e)),
             };
             if self.closed.load(Ordering::SeqCst) {
                 return Err(TransportError::Closed);
+            }
+            // macOS hands the listener's non-blocking mode on to the
+            // connection; connections block, with timeouts.
+            match stream.set_nonblocking(false) {
+                Ok(()) => {}
+                Err(e) if peer_has_left(&e) => continue,
+                Err(e) => return Err(TransportError::Io(e)),
             }
             let peer = match peer_identity(&stream) {
                 Ok(peer) => peer,
@@ -481,29 +713,34 @@ impl Listener {
     pub(super) fn closer(&self) -> ListenerCloser {
         ListenerCloser {
             closed: Arc::clone(&self.closed),
-            socket: self.socket.clone(),
+            waker: Arc::clone(&self.waker),
         }
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        // The lock is still held here, so the socket at this path is ours.
-        let _ = fs::remove_file(&self.socket);
+        // Only this listener's own socket: if the name has come to lead
+        // elsewhere, it may be the socket of the host that took over.
+        if self.owns_socket_path() {
+            let _ = fs::remove_file(&self.socket);
+        }
     }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct ListenerCloser {
     closed: Arc<AtomicBool>,
-    socket: PathBuf,
+    waker: Arc<UnixStream>,
 }
 
 impl ListenerCloser {
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        // A blocked accept() only returns when a connection arrives.
-        let _ = UnixStream::connect(&self.socket);
+        // Wakes an accept() that is waiting, without depending on the
+        // socket's name still being there. If the write does not fit, the
+        // listener has been woken many times already.
+        let _ = (&*self.waker).write(&[1]);
     }
 }
 
@@ -528,9 +765,7 @@ impl Connection {
         }
     }
 
-    /// `_timeout` is unused: connecting to a Unix socket does not wait unless
-    /// the host has stopped accepting and its queue is full.
-    pub(super) fn connect(endpoint: &Endpoint, _timeout: Duration) -> Result<Self, TransportError> {
+    pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
         let own = own_identity()?;
         let paths = paths(endpoint, &own);
         if !check_dir(&paths.dir, own.uid)? {
@@ -542,7 +777,7 @@ impl Connection {
             Err(TransportError::Io(e)) => return Err(map_dir_error(e)),
             Err(e) => return Err(e),
         }
-        let stream = match UnixStream::connect(&paths.socket) {
+        let stream = match connect_stream(&paths.socket, timeout) {
             Ok(stream) => stream,
             Err(e) => {
                 return Err(match e.kind() {
@@ -550,6 +785,8 @@ impl Connection {
                     io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound => {
                         TransportError::NotRunning
                     }
+                    // A host that has stopped accepting.
+                    io::ErrorKind::TimedOut => TransportError::TimedOut,
                     _ => map_dir_error(e),
                 });
             }

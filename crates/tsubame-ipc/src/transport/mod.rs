@@ -145,6 +145,10 @@ pub enum TransportError {
     TimedOut,
     /// The listener was closed.
     Closed,
+    /// The endpoint no longer leads to this listener: its socket was deleted
+    /// or replaced. No frontend can reach the host any more, and the host
+    /// should exit so that another can start.
+    EndpointLost,
     /// The operating system reported an error.
     Io(io::Error),
 }
@@ -164,6 +168,9 @@ impl fmt::Display for TransportError {
             }
             TransportError::TimedOut => f.write_str("timed out"),
             TransportError::Closed => f.write_str("the listener is closed"),
+            TransportError::EndpointLost => {
+                f.write_str("the endpoint no longer leads to this listener")
+            }
             TransportError::Io(e) => write!(f, "I/O error: {e}"),
         }
     }
@@ -214,8 +221,10 @@ impl Listener {
     /// Waits for the next frontend and checks who it is.
     ///
     /// Returns [`TransportError::PeerRejected`] for a client that failed the
-    /// check (it has been disconnected; call `accept` again) and
-    /// [`TransportError::Closed`] after [`ListenerCloser::close`].
+    /// check (it has been disconnected; call `accept` again),
+    /// [`TransportError::Closed`] after [`ListenerCloser::close`], and
+    /// [`TransportError::EndpointLost`] if the endpoint was taken away from
+    /// under the listener.
     ///
     /// On Windows the client's identity can only be read reliably once it
     /// has sent something, so there the check runs inside the first
@@ -225,6 +234,29 @@ impl Listener {
         Ok(Connection {
             inner: self.inner.accept()?,
         })
+    }
+
+    /// How often [`Listener::accept`] looks after the endpoint while it
+    /// waits (see [`Listener::upkeep`]). The default is ten minutes.
+    pub fn set_upkeep_interval(&mut self, every: Duration) {
+        #[cfg(unix)]
+        self.inner.set_upkeep_interval(every);
+        #[cfg(windows)]
+        let _ = every;
+    }
+
+    /// Looks after the endpoint of a long-running host. [`Listener::accept`]
+    /// does this by itself from time to time.
+    ///
+    /// On macOS and Linux it marks the socket, its lock and their directory
+    /// as recently used, so that the cleaners of temporary directories leave
+    /// them alone, and it returns [`TransportError::EndpointLost`] if the
+    /// socket has been deleted or replaced all the same. A named pipe on
+    /// Windows has nothing to lose.
+    pub fn upkeep(&self) -> Result<(), TransportError> {
+        #[cfg(unix)]
+        self.inner.upkeep()?;
+        Ok(())
     }
 
     /// A handle that can unblock [`Listener::accept`] from another thread.

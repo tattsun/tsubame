@@ -72,7 +72,9 @@ working against a newer host; a newer frontend offers a range and gets the
 best version the host has.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
-default) it closes the connection.
+default) it closes the connection. Any other frame sent first, of a type
+the host knows or not, is answered with `ERROR HandshakeRequired` and the
+connection is closed: nothing but `HELLO` can keep a connection open.
 
 ## Engine state
 
@@ -226,7 +228,7 @@ In this version the host has no neural lane yet. The seam is there
 |---|---|---|---|
 | 1 | `Unsupported` | Unknown request type or setting | stays open |
 | 2 | `InvalidMessage` | The frame could not be decoded | closed |
-| 3 | `HandshakeRequired` | A request before `HELLO`, or a second `HELLO` | closed |
+| 3 | `HandshakeRequired` | Anything before `HELLO`, or a second `HELLO` | closed |
 | 4 | `VersionUnsupported` | No protocol version in common | closed |
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
@@ -236,11 +238,16 @@ In this version the host has no neural lane yet. The seam is there
 
 Unknown codes must be treated as non-fatal errors of the request.
 
-A frame whose type the host does not know, but whose header is intact, is
-answered with `Unsupported` under its `seq`, so that a newer frontend can
-probe for a feature. Anything else that does not decode ends the
-connection: after a framing or decoding error the two sides no longer
-agree on where messages start.
+After the handshake, a frame whose type the host does not know, but whose
+header is intact, is answered with `Unsupported` under its `seq`, so that
+a newer frontend can probe for a feature. Anything else that does not
+decode ends the connection: after a framing or decoding error the two
+sides no longer agree on where messages start.
+
+When the host closes a connection after an error reply, it first waits a
+moment (up to 200 ms) for the frontend to read the reply and close its own
+end, and ignores whatever else arrives. Closing at once could discard the
+reply before the frontend has seen why it was refused.
 
 ## What both sides may rely on
 
@@ -253,7 +260,8 @@ The host, about any frontend:
   frame half-sent, within a timeout (2 s by default each; sending slowly
   does not extend it);
 * gives up on a frontend that does not accept a reply within a timeout
-  (2 s by default) and closes that connection;
+  (2 s by default) and closes that connection; meanwhile the other
+  connections are served as usual, updates included;
 * serves at most 256 connections; further ones are closed at once without
   a reply;
 * survives its own bugs per request: a panic while handling a request is
