@@ -94,9 +94,14 @@ pub enum Counter {
     Ticks,
     /// A phrase of a conversion was made shorter or longer.
     Resizes,
+    /// The last commit was made a composition again (Ctrl+Backspace).
+    Retractions,
+    /// It was asked for, and its text was not in front of the cursor any
+    /// more, or the application would not have it: the text stayed.
+    RetractionsFailed,
 }
 
-const COUNTERS: usize = Counter::Resizes as usize + 1;
+const COUNTERS: usize = Counter::RetractionsFailed as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -128,6 +133,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "mode_clicks",
     "ticks",
     "resizes",
+    "retractions",
+    "retractions_failed",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -161,11 +168,24 @@ pub enum Timer {
     Icon,
     /// Preparing the candidate window while nothing waits for it.
     Warm,
+    /// The part of showing the candidate window that measures its text.
+    WindowMeasure,
+    /// The part of showing the candidate window that puts it on screen.
+    WindowPlace,
 }
 
-const TIMERS: usize = Timer::Warm as usize + 1;
+const TIMERS: usize = Timer::WindowPlace as usize + 1;
 const TIMER_NAMES: [&str; TIMERS] = [
-    "key_test", "key_down", "edit", "focus", "machine", "window", "icon", "warm",
+    "key_test",
+    "key_down",
+    "edit",
+    "focus",
+    "machine",
+    "window",
+    "icon",
+    "warm",
+    "window_measure",
+    "window_place",
 ];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket

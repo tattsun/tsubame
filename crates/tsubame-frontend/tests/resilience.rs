@@ -277,7 +277,7 @@ impl Rng {
 }
 
 fn random_event(rng: &mut Rng) -> KeyEvent {
-    const LETTERS: &[u8] = b"aiueoknstgbrmywhz,.-12390NX";
+    const LETTERS: &[u8] = b"aiueoknstgbrmywhz,.-12390NXW?!(";
     const KEYS: &[Key] = &[
         Key::Space,
         Key::Space,
@@ -308,6 +308,13 @@ fn random_event(rng: &mut Rng) -> KeyEvent {
         Key::Modifier,
         Key::Other,
     ];
+    if rng.below(40) == 0 {
+        // Often enough to follow an Enter now and then.
+        return KeyEvent {
+            ctrl: true,
+            ..KeyEvent::plain(Key::Backspace)
+        };
+    }
     let key = if rng.below(10) < 6 {
         Key::Char(LETTERS[rng.below(LETTERS.len() as u64) as usize] as char)
     } else {

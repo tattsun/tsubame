@@ -70,6 +70,54 @@ pub fn to_full_width_ascii(text: &str) -> String {
         .collect()
 }
 
+/// What a symbol key types in Japanese input: the full-width form of the
+/// symbol. `None` for everything that is left to the romaji table:
+/// letters, digits, and the keys every table has its own rule for
+/// (`-` `,` `.` `[` `]` `/` `~`, which become `ー` `、` `。` `「` `」` `・`
+/// `〜`).
+pub fn full_width_symbol(key: char) -> Option<char> {
+    match key {
+        '-' | ',' | '.' | '[' | ']' | '/' | '~' => None,
+        // What the key in that place types on a Japanese keyboard, and
+        // what the quotes look like in Japanese text.
+        '\\' => Some('￥'),
+        '\'' => Some('’'),
+        '"' => Some('”'),
+        c if c.is_ascii_punctuation() => char::from_u32(c as u32 + 0xFEE0),
+        _ => None,
+    }
+}
+
+/// Typed text as it is shown, and committed if it is not converted:
+/// digits in their full-width forms. A digit that is part of a Latin word
+/// (`Windows11`, `A4`, `mp3`) stays as it is: a stretch of ASCII that has a
+/// letter in it is left alone.
+pub fn widen_digits(text: &str) -> String {
+    fn flush(run: &mut String, out: &mut String) {
+        if run.chars().any(|c| c.is_ascii_alphabetic()) {
+            out.push_str(run);
+        } else {
+            out.extend(run.chars().map(|c| match c {
+                '0'..='9' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+                other => other,
+            }));
+        }
+        run.clear();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut run = String::new();
+    for c in text.chars() {
+        if c.is_ascii_graphic() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 /// The spellings the alphanumeric keys (F9, F10) step through for typed
 /// keys: as typed, all capitals, first letter capital. Spellings that
 /// would repeat an earlier one are left out, so keys without letters have
@@ -97,6 +145,41 @@ pub fn letter_cases(keys: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbols() {
+        assert_eq!(full_width_symbol('?'), Some('？'));
+        assert_eq!(full_width_symbol('('), Some('（'));
+        assert_eq!(full_width_symbol('\\'), Some('￥'));
+        assert_eq!(full_width_symbol('\''), Some('’'));
+        assert_eq!(full_width_symbol('"'), Some('”'));
+        // Left to the romaji table, like letters and digits.
+        for key in "-,.[]/~aZ09 あ".chars() {
+            assert_eq!(full_width_symbol(key), None, "{key}");
+        }
+        // Every other symbol key has a full-width form of one character.
+        for key in ('!'..='~').filter(char::is_ascii_punctuation) {
+            if let Some(wide) = full_width_symbol(key) {
+                assert!(!wide.is_ascii() && wide.len_utf16() == 1, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn digits() {
+        assert_eq!(widen_digits("2024ねん"), "２０２４ねん");
+        assert_eq!(widen_digits("だい1かい"), "だい１かい");
+        assert_eq!(widen_digits("3"), "３");
+        // Part of a Latin word, wherever the letter is.
+        assert_eq!(widen_digits("Windows11をつかう"), "Windows11をつかう");
+        assert_eq!(widen_digits("mp3と3"), "mp3と３");
+        assert_eq!(widen_digits("A4"), "A4");
+        assert_eq!(widen_digits("3D"), "3D");
+        // Symbols next to digits are neither changed nor letters.
+        assert_eq!(widen_digits("1+1"), "１+１");
+        assert_eq!(widen_digits(""), "");
+        assert_eq!(widen_digits("１２"), "１２");
+    }
 
     #[test]
     fn katakana() {

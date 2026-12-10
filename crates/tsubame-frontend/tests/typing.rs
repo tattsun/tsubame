@@ -165,7 +165,7 @@ fn digits_pick_from_the_open_window() {
     assert!(rig.machine.candidates().is_some());
     // 0 picks nothing: it is typed, like any other character.
     rig.key(Key::Char('0'));
-    assert_eq!(rig.preedit(), "0");
+    assert_eq!(rig.preedit(), "０");
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_digit_without_a_window_is_typed() {
     rig.key(Key::Space);
     rig.key(Key::Char('2'));
     assert_eq!(rig.document, "猫");
-    assert_eq!(rig.preedit(), "2");
+    assert_eq!(rig.preedit(), "２");
     assert_eq!(rig.machine.phase(), Phase::Composing);
 }
 
@@ -344,14 +344,26 @@ fn keys_the_composition_has_no_use_for() {
     // except bare modifiers, unknown keys and Alt combinations.
     rig.type_keys("neko");
     for round in 0..2 {
-        for key in [Key::Left, Key::Tab, Key::Delete, Key::Home] {
+        // The cursor is at the end: nothing behind it to delete or to
+        // move over.
+        for key in [Key::Tab, Key::Delete, Key::Right, Key::End, Key::Up] {
             if round == 1 && key != Key::Delete {
-                // In a conversion Left and Home move the focus, and Tab
-                // walks the candidates.
+                // In a conversion the arrows move the focus or walk the
+                // candidates, as Tab does.
                 continue;
             }
             let out = rig.key(key);
             assert!(out.eaten && !out.changed, "{key:?}");
+        }
+        if round == 0 {
+            // The arrows with Shift or Ctrl mean nothing while typing.
+            let out = rig.press(KeyEvent::shifted(Key::Left));
+            assert!(out.eaten && !out.changed);
+            let out = rig.press(KeyEvent {
+                ctrl: true,
+                ..KeyEvent::plain(Key::Left)
+            });
+            assert!(out.eaten && !out.changed);
         }
         let out = rig.press(ctrl_c);
         assert!(out.eaten && !out.changed);
@@ -529,12 +541,12 @@ fn entering_a_new_place_drops_a_composition_that_was_left_behind() {
 }
 
 #[test]
-fn uppercase_digits_and_punctuation_go_through_the_composer() {
+fn digits_and_punctuation_go_through_the_composer() {
     let mut rig = Rig::new();
     rig.type_keys("a1,.");
-    assert_eq!(rig.preedit(), "あ1、。");
+    assert_eq!(rig.preedit(), "あ１、。");
     rig.key(Key::Enter);
     rig.type_keys("NEKO");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "あ1、。NEKO");
+    assert_eq!(rig.document, "あ１、。NEKO");
 }

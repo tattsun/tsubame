@@ -21,7 +21,9 @@
 //! ```
 //!
 //! * **Composing**: the kana typed so far, plus the keys that do not form a
-//!   kana yet. Nothing is converted until the user asks.
+//!   kana yet. Nothing is converted until the user asks. The cursor can be
+//!   moved inside what was typed (Left, Right, Home, End); keys are typed
+//!   and Backspace and Delete delete where it is.
 //! * **Converting**: the reading split into phrases (文節) by the engine,
 //!   each with a list of candidates that is fetched when it is first
 //!   needed. One phrase has the focus; Space, Tab and the arrow keys walk
@@ -31,6 +33,36 @@
 //!
 //! The keys, stage by stage, are in the table of `docs/windows-testing.md`,
 //! which the tests of this crate follow.
+//!
+//! # Widths, and Latin words
+//!
+//! In Japanese input a symbol key types the full-width symbol (`？`), and
+//! digits are shown full-width while they are typed and committed that way
+//! if they are not converted. The engine is given the digits as typed, so
+//! that what it converts has them half-width (`2024年`); the symbols it is
+//! given full-width, since that is what the text is to contain.
+//!
+//! A capital letter starts a *Latin run*: from there on the keys go into
+//! the composition as they are (`Windows11`), without the host, until the
+//! composition ends or the cursor moves. After two capitals or more in a
+//! row (`PC`), the next small letter is kana again (`PCを`). The run is
+//! part of the reading and is converted with it.
+//!
+//! # The cursor
+//!
+//! The host's composer only appends and deletes at the end. The machine
+//! therefore gives the host what is in front of the cursor and keeps what
+//! is behind it to itself; moving the cursor costs one `SET_READING` at
+//! the next key, and before anything is converted or committed the whole
+//! reading is sent.
+//!
+//! # Taking a commit back
+//!
+//! Ctrl+Backspace as the very next key after Enter puts the composition
+//! back as it was before the Enter ([`Outcome::retract`]): the platform
+//! layer takes the committed text out of the document, the host is told
+//! to forget what the commit taught it. If the document no longer has the
+//! text in front of the cursor, the commit stands.
 //!
 //! # Eaten keys
 //!
@@ -88,10 +120,14 @@
 
 use std::fmt;
 
-use tsubame_ipc::proto::{Candidate, Composition, FixedPhrase, Phrase, Update, Want};
+use tsubame_ipc::proto::{
+    Candidate, Composition, FixedPhrase, MAX_READING_BYTES, Phrase, Update, Want,
+};
 
 use crate::engine::{Engine, EngineError};
-use crate::kana::{letter_cases, to_full_width_ascii, to_half_width, to_katakana};
+use crate::kana::{
+    full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
+};
 use crate::key::{Key, KeyEvent};
 use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle};
 
@@ -101,6 +137,11 @@ pub const PAGE_SIZE: usize = 9;
 /// How many keys a composition may collect while the engine is away before
 /// it is committed as it stands.
 pub const MAX_UNSENT_KEYS: usize = 24;
+
+/// How long a composition may get by keys that are not sent to the host
+/// one by one (a Latin run). Short of what the host accepts as a reading,
+/// so that it can still be converted.
+const MAX_COMPOSED_BYTES: usize = MAX_READING_BYTES / 4;
 
 /// Candidates requested for a phrase.
 const PHRASE_CANDIDATES: u8 = 64;
@@ -143,6 +184,14 @@ pub struct Outcome {
     pub changed: bool,
     /// Whether [`Machine::is_open`] changed.
     pub mode_changed: bool,
+    /// The last commit is taken back (Ctrl+Backspace): this is the text
+    /// it put into the document. If that text is still right in front of
+    /// the cursor, the platform layer makes it the composition again,
+    /// showing [`Machine::preedit`] in its place. If it is not, or the
+    /// document cannot be read, nothing may be changed there and the
+    /// platform layer calls [`Machine::composition_terminated`]: the text
+    /// stays committed.
+    pub retract: Option<String>,
 }
 
 impl Outcome {
@@ -162,6 +211,7 @@ impl fmt::Debug for Outcome {
             .field("commit", &self.commit.as_deref().map(Size))
             .field("changed", &self.changed)
             .field("mode_changed", &self.mode_changed)
+            .field("retract", &self.retract.as_deref().map(Size))
             .finish()
     }
 }
@@ -178,6 +228,8 @@ pub struct Stats {
     pub commits_undone: u32,
     /// Phrases made shorter or longer.
     pub resizes: u32,
+    /// Commits made a composition again (Ctrl+Backspace).
+    pub retractions: u32,
 }
 
 /// The keys that produced a stretch of kana.
@@ -214,35 +266,88 @@ fn slice(text: &str, from: usize, to: usize) -> String {
 }
 
 /// What has been typed and not converted.
+///
+/// The cursor may be anywhere in it. The host only ever has what is in
+/// front of the cursor (`kana` and `pending`): that is where its composer
+/// appends the next key and where its backspace deletes. What is behind
+/// the cursor (`after`) is kept here and joins the rest before anything is
+/// converted ([`Typing::gather`]).
 #[derive(Clone, PartialEq, Eq, Default)]
 struct Typing {
-    /// Kana produced so far.
+    /// Kana produced so far, up to the cursor.
     kana: String,
-    /// Keys that do not form a kana yet.
+    /// Keys in front of the cursor that do not form a kana yet.
     pending: String,
-    /// What would be converted: the kana and the pending keys resolved as
-    /// far as they can be.
+    /// What would be converted: the kana, the pending keys resolved as far
+    /// as they can be, and what is behind the cursor.
     reading: String,
     /// The connection that has this reading and the host's revision of it
     /// there, if the host has it. Pushed updates are matched against it.
     revision: Option<(u64, u32)>,
-    /// The typed keys behind `kana`, in order (F9 and F10 write them).
+    /// The typed keys behind `kana` and `after`, in order (F9 and F10
+    /// write them). Their kana add up to the length of the two.
     chunks: Vec<Chunk>,
     /// The typed keys behind `pending`.
     loose: String,
+    /// What is behind the cursor, as it would be converted.
+    after: String,
+    /// A Latin run is being typed: keys are inserted as they are.
+    latin: Option<Latin>,
+}
+
+/// A Latin word in the middle of Japanese input (`Windows`), started by a
+/// capital letter. The keys of a run go into the composition as typed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Latin {
+    /// How many characters the composition had in front of the run.
+    start: usize,
+    /// How many capital letters have just been typed in a row.
+    capitals: usize,
+}
+
+/// What pending keys count as when nothing more is typed after them: the
+/// one resolution every romaji table shares. The host does it properly
+/// when it is asked.
+fn resolved(pending: &str) -> &str {
+    match pending {
+        "n" => "ん",
+        pending => pending,
+    }
 }
 
 impl Typing {
     fn is_empty(&self) -> bool {
+        self.kana.is_empty() && self.pending.is_empty() && self.after.is_empty()
+    }
+
+    /// Whether there is nothing in front of the cursor.
+    fn at_start(&self) -> bool {
         self.kana.is_empty() && self.pending.is_empty()
     }
 
+    /// What is shown while typing.
     fn display(&self) -> String {
-        format!("{}{}", self.kana, self.pending)
+        let text = widen_digits(&format!("{}{}", self.kana, self.after));
+        let at = count(&self.kana);
+        let mut out: String = text.chars().take(at).collect();
+        out.push_str(&self.pending);
+        out.extend(text.chars().skip(at));
+        out
     }
 
-    /// Takes over what the host says the composition is now.
+    /// Where the cursor is in [`Typing::display`], in characters.
+    fn caret(&self) -> usize {
+        count(&self.kana) + count(&self.pending)
+    }
+
+    /// What Enter makes of it.
+    fn text(&self) -> String {
+        widen_digits(&self.reading)
+    }
+
+    /// Takes over what the host says is in front of the cursor now.
     fn adopt(&mut self, composition: Composition, connection: Option<u64>, change: Change<'_>) {
+        self.repair();
         let before = count(&self.kana);
         let after = count(&composition.kana);
         let pending = count(&composition.pending);
@@ -255,12 +360,11 @@ impl Typing {
             let used = count(&self.loose).saturating_sub(pending);
             let keys = slice(&self.loose, 0, used);
             self.loose = slice(&self.loose, used, usize::MAX);
-            self.chunks.push(Chunk {
-                keys,
-                kana: after - before,
-            });
+            self.record(before, keys, after - before);
         } else {
-            self.forget_kana(before - after);
+            for at in (after..before).rev() {
+                self.forget(at);
+            }
         }
         let loose = count(&self.loose);
         if loose > pending {
@@ -277,32 +381,85 @@ impl Typing {
         self.kana = composition.kana;
         self.pending = composition.pending;
         self.reading = composition.reading;
+        self.reading.push_str(&self.after);
         self.revision = connection.map(|connection| (connection, composition.revision));
     }
 
-    /// Drops the record of the keys behind the last `chars` kana.
-    fn forget_kana(&mut self, mut chars: usize) {
-        while chars > 0 {
-            let Some(last) = self.chunks.last_mut() else {
-                return;
-            };
-            if last.kana <= chars {
-                chars -= last.kana;
-                self.chunks.pop();
-            } else {
-                // Which of its keys made the kana that are left cannot be
-                // told any more.
-                last.kana -= chars;
-                last.keys.clear();
-                chars = 0;
+    /// Makes the record of the keys cover the text again if it does not:
+    /// nothing is known about any of it then.
+    fn repair(&mut self) {
+        let total = count(&self.kana) + count(&self.after);
+        let recorded: usize = self.chunks.iter().map(|chunk| chunk.kana).sum();
+        if recorded != total {
+            self.chunks.clear();
+            if total > 0 {
+                self.chunks.push(Chunk {
+                    keys: String::new(),
+                    kana: total,
+                });
             }
         }
     }
 
-    /// Appends a key the host has not seen.
-    fn type_locally(&mut self, c: char) {
-        self.pending.push(c);
-        self.loose.push(c);
+    /// Records that `keys` are about to put `kana` characters at character
+    /// `at` of the text (`kana` and `after` together). Keys whose kana end
+    /// up on both sides of it are no longer known.
+    fn record(&mut self, at: usize, keys: String, kana: usize) {
+        self.repair();
+        let mut start = 0;
+        let mut index = 0;
+        while let Some(chunk) = self.chunks.get_mut(index) {
+            if at <= start {
+                break;
+            }
+            let end = start + chunk.kana;
+            if at < end {
+                chunk.kana = at - start;
+                chunk.keys.clear();
+                index += 1;
+                self.chunks.insert(
+                    index,
+                    Chunk {
+                        keys: String::new(),
+                        kana: end - at,
+                    },
+                );
+                break;
+            }
+            start = end;
+            index += 1;
+        }
+        self.chunks.insert(index, Chunk { keys, kana });
+    }
+
+    /// Records that character `at` of the text is about to be deleted.
+    /// The record must cover the text ([`Typing::repair`]).
+    fn forget(&mut self, at: usize) {
+        let mut start = 0;
+        let mut index = 0;
+        while let Some(chunk) = self.chunks.get_mut(index) {
+            let end = start + chunk.kana;
+            if at < end {
+                if chunk.kana <= 1 {
+                    self.chunks.remove(index);
+                } else {
+                    // Which of its keys made the kana that are left cannot
+                    // be told any more.
+                    chunk.kana -= 1;
+                    chunk.keys.clear();
+                }
+                return;
+            }
+            start = end;
+            index += 1;
+        }
+    }
+
+    /// Appends a key the host has not seen: `sent` is what the host would
+    /// have been given for it.
+    fn type_locally(&mut self, key: char, sent: char) {
+        self.pending.push(sent);
+        self.loose.push(key);
         self.changed_locally();
     }
 
@@ -311,8 +468,10 @@ impl Typing {
     fn erase_locally(&mut self) {
         if self.pending.pop().is_some() {
             self.loose.pop();
-        } else if self.kana.pop().is_some() {
-            self.forget_kana(1);
+        } else if !self.kana.is_empty() {
+            self.repair();
+            self.forget(count(&self.kana) - 1);
+            self.kana.pop();
         }
         self.changed_locally();
     }
@@ -321,18 +480,94 @@ impl Typing {
     fn changed_locally(&mut self) {
         self.revision = None;
         self.reading.clone_from(&self.kana);
-        // The one resolution every romaji table shares; the host does it
-        // properly when it is back.
-        self.reading.push_str(match self.pending.as_str() {
-            "n" => "ん",
-            pending => pending,
-        });
+        self.reading.push_str(resolved(&self.pending));
+        self.reading.push_str(&self.after);
+    }
+
+    /// Makes the pending keys part of the kana as they stand. Returns
+    /// whether there were any; the host then has something else.
+    fn settle(&mut self) -> bool {
+        if self.pending.is_empty() {
+            return false;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let text = resolved(&pending);
+        let keys = std::mem::take(&mut self.loose);
+        self.record(count(&self.kana), keys, count(text));
+        self.kana.push_str(text);
+        self.changed_locally();
+        true
+    }
+
+    /// Puts `c` in front of the cursor as it is. The host has something
+    /// else afterwards.
+    fn insert(&mut self, c: char) {
+        self.settle();
+        self.record(count(&self.kana), c.to_string(), 1);
+        self.kana.push(c);
+        self.changed_locally();
+    }
+
+    /// Moves the cursor one character towards the start. Returns whether
+    /// anything changed; the host then has something else.
+    fn move_left(&mut self) -> bool {
+        let settled = self.settle();
+        let Some(c) = self.kana.pop() else {
+            return settled;
+        };
+        self.after.insert(0, c);
+        self.latin = None;
+        self.revision = None;
+        true
+    }
+
+    /// Moves the cursor one character towards the end. Returns whether
+    /// anything changed; the host then has something else.
+    fn move_right(&mut self) -> bool {
+        let settled = self.settle();
+        let Some(c) = self.after.chars().next() else {
+            return settled;
+        };
+        self.after.drain(..c.len_utf8());
+        self.kana.push(c);
+        self.latin = None;
+        self.revision = None;
+        true
+    }
+
+    /// Deletes the character behind the cursor. Returns whether there was
+    /// one. The host is not concerned: it has what is in front.
+    fn delete(&mut self) -> bool {
+        let Some(c) = self.after.chars().next() else {
+            return false;
+        };
+        self.repair();
+        self.forget(count(&self.kana));
+        self.after.drain(..c.len_utf8());
+        self.changed_locally();
+        true
+    }
+
+    /// Puts the cursor at the end, so that the whole reading is in front
+    /// of it. Returns whether anything changed; the host then has
+    /// something else.
+    fn gather(&mut self) -> bool {
+        if self.after.is_empty() {
+            return false;
+        }
+        self.settle();
+        let after = std::mem::take(&mut self.after);
+        self.kana.push_str(&after);
+        self.latin = None;
+        self.changed_locally();
+        true
     }
 
     /// The keys that were typed for the characters `from..to` of the
-    /// reading. Where they are not known (a kana produced together with
-    /// one that is outside the range, or with one that was deleted), the
-    /// reading itself stands in.
+    /// reading, with the cursor at the end ([`Typing::gather`]). Where
+    /// they are not known (a kana produced together with one that is
+    /// outside the range, or with one that was deleted), the reading
+    /// itself stands in.
     fn keys_of(&self, from: usize, to: usize) -> String {
         let mut out = String::new();
         let mut at = 0;
@@ -523,6 +758,15 @@ struct Undo {
     left: usize,
 }
 
+/// The last commit, for as long as it can be made a composition again.
+#[derive(Clone, PartialEq, Eq)]
+struct Last {
+    /// What it put into the document.
+    text: String,
+    /// What was on screen before it.
+    state: State,
+}
+
 /// The state of one composition context. See the module documentation.
 #[derive(Clone)]
 pub struct Machine {
@@ -540,6 +784,8 @@ pub struct Machine {
     stale_context: bool,
     secure: Option<Secure>,
     undo: Option<Undo>,
+    /// Set by Enter, gone with the next key.
+    last: Option<Last>,
     stats: Stats,
 }
 
@@ -584,6 +830,7 @@ impl Machine {
             stale_context: false,
             secure: None,
             undo: None,
+            last: None,
             stats: Stats::default(),
         }
     }
@@ -619,27 +866,33 @@ impl Machine {
 
     /// The composition text to display, if a composition is in progress.
     pub fn preedit(&self) -> Option<Preedit> {
-        let spans = match &self.state {
+        let (spans, caret) = match &self.state {
             State::Idle => return None,
-            State::Composing(typing) => vec![Span {
-                text: typing.display(),
-                style: SpanStyle::Input,
-            }],
-            State::Converting(conversion) => conversion
-                .segments
-                .iter()
-                .enumerate()
-                .map(|(index, segment)| Span {
-                    text: segment.text().to_string(),
-                    style: if index == conversion.focus {
-                        SpanStyle::Focused
-                    } else {
-                        SpanStyle::Converted
-                    },
-                })
-                .collect(),
+            State::Composing(typing) => (
+                vec![Span {
+                    text: typing.display(),
+                    style: SpanStyle::Input,
+                }],
+                Some(typing.caret()),
+            ),
+            State::Converting(conversion) => (
+                conversion
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, segment)| Span {
+                        text: segment.text().to_string(),
+                        style: if index == conversion.focus {
+                            SpanStyle::Focused
+                        } else {
+                            SpanStyle::Converted
+                        },
+                    })
+                    .collect(),
+                None,
+            ),
         };
-        Some(Preedit { spans })
+        Some(Preedit { spans, caret })
     }
 
     /// The candidates to display, if the candidate window is open.
@@ -680,15 +933,13 @@ impl Machine {
             // Only a key that starts a composition, or the space bar, and
             // only if there is an engine to compose with: without one the
             // user is typing direct input, spaces included.
-            State::Idle => {
-                !event.ctrl
-                    && self.engine_ok
-                    && match event.key {
-                        Key::Char(_) => true,
-                        Key::Space => !event.shift,
-                        _ => false,
-                    }
-            }
+            State::Idle => match event.key {
+                // Taking back the commit that was just made.
+                Key::Backspace => event.ctrl && !event.shift && self.last.is_some(),
+                Key::Char(_) => !event.ctrl && self.engine_ok,
+                Key::Space => !event.ctrl && !event.shift && self.engine_ok,
+                _ => false,
+            },
             // With a composition on screen every key is ours: one that
             // reached the application would act on a document that has
             // unfinished text in it.
@@ -703,8 +954,9 @@ impl Machine {
             return out;
         }
         out.eaten = true;
-        // Whatever was committed last, this key is not taking it back.
-        self.undo = None;
+        // Whatever was committed last, only Ctrl+Backspace takes it back.
+        let undo = self.undo.take();
+        let last = self.last.take();
         match event.key {
             Key::ToggleMode => self.switch_mode(!self.open, engine, &mut out),
             Key::ModeOn => self.switch_mode(true, engine, &mut out),
@@ -712,7 +964,10 @@ impl Machine {
             Key::Convert if !self.open => self.switch_mode(true, engine, &mut out),
             _ => {
                 self.state = match std::mem::replace(&mut self.state, State::Idle) {
-                    State::Idle => self.key_idle(event, engine, &mut out),
+                    State::Idle => match (event.key, last) {
+                        (Key::Backspace, Some(last)) => self.retract(last, undo, engine, &mut out),
+                        _ => self.key_idle(event, engine, &mut out),
+                    },
                     State::Composing(typing) => self.key_composing(typing, event, engine, &mut out),
                     State::Converting(conversion) => {
                         self.key_converting(conversion, event, engine, &mut out)
@@ -742,6 +997,10 @@ impl Machine {
     /// the commit taught it is unlearned. Any other key ends the chance;
     /// modifiers on their own do not count as keys.
     pub fn key_passed(&mut self, event: &KeyEvent, engine: &mut dyn Engine) {
+        if event.key != Key::Modifier {
+            // The document is no longer as the commit left it.
+            self.last = None;
+        }
         let Some(mut undo) = self.undo else {
             return;
         };
@@ -809,6 +1068,7 @@ impl Machine {
         self.policy = policy;
         self.stale_context = true;
         self.undo = None;
+        self.last = None;
         if policy != Policy::Disabled {
             self.engine_ok = engine.ready();
         }
@@ -819,9 +1079,10 @@ impl Machine {
     /// mode switch in the middle of a composition.
     pub fn finish(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
+        self.last = None;
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => {}
-            State::Composing(typing) => self.commit(typing.reading.clone(), engine, &mut out),
+            State::Composing(typing) => self.commit_typing(typing, engine, &mut out),
             State::Converting(conversion) => self.commit_conversion(conversion, engine, &mut out),
         }
         out
@@ -832,9 +1093,17 @@ impl Machine {
     /// it is; the machine only forgets it.
     pub fn composition_terminated(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
+        self.last = None;
         let text = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
-            State::Composing(typing) => typing.display(),
+            State::Composing(mut typing) => {
+                let text = typing.display();
+                if typing.gather() {
+                    self.synced = None;
+                }
+                let _ = self.synchronise(&mut typing, engine);
+                text
+            }
             State::Converting(mut conversion) => {
                 let _ = self.synchronise(&mut conversion.typing, engine);
                 conversion.text()
@@ -885,6 +1154,46 @@ impl Machine {
         }
     }
 
+    /// Ctrl+Backspace right after a commit: what was on screen before the
+    /// commit is on screen again, and the host forgets what the commit
+    /// taught it. The platform layer takes the text out of the document
+    /// ([`Outcome::retract`]).
+    fn retract(
+        &mut self,
+        last: Last,
+        undo: Option<Undo>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        if let Some(undo) = undo
+            && undo.left == undo.total
+            && engine.connection() == Some(undo.connection)
+            && engine.undo_commit().is_ok()
+        {
+            self.stats.commits_undone += 1;
+        }
+        // The host has no composition now; it is given this one again
+        // with the next request.
+        self.synced = None;
+        self.stats.retractions += 1;
+        out.retract = Some(last.text);
+        out.changed = true;
+        match last.state {
+            State::Composing(mut typing) => {
+                typing.revision = None;
+                State::Composing(typing)
+            }
+            State::Converting(mut conversion) => {
+                conversion.typing.revision = None;
+                // Nothing is pushed for it any more.
+                conversion.touched = true;
+                conversion.awaiting = false;
+                State::Converting(conversion)
+            }
+            State::Idle => State::Idle,
+        }
+    }
+
     // -- Composing ----------------------------------------------------------
 
     fn key_composing(
@@ -901,26 +1210,64 @@ impl Machine {
         }
         match event.key {
             Key::Char(c) => self.type_char(typing, c, engine, out),
+            // Nothing in front of the cursor to delete.
+            Key::Backspace if typing.at_start() => State::Composing(typing),
             Key::Backspace => {
-                let erased =
-                    self.with_engine(&mut typing, engine, |engine| engine.backspace(Want::NONE));
-                match erased {
-                    Ok(composition) => typing.adopt(composition, self.synced, Change::Erased),
-                    Err(EngineError::Refused | EngineError::Unsupported) => {}
-                    Err(EngineError::Unavailable) => {
-                        self.engine_ok = false;
-                        typing.erase_locally();
+                if let Some(latin) = typing.latin {
+                    // A Latin run is ours alone until it is converted.
+                    typing.erase_locally();
+                    self.synced = None;
+                    if count(&typing.kana) <= latin.start {
+                        typing.latin = None;
+                    }
+                } else {
+                    let erased = self
+                        .with_engine(&mut typing, engine, |engine| engine.backspace(Want::NONE));
+                    match erased {
+                        Ok(composition) => typing.adopt(composition, self.synced, Change::Erased),
+                        Err(EngineError::Refused | EngineError::Unsupported) => {}
+                        Err(EngineError::Unavailable) => {
+                            self.engine_ok = false;
+                            typing.erase_locally();
+                        }
                     }
                 }
                 out.changed = true;
-                if typing.is_empty() {
-                    State::Idle
-                } else {
-                    State::Composing(typing)
+                self.composing_or_idle(typing, engine)
+            }
+            Key::Delete => {
+                if typing.delete() {
+                    out.changed = true;
                 }
+                self.composing_or_idle(typing, engine)
+            }
+            Key::Left | Key::Right | Key::Home | Key::End if !event.shift && !event.ctrl => {
+                let mut moved = false;
+                match event.key {
+                    Key::Left => moved = typing.move_left(),
+                    Key::Right => moved = typing.move_right(),
+                    Key::Home => {
+                        while typing.move_left() {
+                            moved = true;
+                        }
+                    }
+                    _ => {
+                        while typing.move_right() {
+                            moved = true;
+                        }
+                    }
+                }
+                if moved {
+                    // The host has what was in front of the cursor before.
+                    self.synced = None;
+                    out.changed = true;
+                }
+                State::Composing(typing)
             }
             Key::Enter => {
-                self.commit(typing.reading.clone(), engine, out);
+                let before = State::Composing(typing.clone());
+                self.commit_typing(typing, engine, out);
+                self.remember(before, out);
                 State::Idle
             }
             Key::Escape => {
@@ -937,6 +1284,10 @@ impl Machine {
             | Key::NonConvert => {
                 // The whole reading written another way, as a conversion
                 // of one phrase. Needs no engine.
+                if typing.gather() {
+                    self.synced = None;
+                }
+                typing.latin = None;
                 let reading = typing.reading.clone();
                 let keys = typing.keys_of(0, count(&reading));
                 let mut segment = Segment::new(reading.clone(), reading.clone());
@@ -952,11 +1303,43 @@ impl Machine {
                     awaiting: false,
                 })
             }
-            // Moving the cursor inside the composition is not supported,
-            // and there are no predictions for Tab to pick from: the keys
-            // are swallowed.
+            // There are no predictions for Tab to pick from, and the
+            // arrows with Shift or Ctrl have no meaning here: the keys are
+            // swallowed.
             _ => State::Composing(typing),
         }
+    }
+
+    /// The state after something was deleted while typing.
+    fn composing_or_idle(&mut self, typing: Typing, engine: &mut dyn Engine) -> State {
+        if !typing.is_empty() {
+            return State::Composing(typing);
+        }
+        if self.synced.is_none() || self.synced != engine.connection() {
+            // The host may still have what it was last given.
+            self.abandon(engine);
+        }
+        State::Idle
+    }
+
+    /// Remembers the commit `out` carries, made from `before`, so that
+    /// Ctrl+Backspace can take it back.
+    fn remember(&mut self, before: State, out: &Outcome) {
+        self.last = out.commit.clone().map(|text| Last {
+            text,
+            state: before,
+        });
+    }
+
+    /// Commits what was typed as it is displayed, as Enter does.
+    fn commit_typing(&mut self, mut typing: Typing, engine: &mut dyn Engine, out: &mut Outcome) {
+        if typing.gather() {
+            self.synced = None;
+        }
+        // The host should see the commit against the reading it was made
+        // from: after a Latin run or a move of the cursor it has less.
+        let _ = self.synchronise(&mut typing, engine);
+        self.commit(typing.text(), engine, out);
     }
 
     /// Appends a typed character to the composition.
@@ -967,9 +1350,38 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
+        // A capital letter starts a Latin run. It lasts until the
+        // composition ends or the cursor moves; and after two capitals or
+        // more (`PC`, `USB`) the next small letter is kana again.
+        if typing.latin.is_none() && c.is_ascii_uppercase() {
+            typing.latin = Some(Latin {
+                start: typing.caret(),
+                capitals: 0,
+            });
+        }
+        if let Some(mut latin) = typing.latin.take() {
+            let over = c.is_ascii_lowercase() && latin.capitals >= 2;
+            if c.is_ascii_graphic() && !over {
+                latin.capitals = match c {
+                    'A'..='Z' => latin.capitals + 1,
+                    _ => 0,
+                };
+                typing.latin = Some(latin);
+                if typing.reading.len() < MAX_COMPOSED_BYTES {
+                    typing.insert(c);
+                    self.synced = None;
+                    out.changed = true;
+                }
+                return State::Composing(typing);
+            }
+        }
         let mut buffer = [0u8; 4];
         let keys: &str = c.encode_utf8(&mut buffer);
-        match self.with_engine(&mut typing, engine, |engine| engine.input(keys, Want::NONE)) {
+        // Symbols are typed in their full-width forms.
+        let sent = full_width_symbol(c).unwrap_or(c);
+        let mut buffer = [0u8; 4];
+        let sent: &str = sent.encode_utf8(&mut buffer);
+        match self.with_engine(&mut typing, engine, |engine| engine.input(sent, Want::NONE)) {
             Ok(composition) => {
                 typing.adopt(composition, self.synced, Change::Typed(keys));
                 out.changed = true;
@@ -984,13 +1396,13 @@ impl Machine {
                     out.add_commit(keys);
                     return State::Idle;
                 }
+                let sent = sent.chars().next().unwrap_or(c);
                 if count(&typing.pending) >= MAX_UNSENT_KEYS {
-                    let mut text = typing.display();
-                    text.push(c);
-                    out.add_commit(&text);
+                    typing.type_locally(c, sent);
+                    out.add_commit(&typing.display());
                     return State::Idle;
                 }
-                typing.type_locally(c);
+                typing.type_locally(c, sent);
                 out.changed = true;
             }
         }
@@ -1003,6 +1415,10 @@ impl Machine {
 
     /// Space: asks the engine to convert the reading into phrases.
     fn convert(&mut self, mut typing: Typing, engine: &mut dyn Engine, out: &mut Outcome) -> State {
+        if typing.gather() {
+            self.synced = None;
+        }
+        typing.latin = None;
         let asked = self.with_engine(&mut typing, engine, |engine| engine.phrases(&[]));
         let segments = match asked {
             Ok(list) => segments_from(list.phrases, &typing.reading)
@@ -1103,7 +1519,9 @@ impl Machine {
                 }
             }
             Key::Enter => {
+                let before = State::Converting(conversion.clone());
                 self.commit_conversion(conversion, engine, out);
+                self.remember(before, out);
                 return State::Idle;
             }
             Key::Escape if conversion.listing.is_some() => {
@@ -1269,9 +1687,11 @@ impl Machine {
             segment.offer(text);
         }
         segment.complete = complete;
-        // Always on offer, engine or not: the reading itself, both ways.
+        // Always on offer, engine or not: the reading itself, both ways,
+        // and as it was shown while it was typed.
         segment.offer(segment.reading.clone());
         segment.offer(to_katakana(&segment.reading));
+        segment.offer(widen_digits(&segment.reading));
     }
 
     /// Shift with an arrow: makes the focused phrase one character shorter
@@ -1454,7 +1874,12 @@ impl Machine {
         if typing.kana.is_empty() {
             engine.cancel()?;
         } else {
-            engine.set_reading(&typing.kana, Want::NONE)?;
+            let composition = engine.set_reading(&typing.kana, Want::NONE)?;
+            if composition.kana == typing.kana && typing.pending.is_empty() {
+                // What the host pushes for this reading from now on is
+                // for what is on screen.
+                typing.revision = Some((connection, composition.revision));
+            }
         }
         if !typing.pending.is_empty() {
             // The host may make kana of keys that were typed while it was
@@ -1597,8 +2022,10 @@ fn rewritten(key: Key, reading: &str, keys: &str, current: &str) -> String {
         let index = at.map_or(0, |at| (at + 1) % spellings.len().max(1));
         spellings.get(index).cloned().unwrap_or_default()
     };
+    // The kana keys keep the digits as they were shown while typing.
+    let shown = widen_digits(reading);
     match key {
-        Key::Katakana => to_katakana(reading),
+        Key::Katakana => to_katakana(&shown),
         Key::HalfKatakana => to_half_width(reading),
         Key::FullAlphanumeric => next(
             letter_cases(keys)
@@ -1609,11 +2036,11 @@ fn rewritten(key: Key, reading: &str, keys: &str, current: &str) -> String {
         Key::HalfAlphanumeric => next(letter_cases(keys)),
         // 無変換 steps through the kana: hiragana, katakana, half-width.
         Key::NonConvert => next(vec![
-            reading.to_string(),
-            to_katakana(reading),
+            shown.clone(),
+            to_katakana(&shown),
             to_half_width(reading),
         ]),
-        _ => reading.to_string(),
+        _ => shown,
     }
 }
 

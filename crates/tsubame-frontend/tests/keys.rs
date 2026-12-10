@@ -71,14 +71,16 @@ fn the_letters_are_the_keys_that_were_typed() {
     rig.key(Key::Escape);
     rig.key(Key::Escape);
 
-    // Capitals stay capitals.
+    // A capital starts a Latin run, which already shows the keys as
+    // typed: the key steps on from there.
     rig.type_keys("Tokyo");
-    rig.key(Key::HalfAlphanumeric);
-    assert_eq!(rig.preedit(), "[Tokyo]");
+    assert_eq!(rig.preedit(), "Tokyo");
     rig.key(Key::HalfAlphanumeric);
     assert_eq!(rig.preedit(), "[TOKYO]");
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[Tokyo]");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "TOKYO");
+    assert_eq!(rig.document, "Tokyo");
 }
 
 #[test]

@@ -97,6 +97,16 @@ use crate::{guard, host, keys};
 /// Most pieces of committed text that may wait for an edit session.
 const MAX_WAITING_COMMITS: usize = 64;
 
+/// A change to a document that waits for an edit session.
+#[derive(Debug)]
+enum Pending {
+    /// Final text, UTF-16.
+    Commit(Vec<u16>),
+    /// The text of the last commit, UTF-16, which is to become the
+    /// composition again (Ctrl+Backspace).
+    Retract(Vec<u16>),
+}
+
 /// How many edits in a row an application may refuse before tsubame stops
 /// composing in that place.
 const MAX_REFUSALS: u32 = 3;
@@ -482,8 +492,8 @@ struct State {
     layout_sink: Option<(ITfSource, u32)>,
     /// The composition that is open in a document, if any.
     doc: Option<Doc>,
-    /// Final text that waits for an edit session, with its document.
-    commits: Vec<(ITfContext, Vec<u16>)>,
+    /// What waits for an edit session, in order, each with its document.
+    commits: Vec<(ITfContext, Pending)>,
     window: Option<CandidateWindow>,
     /// Where the focused text last was.
     anchor: Option<RECT>,
@@ -1104,7 +1114,9 @@ impl Core {
                     // Leaving a composition behind: commit it where it is.
                     let out = state.machine.finish(&mut state.engine);
                     if let (Some(text), Some(home)) = (out.commit, &home) {
-                        state.commits.push((home.clone(), utf16(&text)));
+                        state
+                            .commits
+                            .push((home.clone(), Pending::Commit(utf16(&text))));
                     }
                     flush = home;
                 } else if state.doc.is_some() {
@@ -1477,12 +1489,25 @@ impl Core {
             .map(|doc| doc.context.clone())
             .or_else(|| state.focus.clone());
         let mut edit = out.changed;
-        if let (Some(text), Some(home)) = (&out.commit, &home) {
-            if state.commits.len() >= MAX_WAITING_COMMITS {
-                state.commits.remove(0);
+        if let Some(text) = &out.retract {
+            match &home {
+                Some(home) => state
+                    .commits
+                    .push((home.clone(), Pending::Retract(utf16(text)))),
+                // No document to take the text out of: it stays committed.
+                None => {
+                    let _ = state.machine.composition_terminated(&mut state.engine);
+                }
             }
-            state.commits.push((home.clone(), utf16(text)));
+        }
+        if let (Some(text), Some(home)) = (&out.commit, &home) {
+            state
+                .commits
+                .push((home.clone(), Pending::Commit(utf16(text))));
             edit = true;
+        }
+        if state.commits.len() > MAX_WAITING_COMMITS {
+            state.commits.remove(0);
         }
         let open = state.machine.is_open();
         let mode = if out.mode_changed {
@@ -1749,8 +1774,27 @@ impl Core {
         }
     }
 
+    /// Starts a composition over `text`, the last commit, if it still
+    /// stands in front of the cursor of `context`, and records it. `None`
+    /// leaves the document as it was.
+    fn reopen(self: &Rc<Self>, ec: u32, context: &ITfContext, text: &[u16]) -> Option<Doc> {
+        let sink = new_object(CompositionSink(Rc::clone(self)));
+        // SAFETY: `sink` is a live ITfCompositionSink; the framework takes
+        // its own reference.
+        let started = unsafe { edit::start_composition_over(ec, context, text, sink) };
+        release(sink);
+        let doc = Doc {
+            context: context.clone(),
+            composition: started.ok()?,
+        };
+        trace::count(Counter::CompositionsStarted);
+        self.borrow()?.doc = Some(doc.clone());
+        Some(doc)
+    }
+
     /// Makes the document `context` show what the state machine says:
-    /// final text first, then the composition, then the candidate window.
+    /// what waits (final text, a commit to take back) first, then the
+    /// composition, then the candidate window.
     fn sync(self: &Rc<Self>, ec: u32, context: &ITfContext) {
         let (commits, mut doc, focused, preedit, atoms) = {
             let Some(mut guard) = self.active() else {
@@ -1776,7 +1820,38 @@ impl Core {
             (mine, doc, focused, preedit, state.atoms)
         };
 
-        for (_, text) in &commits {
+        // A commit that could not be taken back: its text is still in the
+        // document, so the next commit, which is that text again, is not
+        // inserted.
+        let mut kept = false;
+        // The same, and what was made of it is still being composed.
+        let mut stranded = false;
+        for (index, (_, pending)) in commits.iter().enumerate() {
+            let text = match pending {
+                Pending::Commit(_) if kept => {
+                    kept = false;
+                    continue;
+                }
+                Pending::Commit(text) => text,
+                Pending::Retract(text) => {
+                    let reopened = match doc {
+                        None => self.reopen(ec, context, text),
+                        Some(_) => None,
+                    };
+                    if reopened.is_some() {
+                        trace::count(Counter::Retractions);
+                        doc = reopened;
+                    } else {
+                        trace::count(Counter::RetractionsFailed);
+                        let later = commits.get(index + 1..).unwrap_or_default();
+                        kept = later
+                            .iter()
+                            .any(|(_, pending)| matches!(pending, Pending::Commit(_)));
+                        stranded = !kept;
+                    }
+                    continue;
+                }
+            };
             trace::count(Counter::Commits);
             // Final text replaces the composition it came from, if that is
             // still open; otherwise it goes in at the cursor.
@@ -1793,6 +1868,21 @@ impl Core {
                 trace::note("committed text could not be inserted", i64::from(hr));
             }
         }
+        let preedit = if stranded {
+            // The state machine shows the commit as a composition again,
+            // and the document still has it as text: the text stays, and
+            // the state machine is told that this is how it ended.
+            if let Some(mut guard) = self.borrow() {
+                let state = &mut *guard;
+                if state.machine.phase() != Phase::Idle {
+                    let _ = state.machine.composition_terminated(&mut state.engine);
+                }
+                state.publish();
+            }
+            None
+        } else {
+            preedit
+        };
 
         let mut failed = false;
         match (&preedit, focused) {

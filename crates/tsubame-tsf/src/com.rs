@@ -315,7 +315,7 @@ interface!(ITfContext, ITfContextVtbl, 0xaa80e7fd_2021_11d2_93e0_0060b067b86e;
 );
 
 interface!(ITfRange, ITfRangeVtbl, 0xaa80e7ff_2021_11d2_93e0_0060b067b86e;
-    skip GetText;
+    fn GetText(ec: u32, dwflags: u32, pchtext: *mut u16, cchmax: u32, pcch: *mut u32) -> HRESULT;
     fn SetText(ec: u32, dwflags: u32, pchtext: *const u16, cch: i32) -> HRESULT;
     skip GetFormattedText;
     skip GetEmbedded;
@@ -326,7 +326,7 @@ interface!(ITfRange, ITfRangeVtbl, 0xaa80e7ff_2021_11d2_93e0_0060b067b86e;
     skip ShiftEndToRange;
     skip ShiftStartRegion;
     skip ShiftEndRegion;
-    skip IsEmpty;
+    fn IsEmpty(ec: u32, pfempty: *mut BOOL) -> HRESULT;
     fn Collapse(ec: u32, apos: i32) -> HRESULT;
     skip IsEqualStart;
     skip IsEqualEnd;

@@ -124,9 +124,12 @@ mod probe {
     const VK_ESCAPE: u16 = 0x1B;
     const VK_CONVERT: u16 = 0x1C;
     const VK_SPACE: u16 = 0x20;
+    const VK_END: u16 = 0x23;
+    const VK_HOME: u16 = 0x24;
     const VK_LEFT: u16 = 0x25;
     const VK_RIGHT: u16 = 0x27;
     const VK_DOWN: u16 = 0x28;
+    const VK_DELETE: u16 = 0x2E;
     const VK_F6: u16 = 0x75;
     const VK_F7: u16 = 0x76;
     const VK_F8: u16 = 0x77;
@@ -134,7 +137,10 @@ mod probe {
     const VK_F10: u16 = 0x79;
     /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
     /// the key that switches Japanese input on and off.
+    /// The key of `/` and `?`, on the American and the Japanese layout.
+    const VK_OEM_2: u16 = 0xBF;
     const VK_OEM_3: u16 = 0xC0;
+    const EM_GETSEL: u32 = 0x00B0;
 
     // Edit control styles and messages that are not in the bindings used.
     const ES_MULTILINE: u32 = 0x0004;
@@ -211,10 +217,10 @@ mod probe {
     }
 
     fn key_event(vk: u16, up: bool) {
-        // The arrow keys are "extended" keys on a real keyboard; without
-        // the flag they are the number pad's, which Shift treats
-        // differently.
-        let extended = if (0x21..=0x28).contains(&vk) {
+        // The arrow keys and their neighbours are "extended" keys on a
+        // real keyboard; without the flag they are the number pad's, which
+        // Shift treats differently.
+        let extended = if (0x21..=0x28).contains(&vk) || vk == VK_DELETE {
             KEYEVENTF_EXTENDEDKEY
         } else {
             0
@@ -1256,6 +1262,159 @@ mod probe {
             );
         }
 
+        /// Character widths, a Latin word, the cursor inside the
+        /// composition, and taking a commit back.
+        fn editing(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+
+            // Symbols and digits are full-width in Japanese input.
+            self.clear(control);
+            type_text("neko");
+            chord(VK_SHIFT, VK_OEM_2);
+            chord(VK_SHIFT, u16::from(b'1'));
+            type_text("12");
+            press(VK_RETURN);
+            self.expect_text(
+                &format!("{kind}/full-width-symbols-and-digits"),
+                control,
+                "ねこ？！１２",
+            );
+
+            // A capital letter starts a Latin word, digits included.
+            self.clear(control);
+            type_text("neko");
+            chord(VK_SHIFT, u16::from(b'W'));
+            type_text("indows11");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/latin-word"), control, "ねこWindows11");
+
+            // After two capitals a small letter is kana again.
+            self.clear(control);
+            chord(VK_SHIFT, u16::from(b'P'));
+            chord(VK_SHIFT, u16::from(b'C'));
+            type_text("wo");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/latin-abbreviation"), control, "PCを");
+
+            // The cursor moves inside the composition; keys are typed
+            // where it is.
+            self.clear(control);
+            type_text("nekosakana");
+            press(VK_LEFT);
+            press(VK_LEFT);
+            press(VK_LEFT);
+            let (mut from, mut to) = (0u32, 0u32);
+            // SAFETY: both pointers are valid for the call, which writes
+            // one number to each.
+            unsafe {
+                SendMessageW(
+                    control,
+                    EM_GETSEL,
+                    &raw mut from as WPARAM,
+                    &raw mut to as LPARAM,
+                );
+            }
+            self.note(
+                &format!("{kind}/cursor-inside"),
+                format!(
+                    "with the cursor moved three kana back in a composition of five, the \
+                     control reports its selection as {from}..{to}"
+                ),
+            );
+            type_text("ga");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/cursor-inside"), control, "ねこがさかな");
+
+            // Delete and Backspace on either side of it.
+            self.clear(control);
+            type_text("nekogasakana");
+            press(VK_HOME);
+            press(VK_DELETE);
+            press(VK_DELETE);
+            press(VK_END);
+            press(VK_BACK);
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/delete-inside"), control, "がさか");
+
+            // Ctrl+Backspace right after a commit makes it a conversion
+            // again. That needs the committed text from the document; a
+            // control that keeps it from the text service keeps the text.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            let taken = counter("retractions");
+            let failed = counter("retractions_failed");
+            chord(VK_CONTROL, VK_BACK);
+            let taken = counter("retractions") - taken;
+            let failed = counter("retractions_failed") - failed;
+            let phase = self.phase();
+            // Out of the conversion, and commit the kana instead.
+            press(VK_ESCAPE);
+            press(VK_RETURN);
+            let expected = if taken == 1 {
+                "にほんご"
+            } else {
+                "日本語"
+            };
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == expected && self.phase() == "idle"
+            });
+            let got = text_of(control);
+            let consistent = if taken == 1 {
+                failed == 0 && phase == "converting"
+            } else {
+                taken == 0 && failed == 1 && phase == "idle"
+            };
+            self.check(
+                &format!("{kind}/take-commit-back"),
+                committed && settled && consistent,
+                format!(
+                    "taken back: {taken}, could not be: {failed}; the text service was \
+                     `{phase}` afterwards; after Escape and Enter the control has {}",
+                    code_points(&got)
+                ),
+            );
+            if kind == "richedit" {
+                self.check(
+                    &format!("{kind}/take-commit-back-works"),
+                    taken == 1,
+                    "a control that gives the text service its text lets it take a \
+                     commit back"
+                        .into(),
+                );
+            }
+
+            // The same when the text has changed since the commit: the
+            // text stays, and nothing is composed.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            // SAFETY: a NUL-terminated string.
+            unsafe {
+                SetWindowTextW(control, wide("x").as_ptr());
+            }
+            pump(KEY_PAUSE);
+            let failed = counter("retractions_failed");
+            chord(VK_CONTROL, VK_BACK);
+            let failed = counter("retractions_failed") - failed;
+            let phase = self.phase();
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/take-back-changed-text"),
+                committed && failed == 1 && phase == "idle" && got == "x",
+                format!(
+                    "could not be taken back: {failed}; the text service is `{phase}`; the \
+                     control has {}",
+                    code_points(&got)
+                ),
+            );
+        }
+
         /// The focus goes elsewhere in the middle of a composition: what
         /// was on screen stays in the control it was typed into, and the
         /// first key in the other control is not lost to direct input.
@@ -2211,10 +2370,12 @@ mod probe {
         probe.modes("richedit", rich);
         probe.mode_keys("richedit", rich);
         probe.keys("richedit", rich);
+        probe.editing("richedit", rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.modes("edit", plain);
         probe.keys("edit", plain);
+        probe.editing("edit", plain);
         probe.focus_changes(rich, plain);
         probe.focus_changes(plain, rich);
         probe.learning(rich);

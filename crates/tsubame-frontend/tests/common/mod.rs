@@ -438,6 +438,18 @@ impl Rig {
     }
 
     pub fn apply(&mut self, out: &Outcome) {
+        if let Some(text) = &out.retract {
+            assert!(out.changed && out.commit.is_none());
+            if self.document.ends_with(text.as_str()) {
+                // The text becomes the composition again.
+                let kept = self.document.len() - text.len();
+                self.document.truncate(kept);
+            } else {
+                // What an application does that has changed since: the
+                // text stays, and the machine is told so.
+                let _ = self.machine.composition_terminated(&mut self.engine);
+            }
+        }
         if let Some(text) = &out.commit {
             assert!(!text.is_empty());
             assert!(out.changed, "a commit always changes the display");
@@ -459,6 +471,9 @@ impl Rig {
                 Phase::Converting => assert_eq!(focused, 1),
                 _ => assert_eq!(focused, 0),
             }
+            let chars = preedit.text().chars().count();
+            assert!(preedit.caret.is_none_or(|caret| caret <= chars));
+            assert!(preedit.caret_utf16() <= preedit.text().encode_utf16().count());
         } else {
             assert_eq!(self.machine.phase(), Phase::Idle);
         }
@@ -487,6 +502,19 @@ impl Rig {
         for c in keys.chars() {
             self.key(Key::Char(c));
         }
+    }
+
+    /// The text being typed with `^` where the cursor is.
+    pub fn typing(&self) -> String {
+        let Some(preedit) = self.machine.preedit() else {
+            return String::new();
+        };
+        let text = preedit.text();
+        let caret = preedit.caret.unwrap_or(text.chars().count());
+        let mut out: String = text.chars().take(caret).collect();
+        out.push('^');
+        out.extend(text.chars().skip(caret));
+        out
     }
 
     /// The composition as text, with `|` between spans and the focused span
