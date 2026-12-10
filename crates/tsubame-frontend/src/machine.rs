@@ -254,6 +254,10 @@ pub struct Stats {
     pub resizes: u32,
     /// Commits made a composition again (Ctrl+Backspace).
     pub retractions: u32,
+    /// Suggestions committed.
+    pub suggestions_committed: u32,
+    /// Suggestions removed from the input history (Ctrl+Delete).
+    pub suggestions_forgotten: u32,
 }
 
 /// What a key did to the list of suggestions.
@@ -1512,6 +1516,7 @@ impl Machine {
         };
         let _ = self.synchronise(&mut typing, engine);
         self.commit(text, engine, out);
+        self.stats.suggestions_committed += 1;
     }
 
     /// Ctrl+Delete on suggestion `at`: removed from the user's input
@@ -1533,6 +1538,7 @@ impl Machine {
         if engine.forget_suggestion(&reading, &text).is_err() {
             return;
         }
+        self.stats.suggestions_forgotten += 1;
         typing.suggestions.remove(at);
         typing.chosen = match typing.suggestions.len() {
             0 => None,

@@ -99,9 +99,15 @@ pub enum Counter {
     /// It was asked for, and its text was not in front of the cursor any
     /// more, or the application would not have it: the text stayed.
     RetractionsFailed,
+    /// The list of suggestions was shown or moved.
+    SuggestionsShown,
+    /// A suggestion was committed.
+    SuggestionsCommitted,
+    /// A suggestion was removed from the input history (Ctrl+Delete).
+    SuggestionsForgotten,
 }
 
-const COUNTERS: usize = Counter::RetractionsFailed as usize + 1;
+const COUNTERS: usize = Counter::SuggestionsForgotten as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -135,6 +141,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "resizes",
     "retractions",
     "retractions_failed",
+    "suggestions_shown",
+    "suggestions_committed",
+    "suggestions_forgotten",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

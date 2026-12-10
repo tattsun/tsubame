@@ -57,7 +57,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::machine::Stats;
-use tsubame_frontend::{HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy};
+use tsubame_frontend::{
+    CandidatePage, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy, SuggestionList,
+};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -690,6 +692,17 @@ fn caret_rectangle() -> Option<RECT> {
     }
 }
 
+/// What the candidate window lists.
+enum Listed {
+    Candidates(CandidatePage),
+    Suggestions(SuggestionList),
+}
+
+/// Whether the machine has something for the candidate window to list.
+fn lists(machine: &Machine) -> bool {
+    machine.candidates().is_some() || machine.suggestions().is_some()
+}
+
 /// The last resort for placing the candidate window: the bottom left
 /// corner of the window the document is shown in.
 fn window_corner(context: &ITfContext) -> Option<RECT> {
@@ -754,6 +767,12 @@ impl State {
         }
         if now.updates_applied != before.updates_applied {
             trace::count(Counter::UpdatesApplied);
+        }
+        if now.suggestions_committed != before.suggestions_committed {
+            trace::count(Counter::SuggestionsCommitted);
+        }
+        if now.suggestions_forgotten != before.suggestions_forgotten {
+            trace::count(Counter::SuggestionsForgotten);
         }
     }
 }
@@ -1614,7 +1633,7 @@ impl Core {
                 }
                 return;
             }
-            if state.machine.candidates().is_none() {
+            if !lists(&state.machine) {
                 return;
             }
             state.focus.clone()
@@ -1938,14 +1957,18 @@ impl Core {
         }
     }
 
-    /// Shows, moves or hides the candidate window.
+    /// Shows, moves or hides the candidate window, which lists the
+    /// candidates of a conversion or the suggestions while typing.
     fn place_window(&self, ec: u32, context: &ITfContext, doc: Option<&Doc>, focused: bool) {
         let (page, span, window, previous) = {
             let Some(mut state) = self.active() else {
                 return;
             };
             let page = if focused && state.foreground {
-                state.machine.candidates()
+                match state.machine.candidates() {
+                    Some(page) => Some(Listed::Candidates(page)),
+                    None => state.machine.suggestions().map(Listed::Suggestions),
+                }
             } else {
                 None
             };
@@ -1977,7 +2000,10 @@ impl Core {
                 let started = Instant::now();
                 let window = window.or_else(CandidateWindow::create);
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
-                    window.show(&page, anchor);
+                    match &page {
+                        Listed::Candidates(page) => window.show(page, anchor),
+                        Listed::Suggestions(list) => window.show_suggestions(list, anchor),
+                    }
                 }
                 trace::time(Timer::Window, started.elapsed());
                 window
@@ -2012,9 +2038,7 @@ impl Core {
             // During our own edit the window is placed at the end anyway.
             let wanted = state.awaiting_layout || (showing && !state.syncing);
             match &state.focus {
-                Some(focus)
-                    if wanted && focus.is(context) && state.machine.candidates().is_some() =>
-                {
+                Some(focus) if wanted && focus.is(context) && lists(&state.machine) => {
                     focus.clone()
                 }
                 _ => return,

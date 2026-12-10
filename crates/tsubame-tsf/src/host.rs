@@ -114,7 +114,13 @@ pub fn link_options() -> LinkOptions {
     // Better conversions that the host works out after it has answered
     // are pushed to this connection; the state machine decides whether one
     // may still replace what is on screen.
-    options.settings = vec![HostEngine::update_setting()];
+    // Suggestions come with each composition, as many as the user's
+    // settings in the host allow (none if they are switched off); a host
+    // older than suggestions is not asked.
+    options.settings = vec![
+        HostEngine::update_setting(),
+        HostEngine::suggestion_setting(),
+    ];
     options.start_host = Some(Box::new(request_start));
     options
 }
