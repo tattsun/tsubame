@@ -249,8 +249,8 @@ dictionary has to come along in one step.
 |---|---|---|---|---|---|
 | Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R2, R3 |
 | 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R2 |
-| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ❌ the category is not claimed, so Windows does not load tsubame there. What the user gets instead has not been observed | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
-| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ❌ direct input | P2 | Z `base/win32/win_sandbox.cc`; R6 |
+| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, but their commits teach nothing and they cannot list or edit the user's data (Mozc learns from them). Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
+| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ the same second pipe, under the same rules; automation typed through it at low integrity on the CI runner, nobody in a real sandboxed program | P2 | Z `base/win32/win_sandbox.cc`; R6 |
 | Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M21, M10; Z `base/run_level.cc`; R2, R4 |
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
 | Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M14; Z `win32/tip/tip_ui_element_delegate.h`; R2 |
@@ -324,10 +324,10 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 |---|---|---|---|
 | Use the Text Services Framework. Input methods built on IMM32 are blocked. | required | ✅ | P1 (2026-10-02) |
 | "Must be digitally signed"; an input method that does not meet the requirements "is blocked from running". The TSF documentation says providers "should" sign. | required | ❌ unsigned. The unsigned build does load in ordinary and elevated processes on the CI runner, so the block is not universal; where it applies was not established | P2 (2026-10-02), P6 (2025-03-11); R2 |
-| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | relevant to the sandbox decision below | P1, P2 |
+| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | tsubame's way out of AppContainers is a pipe whose access list names application packages, as Mozc's is; nothing is circumvented, but whether Defender agrees is not known | P1, P2 |
 | Categories to register: keyboard; display attribute provider (if it supplies attributes); *immersive support* (Store applications); *systray support* (otherwise the taskbar shows the language abbreviation instead of the input method's icon); *UI element enabled* (UI-less mode); *secure mode* (secure desktop); *COM-less*; *input mode compartment*. | each declares a capability | registers keyboard, display attribute provider and COM-less. Mozc registers all but secure mode; Microsoft's sample registers all eight | P1, P3 (2025-03-13), P4 (2025-07-02), P17; Z `win32/base/tsf_registrar.cc`; R8 `tsubame-tsf/src/register.rs` |
-| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | not claimed | P3 |
-| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅. The engine host cannot be reached from a container. Mozc's shipped practice is a pipe that admits application packages; Microsoft's page neither describes nor forbids that | P1; Z `base/win32/win_sandbox.cc`; R6 |
+| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | claimed since TSU-15 | P3 |
+| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅ (the installer checks the DLLs' access list). The engine host is reached from a container through a pipe that admits application packages, Mozc's shipped practice; Microsoft's page neither describes nor forbids that | P1; Z `base/win32/win_sandbox.cc`; R6 |
 | Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ❌ no icon | P1, P18 (2024-02-22) |
 | The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P1; R2, R8 `tsubame-tsf/src/window.rs` |
 | Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P1 |
@@ -419,8 +419,9 @@ speed or accuracy; it is a list of properties.
 Ranked by how much each item stands between a Microsoft IME or Google
 Japanese Input user and switching, and by what has to exist first. Items
 marked *decision* need a choice by the owner before work can start.
-(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, and for
-item 11 the owner has decided that sandboxed applications must be supported.)
+(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled; item
+11 is built except the candidate window and has not been tried on a real
+machine.)
 
 1. **A person uses the Windows build in real applications** and works
    through the list in [windows-testing.md](windows-testing.md). Everything
@@ -474,14 +475,18 @@ item 11 the owner has decided that sandboxed applications must be supported.)
     identity (*decision*: Microsoft's service takes organisations in Japan,
     not individuals) and an update policy that fits "no network code"
     (*decision*).
-11. **Store applications and the Start menu.** Claim *immersive support*,
-    give sandboxed applications a way to reach an engine, and rebuild the
-    candidate window as an owned window that follows the light-dismiss
-    rules. *Depends on:* the choice among the options in
-    [windows-frontend.md](windows-frontend.md#sandboxed-applications)
-    (*decision*; this document adds that Mozc ships the equivalent of
-    option B and Microsoft's own IME works there); item 10, because
-    unsigned code is the first thing such environments refuse.
+11. **Store applications and the Start menu.** Done in TSU-15: *immersive
+    support* claimed, a second, untrusted way into the user's host for
+    sandboxed processes (option B, as Mozc ships it, with the connections
+    marked untrusted; see
+    [ipc-security.md](ipc-security.md#sandboxed-processes)), tested by
+    automation in an AppContainer and at low integrity. Left: try it in
+    real Store applications, the Start menu and Settings (item 1), and
+    rebuild the candidate window as an owned window that follows the
+    light-dismiss rules, or support UI-less mode, as those environments
+    need. Item 10 (signing) is not required by Microsoft's current page
+    for loading there; processes that load only Microsoft-signed code
+    refuse tsubame either way.
 12. **Candidate window to Microsoft's requirements:** the UI Automation
     convention for screen readers, UI-less mode for games, mouse clicks,
     dark mode. *Depends on:* the window rebuilt in item 11.

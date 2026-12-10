@@ -258,8 +258,11 @@ background shows nothing; its output appears when redirected, for example
   credentials on Unix; an explicit security descriptor, integrity labels and
   token checks on Windows. An endpoint somebody else created first is
   detected and refused, never used. There is no TCP and no other network code.
-  On Windows, elevated applications get a host of their own and sandboxed
-  (AppContainer, low-integrity) applications get none in this version.
+  On Windows, elevated applications get a host of their own, and sandboxed
+  ones (Store applications, the Start menu's search, Settings, low-integrity
+  processes) reach the user's host through a second, untrusted endpoint
+  where they may convert and commit and nothing else: their commits teach
+  nothing, and the user's data can be neither read as lists nor changed.
   [`docs/ipc-security.md`](docs/ipc-security.md) has the reasoning, what is
   tested on which OS, and the known gaps.
 * **Hostile input.** Every message is bounded and strictly validated, every
@@ -1269,9 +1272,10 @@ No code was taken from other input methods.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but
-  has not been used by a person yet; the options for sandboxed
-  (AppContainer) applications are laid out in
-  [`docs/windows-frontend.md`](docs/windows-frontend.md) for a decision.
+  has not been used by a person yet. Sandboxed (AppContainer and
+  low-integrity) applications are served too, tested by automation in a
+  sandbox of its own and not yet in real Store applications
+  ([`docs/windows-frontend.md`](docs/windows-frontend.md#sandboxed-applications)).
 * **Later:** conjugation of user dictionary verbs, learning that knows its
   context, an AppContainer for the inference process on Windows, and
   training tsubame's own model.
