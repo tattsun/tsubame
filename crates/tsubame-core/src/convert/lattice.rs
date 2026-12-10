@@ -9,6 +9,9 @@ use crate::dict::{Dictionary, TRIE_ROOT};
 use crate::kana::char_to_katakana;
 
 /// Word ids below this value are dictionary entry ids.
+pub(crate) const EXTRA_BASE: u32 = 0x4000_0000;
+/// Word ids from [`EXTRA_BASE`] up to this value are indices into
+/// [`Lattice::extra`]; ids from this value on are the fallback words below.
 pub(crate) const UNKNOWN_BASE: u32 = 0x8000_0000;
 /// The input character itself, as a word the dictionary does not know.
 pub(crate) const UNKNOWN_IDENTITY: u32 = UNKNOWN_BASE;
@@ -38,9 +41,25 @@ pub(crate) struct Span {
     pub count: u32,
 }
 
+/// A word that is in this lattice only: added for the current reading by
+/// [`crate::Session::add_word`], not taken from the dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtraWord {
+    pub start: u32,
+    pub end: u32,
+    pub surface: String,
+    pub left_id: u16,
+    pub right_id: u16,
+    pub cost: i32,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Lattice {
     pub chars: Vec<char>,
+    /// Words added for this reading. Entries are never moved, so that word
+    /// ids stay valid; ones whose span has been cut off are simply no longer
+    /// referenced by `ends`.
+    pub extra: Vec<ExtraWord>,
     /// `cursors[p]` is the trie path for the input starting at `p`: element
     /// `k` is the trie node reached after `k + 1` characters. It stops growing
     /// once the trie has no continuation.
@@ -53,6 +72,7 @@ impl Lattice {
     pub fn new() -> Self {
         Lattice {
             chars: Vec::new(),
+            extra: Vec::new(),
             cursors: Vec::new(),
             ends: vec![Vec::new()],
         }
@@ -109,8 +129,34 @@ impl Lattice {
         self.ends.push(spans);
     }
 
+    /// Adds a word over `start..end` and returns false if the span is not
+    /// inside the reading. Adding the same word twice has no effect.
+    pub fn add_extra(&mut self, word: ExtraWord) -> bool {
+        let (start, end) = (word.start as usize, word.end as usize);
+        if start >= end || end > self.chars.len() || word.surface.is_empty() {
+            return false;
+        }
+        let live = self.ends[end].iter().any(|span| {
+            (EXTRA_BASE..UNKNOWN_BASE).contains(&span.first)
+                && self.extra[(span.first - EXTRA_BASE) as usize] == word
+        });
+        if !live {
+            let id = EXTRA_BASE + self.extra.len() as u32;
+            self.ends[end].push(Span {
+                start: word.start,
+                first: id,
+                count: 1,
+            });
+            self.extra.push(word);
+        }
+        true
+    }
+
     /// Drops everything after the first `len` characters.
     pub fn truncate(&mut self, len: usize) {
+        if len == 0 {
+            self.extra.clear();
+        }
         if len >= self.chars.len() {
             return;
         }

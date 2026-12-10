@@ -31,8 +31,8 @@ mod tests;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::dict::Dictionary;
-use lattice::{Lattice, UNKNOWN_BASE};
+use crate::dict::{Dictionary, Entry};
+use lattice::{EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE};
 use nbest::NBest;
 use tableau::{Scratch, Tableau};
 
@@ -219,6 +219,48 @@ impl Session {
         }
     }
 
+    /// Adds a word to the lattice of the current reading: characters
+    /// `start..end` of the reading may also be written `surface`.
+    ///
+    /// This is how a word the dictionary lacks gets into a result: the
+    /// neural lane uses it for a word the model proposes, after checking
+    /// that the word can be read that way. `class` gives the word's context
+    /// ids and cost, normally copied from a dictionary entry of the same
+    /// kind. The word competes with dictionary words on cost like any other;
+    /// in results its [`Segment::known`] is false.
+    ///
+    /// The word belongs to this reading only. It is dropped when the reading
+    /// changes at or before `end` and when the session is cleared. Returns
+    /// false, and adds nothing, if the span is not inside the reading (or
+    /// reaches past [`MAX_READING_CHARS`]), the surface is empty or a
+    /// context id is not one of the dictionary's.
+    pub fn add_word(&mut self, start: usize, end: usize, surface: &str, class: Entry) -> bool {
+        let classes = self.dict.num_classes();
+        if usize::from(class.left_id) >= classes || usize::from(class.right_id) >= classes {
+            return false;
+        }
+        let (Ok(start32), Ok(end32)) = (u32::try_from(start), u32::try_from(end)) else {
+            return false;
+        };
+        let added = self.lattice.add_extra(ExtraWord {
+            start: start32,
+            end: end32,
+            surface: surface.to_string(),
+            left_id: class.left_id,
+            right_id: class.right_id,
+            cost: i32::from(class.cost),
+        });
+        if added {
+            // Paths through positions from `end` on may now be cheaper.
+            self.tableau.truncate(end - 1);
+            let dict = &*self.dict;
+            while self.tableau.len() < self.lattice.len() {
+                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
+            }
+        }
+        added
+    }
+
     /// The best candidate for the current reading, or `None` if it is empty.
     pub fn best(&self) -> Option<Candidate> {
         if self.lattice.len() == 0 {
@@ -309,9 +351,13 @@ impl Session {
             let incoming = state.incoming[incoming_index as usize];
             let start = tableau.states[incoming.from as usize].pos as usize;
             let end = state.pos as usize;
-            let known = incoming.word < UNKNOWN_BASE;
+            let known = incoming.word < EXTRA_BASE;
             let surface = if known {
                 self.dict.surface(incoming.word).to_string()
+            } else if incoming.word < UNKNOWN_BASE {
+                self.lattice.extra[(incoming.word - EXTRA_BASE) as usize]
+                    .surface
+                    .clone()
             } else {
                 self.lattice.unknown_surface(incoming.word, end).to_string()
             };
