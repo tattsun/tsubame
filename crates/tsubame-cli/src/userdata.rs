@@ -353,7 +353,7 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
 
 /// The suggestion settings of a host that has them.
 fn suggestions_of(client: &Client) -> Option<proto::SuggestionStatus> {
-    if client.protocol_version() < 4 {
+    if client.protocol_version() < 5 {
         return None;
     }
     client.suggestion_settings().ok()
@@ -393,7 +393,7 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
     let positional = args.positional.len();
     let client = || -> Result<Client, String> {
         let client = connect(&args)?;
-        if client.protocol_version() < 4 {
+        if client.protocol_version() < 5 {
             return Err("the running tsubame-host is too old to suggest while typing".to_string());
         }
         Ok(client)

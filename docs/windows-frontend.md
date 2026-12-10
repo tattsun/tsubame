@@ -82,7 +82,12 @@ been verified and by whom. For installing and trying a build, see
 * **A better answer pushed by the host** after Space replaces the first
   candidate only while the user has not touched the conversion. See
   [Pushed updates](#pushed-updates).
-* **Suggestions while typing** (protocol version 4): a list under the
+* **Reconversion (再変換)**: 変換 with nothing composed makes the selection,
+  or the phrase at the caret, a conversion again; Escape puts the text
+  back; applications can ask through the framework's reconversion
+  function. See [Reconversion](#reconversion) and
+  [reconversion.md](reconversion.md).
+* **Suggestions while typing** (protocol version 5): a list under the
   composition, without Space, from the user's input history and the
   dictionaries. It uses Microsoft IME's keys: Tab or ↓ to enter it, Enter
   or a digit to commit, Ctrl+Delete to forget a phrase. See
@@ -91,7 +96,7 @@ been verified and by whom. For installing and trying a build, see
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), katakana and full-width
 letters as *input modes* (they exist as conversions of what was typed),
-clicking in the candidate window, kana-layout input, reconversion, drawing
+clicking in the candidate window, kana-layout input, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -354,6 +359,68 @@ framework through Windows' compatibility layer for the older input method
 interface do not show committed text to a text service; there the key does
 nothing. The other input methods cover those applications through that
 older interface's reconversion messages, which tsubame does not use.
+
+### Reconversion
+
+変換 with nothing being composed asks the state machine for a reconversion
+(`Outcome::reconvert`), and the DLL does the rest in **one read-write edit
+session**:
+
+1. It brings the document up to date, so that whatever waited to be
+   committed is in.
+2. It reads the selection, and up to 128 UTF-16 units on each side of it
+   (at most 4096 units of selection; a longer one is left alone).
+3. It hands that to the state machine. The state machine keeps the line
+   and 64 characters on each side, asks the host (`RECONVERT`, protocol
+   version 4), and says which characters became the conversion.
+4. It starts a composition over exactly those characters of the range it
+   read, after comparing their text once more.
+
+The composition then shows the conversion, which reads the same as the
+document, and the candidate list opens. From here on it is an ordinary
+conversion, and Escape at the reading puts the original text back as final
+text. Because all of it happens inside one session, the application cannot
+change the document between what the host was given and what becomes the
+composition. If the composition cannot be started, the text stays as it
+was, and the state machine is told that the conversion ended there.
+
+Some characters end the text that may be sent, like a line break:
+
+* U+FFFC, which is how an embedded object (a picture) reads;
+* U+FFFD, which is what a broken surrogate of the document reads as;
+* the Unicode line and paragraph separators.
+
+So a reconversion never includes them, and writing the text back cannot
+destroy an object. Positions are translated between UTF-16 units and
+characters by the state machine (`Surrounding::from_utf16`, `utf16_range`),
+which is tested on every platform.
+
+Applications can ask too. The text service registers a function provider
+when it is activated (`ITfSourceSingle::AdviseSingleSink` with
+`IID_ITfFunctionProvider`, as the documentation says a text service does,
+and as Mozc does). It hands out `ITfFnReconversion`:
+
+* `QueryRange` answers without reading the document: the range it was
+  given, or "no" while something is composed, outside the focused
+  document, in a transitory document (below), or where nothing may be
+  composed.
+* `Reconvert` requests the same edit session as the key, over the given
+  range. An empty range is a caret.
+* `GetReconversion` (candidates for an application that draws them itself)
+  returns `E_NOTIMPL`.
+
+The objects follow the existing COM patterns: hand-written vtables
+checked against Microsoft's bindings, every entry point inside the panic
+guard and on its own thread only, and no thread of their own.
+
+Like taking a commit back, this needs the application's text. For
+applications behind the compatibility layer for the older interface the
+framework makes a *transitory* document (`TS_SS_TRANSITORY`), which holds
+what is being composed and not the application's text. tsubame does not
+read it for a reconversion: the key does nothing there, and `QueryRange`
+says no. Mozc covers those applications by sending them the older
+interface's reconversion request (`IMR_RECONVERTSTRING`) itself; tsubame
+does not, yet.
 
 ### Pushed updates
 
@@ -928,6 +995,20 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   password input scope get plain letters; in a control that declares the
   private scope conversion works, nothing is learned and no suggestion is
   shown.
+* *Reconversion*, in the rich edit control:
+  * 変換 on a selection gives a conversion with the list open, and Escape
+    goes to the reading and then back to the original;
+  * another candidate replaces exactly the selection;
+  * at a caret in `日本語を話す` only `日本語を` is taken;
+  * in direct input 変換 switches on and reconverts a selection, and
+    leaves a caret alone;
+  * an application's `QueryRange` and `Reconvert` work through tsubame's
+    function provider and through the system's, which passes them on;
+  * with learning on, a cancelled and an unchanged reconversion teach
+    nothing.
+
+  In the plain edit control nothing is reconverted and nothing changes.
+  In both password fields 変換 never reaches the reconversion.
 * *Suggestions*: typing `arigatou` without Space shows the list (the
   window is on screen and `suggestions_shown` counted it). Tab enters it,
   and Enter commits a suggestion, which differs from what was typed. The
@@ -1074,8 +1155,15 @@ Stated plainly, for whoever reviews this:
   Windows has one, is unverified. Its icon is drawn at run time, which on
   a system that has drawn no Japanese yet is slow the first time (up to a
   quarter of a second on a runner).
-* **No left context from the document.** The host's left context is only
-  what tsubame itself committed; it is reset when the focus moves.
+* **No left context from the document**, except for a reconversion, which
+  sends the line around the selection. Otherwise the host's left context is
+  only what tsubame itself committed, and it is reset when the focus moves.
+* **A reconversion asks the host inside an edit session**, so the
+  application's document is locked while the host answers: under a
+  millisecond normally, up to the call deadline (100 ms) for a host that
+  hangs. And the composition rewrites the selected text with itself when
+  it starts, which may cost formatting in a rich editor and adds an entry
+  to the application's undo history even if nothing is changed.
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
   which further threads get direct input. Idle connections should be

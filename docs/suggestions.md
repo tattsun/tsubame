@@ -219,13 +219,16 @@ data:
 
 ## The protocol
 
-Protocol version 4 adds new message types only. Nothing existing was
-renumbered or reshaped ([ipc-protocol.md](ipc-protocol.md)).
+Protocol version 5 adds new message types only. Nothing existing was
+renumbered or reshaped ([ipc-protocol.md](ipc-protocol.md)). Version 4 is
+reconversion ([reconversion.md](reconversion.md)), which was merged first;
+the suggestion types are in a block of their own, 0x70 to 0x73 and 0xF0
+to 0xF1, away from those that other additions in progress have taken.
 
 * A connection asks for suggestions with `CONFIGURE` setting 8, giving how
   many it can show.
 * After that, a composition that has suggestions comes back as `SUGGESTED`
-  (`0xB0`): the same body as `COMPOSITION` with the list after it. A
+  (`0xF0`): the same body as `COMPOSITION` with the list after it. A
   composition without suggestions is still `COMPOSITION`, byte for byte
   as before.
 * A key press therefore stays one round trip.
@@ -233,7 +236,8 @@ renumbered or reshaped ([ipc-protocol.md](ipc-protocol.md)).
   text and reading at most 1,024 bytes. The host sends at most 9. The
   decoder is fuzzed, with new seeds in `fuzz/seeds/`.
 * An older host or client never sees the new types. The client does not
-  send setting 8 to a host that negotiated version 3.
+  send setting 8 or the new requests on a connection that negotiated
+  version 4 or older, and a host refuses them there as unsupported.
 
 ## Measurements
 

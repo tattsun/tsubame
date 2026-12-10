@@ -555,6 +555,12 @@ fn nothing_typed_or_converted_appears_in_the_event_log() {
         .set_reading("にほんごをべんきょうする", Want::BEST)
         .unwrap();
     client.cancel().unwrap();
+    // Text of the document, reconverted (protocol 4): the selection at a
+    // caret and as a range, cancelled and committed.
+    assert!(client.reconvert("猫が魚を食べる", 3, 3).unwrap().found);
+    client.cancel().unwrap();
+    assert!(client.reconvert("猫が魚を食べる", 0, 7).unwrap().found);
+    client.commit("ネコが魚を食べる").unwrap();
     let _ = client.configure(Setting::RomajiTable(
         "himitsu-table-without-tab".to_string(),
     ));

@@ -57,17 +57,18 @@ use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MIN_PROTOCOL_VERSION,
-    PUSH_SEQ, PhraseList, Reply, Request, Setting, Status, TextList, Update, UserDataStatus, Want,
+    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, Status, TextList, Update,
+    UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
-/// The newest protocol version this client speaks. Against a host that only
-/// has an older one, the requests that are newer (phrases, undo and secure
-/// input from version 2; suggestions from version 4) are answered with
+/// The newest protocol version this client speaks. Against an older host
+/// the requests it lacks (version 2: phrases, undo, secure input; version
+/// 4: reconversion; version 5: suggestions) are answered with
 /// [`ErrorCode::Unsupported`] and the connection stays usable;
-/// [`InlineClient::protocol_version`] says which it is. (Version 3 added
-/// nothing a frontend uses.)
-const MAX_VERSION: u16 = 4;
+/// [`InlineClient::protocol_version`] says which it is. Version 3 added
+/// nothing a frontend sends.
+const MAX_VERSION: u16 = 5;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -298,6 +299,33 @@ impl InlineClient {
         }
     }
 
+    /// Makes text that is already in the document the composition again
+    /// (再変換): `text` is a stretch of one line, `start..end` the
+    /// selection in characters of it, or the caret if empty, where the host
+    /// chooses the phrase. What was being composed is dropped. The reply
+    /// says which characters were taken and how they read, in phrases;
+    /// [`Self::commit`] of a text for it learns only what the user changed.
+    /// Needs protocol 4.
+    pub fn reconvert(
+        &mut self,
+        text: &str,
+        start: u16,
+        end: u16,
+    ) -> Result<Reconversion, ClientError> {
+        let request = Request::Reconvert {
+            text: text.to_string(),
+            start,
+            end,
+        };
+        match self.call(&request)? {
+            Reply::Reconversion(reconversion) => {
+                self.engine = EngineState::Ready;
+                Ok(reconversion)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a reconvert request")),
+        }
+    }
+
     /// Up to `count` ways to write the last phrase of `fixed`, given the
     /// phrases before it. Does not change the reading.
     pub fn phrase_candidates(
@@ -325,7 +353,7 @@ impl InlineClient {
         self.configure(Setting::SecureInput(on))
     }
 
-    /// Protocol 4. Removes `text` for `reading` from the user's input
+    /// Protocol 5. Removes `text` for `reading` from the user's input
     /// history: Ctrl+Delete on a suggestion. Returns how many entries went,
     /// 0 or 1.
     pub fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, ClientError> {
@@ -510,6 +538,7 @@ impl InlineClient {
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
                 Reply::Phrases(list) => self.revision = Some(list.revision),
                 Reply::Texts(list) => self.revision = Some(list.revision),
+                Reply::Reconversion(reconversion) => self.revision = Some(reconversion.revision),
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
                 | Reply::Error(_)

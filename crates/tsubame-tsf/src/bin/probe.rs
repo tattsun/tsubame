@@ -62,10 +62,10 @@ mod probe {
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
-        ITfInputProcessorProfileMgr, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
-        IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, WPARAM, create_instance, new_object,
-        object_add_ref, object_data, object_query_interface, object_release, same_guid,
-        variant_as_i32, variant_i32, wide,
+        ITfFnReconversion, ITfFunctionProvider, ITfInputProcessorProfileMgr, ITfLangBarItemButton,
+        ITfLangBarItemMgr, ITfRange, ITfThreadMgr, IUnknown, IUnknownVtbl, Interface, LPARAM, RECT,
+        WPARAM, create_instance, new_object, object_add_ref, object_data, object_query_interface,
+        object_release, same_guid, variant_as_i32, variant_i32, wide,
     };
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
@@ -103,10 +103,11 @@ mod probe {
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-        GUID_LBI_INPUTMODE, GUID_TFCAT_TIP_KEYBOARD, TF_CONVERSIONMODE_NATIVE, TF_ES_ASYNCDONTCARE,
-        TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
-        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
-        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
+        GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD,
+        TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ,
+        TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+        TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO,
+        TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -146,6 +147,7 @@ mod probe {
     const VK_OEM_2: u16 = 0xBF;
     const VK_OEM_3: u16 = 0xC0;
     const EM_GETSEL: u32 = 0x00B0;
+    const EM_SETSEL: u32 = 0x00B1;
     const EM_SETREADONLY: u32 = 0x00CF;
 
     // Edit control styles and messages that are not in the bindings used.
@@ -302,6 +304,30 @@ mod probe {
         }
     }
 
+    /// Gives the control `text` and selects `from..to` of it (UTF-16
+    /// units; `to` -1 is the end), as the user would with the mouse.
+    fn put_text(control: HWND, text: &str, from: isize, to: isize) {
+        // SAFETY: a NUL-terminated string, and a message to our own
+        // control.
+        unsafe {
+            SetWindowTextW(control, wide(text).as_ptr());
+            SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
+        }
+        pump(Duration::from_millis(100));
+    }
+
+    /// Whether the candidate window comes up within a few seconds.
+    fn list_shown() -> bool {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        wait_for(Duration::from_secs(3), || {
+            // SAFETY: the class name is NUL-terminated.
+            unsafe {
+                let window = FindWindowW(class.as_ptr(), null());
+                !window.is_null() && IsWindowVisible(window) != 0
+            }
+        })
+    }
+
     /// The diagnostics of the tsubame DLL loaded into this process, if it
     /// is loaded.
     fn diagnostics() -> Option<String> {
@@ -380,6 +406,53 @@ mod probe {
         // which the probe keeps alive until the session has run.
         let busy = unsafe { object_data::<Busy>(this) };
         busy.result.set(Some((busy.work)()));
+        0
+    }
+
+    /// An edit session of the probe's own that takes the selection of a
+    /// document, as an application does before it asks for a
+    /// reconversion.
+    struct Grab {
+        context: ITfContext,
+        range: Cell<Option<ITfRange>>,
+        done: Cell<bool>,
+    }
+
+    impl ComClass for Grab {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Grab>,
+                AddRef: object_add_ref::<Grab>,
+                Release: object_release::<Grab>,
+            },
+            DoEditSession: grab_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn grab_session(this: *mut c_void, ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let grab = unsafe { object_data::<Grab>(this) };
+        let mut selection = TF_SELECTION::default();
+        let mut fetched = 0;
+        // SAFETY: there is room for the one selection asked for; a
+        // returned range comes with a reference for us.
+        unsafe {
+            let hr = grab.context.GetSelection(
+                ec,
+                TF_DEFAULT_SELECTION,
+                1,
+                &mut selection,
+                &mut fetched,
+            );
+            let range = ITfRange::from_raw(selection.range);
+            if hr >= 0 && fetched == 1 {
+                grab.range.set(range);
+            }
+        }
+        grab.done.set(true);
         0
     }
 
@@ -489,6 +562,56 @@ mod probe {
                     return None;
                 }
                 ITfContext::from_raw(raw)
+            }
+        }
+
+        /// The selection of `context`, read in an edit session of the
+        /// probe's own.
+        fn selection(&self, context: &ITfContext) -> Option<ITfRange> {
+            let session = new_object(Grab {
+                context: context.clone(),
+                range: Cell::new(None),
+                done: Cell::new(false),
+            });
+            let mut granted = -1;
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below; `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(
+                    self.client,
+                    session,
+                    TF_ES_ASYNCDONTCARE | TF_ES_READ,
+                    &mut granted,
+                );
+                if hr < 0 || granted < 0 {
+                    object_release::<Grab>(session);
+                    return None;
+                }
+                let grab = object_data::<Grab>(session);
+                wait_for(Duration::from_secs(5), || grab.done.get());
+                let range = grab.range.take();
+                object_release::<Grab>(session);
+                range
+            }
+        }
+
+        /// The reconversion function of a function provider: tsubame's
+        /// own (by its class), or the system's.
+        fn reconversion(&self, provider: &GUID) -> Result<ITfFnReconversion, String> {
+            let mut raw = null_mut();
+            // SAFETY: the identifiers and out-pointers are valid; what is
+            // returned comes with a reference for us.
+            unsafe {
+                let hr = self.manager.GetFunctionProvider(provider, &mut raw);
+                let provider = ITfFunctionProvider::from_raw(raw)
+                    .filter(|_| hr >= 0)
+                    .ok_or_else(|| format!("no function provider: {}", hex(hr)))?;
+                let mut raw = null_mut();
+                let hr =
+                    provider.GetFunction(&GUID::from_u128(0), &ITfFnReconversion::IID, &mut raw);
+                ITfFnReconversion::from_raw(raw)
+                    .filter(|_| hr >= 0)
+                    .ok_or_else(|| format!("no reconversion function: {}", hex(hr)))
             }
         }
 
@@ -1646,6 +1769,285 @@ mod probe {
             );
         }
 
+        /// Escape after a reconversion goes back one step at a time: the
+        /// list closes, the reading shows (`reading`: the whole control),
+        /// the text is as it was (`original`). Says whether the reading
+        /// and then the original were seen.
+        fn escape_back(&self, control: HWND, reading: &str, original: &str) -> (bool, bool) {
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            let read = wait_for(TEXT_TIMEOUT, || text_of(control) == reading);
+            press(VK_ESCAPE);
+            let restored = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == original && self.phase() == "idle"
+            });
+            (read, restored)
+        }
+
+        /// An application asks for a reconversion of its selection through
+        /// the function of `provider` (tsubame's, or the system's, which
+        /// may pass it on): `QueryRange`, then `Reconvert` on what that
+        /// returned. Says whether the range was convertible and what
+        /// `Reconvert` returned.
+        fn ask_reconversion(&self, provider: &GUID) -> Result<(bool, HRESULT), String> {
+            let framework = self.framework.as_ref().ok_or("no framework")?;
+            let context = framework
+                .focused_document()
+                .ok_or("the framework would not say which document has the focus")?;
+            let range = framework
+                .selection(&context)
+                .ok_or("the selection could not be read")?;
+            let function = framework.reconversion(provider)?;
+            let mut raw = null_mut();
+            let mut convertible = 0;
+            // SAFETY: the range is live; the out-pointers are valid, and a
+            // returned range comes with a reference for us.
+            let (hr, new_range) = unsafe {
+                let hr = function.QueryRange(range.as_raw(), &mut raw, &mut convertible);
+                (hr, ITfRange::from_raw(raw))
+            };
+            if hr < 0 {
+                return Err(format!("QueryRange failed: {}", hex(hr)));
+            }
+            let Some(new_range) = new_range.filter(|_| convertible != 0) else {
+                return Ok((false, 0));
+            };
+            // SAFETY: the range is live.
+            let hr = unsafe { function.Reconvert(new_range.as_raw()) };
+            pump(Duration::from_millis(100));
+            Ok((true, hr))
+        }
+
+        /// Committed text becomes a conversion again (再変換): the
+        /// selection with the conversion key, the phrase at a caret, in
+        /// direct input, and when the application asks.
+        fn reconversion(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            // A control that keeps its text from the text service cannot
+            // have it reconverted; there nothing may change. Where it
+            // works, all of it is checked.
+            let rich = kind == "richedit";
+
+            // The selection and the conversion key.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let made = counter("reconversions");
+            let empty = counter("reconversions_empty");
+            press(VK_CONVERT);
+            let made = counter("reconversions") - made;
+            let empty = counter("reconversions_empty") - empty;
+            let phase = self.phase();
+            let listed = made == 1 && list_shown();
+            let kept = text_of(control);
+            let (read, restored) = if made == 1 {
+                self.escape_back(control, "にほんご", "日本語")
+            } else {
+                (false, text_of(control) == "日本語")
+            };
+            let consistent = if made == 1 {
+                phase == "converting" && listed && kept == "日本語" && read && restored
+            } else {
+                made == 0 && empty == 1 && phase == "idle" && restored
+            };
+            self.check(
+                &format!("{kind}/reconvert-selection"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "reconverted: {made}, nothing to take: {empty}; the text service was \
+                     `{phase}`, the list shown: {listed}, the control had {}; Escape twice \
+                     showed the reading: {read}; once more, the original is back: {restored}",
+                    code_points(&kept)
+                ),
+            );
+
+            // Another candidate replaces the selection, and only it.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let made = counter("reconversions");
+            press(VK_CONVERT);
+            let made = counter("reconversions") - made;
+            press(VK_DOWN);
+            press(VK_RETURN);
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                self.phase() == "idle" && text_of(control) != "日本語"
+            });
+            let got = text_of(control);
+            let replaced = settled && !got.contains("日本語") && got.chars().count() <= 4;
+            let consistent = if made == 1 {
+                replaced
+            } else {
+                text_of(control) == "日本語"
+            };
+            self.check(
+                &format!("{kind}/reconvert-choose"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "reconverted: {made}; after Down and Enter the control has {}",
+                    code_points(&got)
+                ),
+            );
+
+            // A caret: the phrase there, and only it (two phrases:
+            // 日本語を | 話す).
+            self.clear(control);
+            put_text(control, "日本語を話す", 1, 1);
+            let made = counter("reconversions");
+            press(VK_CONVERT);
+            let made = counter("reconversions") - made;
+            let phase = self.phase();
+            let (read, restored) = if made == 1 {
+                self.escape_back(control, "にほんごを話す", "日本語を話す")
+            } else {
+                (false, text_of(control) == "日本語を話す")
+            };
+            let consistent = if made == 1 {
+                phase == "converting" && read && restored
+            } else {
+                phase == "idle" && restored
+            };
+            self.check(
+                &format!("{kind}/reconvert-caret"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "reconverted: {made}; the text service was `{phase}`; Escape twice showed \
+                     the reading of the phrase only: {read}; the original is back: {restored}"
+                ),
+            );
+
+            // In direct input the key switches Japanese input on and takes
+            // a selection; a caret alone is left alone.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let off = self.set_open(false) && self.mode_becomes("direct");
+            let made = counter("reconversions");
+            press(VK_CONVERT);
+            let made = counter("reconversions") - made;
+            let on = self.mode_becomes("japanese");
+            let (read, restored) = if made == 1 {
+                self.escape_back(control, "にほんご", "日本語")
+            } else {
+                (false, text_of(control) == "日本語")
+            };
+            put_text(control, "日本語", 1, 1);
+            let off_again = self.set_open(false) && self.mode_becomes("direct");
+            let caret = counter("reconversions");
+            press(VK_CONVERT);
+            let caret = counter("reconversions") - caret;
+            let on_again = self.mode_becomes("japanese");
+            let untouched = text_of(control) == "日本語" && self.phase() == "idle";
+            let consistent = off
+                && on
+                && off_again
+                && on_again
+                && caret == 0
+                && untouched
+                && restored
+                && (made == 0 || read);
+            self.check(
+                &format!("{kind}/reconvert-in-direct-input"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "direct input: {off}; the key switched Japanese input on: {on} and \
+                     reconverted the selection: {made}, which Escape put back: {restored}; with \
+                     a caret it switched on: {on_again} and reconverted {caret}; the text is \
+                     untouched: {untouched}"
+                ),
+            );
+            self.japanese();
+
+            // An application that asks (a menu item of its own), through
+            // the function tsubame registers with the framework.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let made = counter("reconversions");
+            let asked = self.ask_reconversion(&CLSID_TSUBAME);
+            let made = counter("reconversions") - made;
+            let phase = self.phase();
+            let (read, restored) = if made == 1 {
+                self.escape_back(control, "にほんご", "日本語")
+            } else {
+                (false, text_of(control) == "日本語")
+            };
+            // Where the text service cannot see the program's text,
+            // QueryRange says so and nothing changes.
+            let consistent = match &asked {
+                Ok((true, hr)) if *hr >= 0 => {
+                    made == 1 && phase == "converting" && read && restored
+                }
+                Ok((false, _)) => made == 0 && phase == "idle" && restored,
+                _ => false,
+            };
+            self.check(
+                &format!("{kind}/reconvert-asked-by-application"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "QueryRange and Reconvert: {asked:?}; reconverted: {made}; the text service \
+                     was `{phase}`; Escape showed the reading: {read}, then the original: \
+                     {restored}"
+                ),
+            );
+
+            // The same through the system's function provider, which
+            // applications also use. Whether the system passes the request
+            // on to the input method is Windows's business: reported.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let made = counter("reconversions");
+            let asked = self.ask_reconversion(&GUID_SYSTEM_FUNCTIONPROVIDER);
+            let made = counter("reconversions") - made;
+            let phase = self.phase();
+            let (read, restored) = if made == 1 {
+                self.escape_back(control, "にほんご", "日本語")
+            } else {
+                (false, text_of(control) == "日本語")
+            };
+            self.note(
+                &format!("{kind}/reconvert-through-system-provider"),
+                format!(
+                    "QueryRange and Reconvert: {asked:?}; reconverted by tsubame: {made}; the \
+                     text service was `{phase}`; Escape showed the reading: {read}, then the \
+                     original: {restored}"
+                ),
+            );
+            self.check(
+                &format!("{kind}/reconvert-through-system-provider-leaves-text"),
+                restored,
+                format!(
+                    "whatever the system did, the control has {}",
+                    code_points(&text_of(control))
+                ),
+            );
+
+            // Reconverting teaches nothing by itself: not when it is
+            // cancelled, not when the text is committed unchanged.
+            if rich && self.learning_was.is_some() {
+                let on = set_learning(true);
+                let before = user_data().map_or(u32::MAX, |status| status.lessons);
+                self.clear(control);
+                put_text(control, "日本語", 0, -1);
+                press(VK_CONVERT);
+                let (_, cancelled) = self.escape_back(control, "にほんご", "日本語");
+                put_text(control, "日本語", 0, -1);
+                press(VK_CONVERT);
+                press(VK_RETURN);
+                let unchanged = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "日本語" && self.phase() == "idle"
+                });
+                let after = user_data().map_or(0, |status| status.lessons);
+                set_learning(false);
+                self.check(
+                    &format!("{kind}/reconvert-teaches-nothing-by-itself"),
+                    on && cancelled && unchanged && after == before,
+                    format!(
+                        "learning on: {on}; cancelled: {cancelled}; committed unchanged: \
+                         {unchanged}; lessons before: {before}, after: {after}"
+                    ),
+                );
+            }
+            self.clear(control);
+        }
+
         /// An application that is busy with its document when the keys
         /// arrive: the text service is not let in until it is done. The
         /// probe is that application here: it holds the document's lock
@@ -2212,6 +2614,20 @@ mod probe {
             self.focus(password);
             type_text("neko");
             self.expect_text("password-control/direct", password, "neko");
+            // What is typed there is never read back for a reconversion.
+            put_text(password, "neko", 0, -1);
+            let asked = counter("reconversions_asked");
+            press(VK_CONVERT);
+            let asked = counter("reconversions_asked") - asked;
+            let got = text_of(password);
+            self.check(
+                "password-control/no-reconversion",
+                asked == 0 && got == "neko",
+                format!(
+                    "reconversions asked for: {asked}; the control has {}",
+                    code_points(&got)
+                ),
+            );
             let policy = diagnostic("policy").unwrap_or_default();
             self.note(
                 "password-control/policy",
@@ -2293,6 +2709,19 @@ mod probe {
                         "password-scope/direct",
                         ok && policy == "disabled",
                         format!("policy `{policy}`, the control has {}", code_points(&got)),
+                    );
+                    put_text(scoped, "neko", 0, -1);
+                    let asked = counter("reconversions_asked");
+                    press(VK_CONVERT);
+                    let asked = counter("reconversions_asked") - asked;
+                    let got = text_of(scoped);
+                    self.check(
+                        "password-scope/no-reconversion",
+                        asked == 0 && got == "neko",
+                        format!(
+                            "reconversions asked for: {asked}; the control has {}",
+                            code_points(&got)
+                        ),
                     );
                 }
                 Err(reason) => self.note("password-scope/direct", format!("skipped: {reason}")),
@@ -2826,12 +3255,14 @@ mod probe {
         probe.mode_keys("richedit", rich);
         probe.keys("richedit", rich);
         probe.editing("richedit", rich);
+        probe.reconversion("richedit", rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.suggestions("edit", plain);
         probe.modes("edit", plain);
         probe.keys("edit", plain);
         probe.editing("edit", plain);
+        probe.reconversion("edit", plain);
         probe.busy_document("richedit", rich);
         probe.busy_document("edit", plain);
         probe.read_only(rich);

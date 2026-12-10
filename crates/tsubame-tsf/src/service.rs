@@ -56,10 +56,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use tsubame_frontend::machine::Stats;
+use tsubame_frontend::machine::{RECONVERT_CONTEXT_CHARS, Stats};
 use tsubame_frontend::{
-    CandidatePage, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy, SuggestionList,
+    CandidatePage, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy, Reach,
+    SuggestionList, Surrounding,
 };
+use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -75,20 +77,23 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInf
 
 use crate::attrs;
 use crate::com::{
-    BOOL, ComClass, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, GUID, HRESULT,
-    IID_IUNKNOWN, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
+    BOOL, BSTR, ComClass, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED,
+    GUID, HRESULT, IID_IUNKNOWN, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
     ITfCompartmentEventSinkVtbl, ITfCompartmentMgr, ITfCompositionSink, ITfCompositionSinkVtbl,
     ITfContext, ITfDisplayAttributeProvider, ITfDisplayAttributeProviderVtbl, ITfDocumentMgr,
-    ITfEditSession, ITfEditSessionVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl, ITfKeystrokeMgr,
-    ITfLangBarItemMgr, ITfSource, ITfTextInputProcessor, ITfTextInputProcessorEx,
-    ITfTextInputProcessorExVtbl, ITfTextLayoutSink, ITfTextLayoutSinkVtbl, ITfThreadMgr,
-    ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl, IUnknown, IUnknownVtbl, Interface, LPARAM,
-    RECT, S_OK, WPARAM, create_instance, current_thread, new_object, object_add_ref, object_data,
-    object_query_interface, object_release, same_guid, variant_as_i32, variant_i32,
+    ITfEditSession, ITfEditSessionVtbl, ITfFnReconversion, ITfFnReconversionVtbl, ITfFunction,
+    ITfFunctionProvider, ITfFunctionProviderVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl,
+    ITfKeystrokeMgr, ITfLangBarItemMgr, ITfRange, ITfSource, ITfSourceSingle,
+    ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextInputProcessorExVtbl, ITfTextLayoutSink,
+    ITfTextLayoutSinkVtbl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl,
+    IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, S_OK, WPARAM, create_instance, current_thread,
+    new_object, object_add_ref, object_data, object_query_interface, object_release, same_guid,
+    variant_as_i32, variant_i32,
 };
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
-    DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE, PRESERVED_KANJI,
+    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE,
+    PRESERVED_KANJI,
 };
 use crate::modebar::{self, ModeButton};
 use crate::ticker::Ticker;
@@ -98,6 +103,16 @@ use crate::{guard, host, keys};
 
 /// Most pieces of committed text that may wait for an edit session.
 const MAX_WAITING_COMMITS: usize = 64;
+
+/// How much of a document is read on each side of the selection for a
+/// reconversion, in UTF-16 units: the characters the state machine passes
+/// on to the host, of which each takes at most two units.
+const RECONVERT_AROUND: usize = 2 * RECONVERT_CONTEXT_CHARS;
+
+/// The longest selection read for a reconversion, in UTF-16 units. A
+/// longer one has more UTF-8 bytes than the host takes (each unit is at
+/// least one byte), and is left alone.
+const RECONVERT_MOST: usize = MAX_RECONVERT_BYTES;
 
 /// A change to a document that waits for an edit session.
 #[derive(Debug)]
@@ -441,6 +456,8 @@ enum Purpose {
     Inspect,
     /// Move the candidate window to where the text is now (read-only).
     Place,
+    /// Make text of the document a composition again (read-write).
+    Reconvert(Reach),
 }
 
 /// The answer given when a key was tested.
@@ -463,6 +480,8 @@ struct State {
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
     keystrokes: Option<ITfKeystrokeMgr>,
+    /// Where our function provider (reconversion) is registered.
+    functions: Option<ITfSourceSingle>,
     /// Whether the mode keys are registered with the framework.
     preserved: bool,
     /// The compartment that says whether the input method is on, for this
@@ -790,6 +809,7 @@ impl Core {
                 atoms: Atoms::default(),
                 thread_sink: None,
                 keystrokes: None,
+                functions: None,
                 preserved: false,
                 mode: None,
                 mode_sink: None,
@@ -864,6 +884,24 @@ impl Core {
             release(sink);
             (hr >= 0).then_some((source, cookie))
         });
+
+        // The reconversion function, for applications that offer the user
+        // a reconversion of their own (a menu item) or ask the system for
+        // the input method's.
+        let functions = thread_manager
+            .cast::<ITfSourceSingle>()
+            .ok()
+            .filter(|source| {
+                let provider = new_object(FunctionProvider(Rc::clone(self)));
+                // SAFETY: as above, for an ITfFunctionProvider.
+                let hr =
+                    unsafe { source.AdviseSingleSink(client, &ITfFunctionProvider::IID, provider) };
+                release(provider);
+                if hr < 0 {
+                    trace::note("the function provider was refused", i64::from(hr));
+                }
+                hr >= 0
+            });
 
         // The mode keys. Without them the keys still arrive through the
         // key event sink in most applications; this makes the framework
@@ -960,6 +998,7 @@ impl Core {
             state.machine = Machine::new(open);
             state.atoms = atoms;
             state.keystrokes = Some(keystrokes);
+            state.functions = functions;
             state.preserved = preserved;
             state.thread_sink = thread_sink;
             state.mode = mode;
@@ -1015,6 +1054,7 @@ impl Core {
         let thread_manager = state.thread_manager.take();
         let thread_sink = state.thread_sink.take();
         let keystrokes = state.keystrokes.take();
+        let functions = state.functions.take();
         let mode = state.mode.take();
         let mode_sink = state.mode_sink.take();
         let conversion = state.conversion.take();
@@ -1054,6 +1094,9 @@ impl Core {
                 }
                 keystrokes.UnadviseKeyEventSink(client);
             }
+            if let Some(functions) = &functions {
+                functions.UnadviseSingleSink(client, &ITfFunctionProvider::IID);
+            }
             if let (Some(bar), Some(button)) = (&language_bar, &button) {
                 bar.RemoveItem(button.as_raw());
             }
@@ -1073,6 +1116,7 @@ impl Core {
             button,
             language_bar,
             keystrokes,
+            functions,
             engine,
             thread_manager,
         ));
@@ -1509,6 +1553,9 @@ impl Core {
             .map(|doc| doc.context.clone())
             .or_else(|| state.focus.clone());
         let mut edit = out.changed;
+        // The user asked for a reconversion: the document is read in a
+        // session of its own, after this one.
+        let reconvert = out.reconvert.zip(state.focus.clone());
         if let Some(text) = &out.retract {
             match &home {
                 Some(home) => state
@@ -1576,6 +1623,9 @@ impl Core {
         self.show_mode();
         if edit && let Some(home) = home {
             self.request(&home, Purpose::Sync);
+        }
+        if let Some((reach, focus)) = reconvert {
+            self.reconvert(&focus, reach, None);
         }
     }
 
@@ -1650,10 +1700,10 @@ impl Core {
     /// otherwise. Returns whether it was granted or queued.
     fn request(self: &Rc<Self>, context: &ITfContext, purpose: Purpose) -> bool {
         let flags = match purpose {
-            Purpose::Sync => TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+            Purpose::Sync | Purpose::Reconvert(_) => TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
             Purpose::Inspect | Purpose::Place => TF_ES_ASYNCDONTCARE | TF_ES_READ,
         };
-        let granted = self.request_with(context, purpose, flags);
+        let granted = self.request_with(context, purpose, flags, None);
         if !granted {
             trace::count(Counter::EditsRefused);
             if purpose == Purpose::Sync {
@@ -1667,10 +1717,33 @@ impl Core {
     /// all. Returns whether it ran. Only while a key is being handled:
     /// the framework refuses the demand at other times.
     fn request_now(self: &Rc<Self>, context: &ITfContext, purpose: Purpose) -> bool {
-        self.request_with(context, purpose, TF_ES_SYNC | TF_ES_READ)
+        self.request_with(context, purpose, TF_ES_SYNC | TF_ES_READ, None)
     }
 
-    fn request_with(self: &Rc<Self>, context: &ITfContext, purpose: Purpose, flags: u32) -> bool {
+    /// Asks for a session that makes text of `context` a composition
+    /// again: the text of `range` or, without one, the selection.
+    fn reconvert(
+        self: &Rc<Self>,
+        context: &ITfContext,
+        reach: Reach,
+        range: Option<ITfRange>,
+    ) -> bool {
+        trace::count(Counter::ReconversionsAsked);
+        let flags = TF_ES_ASYNCDONTCARE | TF_ES_READWRITE;
+        let granted = self.request_with(context, Purpose::Reconvert(reach), flags, range);
+        if !granted {
+            trace::count(Counter::EditsRefused);
+        }
+        granted
+    }
+
+    fn request_with(
+        self: &Rc<Self>,
+        context: &ITfContext,
+        purpose: Purpose,
+        flags: u32,
+        range: Option<ITfRange>,
+    ) -> bool {
         let client = match self.active() {
             Some(state) => state.client,
             None => return false,
@@ -1679,6 +1752,7 @@ impl Core {
             core: Rc::clone(self),
             context: context.clone(),
             purpose,
+            range,
         });
         let mut result = E_FAIL;
         // SAFETY: `session` is a live ITfEditSession; the framework takes
@@ -1729,11 +1803,18 @@ impl Core {
     }
 
     /// Runs inside an edit session; `ec` is its cookie.
-    fn edit(self: &Rc<Self>, ec: u32, context: &ITfContext, purpose: Purpose) {
+    fn edit(
+        self: &Rc<Self>,
+        ec: u32,
+        context: &ITfContext,
+        purpose: Purpose,
+        range: Option<&ITfRange>,
+    ) {
         let started = Instant::now();
         trace::count(Counter::EditSessions);
         match purpose {
             Purpose::Sync => self.sync(ec, context),
+            Purpose::Reconvert(reach) => self.reconvert_now(ec, context, reach, range),
             Purpose::Inspect => {
                 let policy = edit::policy(ec, context);
                 self.settle(Some(context), policy);
@@ -1810,6 +1891,201 @@ impl Core {
         trace::count(Counter::CompositionsStarted);
         self.borrow()?.doc = Some(doc.clone());
         Some(doc)
+    }
+
+    /// Makes text of `context` a composition again, inside a read-write
+    /// session: the text of `range` or, without one, the selection (for
+    /// [`Reach::Selection`], only if something is selected). The state
+    /// machine takes the selection, or finds the phrase at a caret, with
+    /// the host; the composition is then started over exactly that text,
+    /// which reads the same until the user changes something.
+    ///
+    /// Everything happens in this one session, so that the text the host
+    /// was given is the text the composition is made of: the application
+    /// cannot change the document in between.
+    fn reconvert_now(
+        self: &Rc<Self>,
+        ec: u32,
+        context: &ITfContext,
+        reach: Reach,
+        range: Option<&ITfRange>,
+    ) {
+        // What waits for the document goes in first, so that what is read
+        // is what the user sees.
+        self.sync(ec, context);
+        let (known, ready) = match self.active() {
+            Some(state) => (
+                state.policy_known,
+                state.is_focus(context)
+                    && state.doc.is_none()
+                    && state.machine.phase() == Phase::Idle,
+            ),
+            None => return,
+        };
+        // A program behind the compatibility layer: the document holds what
+        // is composed, not the program's text.
+        if !ready || edit::is_transitory(context) {
+            trace::count(Counter::ReconversionsEmpty);
+            return;
+        }
+        if !known {
+            // An application that asks before anything was typed there.
+            self.settle(Some(context), edit::policy(ec, context));
+        }
+        let around = match range {
+            Some(range) => Ok(range.clone()),
+            None => edit::selection(ec, context),
+        }
+        .and_then(|range| edit::read_around(ec, &range, RECONVERT_AROUND, RECONVERT_MOST))
+        .ok()
+        .filter(|around| reach == Reach::SelectionOrCaret || around.start < around.end);
+        let surrounding = around
+            .as_ref()
+            .and_then(|around| Surrounding::from_utf16(&around.text, around.start, around.end));
+        let (Some(around), Some(surrounding)) = (around, surrounding) else {
+            trace::count(Counter::ReconversionsEmpty);
+            return;
+        };
+
+        let Some(mut guard) = self.active() else {
+            return;
+        };
+        let state = &mut *guard;
+        let before = state.machine.stats();
+        let mut out = state.machine.reconvert(&surrounding, &mut state.engine);
+        state.account(before);
+        let taken = out
+            .reconverted
+            .take()
+            .map(|chars| surrounding.utf16_range(chars));
+        // The composition is made below, in this session.
+        out.changed = false;
+        self.apply(guard, out);
+        let Some(taken) = taken else {
+            trace::count(Counter::ReconversionsEmpty);
+            return;
+        };
+        if taken.is_some_and(|units| self.reconvert_over(ec, context, &around, units)) {
+            trace::count(Counter::Reconversions);
+        } else {
+            trace::count(Counter::ReconversionsFailed);
+            // The text stays as it is, and the state machine is told that
+            // this is how the conversion ended.
+            if let Some(mut guard) = self.borrow() {
+                let state = &mut *guard;
+                if state.machine.phase() != Phase::Idle {
+                    let _ = state.machine.composition_terminated(&mut state.engine);
+                }
+                state.publish();
+            }
+        }
+        // The conversion, and its candidates, on screen.
+        self.sync(ec, context);
+    }
+
+    /// Starts a composition over the UTF-16 units `units` of what was read
+    /// for a reconversion, and records it. False leaves the document as it
+    /// was.
+    fn reconvert_over(
+        self: &Rc<Self>,
+        ec: u32,
+        context: &ITfContext,
+        around: &edit::Around,
+        units: core::ops::Range<usize>,
+    ) -> bool {
+        let Some(text) = around.text.get(units.clone()) else {
+            return false;
+        };
+        let sink = new_object(CompositionSink(Rc::clone(self)));
+        // SAFETY: `sink` is a live ITfCompositionSink; the framework takes
+        // its own reference.
+        let started = unsafe {
+            edit::start_composition_on(
+                ec,
+                context,
+                &around.whole,
+                units.start,
+                units.end,
+                text,
+                sink,
+            )
+        };
+        release(sink);
+        let composition = match started {
+            Ok(composition) => composition,
+            Err(hr) => {
+                trace::count(Counter::EditFailures);
+                trace::note(
+                    "a reconversion could not start a composition",
+                    i64::from(hr),
+                );
+                return false;
+            }
+        };
+        trace::count(Counter::CompositionsStarted);
+        let doc = Doc {
+            context: context.clone(),
+            composition,
+        };
+        match self.borrow() {
+            Some(mut state) => {
+                state.doc = Some(doc);
+                true
+            }
+            None => {
+                // Cannot be recorded: ended again, with the text as it is.
+                let _ = edit::finish(ec, &doc, None);
+                false
+            }
+        }
+    }
+
+    /// Whether a reconversion of the text of `range` could be made now,
+    /// as far as can be told without reading it: in the focused document,
+    /// where something may be composed, with nothing composed yet.
+    fn can_reconvert(self: &Rc<Self>, range: &ITfRange) -> bool {
+        let Ok(context) = edit::context_of(range) else {
+            return false;
+        };
+        if edit::is_transitory(&context) {
+            return false;
+        }
+        let known = match self.active() {
+            Some(state) => {
+                if !state.is_focus(&context) {
+                    return false;
+                }
+                state.policy_known
+            }
+            None => return false,
+        };
+        if !known {
+            // Asked before anything was typed here: look now, if the
+            // application lets the document be read at once.
+            self.request_now(&context, Purpose::Inspect);
+        }
+        self.active().is_some_and(|state| {
+            state.is_focus(&context)
+                && state.policy_known
+                && state.machine.policy() != Policy::Disabled
+                && state.doc.is_none()
+                && state.machine.phase() == Phase::Idle
+        })
+    }
+
+    /// An application asks for the text of `range` to be reconverted.
+    fn reconvert_range(self: &Rc<Self>, range: &ITfRange) -> HRESULT {
+        let Ok(context) = edit::context_of(range) else {
+            return E_FAIL;
+        };
+        if !self.active().is_some_and(|state| state.is_focus(&context)) {
+            return E_FAIL;
+        }
+        if self.reconvert(&context, Reach::SelectionOrCaret, Some(range.clone())) {
+            S_OK
+        } else {
+            E_FAIL
+        }
     }
 
     /// Makes the document `context` show what the state machine says:
@@ -2365,12 +2641,182 @@ unsafe extern "system" fn layout_changed(
     }
 }
 
+sink!(
+    /// Hands out tsubame's functions to applications that ask the
+    /// framework for them: the one there is, the reconversion
+    /// (`ReconvertFunction`).
+    FunctionProvider, ITfFunctionProviderVtbl, ITfFunctionProvider, {
+        GetType: functions_type,
+        GetDescription: functions_description,
+        GetFunction: functions_get,
+    }
+);
+
+unsafe extern "system" fn functions_type(_this: *mut c_void, out: *mut GUID) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: checked above; COM's contract makes it valid for writes.
+    unsafe { *out = CLSID_TSUBAME };
+    S_OK
+}
+
+unsafe extern "system" fn functions_description(_this: *mut c_void, out: *mut BSTR) -> HRESULT {
+    // SAFETY: `out` is null or valid for writes; checked by the callee.
+    guard::run(E_UNEXPECTED, || unsafe {
+        modebar::give_string(crate::guids::DISPLAY_NAME, out)
+    })
+}
+
+unsafe extern "system" fn functions_get(
+    this: *mut c_void,
+    _reserved: *const GUID,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: checked above. Written first, so that every early exit
+    // leaves nothing.
+    unsafe { *out = ptr::null_mut() };
+    if iid.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: COM's contract for `this`; the pointers were checked.
+    unsafe {
+        with_core::<FunctionProvider>(this, E_FAIL, |core, _| {
+            let iid = &*iid;
+            let known = same_guid(iid, &IID_IUNKNOWN)
+                || ReconvertFunction::IIDS
+                    .iter()
+                    .any(|known| same_guid(iid, known));
+            if !known {
+                return E_NOINTERFACE;
+            }
+            // Every interface of the object is the same pointer; its one
+            // reference goes to the caller.
+            *out = new_object(ReconvertFunction(Rc::clone(core)));
+            S_OK
+        })
+    }
+}
+
+/// The reconversion function (`ITfFnReconversion`): how an application
+/// asks for text of its document to be made a composition again, when it
+/// offers that itself (a menu item, say) or passes the request on from
+/// the system.
+struct ReconvertFunction(Rc<Core>);
+
+impl Holder for ReconvertFunction {
+    fn core(&self) -> &Rc<Core> {
+        &self.0
+    }
+}
+
+impl ComClass for ReconvertFunction {
+    type Vtbl = ITfFnReconversionVtbl;
+    const VTBL: &'static ITfFnReconversionVtbl = &ITfFnReconversionVtbl {
+        base: IUnknownVtbl {
+            QueryInterface: object_query_interface::<ReconvertFunction>,
+            AddRef: object_add_ref::<ReconvertFunction>,
+            Release: object_release::<ReconvertFunction>,
+        },
+        GetDisplayName: function_name,
+        QueryRange: function_query_range,
+        GetReconversion: function_candidates,
+        Reconvert: function_reconvert,
+    };
+    const IIDS: &'static [GUID] = &[ITfFnReconversion::IID, ITfFunction::IID];
+}
+
+unsafe extern "system" fn function_name(_this: *mut c_void, out: *mut BSTR) -> HRESULT {
+    // SAFETY: `out` is null or valid for writes; checked by the callee.
+    guard::run(E_UNEXPECTED, || unsafe {
+        modebar::give_string("再変換", out)
+    })
+}
+
+/// `QueryRange`: whether the text of `range` can be reconverted, and
+/// which text that would be. The answer is the range itself, without
+/// reading the document: what a reconversion takes at a caret is only
+/// known once the host has been asked, in `Core::reconvert_now`.
+unsafe extern "system" fn function_query_range(
+    this: *mut c_void,
+    range: *mut c_void,
+    new_range: *mut *mut c_void,
+    convertible: *mut BOOL,
+) -> HRESULT {
+    if new_range.is_null() || convertible.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: checked above. Written first, so that every early exit
+    // leaves "no".
+    unsafe {
+        *new_range = ptr::null_mut();
+        *convertible = 0;
+    }
+    // SAFETY: COM's contract for `this`; `range` is null or a live range
+    // for the duration of the call; the out-pointers were checked.
+    unsafe {
+        with_core::<ReconvertFunction>(this, E_FAIL, |core, _| {
+            let Some(range) = ITfRange::from_borrowed(range) else {
+                return E_INVALIDARG;
+            };
+            if guard::poisoned() || !core.can_reconvert(&range) {
+                return S_OK;
+            }
+            // A range of the caller's own, with a reference for it.
+            let hr = range.Clone(new_range);
+            if hr >= 0 && !(*new_range).is_null() {
+                *convertible = 1;
+            }
+            hr
+        })
+    }
+}
+
+/// `GetReconversion`: the candidates for the text of `range`, for an
+/// application that shows them itself. Not offered: tsubame shows its own.
+unsafe extern "system" fn function_candidates(
+    _this: *mut c_void,
+    _range: *mut c_void,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if !out.is_null() {
+        // SAFETY: checked; COM's contract makes it valid for writes.
+        unsafe { *out = ptr::null_mut() };
+    }
+    E_NOTIMPL
+}
+
+/// `Reconvert`: make the text of `range` a composition again, with the
+/// candidate window, as if it had been selected and the conversion key
+/// pressed. An empty range is a caret: the phrase there is taken.
+unsafe extern "system" fn function_reconvert(this: *mut c_void, range: *mut c_void) -> HRESULT {
+    // SAFETY: COM's contract for `this`; `range` is null or a live range
+    // for the duration of the call.
+    unsafe {
+        with_core::<ReconvertFunction>(this, E_FAIL, |core, _| {
+            if guard::poisoned() {
+                return E_FAIL;
+            }
+            match ITfRange::from_borrowed(range) {
+                Some(range) => core.reconvert_range(&range),
+                None => E_INVALIDARG,
+            }
+        })
+    }
+}
+
 /// An edit session: the framework calls it back with a cookie when the
 /// application grants access to the document.
 struct EditSession {
     core: Rc<Core>,
     context: ITfContext,
     purpose: Purpose,
+    /// The text a reconversion is asked for, if not the selection.
+    range: Option<ITfRange>,
 }
 
 impl Holder for EditSession {
@@ -2400,7 +2846,8 @@ unsafe extern "system" fn do_edit_session(this: *mut c_void, ec: u32) -> HRESULT
             // while it runs.
             let context = session.context.clone();
             let purpose = session.purpose;
-            core.edit(ec, &context, purpose);
+            let range = session.range.clone();
+            core.edit(ec, &context, purpose, range.as_ref());
             S_OK
         })
     }

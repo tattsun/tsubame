@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 3
+# The tsubame IPC protocol, versions 1 to 4
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 4. A later version may add message
+This document describes versions 1 to 5. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -92,8 +92,18 @@ gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
 
-**Version 4** adds suggestions while typing ([suggestions.md](suggestions.md)),
-marked (4) below. It works as follows:
+**Version 4** adds one request, `RECONVERT`, with its reply
+`RECONVERSION`, marked (4) below: text that is already in the document
+becomes the composition again (reconversion, 再変換;
+[reconversion.md](reconversion.md)). On an older connection it is refused
+with `Unsupported` and the connection stays open. Nothing else changed in
+the messages. What is new is behind them: a `COMMIT` or `CANCEL` that ends a
+reconversion is treated as such (below). Their codes were chosen away from
+the next free numbers, which other additions in progress take, so that
+those merge without renumbering; a gap in the numbers means nothing.
+
+**Version 5** adds suggestions while typing ([suggestions.md](suggestions.md)),
+marked (5) below. It works as follows:
 
 * A connection asks for suggestions with a new setting.
 * After that, a keystroke whose composition has suggestions is answered
@@ -105,8 +115,10 @@ marked (4) below. It works as follows:
   edit the input history.
 
 Nothing existing was renumbered or reshaped. Clients do not send the new
-setting on a connection that agreed on an older version. A host that
-receives it there answers `ERROR Unsupported`.
+setting or requests on a connection that agreed on an older version. A
+host that receives them there answers `ERROR Unsupported` and the
+connection stays open. The codes are in a block of their own (0x70 and
+0xf0 on), like version 4's.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -160,10 +172,11 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x30 | `FORGET_SUGGESTION` (4) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
-| 0x31 | `SUGGESTION_SETTINGS` (4) | none | `SUGGESTION_STATUS` |
-| 0x32 | `SET_SUGGESTION_SETTINGS` (4) | `settings` | `ACK` |
-| 0x33 | `CLEAR_HISTORY` (4) | none | `ACK` |
+| 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
+| 0x70 | `FORGET_SUGGESTION` (5) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
+| 0x71 | `SUGGESTION_SETTINGS` (5) | none | `SUGGESTION_STATUS` |
+| 0x72 | `SET_SUGGESTION_SETTINGS` (5) | `settings` | `ACK` |
+| 0x73 | `CLEAR_HISTORY` (5) | none | `ACK` |
 
 What they do:
 
@@ -182,7 +195,12 @@ What they do:
 * **`COMMIT`** says that `text` was inserted into the document for the
   current reading. The host appends it to its left context and clears the
   composition. `text` is what was actually committed, which need not be a
-  candidate the host offered. A host that keeps user data also *learns*
+  candidate the host offered. If the composition is a reconversion (4)
+  whose reading has not changed since the `RECONVERSION`, the commit is
+  learned from as one: the text that was in the document teaches nothing,
+  and only the stretches the user changed teach, each as if it had been
+  typed and corrected on its own. Committing the text unchanged teaches
+  nothing. A host that keeps user data also *learns*
   from it: if `text` is a conversion of the reading other than the one the
   host put first, it will be preferred from now on
   ([learning.md](learning.md)). And the host remembers the word class the
@@ -198,6 +216,10 @@ What they do:
   was typed since; the left context is put back only if nothing has set it
   to something else in between.
 * **`CANCEL`** clears the composition and leaves the left context alone.
+  If the composition is a reconversion (4) whose reading has not changed,
+  the text it was made from is back in the document, and the host appends
+  that text to the left context, as if it had been committed (not in secure
+  input). Nothing is learned.
 * **`SET_LEFT_CONTEXT`** replaces the left context: the text before the
   cursor, used to choose between candidates. A frontend sends it when
   composition starts somewhere new. The host keeps only the tail it uses.
@@ -247,19 +269,38 @@ What they do:
   as fit in a frame (at most 1024). A frontend pages through with `start`
   set to the previous `start` plus the number it received, until that
   reaches `total`.
+* **`RECONVERT`** (4) makes text that is already in the document the
+  composition, in place of whatever was being composed. `text` is a
+  stretch of one line of the document and `start..end` a range of its
+  characters (`start` ≤ `end` ≤ the number of characters). A non-empty
+  range is a selection, which is taken as it is. An empty one is a caret:
+  the host takes the phrase (文節) there, found by converting the reading
+  of up to 32 characters on each side: the phrase that contains the caret;
+  at a boundary between two phrases, the one before, unless it has no
+  letter or digit of any script (kana and kanji are letters) and the one
+  after has; at the start of the text, the one after. The text before what was taken becomes the left context.
+  The host reads the text back to its reading
+  ([reconversion.md](reconversion.md)), makes that the composition, and
+  answers with the text in phrases, each written exactly as in `text`.
+  From then on the composition is like any other: `PHRASES`,
+  `PHRASE_CANDIDATES`, `CANDIDATES` and `SET_READING` work on it, and
+  `COMMIT` or `CANCEL` ends it. A frontend shows the phrases as the
+  conversion, which reads exactly like the document until the user changes
+  something. In secure input it works the same way, except that the text
+  before the range is not used as context.
 * **`NEURAL_STATUS`** (3) asks what the neural lane is doing: for a
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
-* **`FORGET_SUGGESTION`** (4) removes one (reading, text) pair from the
+* **`FORGET_SUGGESTION`** (5) removes one (reading, text) pair from the
   user's input history. A frontend sends it on Ctrl+Delete in the list.
   The reply counts the pairs removed: 1, or 0 if there was none.
   Dictionary words cannot be removed this way.
-* **`SUGGESTION_SETTINGS`** (4) asks for the user's suggestion settings,
+* **`SUGGESTION_SETTINGS`** (5) asks for the user's suggestion settings,
   whether they are stored, whether this connection is in secure input,
   and how many pairs the history holds. It is answered with
   `ERROR NotReady` while the host is warming.
-* **`SET_SUGGESTION_SETTINGS`** (4) changes the settings for the user,
+* **`SET_SUGGESTION_SETTINGS`** (5) changes the settings for the user,
   that is, for every connection from the next keystroke on:
 
   ```
@@ -273,7 +314,7 @@ What they do:
 
   A host that keeps user data stores the settings, and they survive a
   restart. A host without user data keeps them until it stops.
-* **`CLEAR_HISTORY`** (4) forgets the whole input history, in memory and
+* **`CLEAR_HISTORY`** (5) forgets the whole input history, in memory and
   on disk. `CLEAR_LEARNING` does this too.
 * **`CONFIGURE`** changes a setting of this connection:
 
@@ -282,7 +323,7 @@ What they do:
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
   | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
-  | 8 | suggestions (4) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
+  | 8 | suggestions (5) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
 
 ### Secure input
 
@@ -312,20 +353,22 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
-SUGGESTED       0xB0   the body of COMPOSITION, then suggestions                       (4)
-SUGGESTION_STATUS 0xB1 settings history:u32                                            (4)
 NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
                        starts:u32 faults:u32 timeouts:u32 verified:u32
                        changed:u32 abandoned:u32 budget_millis:u32
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
+RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
+                       (reading:string text:string)*
+SUGGESTED       0xF0   the body of COMPOSITION, then suggestions                       (5)
+SUGGESTION_STATUS 0xF1 settings history:u32                                            (5)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
 candidate  = text:string cost:u32 segment_count:u16 segment*
 segment    = reading:string surface:string known:u8
-suggestions = count:u8 suggestion*                                                     (4)
+suggestions = count:u8 suggestion*                                                     (5)
 suggestion  = text:string reading:string source:u8
 ```
 
@@ -350,13 +393,24 @@ suggestion  = text:string reading:string source:u8
 * `ENTRY_LIST`: `total` is the size of the user dictionary and `start` the
   index of the first entry sent (`total`, with no entries, if the request
   asked for more than there is).
+* `RECONVERSION` (4): flag bit 0 (`found`) says that something was taken.
+  `start..end` are then the characters of the request's `text` that became
+  the composition (the selection, or the phrase at the caret; never empty)
+  and the phrases, at least one and at most 1024, spell exactly those
+  characters; their readings in order are the new reading. Without `found`
+  (nothing at the caret, nothing readable, or more than the host reads
+  back at once, which is 256 characters) `start`, `end` and `count` are
+  0, and the host's composition is empty. A decoder refuses any other
+  combination. A reading too long for a frame is answered with
+  `LimitExceeded`, and nothing changes but the composition, which is
+  given up.
 * `USER_DATA_STATUS`: flag bit 0 `available` (the host keeps user data at
   all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
   connection has it on); `entries` is the size of the user dictionary and
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
-* `SUGGESTED` (4): `count` is 1 to 16. An empty list is sent as
+* `SUGGESTED` (5): `count` is 1 to 16. An empty list is sent as
   `COMPOSITION`, never as `SUGGESTED`. `text` and `reading` are 1 to 1024
   bytes each.
   * `reading` is the whole reading of the suggestion, which begins with
@@ -369,7 +423,7 @@ suggestion  = text:string reading:string source:u8
   host then takes it for the suggestion's whole reading, as long as the
   composition is still the one the suggestion came with. So the commit is
   learned and recorded like a conversion.
-* `SUGGESTION_STATUS` (4): the `settings` as in `SET_SUGGESTION_SETTINGS`.
+* `SUGGESTION_STATUS` (5): the `settings` as in `SET_SUGGESTION_SETTINGS`.
   Two more flag bits come with them: bit 3 `stored` (the host keeps user
   data) and bit 4 `secure_input` (this connection has it on). `history`
   is the number of (reading, text) pairs in the input history. These are
@@ -422,7 +476,8 @@ suggestion  = text:string reading:string source:u8
 
 Every reply that describes the composition carries a `revision`: a number
 the host assigns, which changes whenever the reading changes (`INPUT`,
-`BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, a new romaji table). It
+`BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, `RECONVERT`, a new romaji
+table). It
 identifies one state of the reading on one connection. Compare revisions
 for equality only.
 
@@ -600,17 +655,18 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` speaks versions 1 to 3, `InlineClient` versions 1 and 2 (a
-version 3 host serves it as a version 2 frontend; nothing it needs is
-missing there, since pushed updates are older than version 3).
-`InlineClient` has the requests the Windows
-text service needs: the version 1 requests, and of version 2 `PHRASES`,
-`PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the user data status and
-pushed updates (the user dictionary and the learning switches are the
+`Client` and `InlineClient` speak versions 1 to 5. `InlineClient` has the
+requests the Windows text service needs: the version 1 requests; of
+version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
+user data status and pushed updates; `RECONVERT` of version 4; and of
+version 5 the suggestions setting and `FORGET_SUGGESTION` (the user
+dictionary, the learning switches and the suggestion settings are the
 command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3). A version 1 host
-refuses the version 2 requests as unsupported; the connection stays usable,
-and the frontend falls back to what version 1 can do.
+`NEURAL_STATUS` of version 3, which a frontend does not need). An older
+host refuses the newer requests as unsupported; the connection stays
+usable, and the frontend falls back to what that version can do (without
+version 4, 変換 with nothing composed does nothing; without version 5, no
+list of suggestions appears).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -695,6 +751,9 @@ and thinks better of it (version 2):
   about the current reading (`CANDIDATES`, `PHRASES`,
   `PHRASE_CANDIDATES`); which phrase has the focus and what is highlighted
   is the frontend's business, and nothing of it is kept on the host.
+* A way for the host to read the application's document. A reconversion
+  is given the text the frontend chose to send, a stretch of one line;
+  the host never asks for more.
 * A way to read what was learned. It can be counted, switched off and
   cleared; it cannot be listed over the protocol.
 * Importing a dictionary file: a tool reads the file and sends its entries

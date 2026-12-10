@@ -99,6 +99,17 @@ pub enum Counter {
     /// It was asked for, and its text was not in front of the cursor any
     /// more, or the application would not have it: the text stayed.
     RetractionsFailed,
+    /// A reconversion was asked for: by the conversion key with nothing
+    /// composed, or by an application.
+    ReconversionsAsked,
+    /// Text of a document was made a composition again.
+    Reconversions,
+    /// A reconversion found nothing to take, or the document could not be
+    /// read: nothing changed.
+    ReconversionsEmpty,
+    /// The host made a conversion of the text and the application would
+    /// not have a composition over it: the text stayed as it was.
+    ReconversionsFailed,
     /// The list of suggestions was shown or moved.
     SuggestionsShown,
     /// A suggestion was committed.
@@ -141,6 +152,10 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "resizes",
     "retractions",
     "retractions_failed",
+    "reconversions_asked",
+    "reconversions",
+    "reconversions_empty",
+    "reconversions_failed",
     "suggestions_shown",
     "suggestions_committed",
     "suggestions_forgotten",

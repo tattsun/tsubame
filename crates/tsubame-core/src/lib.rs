@@ -13,7 +13,9 @@
 //!   commits, and phrase-by-phrase editing of a conversion;
 //! * [`user`]: the user's own dictionary, what is learned from their
 //!   commits, and the input history that suggestions while typing come
-//!   from (with [`Session::suggest`]).
+//!   from (with [`Session::suggest`]);
+//! * [`reverse`]: reverse lookup, from written text back to its reading,
+//!   for reconversion ([`Session::reconvert`]).
 //!
 //! This is the synchronous lane of tsubame's two-lane design: it answers every
 //! keystroke immediately from the dictionary alone. The asynchronous lane, a
@@ -27,6 +29,7 @@ pub mod convert;
 pub mod dict;
 pub mod kana;
 pub mod live;
+pub mod reverse;
 pub mod romaji;
 #[cfg(test)]
 mod testutil;
@@ -34,8 +37,8 @@ pub mod user;
 
 pub use convert::suggest::{SuggestOptions, Suggestion, SuggestionSource};
 pub use convert::{
-    AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position, Request,
-    Segment, Session, convert,
+    AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position,
+    Reconversion, Request, Segment, Session, convert,
 };
 pub use dict::builder::{BuildError, BuildStats, build_to_file, compile};
 pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};

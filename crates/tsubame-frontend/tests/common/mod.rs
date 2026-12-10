@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 use tsubame_core::{DictionarySource, MozcSource, build_to_file};
 use tsubame_frontend::{
     CandidatePage, Engine, EngineError, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy,
-    SpanStyle,
+    Reach, SpanStyle, Surrounding,
 };
 use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, EngineState, FixedPhrase, PhraseList, Segment, Update,
-    UpdateSource, UserDataStatus, Want,
+    Candidate, CandidateList, Composition, EngineState, FixedPhrase, PhraseList, Reconversion,
+    Segment, Update, UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -39,6 +39,8 @@ pub enum Call {
     PhraseCandidates(Vec<Pin>),
     UndoCommit,
     SetSecure(bool),
+    /// The text, and the range in it.
+    Reconvert(String, u16, u16),
     ForgetSuggestion(String, String),
 }
 
@@ -195,6 +197,19 @@ impl Engine for Spy {
         self.intercept_2(Call::SetSecure(on), |e| e.set_secure(on))
     }
 
+    fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError> {
+        let old = self.version_1;
+        let reply = self.intercept(Call::Reconvert(text.to_string(), start, end), |e| {
+            if old {
+                Err(EngineError::Unsupported)
+            } else {
+                e.reconvert(text, start, end)
+            }
+        })?;
+        self.revision = reply.revision;
+        Ok(reply)
+    }
+
     fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
         let call = Call::ForgetSuggestion(reading.to_string(), text.to_string());
         self.intercept_2(call, |e| e.forget_suggestion(reading, text))
@@ -222,9 +237,19 @@ pub struct Rig {
     late: Option<Duration>,
     pub engine: Spy,
     pub machine: Machine,
-    /// What the application's document holds: everything committed, and
-    /// every character that was not eaten.
+    /// What the application's document holds in front of the cursor (or
+    /// of the composition): everything committed, and every character
+    /// that was not eaten.
     pub document: String,
+    /// What it holds behind the cursor (or the composition).
+    pub after: String,
+    /// What is selected, as characters of `document` followed by `after`;
+    /// `None`: nothing, the caret is between the two. Gone with the next
+    /// key, as a selection is when the application types.
+    pub selection: Option<(usize, usize)>,
+    /// What the platform layer could read of the document for a
+    /// reconversion: `false` for an application that does not say.
+    pub readable: bool,
 }
 
 impl Rig {
@@ -296,6 +321,9 @@ impl Rig {
             },
             machine: Machine::new(true),
             document: String::new(),
+            after: String::new(),
+            selection: None,
+            readable: true,
         };
         rig.engine.inner = HostEngine::new(rig.link_options());
         rig
@@ -468,6 +496,25 @@ impl Rig {
     }
 
     pub fn apply(&mut self, out: &Outcome) {
+        assert!(
+            out.reconverted.is_none(),
+            "only Machine::reconvert takes text"
+        );
+        if let Some(reach) = out.reconvert {
+            assert!(out.commit.is_none() && out.retract.is_none());
+            let selection = self.selection.take();
+            let caret = self.document.chars().count();
+            let (start, end) = selection.unwrap_or((caret, caret));
+            if self.readable && (reach == Reach::SelectionOrCaret || start < end) {
+                let surrounding = Surrounding {
+                    text: format!("{}{}", self.document, self.after),
+                    start,
+                    end,
+                };
+                let done = self.reconvert(&surrounding);
+                assert!(done.commit.is_none() && done.reconvert.is_none());
+            }
+        }
         if let Some(text) = &out.retract {
             assert!(out.changed && out.commit.is_none());
             if self.document.ends_with(text.as_str()) {
@@ -485,6 +532,33 @@ impl Rig {
             assert!(out.changed, "a commit always changes the display");
             self.document.push_str(text);
         }
+    }
+
+    /// What the platform layer does with text it read for a reconversion:
+    /// passes it to the machine, and makes the part the machine says the
+    /// composition.
+    pub fn reconvert(&mut self, surrounding: &Surrounding) -> Outcome {
+        let out = self.machine.reconvert(surrounding, &mut self.engine);
+        assert!(!out.eaten && out.commit.is_none() && out.retract.is_none());
+        if let Some(range) = &out.reconverted {
+            assert!(out.changed);
+            let chars: Vec<char> = surrounding.text.chars().collect();
+            let taken: String = chars[range.clone()].iter().collect();
+            // The composition shows the text as it was.
+            assert_eq!(self.machine.preedit().unwrap().text(), taken);
+            self.document = chars[..range.start].iter().collect();
+            self.after = chars[range.end..].iter().collect();
+        } else {
+            assert!(self.machine.preedit().is_none());
+        }
+        self.check_display();
+        out
+    }
+
+    /// The whole document, with `^` where the composition or the cursor
+    /// is.
+    pub fn whole(&self) -> String {
+        format!("{}^{}", self.document, self.after)
     }
 
     /// What every display must satisfy.

@@ -396,14 +396,20 @@ fn switching_between_japanese_and_direct_input() {
     assert_eq!(rig.preedit(), "ねこ");
 
     // 変換 switches Japanese input on from direct input, and converts
-    // otherwise.
+    // otherwise; with nothing composed it reconverts what is in the
+    // document (tests/reconversion.rs), here an application that does not
+    // say what that is.
     rig.key(Key::Enter);
     rig.key(Key::ModeOff);
     assert!(!rig.machine.is_open());
+    rig.readable = false;
     let out = rig.key(Key::Convert);
     assert!(out.eaten && out.mode_changed);
     assert!(rig.machine.is_open());
-    assert!(!rig.key(Key::Convert).eaten, "nothing to convert");
+    let out = rig.key(Key::Convert);
+    assert!(out.eaten && !out.changed && out.reconvert.is_some());
+    assert_eq!(rig.preedit(), "");
+    rig.readable = true;
     rig.document.clear();
     rig.document.push_str("neko ");
     rig.type_keys("neko");

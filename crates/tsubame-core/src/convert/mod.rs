@@ -24,6 +24,7 @@
 
 mod lattice;
 mod nbest;
+mod reconvert;
 pub mod suggest;
 mod tableau;
 #[cfg(test)]
@@ -44,6 +45,7 @@ use lattice::{
 };
 pub(crate) use lattice::{SUPPRESS, UserWord};
 use nbest::NBest;
+pub use reconvert::Reconversion;
 use tableau::{Scratch, Tableau};
 
 /// One word of a conversion result.

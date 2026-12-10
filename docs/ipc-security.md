@@ -329,7 +329,7 @@ the same crate (`tsubame-ipc/src/store`):
   nothing of its commits. This is a statement the frontend makes, and the
   host cannot check it: a frontend that does not say so is believed.
 
-**The input history** (protocol version 4, [suggestions.md](suggestions.md))
+**The input history** (protocol version 5, [suggestions.md](suggestions.md))
 is the first user data that holds what the user *wrote*: whole commits and
 their phrases. A connection that asks for suggestions gets, with each
 composition, the history's heaviest phrases that begin with what it typed.

@@ -101,6 +101,7 @@ process of its own that is allowed nothing but computation
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
+| `docs/reconversion.md` | Reconversion (再変換) of committed text: what the user does, what Microsoft IME and Google Japanese Input do, reverse lookup and how well it reads, what is learned and kept. |
 | `docs/suggestions.md` | Suggestions while typing: what Microsoft IME and Google Japanese Input do, what tsubame does, the input history, the settings, speed and quality measured. |
 | `docs/live-conversion.md` | Live conversion: what is shown while the user types and when it may change. The rules, the settings and presets, how they were measured, what is open. |
 | `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
@@ -123,6 +124,10 @@ Inside the core:
 * **`user`**: the user dictionary, what was learned, and the input history
   that suggestions come from. The first two are merged into the lattice
   next to the system dictionary's words.
+* **`reverse`**: from written text back to its reading, for reconversion:
+  a lattice over the text with the same dictionaries and costs, the
+  converter's roles swapped
+  ([`docs/reconversion.md`](docs/reconversion.md)).
 * **`live`**: the display policy of live conversion: a state machine that is
   given keys, drafts, verifications as they arrive, manual choices and the
   time, and says which words are shown converted
@@ -526,6 +531,17 @@ neighbouring context, which is what makes a preference carry over to new
 sentences and also what makes two legitimate spellings of one reading
 overwrite each other. [`docs/learning.md`](docs/learning.md) has the
 model, the alternatives that were measured and dropped, and its limits.
+
+### Reverse lookup (reconversion)
+
+Reconversion needs the reading of text that is already written. `tsubame
+bench reverse` reads the text of every item of the dev set back and
+compares the result with the reading its author typed. On the KNB corpus
+dev set, in CI (an `AMD EPYC 7763` runner), **85.3%** of the readings are
+exactly right (1,848 of 2,167), with 0.99% of their characters wrong. A
+whole reconversion took 154 µs at p50 and 461 µs at p95. CI fails the job
+below 82%. The held-out set is not used for this.
+[`docs/reconversion.md`](docs/reconversion.md) has the details.
 
 ### Latency
 
@@ -1268,7 +1284,9 @@ No code was taken from other input methods.
   displayed draft. Also: the user dictionary with import, learning from
   commits, phrase editing, secure input in the protocol; the lane inside
   the engine host, with the model in a process of its own; the display
-  policy of live conversion, in the core and measured, not yet wired in.
+  policy of live conversion, in the core and measured, not yet wired in;
+  reconversion of committed text (reverse lookup, protocol version 4, the
+  Windows frontend).
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but

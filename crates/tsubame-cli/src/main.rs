@@ -57,6 +57,7 @@ USAGE:
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
+    tsubame bench reverse --data <FILE> [OPTIONS]
     tsubame bench suggest --data <FILE> [OPTIONS]
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
@@ -155,6 +156,13 @@ bench context: what remembering the class of the last committed word does.
     and the second converted, with and without the remembered class.
         --data <FILE>     Evaluation items
 
+bench reverse: reverse lookup (for reconversion), measured by reading each
+    item's text back and comparing with its reading
+        --data <FILE>     Evaluation items
+        --dump <FILE>     Write each item's result (index, errors, text,
+                          expected reading, reading found), tab-separated
+        --fail-under <PCT>  Exit with an error if fewer readings than this
+                          are exactly right
 bench suggest: how often the suggestions offer what the user goes on to type.
     Each author's sentences in order: their phrases are typed kana by kana
     and the suggestions checked, then the author's text is committed, which
@@ -256,6 +264,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),
+        (Some("bench"), Some("reverse")) => bench_reverse(&raw[2..]),
         (Some("bench"), Some("suggest")) => bench_suggest(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
         (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
@@ -869,6 +878,52 @@ fn bench_context(raw: &[String]) -> Result<(), String> {
         bench::learning::split_sentences(&dict, &items).render()
     );
     Ok(())
+}
+
+fn bench_reverse(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            value("dump", None),
+            value("fail-under", None),
+        ],
+    )?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench reverse` needs --data <evaluation items>".to_string());
+    };
+    let floor = match args.get("fail-under") {
+        None => None,
+        Some(text) => Some(
+            text.parse::<f64>()
+                .ok()
+                .filter(|floor| floor.is_finite())
+                .ok_or_else(|| format!("`--fail-under` expects a percentage, got `{text}`"))?,
+        ),
+    };
+    let items = bench::load_items(data)?;
+    let (_, dict) = open_dict(&args)?;
+    if !dict.has_reverse_index() {
+        return Err(
+            "the dictionary has no reverse index; build it again with `tsubame dict build`"
+                .to_string(),
+        );
+    }
+    let mut report = bench::reverse::run(&dict, &items);
+    println!("tsubame reverse lookup benchmark: {data}, each text read back to its reading");
+    println!("machine     {}", bench::machine::describe());
+    print!("{}", report.render());
+    if let Some(path) = args.get("dump") {
+        std::fs::write(path, report.render_dump()).map_err(|e| format!("writing {path}: {e}"))?;
+    }
+    match floor {
+        Some(floor) if report.accuracy() < floor => Err(format!(
+            "{:.1}% of readings are exactly right, below the required {floor:.1}%",
+            report.accuracy()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn bench_suggest(raw: &[String]) -> Result<(), String> {

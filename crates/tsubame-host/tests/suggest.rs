@@ -12,7 +12,10 @@ use tsubame_host::event::Event;
 use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE, SUGGESTIONS_FILE};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
-use tsubame_ipc::proto::{Composition, ErrorCode, SuggestionSettings, SuggestionSource, Want};
+use tsubame_ipc::inline::{InlineClient, InlineOptions};
+use tsubame_ipc::proto::{
+    Composition, ErrorCode, Setting, SuggestionSettings, SuggestionSource, Want,
+};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -111,6 +114,34 @@ fn suggestions_come_with_the_composition_once_asked_for() {
 
     drop(one);
     drop(client);
+    host.shutdown();
+}
+
+#[test]
+fn a_frontend_of_version_4_is_refused_suggestions_and_keeps_its_connection() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(10),
+    };
+    // Version 4 has reconversion but no suggestions.
+    let mut frontend = InlineClient::connect_up_to(&fixture.endpoint, options, 4).unwrap();
+    assert_eq!(frontend.protocol_version(), 4);
+    for refused in [
+        frontend.configure(Setting::Suggestions(5)),
+        frontend.forget_suggestion("にほん", "日本").map(drop),
+    ] {
+        assert!(
+            matches!(refused, Err(ClientError::Host(ErrorCode::Unsupported))),
+            "{refused:?}"
+        );
+    }
+    let composition = frontend.input("niho", Want::BEST).unwrap();
+    assert_eq!(composition.kana, "にほ");
+    assert!(composition.suggestions.is_empty());
+    frontend.cancel().unwrap();
+    drop(frontend);
     host.shutdown();
 }
 

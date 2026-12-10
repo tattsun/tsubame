@@ -282,7 +282,7 @@ interface!(ITfThreadMgr, ITfThreadMgrVtbl, 0xaa80e801_2021_11d2_93e0_0060b067b86
     fn SetFocus(pdimfocus: *mut c_void) -> HRESULT;
     fn AssociateFocus(hwnd: HWND, pdimnew: *mut c_void, ppdimprev: *mut *mut c_void) -> HRESULT;
     skip IsThreadFocus;
-    skip GetFunctionProvider;
+    fn GetFunctionProvider(clsid: *const GUID, ppfuncprov: *mut *mut c_void) -> HRESULT;
     skip EnumFunctionProviders;
     skip GetGlobalCompartment;
 );
@@ -336,7 +336,7 @@ interface!(ITfRange, ITfRangeVtbl, 0xaa80e7ff_2021_11d2_93e0_0060b067b86e;
     skip GetGravity;
     skip SetGravity;
     fn Clone(ppclone: *mut *mut c_void) -> HRESULT;
-    skip GetContext;
+    fn GetContext(ppcontext: *mut *mut c_void) -> HRESULT;
 );
 
 interface!(ITfInsertAtSelection, ITfInsertAtSelectionVtbl, 0x55ce16ba_3014_41c1_9ceb_fade1446ac6c;
@@ -363,6 +363,11 @@ interface!(ITfContextView, ITfContextViewVtbl, 0x2433bf8e_0f9b_435c_ba2c_1806119
     fn GetTextExt(ec: u32, prange: *mut c_void, prc: *mut RECT, pfclipped: *mut BOOL) -> HRESULT;
     fn GetScreenExt(prc: *mut RECT) -> HRESULT;
     fn GetWnd(phwnd: *mut HWND) -> HRESULT;
+);
+
+interface!(ITfSourceSingle, ITfSourceSingleVtbl, 0x73131f9c_56a9_49dd_b0ee_d046633f7528;
+    fn AdviseSingleSink(tid: u32, riid: *const GUID, punk: *mut c_void) -> HRESULT;
+    fn UnadviseSingleSink(tid: u32, riid: *const GUID) -> HRESULT;
 );
 
 interface!(ITfSource, ITfSourceVtbl, 0x4ea48a35_60ae_446f_8fd6_e6a8d82459f7;
@@ -551,6 +556,25 @@ interface!(ITfLangBarItemButton, ITfLangBarItemButtonVtbl, 0x28c7f1d0_de25_11d2_
     fn OnMenuSelect(wid: u32) -> HRESULT;
     fn GetIcon(phicon: *mut HICON) -> HRESULT;
     fn GetText(pbstrtext: *mut BSTR) -> HRESULT;
+);
+
+interface!(ITfFunctionProvider, ITfFunctionProviderVtbl, 0x101d6610_0990_11d3_8df0_00105a2799b5;
+    fn GetType(pguid: *mut GUID) -> HRESULT;
+    fn GetDescription(pbstrdesc: *mut BSTR) -> HRESULT;
+    fn GetFunction(rguid: *const GUID, riid: *const GUID, ppunk: *mut *mut c_void) -> HRESULT;
+);
+
+interface!(ITfFunction, ITfFunctionVtbl, 0xdb593490_098f_11d3_8df0_00105a2799b5;
+    fn GetDisplayName(pbstrname: *mut BSTR) -> HRESULT;
+);
+
+// `ITfFnReconversion` extends `ITfFunction`: its table starts with the one
+// method above.
+interface!(ITfFnReconversion, ITfFnReconversionVtbl, 0x4cea93c0_0a58_11d3_8df0_00105a2799b5;
+    fn GetDisplayName(pbstrname: *mut BSTR) -> HRESULT;
+    fn QueryRange(prange: *mut c_void, ppnewrange: *mut *mut c_void, pfconvertable: *mut BOOL) -> HRESULT;
+    fn GetReconversion(prange: *mut c_void, ppcandlist: *mut *mut c_void) -> HRESULT;
+    fn Reconvert(prange: *mut c_void) -> HRESULT;
 );
 
 interface!(ITfDisplayAttributeProvider, ITfDisplayAttributeProviderVtbl, 0xfee47777_163c_4769_996a_6e9c50ad8f54;
