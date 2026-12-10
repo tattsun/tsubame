@@ -102,14 +102,19 @@ impl Peer {
         let _ = self.connection.write_all(bytes, Duration::from_secs(5));
     }
 
-    /// Answers the client's handshake.
+    /// Answers the client's handshake as a host that speaks version 1.
     pub fn greet(&mut self) {
+        self.greet_as(1);
+    }
+
+    /// Answers the client's handshake, choosing `version`.
+    pub fn greet_as(&mut self, version: u16) {
         let (seq, request) = self.recv().expect("the client sends a handshake");
         assert!(matches!(request, Request::Hello { .. }));
         self.send(
             seq,
             &Reply::HelloAck {
-                version: 1,
+                version,
                 state: EngineState::Ready,
             },
         );

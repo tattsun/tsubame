@@ -45,10 +45,16 @@ pub enum Key {
     Convert,
     /// The non-convert key of a Japanese keyboard (無変換).
     NonConvert,
-    /// F6: write the reading in hiragana.
+    /// F6 (or Ctrl+U): write the reading in hiragana.
     Hiragana,
-    /// F7: write the reading in katakana.
+    /// F7 (or Ctrl+I): write the reading in katakana.
     Katakana,
+    /// F8 (or Ctrl+O): write the reading in half-width katakana.
+    HalfKatakana,
+    /// F9 (or Ctrl+P): write the typed keys as full-width letters.
+    FullAlphanumeric,
+    /// F10 (or Ctrl+T): write the typed keys as they are.
+    HalfAlphanumeric,
     /// Switch between Japanese and direct input (半角/全角, or Alt+` on a
     /// keyboard without that key).
     ToggleMode,
@@ -147,6 +153,9 @@ pub mod vk {
     pub const RWIN: u32 = 0x5C;
     pub const F6: u32 = 0x75;
     pub const F7: u32 = 0x76;
+    pub const F8: u32 = 0x77;
+    pub const F9: u32 = 0x78;
+    pub const F10: u32 = 0x79;
     pub const NUMLOCK: u32 = 0x90;
     pub const SCROLL: u32 = 0x91;
     pub const LSHIFT: u32 = 0xA0;
@@ -169,9 +178,32 @@ pub mod vk {
     pub const DBE_DBCSCHAR: u32 = 0xF4;
 }
 
+/// The letter keys that, with Ctrl, stand in for keys a keyboard may not
+/// have within reach: the customary alternatives of Japanese input methods
+/// on Windows. Outside a composition the state machine leaves them, like
+/// every Ctrl combination, to the application.
+fn with_ctrl(vk: u32) -> Option<Key> {
+    Some(match vk {
+        0x48 => Key::Backspace,        // H
+        0x4D => Key::Enter,            // M
+        0x55 => Key::Hiragana,         // U
+        0x49 => Key::Katakana,         // I
+        0x4F => Key::HalfKatakana,     // O
+        0x50 => Key::FullAlphanumeric, // P
+        0x54 => Key::HalfAlphanumeric, // T
+        _ => return None,
+    })
+}
+
 /// Turns a Windows key press into what it means to the composition.
 pub fn translate(raw: RawKey) -> KeyEvent {
-    let key = match raw.vk {
+    // Ctrl with Alt is AltGr on many layouts: not a Ctrl combination.
+    let stand_in = if raw.ctrl && !raw.alt && !raw.shift {
+        with_ctrl(raw.vk)
+    } else {
+        None
+    };
+    let key = stand_in.unwrap_or_else(|| match raw.vk {
         vk::SHIFT
         | vk::CONTROL
         | vk::MENU
@@ -208,12 +240,15 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         vk::END => Key::End,
         vk::F6 => Key::Hiragana,
         vk::F7 => Key::Katakana,
+        vk::F8 => Key::HalfKatakana,
+        vk::F9 => Key::FullAlphanumeric,
+        vk::F10 => Key::HalfAlphanumeric,
         vk::PROCESSKEY | vk::PACKET => Key::Other,
         _ => match raw.character {
             Some(c) if is_typed_character(c) => Key::Char(c),
             _ => Key::Other,
         },
-    };
+    });
     KeyEvent {
         key,
         shift: raw.shift,
@@ -288,10 +323,50 @@ mod tests {
             (vk::NONCONVERT, Key::NonConvert),
             (vk::F6, Key::Hiragana),
             (vk::F7, Key::Katakana),
+            (vk::F8, Key::HalfKatakana),
+            (vk::F9, Key::FullAlphanumeric),
+            (vk::F10, Key::HalfAlphanumeric),
         ] {
             // A space bar reports a space as its character; the name wins.
             assert_eq!(translate(raw(code, Some(' '))).key, key, "{code:#x}");
         }
+    }
+
+    #[test]
+    fn ctrl_with_a_letter_stands_in_for_keys_out_of_reach() {
+        let ctrl = |code: u32, c: char| RawKey {
+            ctrl: true,
+            ..raw(code, Some(c))
+        };
+        for (code, c, key) in [
+            (0x48, 'h', Key::Backspace),
+            (0x4D, 'm', Key::Enter),
+            (0x55, 'u', Key::Hiragana),
+            (0x49, 'i', Key::Katakana),
+            (0x4F, 'o', Key::HalfKatakana),
+            (0x50, 'p', Key::FullAlphanumeric),
+            (0x54, 't', Key::HalfAlphanumeric),
+        ] {
+            let event = translate(ctrl(code, c));
+            assert_eq!(event.key, key, "{c}");
+            // Still marked as a Ctrl combination: outside a composition it
+            // is the application's shortcut.
+            assert!(event.ctrl);
+            // Not with Alt (AltGr) or Shift, and not without Ctrl.
+            let alt_gr = RawKey {
+                alt: true,
+                ..ctrl(code, c)
+            };
+            assert_eq!(translate(alt_gr).key, Key::Char(c));
+            let shifted = RawKey {
+                shift: true,
+                ..ctrl(code, c)
+            };
+            assert_eq!(translate(shifted).key, Key::Char(c));
+            assert_eq!(translate(raw(code, Some(c))).key, Key::Char(c));
+        }
+        // Other letters stay letters.
+        assert_eq!(translate(ctrl(0x43, 'c')).key, Key::Char('c'));
     }
 
     #[test]

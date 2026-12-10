@@ -137,10 +137,11 @@ fn a_committed_choice_comes_first_next_time_and_can_be_taken_back() {
     host.shutdown();
 }
 
-/// The Windows text service uses the thread-free client, which speaks
-/// version 1 of the protocol. It needs none of version 2 to be learned from:
-/// its commits teach like anyone's, and a composition it cancels (which is
-/// what it does in a private field) teaches nothing.
+/// A frontend that speaks version 1 of the protocol (the first Windows text
+/// service did; here the thread-free client is held to it) needs none of
+/// version 2 to be learned from: its commits teach like anyone's, and a
+/// composition it cancels (which is what that text service did in a private
+/// field) teaches nothing.
 #[test]
 fn a_version_1_frontend_is_learned_from_without_knowing() {
     let fixture = Fixture::new();
@@ -149,7 +150,7 @@ fn a_version_1_frontend_is_learned_from_without_knowing() {
         call_timeout: Duration::from_secs(10),
         connect_timeout: Duration::from_secs(10),
     };
-    let mut frontend = InlineClient::connect(&fixture.endpoint, options).unwrap();
+    let mut frontend = InlineClient::connect_up_to(&fixture.endpoint, options, 1).unwrap();
     assert_eq!(frontend.protocol_version(), 1);
     assert_eq!(frontend.status().unwrap().protocol_version, 1);
 

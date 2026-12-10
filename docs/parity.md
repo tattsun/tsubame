@@ -80,6 +80,11 @@ in the tables):
    applications.
 10. It is installed by an unsigned script, and nothing updates it.
 
+Items 1 to 3 describe the first milestone of the Windows frontend. Its
+second milestone builds them, as far as automation can tell (nobody has used
+it): the rows below say what exists now, and
+[windows-frontend.md](windows-frontend.md) what was and was not verified.
+
 On macOS there is nothing to switch to yet.
 
 ## 1. Input methods and key bindings
@@ -89,12 +94,12 @@ On macOS there is nothing to switch to yet.
 | Romaji input | ✅ | ✅ | ✅ its own input source, "Japanese – Romaji" | ✅ engine and Win | — | M1; Z `protocol/config.proto`; A16; R1 |
 | Kana input (JIS kana layout) | ✅ can be toggled with Alt+カタカナひらがな if enabled in settings | ✅ `PreeditMethod` `KANA` | ✅ "Japanese – Kana" | ❌ the protocol accepts a kana reading, but the frontend lets every non-ASCII key through | P2 | M1, M2; Z `protocol/config.proto`; A16; R5, R8 `tsubame-frontend/src/key.rs` |
 | Thumb shift (NICOLA) | ❓ not looked for | ❌ not built in; the maintainer describes an experimental setup through the romaji table | ❓ not looked for | ❌ | P3 | G3 (2023-05-05) |
-| Full-width digits and symbols while composing (`？`, `！`, `（）`, `１２３`) | ❓ no page states the default | ✅ a width rule per character group; every group is full-width in the composition by default | ✅ "Full-width numeral characters" option | ❌ only `-,.[]/~` have rules; anything else stays as typed, so `?` gives a half-width `?` | **P1** | Z `config/character_form_manager.cc`; A1; R8 `tsubame-core/src/romaji_default.tsv`, R9 |
-| Full-width space in Japanese mode; the other width with Shift+Space | ✅ sec.: follows the input mode, or always full, or always half; Shift+Space gives the other width | ✅ `space_character_form`; `InsertAlternateSpace` | ❓ | ❌ the space bar is passed to the application outside a composition, which gives a half-width space | **P1** | m1, m5, m6; Z `protocol/config.proto`, `data/keymap/ms-ime.tsv`; R8 `tsubame-frontend/src/machine.rs` |
-| Latin words inside Japanese text: Shift switches to alphanumeric for the rest of the composition | ❓ | ✅ `shift_key_mode_switch`, default alphanumeric | ✅ "Shift key action": katakana or Romaji mode | ❌ a capital letter stays, the letters after it become kana | **P1** | Z `protocol/config.proto`; A1; R9 |
+| Full-width digits and symbols while composing (`？`, `！`, `（）`, `１２３`) | ❓ no page states the default | ✅ a width rule per character group; every group is full-width in the composition by default | ✅ "Full-width numeral characters" option | ✅ Win: symbols full-width; digits shown full-width and converted as typed. The rule is in the frontend, not in the romaji table; `1,000` gives `１、０００` | **P1** | Z `config/character_form_manager.cc`; A1; R8 `tsubame-core/src/romaji_default.tsv`, R9 |
+| Full-width space in Japanese mode; the other width with Shift+Space | ✅ sec.: follows the input mode, or always full, or always half; Shift+Space gives the other width | ✅ `space_character_form`; `InsertAlternateSpace` | ❓ | ✅ Win: full-width with nothing typed; Shift+Space is left to the application | **P1** | m1, m5, m6; Z `protocol/config.proto`, `data/keymap/ms-ime.tsv`; R8 `tsubame-frontend/src/machine.rs` |
+| Latin words inside Japanese text: Shift switches to alphanumeric for the rest of the composition | ❓ | ✅ `shift_key_mode_switch`, default alphanumeric | ✅ "Shift key action": katakana or Romaji mode | ✅ Win: a capital letter starts a Latin run that lasts until the commit; after two capitals a small letter is kana again (`PCを`). Not a setting | **P1** | Z `protocol/config.proto`; A1; R9 |
 | Automatic alphanumeric for `http`, `www.` | ❓ | ✅ `auto_switch_composition_mode` | ✅ `http:`, `www.`, `file:` | ❌ | P3 | Z `composer/mode_switching_handler.cc`; A13 |
 | Input modes: hiragana, full- and half-width katakana, full- and half-width alphanumeric | ✅ five modes | ✅ | ✅ each mode can be enabled or hidden | ❌ Japanese (hiragana) and direct input only | P2 | M1, M2; Z `docs/configurations.md`; A1, A2; R2 |
-| Switching between Japanese and direct input: 半角/全角, Alt+\` | ✅ | ✅ | — (英数 and かな keys) | ✅ Win; the keys are not registered with Windows as preserved keys, so some applications may not route them | — | M1; Z `data/keymap/ms-ime.tsv`; R2, R3 |
+| Switching between Japanese and direct input: 半角/全角, Alt+\` | ✅ | ✅ | — (英数 and かな keys) | ✅ Win, registered with Windows as preserved keys; 変換 switches on from direct input | — | M1; Z `data/keymap/ms-ime.tsv`; R2, R3 |
 | Mode keys: 英数, カタカナひらがな, 無変換 cycling kana types, Shift+無変換 | ✅ | ✅ | ✅ Control+Shift+J/K/L/; and Option+Shift shortcuts, 英数, かな | ◐ ひらがな and カタカナ switch Japanese input on, 英数 off; there are no other modes to switch to | P2 | M1; Z `data/keymap/ms-ime.tsv`; A2; R8 `key.rs` |
 | 変換/無変換 as "IME on"/"IME off"; ImeOn/ImeOff keys | ✅ four keys can be reassigned (無変換, 変換, Ctrl+Space, Shift+Space); dedicated ImeOn/ImeOff keys | ✅ an overlay keymap for 変換/無変換 | — (英数/かな do this) | ◐ ImeOn/ImeOff virtual keys work; 変換 and 無変換 cannot be reassigned | P2 | M5, M7; m6; Z `data/keymap/overlay_henkan_muhenkan_to_ime_on_off.tsv`; R8 `key.rs` |
 | Key-binding presets | ◐ two templates: Microsoft IME, ATOK | ✅ ATOK, MS-IME, Kotoeri, custom | ◐ one switch, "Windows-like shortcuts" | ❌ one fixed key table | P2 | M1; Z `data/keymap/`; A1, A4; R3 |
@@ -102,8 +107,8 @@ On macOS there is nothing to switch to yet.
 | Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ engine: a table can be replaced over the protocol; there is no way for a user to do it | P2 | M11, m5; Z `gui/config_dialog/roman_table_editor.cc`; A14; R5 |
 | Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only by replacing the romaji table | P2 | m1, M2; Z `protocol/config.proto`; A1 |
 | Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ only by replacing the romaji table | P3 | Z `protocol/config.proto`; A1 |
-| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ❌ "you find out which mode you are in by typing" | **P1** | M1, M2; Z `win32/tip/tip_lang_bar.cc`, `mac/Info.plist`; A18, A21; R2, R3 |
-| Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ❌ selecting tsubame always starts Japanese input; a thread's direct mode is forgotten | **P1** | M17; Z `win32/tip/tip_thread_context.cc`; A18; R2 |
+| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ Win: an あ / A item for the taskbar's input indicator, clickable; no menu, no icon of tsubame's own, never seen on a real taskbar | **P1** | M1, M2; Z `win32/tip/tip_lang_bar.cc`, `mac/Info.plist`; A18, A21; R2, R3 |
+| Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ Win: a thread starts in direct input unless Windows' own record of the mode says otherwise, and keeps its mode; not a setting | **P1** | M17; Z `win32/tip/tip_thread_context.cc`; A18; R2 |
 | A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m6; Z `renderer/win32/indicator_window.cc`; A2 |
 | Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M16, M8; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P2 |
 | Conversion when a punctuation mark is typed | ❓ | ✅ off by default | ✅ "Convert with punctuation" | ❌ | P3 | G1 (166767); A1 |
@@ -122,13 +127,13 @@ convenience.
 | Choosing a candidate with the mouse | ❓ not looked up | ❓ not looked up | ✅ tabs are clickable; candidates ❓ | ❌ the window ignores clicks | P2 | A3; R2 |
 | A larger view of the candidates (Tab) | ✅ a table when there are ten or more | ◐ a cascading second window | ✅ tabs that group candidates | ❌ | P3 | M1, M6; Z `protocol/config.proto`; A3 |
 | Moving between phrases (文節) with ← → | ❓ current IME; ✅ old IME, sec. | ✅ | ✅ | ✅ Win | — | m8; Z `data/keymap/ms-ime.tsv`; A3; R3 |
-| Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ◐ engine: ✅ (`PHRASES` with fixed boundaries, protocol version 2). Win: ❌, it speaks version 1 and guesses phrases from kana and kanji | **P1** | m8; Z `data/keymap/ms-ime.tsv`; A3, A4; R5, R2 |
+| Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ✅ engine (`PHRASES` with fixed boundaries, protocol version 2) and Win | **P1** | m8; Z `data/keymap/ms-ime.tsv`; A3, A4; R5, R2 |
 | Committing only the first phrase (Ctrl+↓) | ❓ | ✅ | ❓ | ❌ | P3 | Z `data/keymap/ms-ime.tsv` |
-| Moving the cursor inside the composition, deleting and inserting there | ❓ not on the pages read | ✅ | ❓ | ❌ only typing at the end and Backspace | **P1** | Z `data/keymap/ms-ime.tsv`; R8 `machine.rs` |
+| Moving the cursor inside the composition, deleting and inserting there | ❓ not on the pages read | ✅ | ❓ | ✅ Win: ← → Home End, Delete, typing and Backspace at the cursor | **P1** | Z `data/keymap/ms-ime.tsv`; R8 `machine.rs` |
 | Re-conversion of committed text | ✅ the 変換 key on selected or committed text; Windows key + / | ✅ Windows (変換 key, TSF reconversion function) and macOS (Control+Shift+R, かな twice) | ✅ Control+Shift+R, かな twice; "in some apps" | ❌ no reverse lookup from text to reading in the engine, nothing in the frontend | **P1** | M1, M15; Z `win32/tip/tip_reconvert_function.cc`, `mac/mozc_imk_input_controller.mm`; A6; R2 |
-| Undoing the last commit (Ctrl+Backspace) | ❓ current IME; ✅ old IME, sec. | ✅ up to ten steps, and it takes the learning back | ◐ "Undo conversion" keys exist; what they cover after a commit is not stated | ◐ engine: `UNDO_COMMIT` takes the learning back; the frontend never sends it and restores no text | P2 | m8; Z `session/session.cc`; A4; R5 |
+| Undoing the last commit (Ctrl+Backspace) | ❓ current IME; ✅ old IME, sec. | ✅ up to ten steps, and it takes the learning back | ◐ "Undo conversion" keys exist; what they cover after a commit is not stated | ◐ Win: Ctrl+Backspace restores the conversion and takes the learning back, one step, where the application shows its text to input methods (not behind the compatibility layer for older applications); Ctrl+Z or Backspace right after a commit also take the learning back | P2 | m8; Z `session/session.cc`; A4; R5 |
 | F6 hiragana, F7 katakana | ✅ | ✅ | ✅ also Control+J/K | ✅ Win | — | M1; Z `data/keymap/ms-ime.tsv`; A4; R3 |
-| F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ❌ | **P1** | M1; Z `data/keymap/ms-ime.tsv`; A4; R8 `key.rs` |
+| F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ✅ Win, with Ctrl+U, I, O, P, T | **P1** | M1; Z `data/keymap/ms-ime.tsv`; A4; R8 `key.rs` |
 | Ctrl+U/I/O/P/T for the same | ✅ sec. only | ✅ | ✅ its own Control keys | ❌ Ctrl keys are swallowed during a composition | P2 | m3, m5; Z `data/keymap/ms-ime.tsv`; R8 `machine.rs` |
 | 無変換 cycles hiragana → katakana → half-width katakana | ✅ | ✅ | — | ◐ 無変換 gives katakana only | P3 | M1; Z `data/keymap/ms-ime.tsv`; R3 |
 | Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ engine: hiragana and katakana of the phrase (version 2); no half-width katakana, no full-width Latin | P2 | m5; Z `rewriter/transliteration_rewriter.cc`; R5 |
@@ -229,7 +234,7 @@ dictionary has to come along in one step.
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine and command line; no screen for it | P2 | M1; G1 (166765); A1; R4 |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M3; G1 (166765); A1; R4 |
 | Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ❌ what was learned cannot be listed (the file is plain text) | P3 | M1, m5; Z `data/keymap/ms-ime.tsv`; R5 |
-| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ engine: "secure input" per connection in protocol version 2; nothing a user can switch, and Win speaks version 1 | P2 | M1; Z `protocol/config.proto`; G2; A10; R4, R5 |
+| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ engine: "secure input" per connection in protocol version 2, which Win uses for fields that declare themselves private; nothing a user can switch | P2 | M1; Z `protocol/config.proto`; G2; A10; R4, R5 |
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ Win: a field with the private input scope teaches nothing. Compiled, never exercised | — | M9; Z `win32/tip/tip_input_mode_manager.cc`; R2 |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R2 |
 | Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | — no suggestions yet | P3 | Z `protocol/config.proto` |
@@ -402,7 +407,8 @@ speed or accuracy; it is a list of properties.
   converter process with ordinary applications was not checked.
 * **Learning is taken back when a commit is undone** in the engine
   (`UNDO_COMMIT`); Mozc does the same on Ctrl+Backspace. The Windows
-  frontend does not send it yet.
+  frontend sends it for Ctrl+Backspace, Ctrl+Z and Backspace right after a
+  commit.
 
 ## What to build next
 

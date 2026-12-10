@@ -100,11 +100,19 @@ fn attribute_property(context: &ITfContext) -> Result<ITfProperty, HRESULT> {
 /// Puts the cursor at the end of `range`.
 fn cursor_to_end(ec: u32, context: &ITfContext, range: &ITfRange) -> Result<(), HRESULT> {
     let caret = clone_range(range)?;
+    // SAFETY: `ec` is the cookie of the running edit session.
+    unsafe {
+        check(caret.Collapse(ec, TF_ANCHOR_END))?;
+    }
+    select(ec, context, &caret)
+}
+
+/// Makes `caret` the selection of `context`.
+fn select(ec: u32, context: &ITfContext, caret: &ITfRange) -> Result<(), HRESULT> {
     // SAFETY: `ec` is the cookie of the running edit session; the
     // selection structure points to a live range for the duration of the
     // call.
     unsafe {
-        check(caret.Collapse(ec, TF_ANCHOR_END))?;
         let selection = TF_SELECTION {
             range: caret.as_raw(),
             style: TF_SELECTIONSTYLE {
@@ -155,6 +163,68 @@ pub unsafe fn start_composition(
     }
 }
 
+/// Starts a composition over `text`, final text that was inserted before,
+/// if that is what stands right in front of the cursor with nothing
+/// selected. Nothing in the document is changed; what the composition
+/// shows is set afterwards ([`render`]). An error means the text is not
+/// there (any more), or the application would not say or would not start
+/// a composition; the document is as it was.
+///
+/// # Safety
+/// `sink` must be a live `ITfCompositionSink`.
+pub unsafe fn start_composition_over(
+    ec: u32,
+    context: &ITfContext,
+    text: &[u16],
+    sink: *mut c_void,
+) -> Result<ITfComposition, HRESULT> {
+    let compositions: ITfContextComposition = context.cast()?;
+    let len = i32::try_from(text.len()).map_err(|_| E_FAIL)?;
+    if len == 0 {
+        return Err(E_FAIL);
+    }
+    let mut selection = TF_SELECTION::default();
+    let mut fetched = 0;
+    // SAFETY: there is room for the one selection asked for; `fetched` is
+    // valid for writes. A returned range comes with a reference for us.
+    let range = unsafe {
+        check(context.GetSelection(ec, TF_DEFAULT_SELECTION, 1, &mut selection, &mut fetched))?;
+        ITfRange::from_raw(selection.range).ok_or(E_FAIL)?
+    };
+    if fetched == 0 {
+        return Err(E_FAIL);
+    }
+    let mut empty = 0;
+    let mut moved = 0;
+    // One unit more than the text: if the application has more to give
+    // than was asked for, what is there is something else.
+    let mut found = vec![0u16; text.len() + 1];
+    let mut got = 0u32;
+    // SAFETY: `ec` is the running session's cookie; the out-pointers are
+    // valid, and `found` is valid for the length that is passed. `sink`
+    // is a live sink object, of which the framework takes its own
+    // reference.
+    unsafe {
+        check(range.IsEmpty(ec, &mut empty))?;
+        if empty == 0 {
+            // Something is selected: typing would replace it, and so
+            // would we.
+            return Err(E_FAIL);
+        }
+        check(range.ShiftStart(ec, -len, &mut moved, ptr::null()))?;
+        if moved != -len {
+            return Err(E_FAIL);
+        }
+        check(range.GetText(ec, 0, found.as_mut_ptr(), found.len() as u32, &mut got))?;
+        if found.get(..got as usize) != Some(text) {
+            return Err(E_FAIL);
+        }
+        let mut composition = ptr::null_mut();
+        check(compositions.StartComposition(ec, range.as_raw(), sink, &mut composition))?;
+        ITfComposition::from_raw(composition).ok_or(E_FAIL)
+    }
+}
+
 /// The part of a composition's range from `start` to `end`, in UTF-16
 /// units from the start of the composition.
 fn sub_range(ec: u32, whole: &ITfRange, start: usize, end: usize) -> Result<ITfRange, HRESULT> {
@@ -171,7 +241,7 @@ fn sub_range(ec: u32, whole: &ITfRange, start: usize, end: usize) -> Result<ITfR
 }
 
 /// Makes the composition show `preedit`: its text, the display attribute of
-/// each span, and the cursor at the end.
+/// each span, and the cursor where the preedit has it.
 pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(), HRESULT> {
     let range = range_of(&doc.composition)?;
     let text = utf16(&preedit.text());
@@ -208,7 +278,15 @@ pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(),
             at += len;
         }
     }
-    cursor_to_end(ec, &doc.context, &range)
+    let caret = preedit.caret_utf16();
+    if caret >= text.len() {
+        return cursor_to_end(ec, &doc.context, &range);
+    }
+    // Inside the text. An application that cannot have the cursor there
+    // gets it at the end, where it was before there was a cursor to move.
+    sub_range(ec, &range, caret, caret)
+        .and_then(|at| select(ec, &doc.context, &at))
+        .or_else(|_| cursor_to_end(ec, &doc.context, &range))
 }
 
 /// Removes the display attributes from the composition's text.
