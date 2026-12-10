@@ -800,7 +800,8 @@ pub struct SupervisorOptions {
     /// Arguments for the host program besides the endpoint (for example
     /// `--dict <file>`).
     pub host_args: Vec<OsString>,
-    /// Settings applied to every new connection, in order.
+    /// Settings applied to every new connection, in order. A setting that
+    /// is newer than the host's protocol is left out.
     pub settings: Vec<Setting>,
     /// Shortest pause between attempts to connect.
     pub retry_min: Duration,
@@ -1123,7 +1124,11 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
 
         let attempt = Client::connect(&options.endpoint, client_options).and_then(|client| {
             for setting in &options.settings {
-                client.configure(setting.clone())?;
+                // A host older than the setting goes without it.
+                let request = Request::Configure(setting.clone());
+                if request.min_version() <= client.protocol_version() {
+                    client.configure(setting.clone())?;
+                }
             }
             Ok(client)
         });

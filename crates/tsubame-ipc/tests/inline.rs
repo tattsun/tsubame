@@ -15,8 +15,8 @@ use tsubame_ipc::inline::{InlineClient, InlineOptions, Link, LinkOptions};
 use tsubame_ipc::proto::codec::EncodeError;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MAX_FRAME_LEN,
-    MAX_READING_BYTES, Phrase, PhraseList, Reply, Request, Setting, TextList, Update, UpdateSource,
-    UserDataStatus, Want,
+    MAX_READING_BYTES, Phrase, PhraseList, Reply, Request, Setting, Suggestion, SuggestionSource,
+    TextList, Update, UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::{Connection, Listener, TransportError};
 
@@ -1114,4 +1114,93 @@ fn a_link_keeps_away_from_a_host_that_hangs_and_tries_it_with_a_short_deadline()
     link.with(t + 3 * sec, |client| client.cancel()).unwrap();
     assert_eq!(link.stalls(), 2);
     assert_eq!(link.state(), LinkState::Connected);
+}
+
+// ---------------------------------------------------------------------------
+// Version 4
+// ---------------------------------------------------------------------------
+
+#[test]
+fn suggestions_arrive_with_compositions_and_older_hosts_are_not_asked() {
+    // A host of version 4 is asked for suggestions, sends them with the
+    // composition, and is told to forget one.
+    let test = TestEndpoint::new();
+    let mut options = link_options(&test);
+    options.settings = vec![Setting::Suggestions(5)];
+    let (seen, requests) = mpsc::channel::<Request>();
+    let _host = FakeHost::start(&test.endpoint, move |mut peer: Peer| {
+        peer.greet_as(4);
+        while let Some((seq, request)) = peer.recv() {
+            let reply = match &request {
+                Request::Configure(Setting::Suggestions(5)) => Reply::Ack { revision: 0 },
+                Request::Input { .. } => {
+                    let Reply::Composition(mut composition) = composition(3, "蚊") else {
+                        unreachable!()
+                    };
+                    composition.suggestions = vec![Suggestion {
+                        text: "蚊取り線香".to_string(),
+                        reading: "かとりせんこう".to_string(),
+                        source: SuggestionSource::History,
+                    }];
+                    Reply::Composition(composition)
+                }
+                Request::ForgetSuggestion { .. } => Reply::Count { count: 1 },
+                other => panic!("unexpected {other:?}"),
+            };
+            let _ = seen.send(request);
+            peer.send(seq, &reply);
+        }
+    });
+    let mut link = Link::new(options);
+    let t = Instant::now();
+    assert_eq!(link.poll(t), LinkState::Connected);
+    assert_eq!(link.client().unwrap().protocol_version(), 4);
+    let typed = link
+        .with(t, |client| client.input("k", Want::BEST))
+        .unwrap();
+    assert_eq!(typed.suggestions.len(), 1);
+    assert_eq!(typed.suggestions[0].text, "蚊取り線香");
+    let forgotten = link.with(t, |client| {
+        client.forget_suggestion("かとりせんこう", "蚊取り線香")
+    });
+    assert_eq!(forgotten.unwrap(), 1);
+    assert!(matches!(
+        requests.recv_timeout(SOON).unwrap(),
+        Request::Configure(Setting::Suggestions(5))
+    ));
+    drop(link);
+
+    // A host of version 2 never hears of the setting, and the connection is
+    // made all the same.
+    let test = TestEndpoint::new();
+    let mut options = link_options(&test);
+    options.settings = vec![Setting::LateUpdates(Want::BEST), Setting::Suggestions(5)];
+    let (seen, requests) = mpsc::channel::<Request>();
+    let _host = FakeHost::start(&test.endpoint, move |mut peer: Peer| {
+        peer.greet_as(2);
+        while let Some((seq, request)) = peer.recv() {
+            let reply = match &request {
+                Request::Configure(Setting::LateUpdates(_)) => Reply::Ack { revision: 0 },
+                Request::Input { .. } => composition(1, "蚊"),
+                other => panic!("unexpected {other:?}"),
+            };
+            let _ = seen.send(request);
+            peer.send(seq, &reply);
+        }
+    });
+    let mut link = Link::new(options);
+    assert_eq!(link.poll(t), LinkState::Connected);
+    let typed = link
+        .with(t, |client| client.input("k", Want::BEST))
+        .unwrap();
+    assert!(typed.suggestions.is_empty());
+    assert!(matches!(
+        requests.recv_timeout(SOON).unwrap(),
+        Request::Configure(Setting::LateUpdates(_))
+    ));
+    assert!(matches!(
+        requests.recv_timeout(SOON).unwrap(),
+        Request::Input { .. }
+    ));
+    drop(link);
 }

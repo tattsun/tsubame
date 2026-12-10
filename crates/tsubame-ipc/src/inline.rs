@@ -62,10 +62,12 @@ use crate::proto::{
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against a host that only
-/// has version 1 the requests of version 2 (phrases, undo, secure input) are
-/// answered with [`ErrorCode::Unsupported`] and the connection stays usable;
-/// [`InlineClient::protocol_version`] says which it is.
-const MAX_VERSION: u16 = 2;
+/// has an older one, the requests that are newer (phrases, undo and secure
+/// input from version 2; suggestions from version 4) are answered with
+/// [`ErrorCode::Unsupported`] and the connection stays usable;
+/// [`InlineClient::protocol_version`] says which it is. (Version 3 added
+/// nothing a frontend uses.)
+const MAX_VERSION: u16 = 4;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -321,6 +323,20 @@ impl InlineClient {
     /// is learned from or kept.
     pub fn set_secure_input(&mut self, on: bool) -> Result<(), ClientError> {
         self.configure(Setting::SecureInput(on))
+    }
+
+    /// Protocol 4. Removes `text` for `reading` from the user's input
+    /// history: Ctrl+Delete on a suggestion. Returns how many entries went,
+    /// 0 or 1.
+    pub fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, ClientError> {
+        let request = Request::ForgetSuggestion {
+            reading: reading.to_string(),
+            text: text.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Count { count } => Ok(count),
+            _ => Err(self.protocol_error("unexpected reply to a forget request")),
+        }
     }
 
     /// What the host keeps for the user (counts only), and whether this
@@ -613,7 +629,8 @@ pub struct LinkOptions {
     pub endpoint: Endpoint,
     /// Options for each connection.
     pub client: InlineOptions,
-    /// Settings applied to every new connection, in order.
+    /// Settings applied to every new connection, in order. A setting that
+    /// is newer than the host's protocol is left out.
     pub settings: Vec<Setting>,
     /// Shortest pause between attempts to connect.
     pub retry_min: Duration,
@@ -798,7 +815,11 @@ impl Link {
         let attempt =
             InlineClient::connect(&self.options.endpoint, options).and_then(|mut client| {
                 for setting in &self.options.settings {
-                    client.configure(setting.clone())?;
+                    // A host older than the setting goes without it.
+                    let request = Request::Configure(setting.clone());
+                    if request.min_version() <= client.protocol_version() {
+                        client.configure(setting.clone())?;
+                    }
                 }
                 Ok(client)
             });

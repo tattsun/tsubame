@@ -2,8 +2,8 @@
 //! talks to the engine host.
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
-//! with fallbacks for a host that only has version 1) the state machine
-//! uses. Every call is expected to return quickly whether or not
+//! with fallbacks for a host that only has version 1, and suggestions from
+//! version 4) the state machine uses. Every call is expected to return quickly whether or not
 //! the host is there: [`HostEngine`] makes them with the thread-free client
 //! of `tsubame-ipc`, whose calls have short deadlines and which never waits
 //! for a host that is absent.
@@ -85,6 +85,14 @@ pub trait Engine {
     /// this connection must leave no trace.
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError>;
 
+    /// `FORGET_SUGGESTION` (protocol 4): removes a suggestion the user
+    /// typed before from their input history. Returns how many entries
+    /// went, 0 or 1. An engine without suggestions has nothing to forget.
+    fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
+        let _ = (reading, text);
+        Err(EngineError::Unsupported)
+    }
+
     /// A pushed update for the composition as the last reply described it,
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
@@ -130,6 +138,15 @@ impl HostEngine {
     /// [`LinkOptions::settings`].
     pub fn update_setting() -> Setting {
         Setting::LateUpdates(Want::BEST.with_segments())
+    }
+
+    /// The setting that makes the host send suggestions with each
+    /// composition, as many as the state machine shows. The host sends
+    /// fewer, or none, as the user's own settings say. Put it into
+    /// [`LinkOptions::settings`]; a host older than suggestions is not
+    /// asked.
+    pub fn suggestion_setting() -> Setting {
+        Setting::Suggestions(crate::machine::PAGE_SIZE as u8)
     }
 
     fn call<R>(
@@ -238,6 +255,10 @@ impl Engine for HostEngine {
 
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError> {
         self.call(|client| client.set_secure_input(on))
+    }
+
+    fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
+        self.call(|client| client.forget_suggestion(reading, text))
     }
 
     fn poll_update(&mut self) -> Option<(u64, Update)> {

@@ -34,6 +34,28 @@
 //! The keys, stage by stage, are in the table of `docs/windows-testing.md`,
 //! which the tests of this crate follow.
 //!
+//! # Suggestions
+//!
+//! A host that is asked to (`HostEngine::suggestion_setting`) sends with
+//! each composition what the user may be about to type: phrases they
+//! committed before, and words of the dictionary that begin with what is
+//! typed. They are shown as a list under the composition
+//! ([`Machine::suggestions`]) while typing, with the cursor at the end and
+//! outside a Latin run, in an ordinary field. The keys are Microsoft IME's:
+//!
+//! * Tab or Down enters the list at the first suggestion, Shift+Tab or Up at
+//!   the last; in the list they move the selection, as Space does. The
+//!   selected suggestion is what the composition shows.
+//! * Enter, or the digit of a suggestion, commits it; typing on commits it
+//!   and starts the next composition.
+//! * Ctrl+Delete removes the selected suggestion from the input history,
+//!   if it came from there (a dictionary's words cannot be removed).
+//! * Escape and Backspace leave the list, with the composition as typed;
+//!   any other key leaves it and then does what it does while typing.
+//!
+//! The host takes a suggestion that is committed for its whole reading, so
+//! that it is learned and remembered like a conversion.
+//!
 //! # Widths, and Latin words
 //!
 //! In Japanese input a symbol key types the full-width symbol (`？`), and
@@ -121,7 +143,8 @@
 use std::fmt;
 
 use tsubame_ipc::proto::{
-    Candidate, Composition, FixedPhrase, MAX_READING_BYTES, Phrase, Update, Want,
+    Candidate, Composition, FixedPhrase, MAX_READING_BYTES, Phrase, Suggestion, SuggestionSource,
+    Update, Want,
 };
 
 use crate::engine::{Engine, EngineError};
@@ -129,9 +152,10 @@ use crate::kana::{
     full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
 };
 use crate::key::{Key, KeyEvent};
-use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle};
+use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle, SuggestionList};
 
-/// Candidates shown at once. They are picked with the keys 1 to 9.
+/// Candidates shown at once, and suggestions at most. They are picked with
+/// the keys 1 to 9.
 pub const PAGE_SIZE: usize = 9;
 
 /// How many keys a composition may collect while the engine is away before
@@ -232,6 +256,19 @@ pub struct Stats {
     pub retractions: u32,
 }
 
+/// What a key did to the list of suggestions.
+enum Suggested {
+    /// All there is to do.
+    Done,
+    /// The selected suggestion is to be committed.
+    Commit,
+    /// The selected suggestion is to be committed, and this character typed
+    /// after it.
+    TypeOn(char),
+    /// Nothing; the key does what it does while typing.
+    Pass,
+}
+
 /// The keys that produced a stretch of kana.
 #[derive(Clone, PartialEq, Eq)]
 struct Chunk {
@@ -293,6 +330,12 @@ struct Typing {
     after: String,
     /// A Latin run is being typed: keys are inserted as they are.
     latin: Option<Latin>,
+    /// What the host suggested with its last reply, best first. Only while
+    /// the cursor is at the end and outside a Latin run, and gone with any
+    /// change the host did not make.
+    suggestions: Vec<Suggestion>,
+    /// Which suggestion is selected, once the user has entered the list.
+    chosen: Option<usize>,
 }
 
 /// A Latin word in the middle of Japanese input (`Windows`), started by a
@@ -378,11 +421,38 @@ impl Typing {
             // all there is to know about them.
             self.loose.clone_from(&composition.pending);
         }
+        self.suggestions = if self.after.is_empty() && self.latin.is_none() {
+            composition.suggestions
+        } else {
+            Vec::new()
+        };
+        self.suggestions.truncate(PAGE_SIZE);
+        self.chosen = None;
         self.kana = composition.kana;
         self.pending = composition.pending;
         self.reading = composition.reading;
         self.reading.push_str(&self.after);
         self.revision = connection.map(|connection| (connection, composition.revision));
+    }
+
+    /// Forgets what the host suggested: it was for something else.
+    fn drop_suggestions(&mut self) {
+        self.suggestions.clear();
+        self.chosen = None;
+    }
+
+    /// The selected suggestion, if the user has entered the list.
+    fn suggestion(&self) -> Option<&Suggestion> {
+        self.suggestions.get(self.chosen?)
+    }
+
+    /// What the composition shows: the selected suggestion, or what was
+    /// typed.
+    fn shown(&self) -> String {
+        match self.suggestion() {
+            Some(suggestion) => suggestion.text.clone(),
+            None => self.display(),
+        }
     }
 
     /// Makes the record of the keys cover the text again if it does not:
@@ -478,6 +548,7 @@ impl Typing {
 
     /// Brings `reading` up to date after a change the host did not make.
     fn changed_locally(&mut self) {
+        self.drop_suggestions();
         self.revision = None;
         self.reading.clone_from(&self.kana);
         self.reading.push_str(resolved(&self.pending));
@@ -515,6 +586,7 @@ impl Typing {
         let Some(c) = self.kana.pop() else {
             return settled;
         };
+        self.drop_suggestions();
         self.after.insert(0, c);
         self.latin = None;
         self.revision = None;
@@ -868,13 +940,24 @@ impl Machine {
     pub fn preedit(&self) -> Option<Preedit> {
         let (spans, caret) = match &self.state {
             State::Idle => return None,
-            State::Composing(typing) => (
-                vec![Span {
-                    text: typing.display(),
-                    style: SpanStyle::Input,
-                }],
-                Some(typing.caret()),
-            ),
+            State::Composing(typing) => match typing.suggestion() {
+                // A suggestion in place of what was typed, as a conversion
+                // would be shown.
+                Some(suggestion) => (
+                    vec![Span {
+                        text: suggestion.text.clone(),
+                        style: SpanStyle::Converted,
+                    }],
+                    None,
+                ),
+                None => (
+                    vec![Span {
+                        text: typing.display(),
+                        style: SpanStyle::Input,
+                    }],
+                    Some(typing.caret()),
+                ),
+            },
             State::Converting(conversion) => (
                 conversion
                     .segments
@@ -909,6 +992,30 @@ impl Machine {
             selected: segment.selected - first,
             position: segment.selected + 1,
             total: segment.candidates.len(),
+        })
+    }
+
+    /// The suggestions to display under the composition, if there are any.
+    /// Only while typing in an ordinary field: never in a private one.
+    pub fn suggestions(&self) -> Option<SuggestionList> {
+        let State::Composing(typing) = &self.state else {
+            return None;
+        };
+        if typing.suggestions.is_empty() || self.policy != Policy::Normal {
+            return None;
+        }
+        Some(SuggestionList {
+            items: typing
+                .suggestions
+                .iter()
+                .map(|suggestion| suggestion.text.clone())
+                .collect(),
+            selected: typing.chosen,
+            removable: typing
+                .suggestions
+                .iter()
+                .map(|suggestion| suggestion.source == SuggestionSource::History)
+                .collect(),
         })
     }
 
@@ -1082,6 +1189,9 @@ impl Machine {
         self.last = None;
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => {}
+            State::Composing(typing) if typing.chosen.is_some() => {
+                self.commit_suggestion(typing, engine, &mut out);
+            }
             State::Composing(typing) => self.commit_typing(typing, engine, &mut out),
             State::Converting(conversion) => self.commit_conversion(conversion, engine, &mut out),
         }
@@ -1097,7 +1207,7 @@ impl Machine {
         let text = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
-                let text = typing.display();
+                let text = typing.shown();
                 if typing.gather() {
                     self.synced = None;
                 }
@@ -1181,6 +1291,7 @@ impl Machine {
         match last.state {
             State::Composing(mut typing) => {
                 typing.revision = None;
+                typing.chosen = None;
                 State::Composing(typing)
             }
             State::Converting(mut conversion) => {
@@ -1203,6 +1314,27 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
+        if !typing.suggestions.is_empty() && self.policy == Policy::Normal {
+            match self.key_suggesting(&mut typing, event, engine, out) {
+                Suggested::Done => return State::Composing(typing),
+                Suggested::Commit => {
+                    let before = State::Composing(Typing {
+                        chosen: None,
+                        ..typing.clone()
+                    });
+                    self.commit_suggestion(typing, engine, out);
+                    self.remember(before, out);
+                    return State::Idle;
+                }
+                Suggested::TypeOn(c) => {
+                    // Typing on takes the suggestion and starts the next
+                    // composition.
+                    self.commit_suggestion(typing, engine, out);
+                    return self.type_char(Typing::default(), c, engine, out);
+                }
+                Suggested::Pass => {}
+            }
+        }
         if event.ctrl && matches!(event.key, Key::Char(_) | Key::Space) {
             // No shortcuts inside a composition; the key is swallowed so
             // that it does not act on the document underneath.
@@ -1303,11 +1435,110 @@ impl Machine {
                     awaiting: false,
                 })
             }
-            // There are no predictions for Tab to pick from, and the
-            // arrows with Shift or Ctrl have no meaning here: the keys are
-            // swallowed.
+            // Without suggestions there is nothing for Tab and the arrows
+            // to pick from, and the arrows with Shift or Ctrl have no
+            // meaning here: the keys are swallowed.
             _ => State::Composing(typing),
         }
+    }
+
+    /// A key while suggestions are shown: what it does to the list, and
+    /// what is left to do.
+    fn key_suggesting(
+        &mut self,
+        typing: &mut Typing,
+        event: &KeyEvent,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> Suggested {
+        let total = typing.suggestions.len();
+        let plain = !event.ctrl && !event.alt;
+        let mut step = |typing: &mut Typing, by: isize| {
+            typing.chosen = Some(match typing.chosen {
+                None if by > 0 => 0,
+                None => total - 1,
+                Some(at) => (at as isize + by).rem_euclid(total as isize) as usize,
+            });
+            out.changed = true;
+            Suggested::Done
+        };
+        let back = if event.shift { -1 } else { 1 };
+        match (event.key, typing.chosen) {
+            (Key::Tab, _) if plain => step(typing, back),
+            (Key::Down, _) if plain && !event.shift => step(typing, 1),
+            (Key::Up, _) if plain && !event.shift => step(typing, -1),
+            (Key::Space, Some(_)) if plain => step(typing, back),
+            (Key::Enter, Some(_)) if plain => Suggested::Commit,
+            (Key::Char(c), Some(_)) if plain => match c.to_digit(10) {
+                Some(digit) if (1..=total).contains(&(digit as usize)) => {
+                    typing.chosen = Some(digit as usize - 1);
+                    Suggested::Commit
+                }
+                _ => Suggested::TypeOn(c),
+            },
+            (Key::Delete, Some(at)) if event.ctrl && !event.alt => {
+                self.forget(typing, at, engine, out);
+                Suggested::Done
+            }
+            (Key::Escape | Key::Backspace, Some(_)) if plain => {
+                typing.chosen = None;
+                out.changed = true;
+                Suggested::Done
+            }
+            (_, Some(_)) => {
+                typing.chosen = None;
+                out.changed = true;
+                Suggested::Pass
+            }
+            (_, None) => Suggested::Pass,
+        }
+    }
+
+    /// Commits the selected suggestion. The host takes it for the reading
+    /// it was suggested for, if it still has the composition it suggested
+    /// it with.
+    fn commit_suggestion(
+        &mut self,
+        mut typing: Typing,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        let Some(text) = typing
+            .suggestion()
+            .map(|suggestion| suggestion.text.clone())
+        else {
+            self.commit_typing(typing, engine, out);
+            return;
+        };
+        let _ = self.synchronise(&mut typing, engine);
+        self.commit(text, engine, out);
+    }
+
+    /// Ctrl+Delete on suggestion `at`: removed from the user's input
+    /// history, and from the list. A suggestion from a dictionary stays.
+    fn forget(
+        &mut self,
+        typing: &mut Typing,
+        at: usize,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        let Some(suggestion) = typing.suggestions.get(at) else {
+            return;
+        };
+        if suggestion.source != SuggestionSource::History {
+            return;
+        }
+        let (reading, text) = (suggestion.reading.clone(), suggestion.text.clone());
+        if engine.forget_suggestion(&reading, &text).is_err() {
+            return;
+        }
+        typing.suggestions.remove(at);
+        typing.chosen = match typing.suggestions.len() {
+            0 => None,
+            left => Some(at.min(left - 1)),
+        };
+        out.changed = true;
     }
 
     /// The state after something was deleted while typing.
