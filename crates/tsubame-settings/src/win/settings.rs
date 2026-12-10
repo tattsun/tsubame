@@ -1,0 +1,404 @@
+//! The settings window: the groups of `tsubame_settings::settings::PAGES`,
+//! one control per item, taking effect as they are changed.
+
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL,
+    ES_READONLY, IDCANCEL, KillTimer, SetTimer, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+};
+
+use tsubame_settings::settings::{Action, Item, LaneSummary, PAGES, Settings};
+use tsubame_settings::text::{self, T};
+use tsubame_settings::word::WordForm;
+
+use super::dialog::{self, BUTTON, EDIT, Handler, STATIC, Template};
+use super::{Ui, ask, checked, enable, set_checked, set_text, tell};
+
+/// Width of the content, in dialog units.
+const WIDTH: i16 = 300;
+const MARGIN: i16 = 7;
+/// Inside a group box: room for its title above, and the inner margin.
+const GROUP_TOP: i16 = 12;
+const GROUP_SIDE: i16 = 7;
+const BUTTON_HEIGHT: i16 = 14;
+const MIN_BUTTON_WIDTH: i16 = 50;
+
+const ID_ERROR: u16 = 90;
+const ID_NEURAL_STATE: u16 = 91;
+const ID_FETCH_COMMAND: u16 = 92;
+const FIRST_ITEM: u16 = 100;
+const REFRESH_TIMER: usize = 1;
+
+/// A control that shows an item.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    id: u16,
+    item: Item,
+}
+
+struct Window {
+    settings: Settings,
+    shown: Vec<Shown>,
+}
+
+pub fn show(ui: &Ui) {
+    let mut window = Window {
+        settings: Settings::new(),
+        shown: Vec::new(),
+    };
+    window.refresh(ui);
+    let how_to = matches!(window.settings.lane(), LaneSummary::NoModel)
+        || window
+            .settings
+            .neural()
+            .is_some_and(|n| n.state == tsubame_ipc::proto::NeuralState::WrongModel);
+    let template = window.template(ui, how_to);
+    dialog::run(ui, &template, core::ptr::null_mut(), &mut window);
+}
+
+fn label_style() -> u32 {
+    WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX
+}
+
+impl Window {
+    fn template(&mut self, ui: &Ui, how_to: bool) -> Template {
+        let m = &ui.metrics;
+        let mut t = Template::new(
+            ui.t(T::SettingsTitle),
+            WS_POPUP
+                | WS_CAPTION
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | DS_MODALFRAME as u32
+                | DS_CENTER as u32,
+            WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
+        );
+        let inner_x = MARGIN + GROUP_SIDE;
+        let inner = WIDTH - 2 * GROUP_SIDE;
+        let mut y = MARGIN;
+        let mut next_id = FIRST_ITEM;
+        for group in PAGES[0].groups {
+            let group_top = y;
+            let boxed = t.add(
+                BUTTON,
+                ui.t(group.title),
+                0,
+                WS_CHILD | WS_VISIBLE | BS_GROUPBOX as u32,
+                MARGIN,
+                y,
+                WIDTH,
+                0,
+            );
+            y += GROUP_TOP;
+            let mut row: Vec<(u16, &str, i16)> = Vec::new();
+            let flush = |t: &mut Template, row: &mut Vec<(u16, &str, i16)>, y: &mut i16| {
+                if row.is_empty() {
+                    return;
+                }
+                let mut x = inner_x;
+                for (id, label, width) in row.drain(..) {
+                    if x > inner_x && x + width > inner_x + inner {
+                        x = inner_x;
+                        *y += BUTTON_HEIGHT + 4;
+                    }
+                    t.add(
+                        BUTTON,
+                        label,
+                        id,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                        x,
+                        *y,
+                        width,
+                        BUTTON_HEIGHT,
+                    );
+                    x += width + 4;
+                }
+                *y += BUTTON_HEIGHT + 6;
+            };
+            for &item in group.items {
+                let id = next_id;
+                next_id += 1;
+                self.shown.push(Shown { id, item });
+                if !matches!(item, Item::Action(_)) {
+                    flush(&mut t, &mut row, &mut y);
+                }
+                match item {
+                    Item::Action(_) => {
+                        let label = text::item_label(ui.lang, item);
+                        row.push((id, label, m.width(label).max(MIN_BUTTON_WIDTH)));
+                    }
+                    Item::Count(_) => {
+                        t.add(STATIC, "", id, label_style(), inner_x, y, inner, 8);
+                        y += 8 + 5;
+                    }
+                    Item::Toggle(_) => {
+                        let label = text::item_label(ui.lang, item);
+                        t.add(
+                            BUTTON,
+                            label,
+                            id,
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                            inner_x,
+                            y,
+                            (m.width(label) + 14).min(inner),
+                            10,
+                        );
+                        y += 10 + 2;
+                        if let Some(help) = text::item_help(ui.lang, item) {
+                            let h = m.height(help, inner - 12);
+                            t.add(
+                                STATIC,
+                                help,
+                                0,
+                                label_style(),
+                                inner_x + 12,
+                                y,
+                                inner - 12,
+                                h,
+                            );
+                            y += h + 6;
+                        }
+                    }
+                    Item::NeuralLane => {
+                        let state = text::neural_state(ui.lang, self.settings.neural());
+                        // Two lines: the longest state there is.
+                        let h = m.height(&state, inner).max(16);
+                        t.add(
+                            STATIC,
+                            &state,
+                            ID_NEURAL_STATE,
+                            label_style(),
+                            inner_x,
+                            y,
+                            inner,
+                            h,
+                        );
+                        y += h + 4;
+                        if let Some(help) = text::item_help(ui.lang, item) {
+                            let h = m.height(help, inner);
+                            t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
+                            y += h + 4;
+                        }
+                        if how_to {
+                            let help = ui.t(T::NeuralHowToGet);
+                            let h = m.height(help, inner);
+                            t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
+                            y += h + 3;
+                            let dir = ui
+                                .install_dir
+                                .as_ref()
+                                .map(|d| d.display().to_string())
+                                .unwrap_or_else(|| "C:\\Program Files\\tsubame".to_string());
+                            t.add(
+                                EDIT,
+                                &text::fetch_model_command(&dir),
+                                ID_FETCH_COMMAND,
+                                WS_CHILD
+                                    | WS_VISIBLE
+                                    | WS_TABSTOP
+                                    | WS_BORDER
+                                    | ES_READONLY as u32
+                                    | ES_AUTOHSCROLL as u32,
+                                inner_x,
+                                y,
+                                inner,
+                                14,
+                            );
+                            y += 14 + 6;
+                        }
+                    }
+                }
+            }
+            flush(&mut t, &mut row, &mut y);
+            y += 1;
+            t.controls[boxed].cy = y - group_top;
+            y += 6;
+        }
+        // Why the values are missing, when they are: room for the longest
+        // explanation there is.
+        let longest = [
+            tsubame_settings::host::HostError::NotRunning,
+            tsubame_settings::host::HostError::NoUserData,
+        ]
+        .iter()
+        .map(|e| m.height(text::host_error(ui.lang, *e), WIDTH))
+        .max()
+        .unwrap_or(16);
+        t.add(
+            STATIC,
+            "",
+            ID_ERROR,
+            label_style(),
+            MARGIN,
+            y,
+            WIDTH,
+            longest,
+        );
+        y += longest + 4;
+        let close = ui.t(T::Close);
+        let width = m.width(close).max(MIN_BUTTON_WIDTH);
+        t.add(
+            BUTTON,
+            close,
+            IDCANCEL as u16,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            MARGIN + WIDTH - width,
+            y,
+            width,
+            BUTTON_HEIGHT,
+        );
+        y += BUTTON_HEIGHT + MARGIN;
+        t.cx = WIDTH + 2 * MARGIN;
+        t.cy = y;
+        t
+    }
+
+    fn refresh(&mut self, ui: &Ui) {
+        match ui.host() {
+            Ok(host) => {
+                self.settings.refresh(&*host);
+                if let Some(error) = self.settings.error() {
+                    ui.after(error);
+                }
+            }
+            Err(error) => {
+                self.settings.unreachable(error);
+                ui.after(error);
+            }
+        }
+    }
+
+    /// Makes the controls show the values.
+    fn update(&self, ui: &Ui, dialog: HWND) {
+        for shown in &self.shown {
+            enable(dialog, shown.id, self.settings.enabled(shown.item));
+            match shown.item {
+                Item::Toggle(toggle) => {
+                    set_checked(dialog, shown.id, self.settings.toggle(toggle) == Some(true));
+                }
+                Item::Count(count) => {
+                    set_text(
+                        dialog,
+                        shown.id,
+                        &text::count(ui.lang, count, self.settings.count(count)),
+                    );
+                }
+                Item::NeuralLane => {
+                    set_text(
+                        dialog,
+                        ID_NEURAL_STATE,
+                        &text::neural_state(ui.lang, self.settings.neural()),
+                    );
+                }
+                Item::Action(_) => {}
+            }
+        }
+        let error = self
+            .settings
+            .error()
+            .map(|e| text::host_error(ui.lang, e))
+            .unwrap_or("");
+        set_text(dialog, ID_ERROR, error);
+    }
+
+    fn item(&self, id: u16) -> Option<Item> {
+        self.shown.iter().find(|s| s.id == id).map(|s| s.item)
+    }
+}
+
+impl Handler for Window {
+    fn init(&mut self, ui: &Ui, dialog: HWND) -> bool {
+        self.update(ui, dialog);
+        // SAFETY: a timer of this dialog, killed when it ends.
+        unsafe { SetTimer(dialog, REFRESH_TIMER, 2000, None) };
+        true
+    }
+
+    fn command(&mut self, ui: &Ui, dialog: HWND, id: u16, _code: u16) -> bool {
+        if i32::from(id) == IDCANCEL {
+            // SAFETY: the timer set in `init`.
+            unsafe { KillTimer(dialog, REFRESH_TIMER) };
+            return false;
+        }
+        let Some(item) = self.item(id) else {
+            return false;
+        };
+        match item {
+            Item::Toggle(toggle) => {
+                let on = checked(dialog, id);
+                let result = match ui.host() {
+                    Ok(host) => self.settings.set(&*host, toggle, on),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    ui.after(error);
+                    self.refresh(ui);
+                }
+            }
+            Item::Action(Action::ClearLearning) => {
+                let question = Settings::confirmation(Action::ClearLearning)
+                    .map(|t| ui.t(t))
+                    .unwrap_or("");
+                if ask(
+                    ui,
+                    dialog,
+                    ui.t(T::SettingsTitle),
+                    question,
+                    ui.t(T::Yes),
+                    ui.t(T::No),
+                ) {
+                    let result = match ui.host() {
+                        Ok(host) => self.settings.run(&*host, Action::ClearLearning),
+                        Err(error) => Err(error),
+                    };
+                    match result {
+                        Ok(()) => tell(
+                            ui,
+                            dialog,
+                            ui.t(T::SettingsTitle),
+                            ui.t(T::ClearLearningDone),
+                        ),
+                        Err(error) => {
+                            ui.after(error);
+                            tell(
+                                ui,
+                                dialog,
+                                ui.t(T::SettingsTitle),
+                                text::host_error(ui.lang, error),
+                            );
+                        }
+                    }
+                }
+            }
+            Item::Action(Action::AddWord) => {
+                super::word::show(ui, dialog, WordForm::default());
+                self.refresh(ui);
+            }
+            Item::Action(Action::OpenDictionary) => {
+                super::dictionary::show(ui, dialog);
+                self.refresh(ui);
+            }
+            Item::Action(Action::ImportDictionary) => {
+                super::import::show(ui, dialog, None);
+                self.refresh(ui);
+            }
+            Item::Count(_) | Item::NeuralLane => {}
+        }
+        self.update(ui, dialog);
+        true
+    }
+
+    fn timer(&mut self, ui: &Ui, dialog: HWND, id: usize) {
+        if id == REFRESH_TIMER {
+            self.refresh(ui);
+            self.update(ui, dialog);
+        }
+    }
+
+    fn activated(&mut self, ui: &Ui, dialog: HWND) {
+        self.refresh(ui);
+        self.update(ui, dialog);
+    }
+}

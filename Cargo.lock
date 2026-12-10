@@ -85,6 +85,7 @@ dependencies = [
  "tsubame-core",
  "tsubame-host",
  "tsubame-ipc",
+ "windows-sys",
 ]
 
 [[package]]

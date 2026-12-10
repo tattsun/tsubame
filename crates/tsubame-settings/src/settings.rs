@@ -171,6 +171,14 @@ impl Settings {
         }
     }
 
+    /// The host could not be reached at all: nothing is known.
+    pub fn unreachable(&mut self, error: HostError) {
+        self.status = None;
+        self.private_mode = None;
+        self.neural = None;
+        self.error = Some(error);
+    }
+
     /// Why the values are not known, if they are not: the window shows
     /// this instead of the settings, and disables them.
     pub fn error(&self) -> Option<HostError> {

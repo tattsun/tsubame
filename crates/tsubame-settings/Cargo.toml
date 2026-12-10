@@ -15,9 +15,42 @@ publish = false
 # platform, replaces only that layer. Everything it changes, it changes
 # through the engine host, as the command-line tool does.
 
+# Embeds the application manifest (Common Controls 6, per-monitor DPI
+# awareness) into the Windows program. Nothing to do elsewhere.
+build = "build.rs"
+
+[[bin]]
+# The windows themselves: `tsubame-settings.exe` (Windows only; elsewhere it
+# says so and exits). The library above stays free of unsafe code and of
+# operating-system calls; all of that is in `src/win`.
+name = "tsubame-settings"
+path = "src/main.rs"
+
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+
+[target.'cfg(windows)'.dependencies]
+# Microsoft's raw bindings, already used by tsubame-ipc and the text
+# service: plain Win32, nothing else.
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # The tests work through a real engine host running inside the test process.

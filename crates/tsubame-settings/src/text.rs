@@ -64,11 +64,14 @@ pub enum T {
     CommentLabel,
     Register,
     Registered,
+    ChangeButton,
+    Changed,
     AlreadyRegistered,
     PosUnknownNote,
     ReadingHint,
     // The dictionary tool.
     SearchLabel,
+    ListLabel,
     Add,
     Edit,
     Delete,
@@ -79,11 +82,16 @@ pub enum T {
     ExportFilter,
     ExportFormatNote,
     ExportDefaultName,
+    ExportFileTitle,
+    AllFiles,
     // The import window.
     ImportIntro,
     ImportHowMicrosoft,
     ImportHowGoogle,
     ImportChooseFile,
+    ImportFileTitle,
+    ImportContents,
+    ImportNoFile,
     ImportStart,
     ImportStop,
     ImportFilter,
@@ -154,6 +162,8 @@ impl T {
             T::CommentLabel => "コメント(&M):",
             T::Register => "登録(&S)",
             T::Registered => "登録しました。次の変換から使えます。",
+            T::ChangeButton => "変更(&E)",
+            T::Changed => "変更しました。",
             T::AlreadyRegistered => {
                 "同じ単語・読み・品詞がすでに登録されています。コメントを更新しました。"
             }
@@ -161,6 +171,7 @@ impl T {
             T::ReadingHint => "読みはひらがなで入力します(カタカナはひらがなとして登録されます)。",
 
             T::SearchLabel => "検索(&S):",
+            T::ListLabel => "単語の一覧(&L):",
             T::Add => "追加(&A)...",
             T::Edit => "変更(&E)...",
             T::Delete => "削除(&R)",
@@ -177,6 +188,8 @@ impl T {
                  Google 日本語入力で取り込めます。"
             }
             T::ExportDefaultName => "tsubame-辞書.txt",
+            T::ExportFileTitle => "書き出す場所を選ぶ",
+            T::AllFiles => "すべてのファイル (*.*)",
 
             T::ImportIntro => {
                 "Microsoft IME や Google 日本語入力に登録した単語を、tsubame のユーザー辞書に\
@@ -190,6 +203,9 @@ impl T {
                 "Google 日本語入力: 辞書ツールで [管理] → [選択した辞書をエクスポート] を選びます。"
             }
             T::ImportChooseFile => "ファイルを選ぶ(&F)...",
+            T::ImportFileTitle => "取り込むファイルを選ぶ",
+            T::ImportContents => "ファイルの内容(&C):",
+            T::ImportNoFile => "ファイルがまだ選ばれていません。",
             T::ImportStart => "取り込む(&I)",
             T::ImportStop => "中止(&T)",
             T::ImportFilter => "テキスト ファイル (*.txt)",
@@ -512,6 +528,11 @@ pub fn delete_confirm(lang: Lang, n: usize) -> String {
     }
 }
 
+pub fn deleted(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    format!("{} 語を削除しました。", number(n))
+}
+
 pub fn exported(lang: Lang, n: usize) -> String {
     let Lang::Ja = lang;
     format!("{} 語を書き出しました。", number(n))
@@ -570,12 +591,15 @@ mod tests {
             T::CommentLabel,
             T::Register,
             T::SearchLabel,
+            T::ListLabel,
             T::Add,
             T::Edit,
             T::Delete,
             T::Import,
             T::Export,
+            T::ChangeButton,
             T::ImportChooseFile,
+            T::ImportContents,
             T::ImportStart,
             T::ImportStop,
             T::FirstRunLater,
@@ -590,7 +614,7 @@ mod tests {
             keys.push((t, key));
         }
         // Within one window no two controls share a key.
-        let windows: [&[T]; 4] = [
+        let windows: [&[T]; 6] = [
             &[
                 T::LearningToggle,
                 T::PrivateModeToggle,
@@ -608,14 +632,28 @@ mod tests {
                 T::OpenDictionary,
             ],
             &[
+                T::WordLabel,
+                T::ReadingLabel,
+                T::PosLabel,
+                T::CommentLabel,
+                T::ChangeButton,
+            ],
+            &[
                 T::SearchLabel,
+                T::ListLabel,
                 T::Add,
                 T::Edit,
                 T::Delete,
                 T::Import,
                 T::Export,
             ],
-            &[T::ImportChooseFile, T::ImportStart, T::ImportStop],
+            &[
+                T::ImportChooseFile,
+                T::ImportContents,
+                T::ImportStart,
+                T::ImportStop,
+            ],
+            &[T::ImportStart, T::FirstRunLater],
         ];
         for window in windows {
             let mut used: Vec<char> = window
