@@ -557,9 +557,71 @@ impl Preset {
 }
 
 /// A key table: which action each key performs at each stage.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct Keymap {
     bindings: BTreeMap<(Stage, Chord), Action>,
+    /// The same bindings laid out by [`place`], so that a key press is
+    /// looked up with one read. Built by [`Keymap::index`].
+    fast: Vec<Option<Action>>,
+}
+
+impl PartialEq for Keymap {
+    fn eq(&self, other: &Keymap) -> bool {
+        self.bindings == other.bindings
+    }
+}
+
+impl Eq for Keymap {}
+
+/// Places for the keys that are not characters, after the 128 ASCII
+/// characters and the 25 function key numbers.
+const NAMED_KEYS: usize = 32;
+/// Places for one stage and one combination of modifiers.
+const KEY_PLACES: usize = 128 + 25 + NAMED_KEYS;
+/// Places in [`Keymap::fast`].
+const PLACES: usize = Stage::ALL.len() * 8 * KEY_PLACES;
+
+/// Where a chord's binding at a stage is in [`Keymap::fast`]. Keys that
+/// cannot be bound have no place.
+fn place(stage: Stage, chord: Chord) -> Option<usize> {
+    let key = match chord.key {
+        Key::Char(c) => c.is_ascii().then_some(c as usize)?,
+        Key::Function(n) => (n <= 24).then_some(128 + usize::from(n))?,
+        named => {
+            let number = match named {
+                Key::Space => 0,
+                Key::Enter => 1,
+                Key::Escape => 2,
+                Key::Backspace => 3,
+                Key::Tab => 4,
+                Key::Delete => 5,
+                Key::Insert => 6,
+                Key::Left => 7,
+                Key::Right => 8,
+                Key::Up => 9,
+                Key::Down => 10,
+                Key::PageUp => 11,
+                Key::PageDown => 12,
+                Key::Home => 13,
+                Key::End => 14,
+                Key::Convert => 15,
+                Key::NonConvert => 16,
+                Key::Hiragana => 17,
+                Key::Katakana => 18,
+                Key::HalfKatakana => 19,
+                Key::FullAlphanumeric => 20,
+                Key::HalfAlphanumeric => 21,
+                Key::ToggleMode => 22,
+                Key::ModeOn => 23,
+                Key::ModeOff => 24,
+                Key::Modifier | Key::Other | Key::Char(_) | Key::Function(_) => return None,
+            };
+            128 + 25 + number
+        }
+    };
+    let modifiers =
+        usize::from(chord.shift) | usize::from(chord.ctrl) << 1 | usize::from(chord.alt) << 2;
+    Some(((stage as usize) * 8 + modifiers) * KEY_PLACES + key)
 }
 
 impl fmt::Debug for Keymap {
@@ -573,7 +635,21 @@ impl fmt::Debug for Keymap {
 impl Keymap {
     /// The action of a key press at a stage, if it has one.
     pub fn action(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
-        self.bindings.get(&(stage, Chord::of(event))).copied()
+        // Keys without a place cannot be bound.
+        let at = place(stage, Chord::of(event))?;
+        self.fast.get(at).copied().flatten()
+    }
+
+    /// Lays the bindings out in `fast` again; called whenever they
+    /// change.
+    fn index(&mut self) {
+        self.fast.clear();
+        self.fast.resize(PLACES, None);
+        for (&(stage, chord), &action) in &self.bindings {
+            if let Some(slot) = place(stage, chord).and_then(|at| self.fast.get_mut(at)) {
+                *slot = Some(action);
+            }
+        }
     }
 
     /// The bindings, in order of stage and key.
@@ -699,6 +775,7 @@ impl Keymap {
             }
             keymap.bindings.insert((stage, chord), action);
         }
+        keymap.index();
         (keymap, problems)
     }
 
@@ -762,6 +839,60 @@ mod tests {
         let (again, problems) = Keymap::default().overlaid(&keymap.to_table());
         assert_eq!(problems, []);
         assert_eq!(again, *keymap);
+    }
+
+    #[test]
+    fn the_quick_lookup_agrees_with_the_table() {
+        let keys = KEY_NAMES
+            .iter()
+            .map(|(key, _)| *key)
+            .chain((0..=25).map(Key::Function))
+            .chain((0..=127u8).map(|b| Key::Char(char::from(b))))
+            .chain([Key::Char('あ'), Key::Modifier, Key::Other]);
+        let mut places = std::collections::HashSet::new();
+        for key in keys {
+            for stage in Stage::ALL {
+                for m in 0..8 {
+                    let chord = Chord {
+                        key,
+                        shift: m & 1 != 0,
+                        ctrl: m & 2 != 0,
+                        alt: m & 4 != 0,
+                    };
+                    match place(stage, chord) {
+                        Some(at) => {
+                            assert!(at < PLACES, "{chord:?}");
+                            assert!(places.insert(at), "{chord:?} shares a place");
+                        }
+                        // Only what no table can bind has no place.
+                        None => assert!(
+                            matches!(key, Key::Modifier | Key::Other | Key::Function(25))
+                                || matches!(key, Key::Char(c) if !c.is_ascii()),
+                            "{chord:?}"
+                        ),
+                    }
+                }
+            }
+        }
+        for preset in Preset::ALL {
+            let keymap = preset.keymap();
+            for (stage, chord, action) in keymap.bindings() {
+                let event = KeyEvent {
+                    key: chord.key,
+                    shift: chord.shift,
+                    ctrl: chord.ctrl,
+                    alt: chord.alt,
+                };
+                assert_eq!(keymap.action(stage, &event), Some(action), "{chord:?}");
+            }
+        }
+        // A table that was never laid out answers nothing, and does not
+        // fail.
+        let empty = Keymap::default();
+        assert_eq!(
+            empty.action(Stage::Idle, &event(Key::Space, false, false, false)),
+            None
+        );
     }
 
     #[test]

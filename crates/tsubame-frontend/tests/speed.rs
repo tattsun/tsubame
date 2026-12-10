@@ -151,6 +151,8 @@ fn time_per_key() {
     let mut machine = Machine::new(true);
     let _ = machine.enter(tsubame_frontend::Policy::Normal, &mut engine);
     let mut samples: Vec<Duration> = Vec::new();
+    // The same, by key, to see which keys a change costs time on.
+    let mut by_key: Vec<(String, Vec<Duration>)> = Vec::new();
     // Warm up, then measure rounds of the script.
     for round in 0..2200 {
         for event in &script {
@@ -164,6 +166,11 @@ fn time_per_key() {
             assert_eq!(asked, out.eaten);
             if round >= 200 {
                 samples.push(took);
+                let name = format!("{:?}", event.key);
+                match by_key.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, times)) => times.push(took),
+                    None => by_key.push((name, vec![took])),
+                }
             }
         }
     }
@@ -179,4 +186,8 @@ fn time_per_key() {
         at(0.99),
         at(1.0),
     );
+    for (name, mut times) in by_key {
+        times.sort_unstable();
+        println!("  {name:<20} median {:?}", times[times.len() / 2]);
+    }
 }
