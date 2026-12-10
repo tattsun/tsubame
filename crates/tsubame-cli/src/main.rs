@@ -66,6 +66,8 @@ convert: convert readings given as arguments, or one per line on standard input
     -p, --prefix <TEXT>   Only candidates that start with TEXT
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
+        --suggest         Show what would be suggested while typing TEXT, from
+                          the system dictionary (the history is the host's)
         --neural          Put the model-verified conversion first (see below)
 
 dict build: compile dictionary sources into one binary file
@@ -276,6 +278,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
             value("prefix", Some('p')),
             value("context", Some('c')),
             flag("segments"),
+            flag("suggest"),
         ]
         .into_iter()
         .chain(neural::OPTIONS)
@@ -312,6 +315,29 @@ fn convert(raw: &[String]) -> Result<(), String> {
         let io = |e: std::io::Error| e.to_string();
         if args.flag("romaji") {
             writeln!(out, "# {reading}").map_err(io)?;
+        }
+        if args.flag("suggest") {
+            let started = Instant::now();
+            let options = tsubame_core::SuggestOptions {
+                count,
+                ..tsubame_core::SuggestOptions::default()
+            };
+            let suggestions = session.suggest(&reading, None, &options);
+            let texts: Vec<String> = suggestions
+                .iter()
+                .map(|s| format!("{} ({})", s.text, s.reading))
+                .collect();
+            writeln!(
+                out,
+                "# suggestions in {:.3} ms: {}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                if texts.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    texts.join(", ")
+                }
+            )
+            .map_err(io)?;
         }
         if let Some(verifier) = &mut verifier {
             // Each line is its own composition.

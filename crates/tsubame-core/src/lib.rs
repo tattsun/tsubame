@@ -11,8 +11,9 @@
 //! * [`mod@convert`]: kana-kanji conversion over the dictionary (lattice +
 //!   Viterbi, N-best, prefix-constrained search, incremental updates),
 //!   commits, and phrase-by-phrase editing of a conversion;
-//! * [`user`]: the user's own dictionary and what is learned from their
-//!   commits.
+//! * [`user`]: the user's own dictionary, what is learned from their
+//!   commits, and the input history that suggestions while typing come
+//!   from (with [`Session::suggest`]).
 //!
 //! This is the synchronous lane of tsubame's two-lane design: it answers every
 //! keystroke immediately from the dictionary alone. The asynchronous lane, a
@@ -31,6 +32,7 @@ pub mod romaji;
 mod testutil;
 pub mod user;
 
+pub use convert::suggest::{SuggestOptions, Suggestion, SuggestionSource};
 pub use convert::{
     AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position, Request,
     Segment, Session, convert,
