@@ -51,7 +51,7 @@ The directory holds:
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
-| `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Not there while it is empty. |
+| `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `suggestions.txt` | The suggestion settings, as `name=value` lines ([suggestions.md](suggestions.md#settings)). Nothing typed is in it. Not there until a setting is changed. |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 

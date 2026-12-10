@@ -184,6 +184,16 @@ Each commit adds:
   and phrases made only of particles or auxiliaries (`は`, `ですね`) are
   left out.
 
+Some text is never recorded, neither as a whole commit nor as a phrase:
+
+* a date or a time, the answer to a calculation, or an address from a
+  postal code ([special-conversions.md](special-conversions.md)). The
+  first two would be wrong the next day, and the last would put an
+  address on disk. Learning skips them for the same reasons;
+* a run of more than eight digits, typed or converted. It is more likely
+  a telephone or account number than something to suggest again, and
+  learning does not keep such numbers either.
+
 A reconversion (再変換, [reconversion.md](reconversion.md)) takes text back
 from the document. That text may not be the user's own writing, so it is
 recorded only where the user changes it:

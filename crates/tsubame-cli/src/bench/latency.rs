@@ -9,7 +9,9 @@
 //!   conversion, which is what a frontend does while the user types;
 //! * the same keystroke with suggestions, five, looked up after the
 //!   conversion as the engine host does for a frontend that shows them;
-//! * producing 10 candidates for a reading that is already typed;
+//! * producing 10 candidates for a reading that is already typed, with and
+//!   without the candidate-rewriting stage, and for readings that the stage
+//!   has something to add to (numbers, dates, symbols, emoji);
 //! * re-searching under a prefix constraint, as the neural lane will ask for;
 //! * the first two again with the user's data in the way: a user dictionary,
 //!   learned preferences and an input history that touch every reading of
@@ -27,8 +29,36 @@ use super::{Item, machine};
 use tsubame_core::kana::{is_hiragana, to_katakana};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{
-    Composer, Dictionary, Request, RomajiTable, Session, SuggestOptions, UserData, UserEntry,
+    Composer, DateTime, Dictionary, FixedClock, Request, Rewriter, RomajiTable, Session,
+    SuggestOptions, UserData, UserEntry,
 };
+
+/// Readings that the candidate-rewriting stage adds candidates to: numbers,
+/// dates and times, eras, a calculation, symbols, 顔文字, emoji, and a
+/// postal code (which finds an address only in a dictionary built with
+/// postal codes).
+const SPECIAL_READINGS: &[&str] = &[
+    "100えん",
+    "12345えん",
+    "にせんにじゅうろくねん",
+    "2026ねん12がつ10にち",
+    "3じ15ふん",
+    "1234",
+    "きょう",
+    "あしたは",
+    "いま",
+    "げつようび",
+    "らいねん",
+    "へいせい20ねん",
+    "(1+2)*3=",
+    "やじるし",
+    "まる",
+    "きごう",
+    "かおもじ",
+    "ねこ",
+    "はーと",
+    "100-0001",
+];
 
 /// Upper bounds (inclusive, in kana) of the reading-length buckets.
 pub const BUCKETS: [(usize, &str); 5] = [
@@ -271,12 +301,31 @@ pub fn run(
         &mut suggesting,
     );
 
+    // The stage with a clock, as the engine host runs it; a fixed one, so
+    // that every run does the same work.
+    let clock = DateTime::new(2026, 12, 10, 13, 5, 0).expect("a real moment");
+    let rewriter = Rewriter::with_clock(Arc::new(FixedClock(clock)));
+    session.set_rewriter(rewriter.clone());
+
     let mut n_best = new_buckets();
+    let mut unrewritten = new_buckets();
     let mut constrained = new_buckets();
     for _ in 0..rounds {
         for item in items {
             let kana = item.reading.chars().count();
+            // The same list without the stage: what the search alone costs.
+            // Measured in the same loop, so that the two tables can be
+            // compared whatever else the machine is doing.
             session.clear();
+            session.set_rewriter(Rewriter::off());
+            session.set_reading(&item.reading);
+            let started = Instant::now();
+            let plain = session.candidates(10);
+            unrewritten[bucket_of(kana)].add(started.elapsed());
+            std::hint::black_box(plain);
+
+            session.clear();
+            session.set_rewriter(rewriter.clone());
             session.set_reading(&item.reading);
             let started = Instant::now();
             let candidates = session.candidates(10);
@@ -300,6 +349,12 @@ pub fn run(
         "kana",
         &mut n_best,
     );
+    print_table(
+        "the same without the candidate-rewriting stage (the search alone)",
+        "kana",
+        &mut unrewritten,
+    );
+    special_conversions(&mut session, &rewriter, rounds);
     print_table(
         "re-search under a prefix constraint (lattice reused), best candidate",
         "kana",
@@ -335,6 +390,55 @@ pub fn run(
         );
     }
     Ok(())
+}
+
+/// Times the candidate list, and a commit of a candidate the stage added,
+/// for readings the stage has something to add to.
+fn special_conversions(session: &mut Session, rewriter: &Rewriter, rounds: usize) {
+    let mut with = Samples::default();
+    let mut without = Samples::default();
+    let mut commits = Samples::default();
+    let mut added = 0;
+    for round in 0..rounds * 10 {
+        for reading in SPECIAL_READINGS {
+            session.clear();
+            session.set_rewriter(Rewriter::off());
+            session.set_reading(reading);
+            let started = Instant::now();
+            let plain = session.candidates(10);
+            without.add(started.elapsed());
+
+            session.clear();
+            session.set_rewriter(rewriter.clone());
+            session.set_reading(reading);
+            let started = Instant::now();
+            let candidates = session.candidates(10);
+            with.add(started.elapsed());
+
+            // The first candidate that the search alone did not offer: a
+            // commit of it has to find the special words for the reading.
+            let Some(special) = candidates
+                .iter()
+                .find(|candidate| plain.iter().all(|other| other.text != candidate.text))
+            else {
+                continue;
+            };
+            added += usize::from(round == 0);
+            let started = Instant::now();
+            let committed = session.commit(&special.text);
+            commits.add(started.elapsed());
+            std::hint::black_box(committed);
+        }
+    }
+    println!(
+        "
+special conversions: {} readings such as `100えん`, `きょう`, `やじるし`, `ねこ`;          the stage added to the first ten candidates of {added}",
+        SPECIAL_READINGS.len()
+    );
+    print_header("call");
+    print_row("10, search", &mut without);
+    print_row("10, stage", &mut with);
+    print_row("commit", &mut commits);
 }
 
 /// Times a conversion of each reading from scratch, `rounds` times.

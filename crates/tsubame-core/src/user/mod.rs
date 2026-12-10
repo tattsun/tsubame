@@ -246,7 +246,17 @@ impl UserData {
                 }
                 let in_user = node.entries.iter().any(|e| e.word == lesson.surface);
                 if lesson.word && !in_system && !in_user {
-                    let class = dict.unknown_id();
+                    // A number the user wants written another way (`百` for
+                    // `100`) is still a number: what follows it is what
+                    // follows digits (`百円`, not `百園`).
+                    let class = if is_written_number(&lesson.surface) {
+                        self.pos_classes
+                            .get("number")
+                            .copied()
+                            .unwrap_or_else(|| dict.unknown_id())
+                    } else {
+                        dict.unknown_id()
+                    };
                     add_word(UserWord {
                         left_id: class,
                         right_id: class,
@@ -661,6 +671,48 @@ impl UserData {
         self.changed(changed);
     }
 
+    /// Whether the user dictionary says never to offer `surface` for
+    /// `reading` (an entry of the part of speech `抑制単語`).
+    pub(crate) fn suppresses(&self, reading: &str, surface: &str) -> bool {
+        let inner = self.read();
+        inner.overlay.find(reading).is_some_and(|id| {
+            inner
+                .overlay
+                .node(id)
+                .entries
+                .iter()
+                .any(|entry| entry.word == surface && entry.kind() == PosKind::Suppress)
+        })
+    }
+
+    /// The spellings of `reading` that commits have made cheaper, other than
+    /// learned words, with their cost changes (all negative). The
+    /// candidate-rewriting stage looks its candidates up here: a symbol the
+    /// user chose is no word of any dictionary, so the lesson changes no
+    /// conversion, only where the symbol stands in the list.
+    pub(crate) fn preferred(&self, reading: &str) -> Vec<(String, i32)> {
+        if !self.learning_enabled() {
+            return Vec::new();
+        }
+        let inner = self.read();
+        let Some(id) = inner.overlay.find(reading) else {
+            return Vec::new();
+        };
+        let clock = inner.clock;
+        inner
+            .overlay
+            .node(id)
+            .lessons
+            .iter()
+            .filter(|lesson| !lesson.word)
+            .map(|lesson| {
+                let weight = lesson.effective(clock, self.params.half_life);
+                (lesson.surface.clone(), weight)
+            })
+            .filter(|&(_, weight)| weight < 0)
+            .collect()
+    }
+
     /// Whether a word can carry a lesson.
     pub(crate) fn can_learn(&self, reading: &str, surface: &str) -> bool {
         !reading.is_empty()
@@ -990,6 +1042,13 @@ impl UserData {
         }
         self.changed(changed);
     }
+}
+
+/// Whether `surface` is a number and nothing else: digits of either width
+/// or kanji numerals, with or without commas between the thousands.
+fn is_written_number(surface: &str) -> bool {
+    let plain: String = surface.chars().filter(|&c| c != ',' && c != '，').collect();
+    crate::rewrite::number::written(&plain).is_some()
 }
 
 #[cfg(test)]
