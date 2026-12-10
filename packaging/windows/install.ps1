@@ -295,12 +295,20 @@ try {
             if (Test-Path -LiteralPath $StartMenu) { Remove-Item -LiteralPath $StartMenu -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
             $shell = New-Object -ComObject WScript.Shell
+            $number = 0
             foreach ($shortcut in $Shortcuts) {
-                $link = $shell.CreateShortcut((Join-Path $StartMenu ($shortcut.Name + '.lnk')))
+                # WScript.Shell saves through the ANSI code page, so a
+                # Japanese name fails on a Windows whose code page is not
+                # Japanese: the shortcut is saved under a plain name and
+                # then renamed, which PowerShell does in Unicode.
+                $number += 1
+                $plain = Join-Path $StartMenu "new-$number.lnk"
+                $link = $shell.CreateShortcut($plain)
                 $link.TargetPath = $settingsExe
                 $link.Arguments = $shortcut.Arguments
                 $link.WorkingDirectory = $Dest
                 $link.Save()
+                Rename-Item -LiteralPath $plain -NewName ($shortcut.Name + '.lnk')
             }
             Write-Host 'The settings, the dictionary tool and word registration are in the Start menu (tsubame)'
         } catch {

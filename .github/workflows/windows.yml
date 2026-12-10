@@ -419,9 +419,12 @@ jobs:
           $env:PATH = $env:BARE_PATH
           [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          # The shortcuts are checked, and a failure reported at the end, so
+          # that the windows are checked in the same run either way.
           $links = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\tsubame\*.lnk" -ErrorAction SilentlyContinue)
-          Write-Host "Start menu: $($links.Count) shortcut(s)"
-          if ($links.Count -ne 3) { Write-Host 'the installer did not put the three shortcuts in the Start menu'; exit 1 }
+          Write-Host "Start menu: $($links.Count) shortcut(s): $(($links | ForEach-Object { $_.Name }) -join ' | ')"
+          $shortcuts = $links.Count -eq 3 -and @($links | Where-Object { $_.Name -match '\?' }).Count -eq 0
+          if (-not $shortcuts) { Write-Host 'the installer did not put the three shortcuts in the Start menu' }
           & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
               --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
               --uia "$PWD\scripts\ci-uia-names.ps1" --scale 200 |
@@ -430,7 +433,7 @@ jobs:
           $lines = @(Get-Content evidence\settings-check.txt | Where-Object { $_ -match '^check: ' })
           $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
-          if ($code) { exit 1 }
+          if ($code -or -not $shortcuts) { exit 1 }
 
       # The neural lane as installed: no model at first (checked above), then
       # the model fetched by the script a tester runs, then typing through
