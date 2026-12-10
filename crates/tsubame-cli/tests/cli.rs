@@ -236,6 +236,7 @@ fn runs_the_benchmarks() {
     let below = guarded("50.1");
     assert!(!below.status.success());
     assert!(String::from_utf8_lossy(&below.stderr).contains("below the required 50.1%"));
+    assert!(!guarded("nan").status.success());
 
     let latency = stdout(&tsubame(&[
         "bench", "latency", "--dict", &ws.dict, "--data", &ws.items, "--rounds", "2", "--spawn",
@@ -328,10 +329,13 @@ fn derives_an_evaluation_set_and_scores_it() {
     let refused = derive(&[]);
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("not the reference set"),
+        String::from_utf8_lossy(&refused.stderr).contains("would not be the reference set"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
+    // ... nor leave files behind under the reference set's names.
+    assert!(!out.join("knbc-dev.json").exists());
+    assert!(!out.join("knbc-heldout.json").exists());
 
     let derived = stdout(&derive(&["--allow-mismatch"]));
     assert!(derived.contains("2 articles, 3 annotated"), "{derived}");

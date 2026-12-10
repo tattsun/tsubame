@@ -300,7 +300,13 @@ fn chunk_kind(output: &[Segment], expected: &[Segment]) -> ErrorKind {
         // Neither side's boundaries are a refinement of the other's.
         return ErrorKind::Segmentation;
     }
-    differences(&surface(output), &surface(expected))
+    let (output, expected) = (surface(output), surface(expected));
+    // Checked on the whole stretch: character by character, a kana that the
+    // two spellings happen to share can be aligned with the wrong one.
+    if tsubame_core::kana::to_hiragana(&output) == tsubame_core::kana::to_hiragana(&expected) {
+        return ErrorKind::KanaScript;
+    }
+    differences(&output, &expected)
         .iter()
         .map(|(out, exp)| difference_kind(out, exp))
         .min()
@@ -309,12 +315,19 @@ fn chunk_kind(output: &[Segment], expected: &[Segment]) -> ErrorKind {
 
 /// Classifies a failure. The session must hold the item's reading.
 fn classify(session: &mut Session, item: &Item, best: &Candidate) -> (ErrorKind, String) {
-    let reachable = item.expected.iter().find_map(|expected| {
-        session
-            .candidates_with_prefix(expected, 1)
-            .into_iter()
-            .find(|c| &c.text == expected)
-    });
+    // The accepted output closest to what was produced, among those the
+    // lattice can spell. (The search is for texts that start with the
+    // expected one, so the cheapest hit can be a longer text.)
+    let reachable = item
+        .expected
+        .iter()
+        .filter_map(|expected| {
+            session
+                .candidates_with_prefix(expected, 4)
+                .into_iter()
+                .find(|c| &c.text == expected)
+        })
+        .min_by_key(|path| edit_distance(&path.text, &best.text));
     let Some(path) = reachable else {
         // Report how far the accepted output that gets furthest can be
         // followed.
@@ -426,6 +439,7 @@ pub fn evaluate(dict: &Arc<Dictionary>, items: &[Item], options: Options) -> Rep
                 let (kind, detail) = classify(&mut session, item, best);
                 (Some(kind), detail)
             }
+            None if options.classify => (Some(ErrorKind::Other), "no candidate".to_string()),
             _ => (None, String::new()),
         };
         outcomes.push(Outcome {
@@ -725,7 +739,7 @@ impl Report {
     /// One tab-separated line per item, for inspection with ordinary tools
     /// and as the baseline of a later [`compare`].
     pub fn render_dump(&self, items: &[Item]) -> String {
-        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let clean = dump_field;
         let mut out = String::from(
             "#index\tcorrect\trank\tcer\tkind\tdetail\treading\toutput\texpected\tcategory\tcluster\n",
         );
@@ -750,12 +764,18 @@ impl Report {
     }
 }
 
+/// A value as it is written in a dump: one field of one line.
+fn dump_field(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
 /// Compares this run with an earlier one saved by [`Report::render_dump`],
 /// item by item.
 pub fn compare(report: &Report, items: &[Item], baseline: &str) -> Result<String, String> {
     let mut before: BTreeMap<&str, bool> = BTreeMap::new();
-    for line in baseline.lines() {
-        if line.starts_with('#') || line.is_empty() {
+    for (n, line) in baseline.lines().enumerate() {
+        // The header is the first line; an index may itself start with `#`.
+        if (n == 0 && line.starts_with("#index\t")) || line.is_empty() {
             continue;
         }
         let mut fields = line.split('\t');
@@ -767,7 +787,7 @@ pub fn compare(report: &Report, items: &[Item], baseline: &str) -> Result<String
     }
     let (mut fixed, mut broken, mut common) = (0usize, 0usize, 0usize);
     for (item, outcome) in items.iter().zip(&report.outcomes) {
-        let Some(&was_correct) = before.get(item.index.as_str()) else {
+        let Some(&was_correct) = before.get(dump_field(&item.index).as_str()) else {
             continue;
         };
         common += 1;
@@ -875,6 +895,15 @@ mod tests {
         assert_eq!(
             kind(&[("こと", "事")], &[("こと", "こと")]),
             ErrorKind::KanaExpected
+        );
+        // The `ス` the two spellings share must not hide that they are the
+        // same word.
+        assert_eq!(
+            kind(
+                &[("おすすめすぽっと", "おすすめスポット")],
+                &[("おすすめすぽっと", "オススメスポット")]
+            ),
+            ErrorKind::KanaScript
         );
         assert_eq!(
             kind(&[("でき", "でき")], &[("でき", "出来")]),
@@ -1028,6 +1057,15 @@ mod tests {
             "{comparison}"
         );
         assert!(compare(&after, &items, "nonsense").is_err());
+
+        // Indexes are matched as the dump writes them.
+        let odd: Vec<Item> = ["#1", "a\tb", "c"].iter().map(|i| item(i, "a")).collect();
+        let run = Report {
+            n_best: 10,
+            outcomes: vec![outcome(Some(1)), outcome(None), outcome(None)],
+        };
+        let same = compare(&run, &odd, &run.render_dump(&odd)).unwrap();
+        assert!(same.contains("(3 items in common)"), "{same}");
         assert!(compare(&after, &items, "#index\tcorrect\n").is_err());
         // A baseline over other items is reported as such.
         let partial = compare(&after, &items[..2], &dump).unwrap();

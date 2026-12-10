@@ -142,7 +142,9 @@ The rules:
    in `input`, and `expected_output` lists the text both ways.
 4. **Parenthesised remarks** are stored by the corpus as separate units, cut
    out of their sentence. Each is an item of its own; for context, they are
-   put back where the corpus says they were.
+   put back where the corpus says they were. (The corpus gives the place as a
+   character offset that counts each bracket as one character, including the
+   two-character `——` used in one sentence.)
 5. **A sentence is left out** (118 of 4,186) when
    * a reading is not kana, for example `笑` annotated as `笑` (48);
    * the typed form of a word cannot be recovered: `２万` read `にまん`, or a
@@ -164,7 +166,7 @@ The rules:
 | Median / mean / longest reading (characters) | 30 / 34.9 / 197 | 32 / 37.3 / 198 |
 | Kyoto / Keitai / Gourmet / Sports | 732 / 526 / 574 / 335 | 725 / 714 / 283 / 179 |
 | Largest share of one author | 25.8% | 5.2% |
-| SHA-256 | `77c38e83f889a18ee3dbb3909db8a5459667e379c4b9ede1bd82ab1eaa87ce91` | `1361c74a7beae4fa0ae97b45a1f6640db559854f336a2a7de3aa66415ecedd05` |
+| SHA-256 | `756fa0837ab318fe2deb81c70af3617928eab3c5e20b7bb1141fe392f89cd576` | `1361c74a7beae4fa0ae97b45a1f6640db559854f336a2a7de3aa66415ecedd05` |
 
 One author wrote 28 of the 249 articles and is a quarter of the dev set. This
 was known when the rule was written: of the two ways to assign the parities,
@@ -277,8 +279,8 @@ Mechanical kinds:
 | kana where kanji was expected | 262 | 22.6% | 153 |
 | kanji where kana was expected | 350 | 30.2% | 235 |
 | digits or kanji for a number | 14 | 1.2% | 9 |
-| hiragana or katakana | 34 | 2.9% | 26 |
-| same kanji, different kana | 10 | 0.9% | 10 |
+| hiragana or katakana | 35 | 3.0% | 27 |
+| same kanji, different kana | 9 | 0.8% | 9 |
 | other | 2 | 0.2% | 2 |
 
 Every ninth failure (129 items) was also read and labelled by hand, by the

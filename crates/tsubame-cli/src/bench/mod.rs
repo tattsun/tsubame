@@ -63,8 +63,11 @@ pub(crate) fn parse_items(text: &str) -> Result<Vec<Item>, String> {
             .iter()
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        if expected.is_empty() {
-            return Err(format!("item {n}: no expected outputs"));
+        if expected.is_empty() || expected.iter().any(String::is_empty) {
+            return Err(format!("item {n}: no expected output, or an empty one"));
+        }
+        if field("input")?.is_empty() {
+            return Err(format!("item {n}: empty `input`"));
         }
         items.push(Item {
             index: field("index")?.to_string(),
@@ -99,5 +102,13 @@ mod tests {
         assert_eq!(items[0].cluster, "");
         assert!(parse_items(r#"[{"index": "1"}]"#).is_err());
         assert!(parse_items("{}").is_err());
+        // Nothing to type, or nothing to compare with.
+        for broken in [
+            r#"[{"index": "1", "input": "", "expected_output": ["x"]}]"#,
+            r#"[{"index": "1", "input": "ア", "expected_output": []}]"#,
+            r#"[{"index": "1", "input": "ア", "expected_output": ["x", ""]}]"#,
+        ] {
+            assert!(parse_items(broken).is_err(), "{broken}");
+        }
     }
 }

@@ -66,7 +66,7 @@ bench latency: per-call latency percentiles and cold-start time
 bench derive: build the dev and held-out evaluation sets from the KNB corpus
         --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
     -o, --output <DIR>    Where to write knbc-dev.json and knbc-heldout.json
-        --allow-mismatch  Keep the files even if they are not the reference set
+        --allow-mismatch  Write the files even if they are not the reference set
 ";
 
 fn main() -> ExitCode {
@@ -312,7 +312,9 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         None => None,
         Some(text) => Some(
             text.parse::<f64>()
-                .map_err(|_| format!("`--fail-under` expects a percentage, got `{text}`"))?,
+                .ok()
+                .filter(|floor| floor.is_finite())
+                .ok_or_else(|| format!("`--fail-under` expects a percentage, got `{text}`"))?,
         ),
     };
     let items = bench::load_items(data)?;

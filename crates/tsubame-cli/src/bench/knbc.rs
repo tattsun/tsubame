@@ -32,7 +32,7 @@ use tsubame_core::kana::{to_hiragana, to_katakana};
 pub const VERSION: &str = "tsubame-knbc-1";
 
 /// FNV-1a 64 of the files derived from `KNBC_v1.0_090925_utf8.tar.bz2`.
-const DEV_CHECKSUM: u64 = 0x0e95_7ef5_a59b_f28d;
+const DEV_CHECKSUM: u64 = 0x0939_1e38_28f1_878e;
 const HELDOUT_CHECKSUM: u64 = 0xfa4c_3cc7_fdd7_2c22;
 
 pub const DEV_FILE: &str = "knbc-dev.json";
@@ -270,6 +270,8 @@ fn derive(articles: &[Article]) -> Derivation {
             // The sentence as the author wrote it, rebuilt as remarks are
             // put back where they were.
             let mut sentence = String::new();
+            // The remarks put back so far.
+            let mut restored: Vec<Restored> = Vec::new();
             for unit in &article.units[index..end] {
                 out.units += 1;
                 let text = unit.text();
@@ -280,13 +282,20 @@ fn derive(articles: &[Article]) -> Derivation {
                         context
                     }
                     Some(bracket) => {
+                        let chars = written_position(bracket.at, &restored);
                         let at = sentence
                             .char_indices()
-                            .nth(bracket.at)
+                            .nth(chars)
                             .map_or(sentence.len(), |(byte, _)| byte);
                         let context = format!("{before}{}{}", &sentence[..at], bracket.open);
                         let insert = format!("{}{text}{}", bracket.open, bracket.close);
                         sentence.insert_str(at, &insert);
+                        restored.push(Restored {
+                            at: bracket.at,
+                            chars: text.chars().count(),
+                            open: bracket.open.chars().count(),
+                            close: bracket.close.chars().count(),
+                        });
                         context
                     }
                 };
@@ -308,8 +317,51 @@ fn derive(articles: &[Article]) -> Derivation {
     out
 }
 
+/// A remark already put back into its sentence.
+#[derive(Debug, Clone, Copy)]
+struct Restored {
+    /// Where it went, as the corpus counts.
+    at: usize,
+    /// Lengths in characters of its text and of its two brackets.
+    chars: usize,
+    open: usize,
+    close: usize,
+}
+
+/// Turns a bracket position of the corpus into a character offset in the
+/// sentence rebuilt so far.
+///
+/// The corpus counts in the sentence with the earlier remarks back in place
+/// and **each bracket as one character**, whatever its width: with the
+/// two-character `——` the second remark of a sentence is otherwise put back
+/// two characters early for each bracket before it.
+fn written_position(at: usize, restored: &[Restored]) -> usize {
+    let mut position = at;
+    for earlier in restored {
+        if at >= earlier.at + earlier.chars + 2 {
+            // After the earlier remark.
+            position += earlier.open + earlier.close - 2;
+        } else if at > earlier.at {
+            // Inside it.
+            position += earlier.open - 1;
+        }
+    }
+    position
+}
+
+/// Whether a line of a sentence file starts a phrase (`* 1D ...`) or a tag
+/// unit (`+ 1D ...`) rather than being a word written `*` or `+`.
+fn is_marker(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("* ").or_else(|| line.strip_prefix("+ ")) else {
+        return false;
+    };
+    let target = rest.split(' ').next().unwrap_or("");
+    let number = target.trim_end_matches(|c: char| c.is_ascii_uppercase());
+    number.len() < target.len() && number.parse::<i32>().is_ok()
+}
+
 /// Parses one sentence file in KNP format. Returns `None` for a file without
-/// words (the corpus has one, left by a failed analysis).
+/// words.
 fn parse_unit(id: &str, position: (u32, u32, u32), text: &str) -> Result<Option<Unit>, String> {
     let mut bracket_at = None;
     let (mut open, mut close) = (String::new(), String::new());
@@ -336,12 +388,14 @@ fn parse_unit(id: &str, position: (u32, u32, u32), text: &str) -> Result<Option<
         }
         // `*` starts a phrase and `+` a tag unit; everything else is a word:
         // surface, reading, lemma, part of speech, ...
-        if line.starts_with("* ") || line.starts_with("+ ") || line.is_empty() {
+        if is_marker(line) || line.is_empty() {
             continue;
         }
         let mut fields = line.split(' ');
         match (fields.next(), fields.next(), fields.next()) {
-            (Some(surface), Some(reading), Some(_)) if !surface.is_empty() => {
+            (Some(surface), Some(reading), Some(_))
+                if !surface.is_empty() && !reading.is_empty() =>
+            {
                 morphemes.push(Morpheme {
                     surface: surface.to_string(),
                     reading: reading.to_string(),
@@ -509,7 +563,6 @@ pub fn run(corpus_dir: &str, output_dir: &str, allow_mismatch: bool) -> Result<(
     let articles = read_corpus(Path::new(corpus_dir))?;
     let derivation = derive(&articles);
     let output_dir = Path::new(output_dir);
-    std::fs::create_dir_all(output_dir).map_err(|e| format!("{}: {e}", output_dir.display()))?;
 
     println!(
         "KNB corpus: {} articles, {} annotated sentences and remarks",
@@ -521,16 +574,33 @@ pub fn run(corpus_dir: &str, output_dir: &str, allow_mismatch: bool) -> Result<(
     for (reason, count) in &derivation.dropped {
         println!("  {count:>5}  {}", reason.describe());
     }
-    let mut matches = true;
-    for (file, items, expected) in [
+    let files = [
         (DEV_FILE, &derivation.dev, DEV_CHECKSUM),
         (HELDOUT_FILE, &derivation.heldout, HELDOUT_CHECKSUM),
-    ] {
+    ]
+    .map(|(file, items, expected)| {
         let json = to_json(items);
-        let path = output_dir.join(file);
-        std::fs::write(&path, &json).map_err(|e| format!("{}: {e}", path.display()))?;
         let checksum = fnv1a64(json.as_bytes());
-        matches &= checksum == expected;
+        (file, items, json, checksum, expected)
+    });
+    // Nothing is written under the reference set's file names unless it is
+    // the reference set or the caller asked for it.
+    let matches = files
+        .iter()
+        .all(|(_, _, _, checksum, expected)| checksum == expected);
+    if !matches && !allow_mismatch {
+        return Err(format!(
+            "the derived files would not be the reference set {VERSION} \
+             (checksums {:016x} and {:016x}, expected {DEV_CHECKSUM:016x} and \
+             {HELDOUT_CHECKSUM:016x}), so nothing was written; is this \
+             KNBC_v1.0_090925_utf8? Pass --allow-mismatch to write them anyway",
+            files[0].3, files[1].3
+        ));
+    }
+    std::fs::create_dir_all(output_dir).map_err(|e| format!("{}: {e}", output_dir.display()))?;
+    for (file, items, json, checksum, _) in &files {
+        let path = output_dir.join(file);
+        std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))?;
         println!(
             "wrote {}: {} items by {} authors, checksum {checksum:016x}",
             path.display(),
@@ -540,17 +610,10 @@ pub fn run(corpus_dir: &str, output_dir: &str, allow_mismatch: bool) -> Result<(
     }
     if matches {
         println!("this is the reference set {VERSION}");
-        Ok(())
-    } else if allow_mismatch {
-        println!("warning: this is NOT the reference set {VERSION}");
-        Ok(())
     } else {
-        Err(format!(
-            "the derived files are not the reference set {VERSION} \
-             (expected checksums {DEV_CHECKSUM:016x} and {HELDOUT_CHECKSUM:016x}); \
-             is this KNBC_v1.0_090925_utf8? Pass --allow-mismatch to keep them anyway"
-        ))
+        println!("warning: this is NOT the reference set {VERSION}");
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -635,6 +698,86 @@ mod tests {
             Ok(None)
         );
         assert!(parse_unit("x", (0, 0, 0), "# S-ID:x\n駅前\nEOS\n").is_err());
+    }
+
+    #[test]
+    fn tells_markers_from_words() {
+        assert!(is_marker("* -1D <文頭>"));
+        assert!(is_marker("+ 12D <体言>"));
+        assert!(is_marker("* 3P"));
+        assert!(!is_marker("* * * 特殊 1 記号 5 * 0 * 0 NIL"));
+        assert!(!is_marker("+ + + 特殊 1 記号 5 * 0 * 0 NIL"));
+        assert!(!is_marker("山 やま 山 名詞 6 普通名詞 1 * 0 * 0 NIL"));
+
+        let id = "KN002_Gourmet_1-1-1-01";
+        let text = format!(
+            "# S-ID:{id}\n* -1D\n{}* * * 特殊 1 記号 5 * 0 * 0 NIL\n{}EOS\n",
+            word("山", "やま"),
+            word("川", "かわ")
+        );
+        let unit = parse_unit(id, (1, 1, 1), &text).unwrap().unwrap();
+        assert_eq!(unit.text(), "山*川");
+
+        // A word without a reading is a broken file, not a silent word.
+        let text = format!("# S-ID:{id}\n* -1D\n山  山 名詞 6 普通名詞 1 * 0 * 0 NIL\nEOS\n");
+        assert!(parse_unit(id, (1, 1, 1), &text).is_err());
+    }
+
+    #[test]
+    fn counts_each_bracket_as_one_character() {
+        // Nothing put back yet: the position is the offset.
+        assert_eq!(written_position(4, &[]), 4);
+        let round = Restored {
+            at: 2,
+            chars: 3,
+            open: 1,
+            close: 1,
+        };
+        let dashes = Restored {
+            at: 2,
+            chars: 3,
+            open: 2,
+            close: 2,
+        };
+        // Before an earlier remark, inside it and after it.
+        assert_eq!(written_position(1, &[round]), 1);
+        assert_eq!(written_position(9, &[round]), 9);
+        assert_eq!(written_position(2, &[dashes]), 2);
+        assert_eq!(written_position(4, &[dashes]), 5);
+        assert_eq!(written_position(9, &[dashes]), 11);
+    }
+
+    #[test]
+    fn puts_remarks_in_wide_brackets_back_in_place() {
+        let dashes = " 括弧タイプ:その他 括弧位置:";
+        let items = derive(&[article(
+            2,
+            vec![
+                unit(
+                    "KN002_Gourmet_1-1-1-01",
+                    (1, 1, 1),
+                    "",
+                    &[("山", "やま"), ("、", "、"), ("川", "かわ"), ("。", "。")],
+                ),
+                unit(
+                    "KN002_Gourmet_1-1-1-02",
+                    (1, 1, 2),
+                    &format!("{dashes}1 括弧始:—— 括弧終:——"),
+                    &[("高い", "たかい")],
+                ),
+                // `山——高い——、川` counts as 7 characters in the corpus.
+                unit(
+                    "KN002_Gourmet_1-1-1-03",
+                    (1, 1, 3),
+                    &format!("{dashes}7 括弧始:—— 括弧終:——"),
+                    &[("深い", "ふかい")],
+                ),
+                unit("KN002_Gourmet_1-1-2-01", (1, 2, 1), "", &[("海", "うみ")]),
+            ],
+        )])
+        .dev;
+        assert_eq!(items[2].context, "山——高い——、川——");
+        assert_eq!(items[3].context, "山——高い——、川——深い——。");
     }
 
     #[test]
