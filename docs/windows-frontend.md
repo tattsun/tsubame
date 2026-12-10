@@ -1263,6 +1263,15 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   give 猫; F10 after ちか gives `at`; Alt+ImeOn switches back to romaji,
   the text service writes the setting once, the window does not fall into
   its menu, and `ka` is か again.
+* *The user's romaji table*, in the run at medium integrity: the packaged
+  `tsubame.exe romaji export` prints the built-in table; with two rules
+  added (`zq` → 猫, `;` → っ) and the file imported with
+  `tsubame.exe romaji import`, `zq` `;` `ka` and Enter give 猫っか, so a
+  rule for `;` matches the `；` the text service sends; after
+  `tsubame romaji reset`, `ka` is か. On a machine where the user has a
+  table of their own the step is skipped. Typing with the table was
+  checked; when a connection takes it (between words) was checked by the
+  host's tests only.
 * *Keys*: F6 to F10 (F10 does not open the menu); Esc level by level; the
   full-width space; a digit picking from the list; Shift+← and Shift+→
   resizing a phrase.
