@@ -18,7 +18,8 @@ use std::time::Instant;
 
 use args::{Args, Opt, flag, value};
 use tsubame_core::{
-    Composer, Dictionary, DictionarySource, MozcSource, Request, Session, build_to_file,
+    Clock, Composer, DateTime, Dictionary, DictionarySource, Extras, FixedClock, MozcSource,
+    Request, Rewriter, Session, build_to_file_with,
 };
 
 const USAGE: &str = "\
@@ -48,12 +49,21 @@ convert: convert readings given as arguments, or one per line on standard input
     -r, --romaji          TEXT is romaji keystrokes instead of kana
     -n, --count <N>       Number of candidates [default: 5]
     -p, --prefix <TEXT>   Only candidates that start with TEXT
+        --now <WHEN>      The date and time for きょう, いま, ...: YYYY-MM-DD or
+                          YYYY-MM-DDTHH:MM[:SS] [default: this machine's clock]
+        --no-rewrite      Only what the dictionary search finds (no number
+                          forms, dates, symbols, ...; see docs/special-conversions.md)
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
         --neural          Put the model-verified conversion first (see below)
 
 dict build: compile dictionary sources into one binary file
-        --mozc <DIR>      Directory with Mozc's dictionary_oss files
+        --mozc <DIR>      Directory with Mozc's dictionary_oss files, and
+                          optionally its symbol.tsv, emoticon.tsv and
+                          emoji_data.tsv (symbols, 顔文字 and emoji)
+        --no-special      Leave symbols, 顔文字 and emoji out
+        --postal <FILE>   Japan Post's utf_ken_all.csv: postal codes convert
+                          to addresses (adds about 2.5 MiB)
     -o, --output <FILE>   Where to write the compiled dictionary
         --note <K=V>      Extra metadata line to record (repeatable)
 
@@ -201,6 +211,43 @@ fn open_dict(args: &Args) -> Result<(String, Arc<Dictionary>), String> {
     Ok((path, Arc::new(dict)))
 }
 
+/// The local date and time of this machine, for `きょう` and the like.
+#[derive(Debug)]
+struct LocalClock;
+
+impl Clock for LocalClock {
+    fn now(&self) -> Option<DateTime> {
+        let now = tsubame_ipc::clock::local_now()?;
+        DateTime::new(
+            now.year, now.month, now.day, now.hour, now.minute, now.second,
+        )
+    }
+}
+
+/// `2026-12-10` or `2026-12-10T09:30[:00]`.
+fn parse_moment(text: &str) -> Result<DateTime, String> {
+    let moment = || -> Option<DateTime> {
+        let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
+        let mut date = date.split('-');
+        let (year, month, day) = (date.next()?, date.next()?, date.next()?);
+        let mut time = time.split(':');
+        let (hour, minute, second) = (time.next()?, time.next()?, time.next().unwrap_or("0"));
+        if date.next().is_some() || time.next().is_some() {
+            return None;
+        }
+        DateTime::new(
+            year.parse().ok()?,
+            month.parse().ok()?,
+            day.parse().ok()?,
+            hour.parse().ok()?,
+            minute.parse().ok()?,
+            second.parse().ok()?,
+        )
+    };
+    moment()
+        .ok_or_else(|| format!("`--now` takes YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS], not `{text}`"))
+}
+
 fn convert(raw: &[String]) -> Result<(), String> {
     let args = Args::parse(
         raw,
@@ -214,6 +261,8 @@ fn convert(raw: &[String]) -> Result<(), String> {
             value("count", Some('n')),
             value("prefix", Some('p')),
             value("context", Some('c')),
+            value("now", None),
+            flag("no-rewrite"),
             flag("segments"),
         ]
         .into_iter()
@@ -232,6 +281,14 @@ fn convert(raw: &[String]) -> Result<(), String> {
     let prefix = args.get("prefix").unwrap_or("");
     let context = args.get("context").unwrap_or("");
     let mut session = Session::new(dict);
+    session.set_rewriter(if args.flag("no-rewrite") {
+        Rewriter::off()
+    } else {
+        match args.get("now") {
+            Some(text) => Rewriter::with_clock(Arc::new(FixedClock(parse_moment(text)?))),
+            None => Rewriter::with_clock(Arc::new(LocalClock)),
+        }
+    });
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
 
@@ -351,6 +408,8 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
             value("mozc", None),
             value("output", Some('o')),
             value("note", None),
+            value("postal", None),
+            flag("no-special"),
         ],
     )?;
     let Some(dir) = args.get("mozc") else {
@@ -370,8 +429,23 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
 
     let started = Instant::now();
     let data = source.load().map_err(|e| e.to_string())?;
+    // Symbols, 顔文字 and emoji, if their files are next to the dictionary's;
+    // postal codes only when asked for.
+    let mut extras = if args.flag("no-special") {
+        Extras::default()
+    } else {
+        source.extras().map_err(|e| e.to_string())?
+    };
+    if let Some(postal) = args.get("postal") {
+        tsubame_core::dict::special_source::load_japan_post(
+            std::path::Path::new(postal),
+            &mut extras,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     let loaded = started.elapsed();
-    let stats = build_to_file(data, std::path::Path::new(output)).map_err(|e| e.to_string())?;
+    let stats = build_to_file_with(data, &extras, std::path::Path::new(output))
+        .map_err(|e| e.to_string())?;
     println!(
         "wrote {output}: {:.1} MiB",
         stats.bytes as f64 / (1024.0 * 1024.0)
@@ -383,6 +457,16 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
     println!(
         "  {} trie nodes, {} context classes",
         stats.nodes, stats.classes
+    );
+    println!(
+        "  {} readings of symbols, emoticons and emoji ({:.1} KiB)",
+        stats.special_readings,
+        stats.special_bytes as f64 / 1024.0
+    );
+    println!(
+        "  {} postal code rows ({:.1} MiB)",
+        stats.postal_rows,
+        stats.postal_bytes as f64 / (1024.0 * 1024.0)
     );
     println!(
         "  read sources in {:.1} s, compiled in {:.1} s",
@@ -407,6 +491,8 @@ fn dict_info(raw: &[String]) -> Result<(), String> {
     println!("  trie nodes      {}", dict.num_nodes());
     println!("  context classes {}", dict.num_classes());
     println!("  longest reading {} UTF-16 units", dict.max_key_units());
+    println!("  special readings {}", dict.special_reading_count());
+    println!("  postal code rows {}", dict.postal_row_count());
     println!("  checksum        {:016x}", dict.checksum());
     println!("  sections");
     for (name, bytes) in dict.section_sizes() {

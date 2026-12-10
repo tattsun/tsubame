@@ -192,6 +192,9 @@ fn main() -> ExitCode {
 }
 
 fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
+    // The converter is told the time by the program that runs it; this is
+    // the one that serves a person (`きょう` to today's date).
+    tsubame_core::rewrite::set_default_clock(Arc::new(tsubame_host::clock::LocalClock));
     let dictionary = args
         .dict
         .clone()
