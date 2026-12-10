@@ -11,10 +11,13 @@ Contents
   2. AJIMEE-Bench (accuracy benchmark data)
   3. KNB corpus (source of the larger evaluation set)
   4. Rust crates compiled into tsubame binaries
+  5. llama.cpp and ggml (compiled into binaries built with the neural lane)
+  6. zenz-v3.2-small (the neural lane's default model)
 
-Nothing in sections 1 to 3 is stored in this repository. All of it is
-downloaded by scripts/fetch-data.sh, at pinned upstream commits or as a pinned
-release archive, with SHA-256 checks. The small dictionaries and corpus
+Nothing in sections 1 to 3, 5 and 6 is stored in this repository. Sections 1
+to 3 are downloaded by scripts/fetch-data.sh, at pinned upstream commits or as
+a pinned release archive, with SHA-256 checks; sections 5 and 6 likewise by
+scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
 fragments used by the test suite (crates/tsubame-core/src/testutil.rs,
 crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) were
 written for tsubame and are not derived from any of the data below.
@@ -314,3 +317,108 @@ SOFTWARE.
 The fuzz targets under fuzz/ are development tools with their own lockfile
 (libfuzzer-sys and its build dependencies). They are not part of any tsubame
 binary.
+
+-------------------------------------------------------------------------------
+5. llama.cpp and ggml
+-------------------------------------------------------------------------------
+
+Source:   https://github.com/ggml-org/llama.cpp
+Commit:   756aea708a097e27c1aa437c4f1a2059c592ab8a (tag b13132)
+Files:    CMakeLists.txt, LICENSE, cmake, ggml, include, licenses, src, vendor
+          (pinned, with the SHA-256 of their archive, in
+          crates/tsubame-neural/llama.cpp.lock)
+Used for: Model inference in the neural lane. Compiled from source and linked
+          statically into binaries built with the `llama` feature of
+          tsubame-neural (the `neural` feature of tsubame-cli). Binaries built
+          without it, which is the default, contain none of this code.
+
+What is compiled is llama.cpp's `llama` library and the `ggml` library with
+its CPU backend (on macOS also its Metal backend). The `vendor` directory of
+the repository (cpp-httplib, miniaudio, nlohmann/json, stb, and others) is
+fetched because llama.cpp's build files refer to it, but nothing in it is
+compiled into tsubame: it is used only by llama.cpp's tools and `common`
+library, which tsubame does not build.
+
+--- llama.cpp and ggml (LICENSE at the commit above) --------------------------
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- tinyBLAS (ggml/src/ggml-cpu/llamafile/sgemm.cpp, part of the CPU backend) --
+
+Copyright 2024 Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- YaRN (the function rope_yarn in ggml/src/ggml-cpu/ops.cpp and in
+    ggml/src/ggml-metal/kernels/rope.metal) ----------------------------------
+
+The source says: "YaRN algorithm based on
+LlamaYaRNScaledRotaryEmbedding.py from https://github.com/jquesnelle/yarn
+MIT licensed. Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng."
+The MIT license text is the one reproduced above for llama.cpp.
+
+--- Unicode data (src/unicode-data.cpp) ---------------------------------------
+
+Tables of character properties generated from the Unicode Character Database,
+which is distributed under the Unicode License v3
+(https://www.unicode.org/license.txt). Copyright (c) Unicode, Inc.
+
+
+-------------------------------------------------------------------------------
+6. zenz-v3.2-small
+-------------------------------------------------------------------------------
+
+Source:   https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
+Revision: ef3e66e3665fe6a19598e6578e9b88a994b647fd
+File:     ggml-model-Q5_K_M.gguf (73,871,936 bytes; SHA-256 in
+          crates/tsubame-neural/models.lock)
+License:  CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/),
+          as declared by the model card at that revision
+Author:   Miwa-Keita (the azooKey project's "zenz" family of kana-kanji
+          conversion models)
+Used for: The model the neural lane loads by default. It is read as data at
+          run time by binaries built with the neural lane; it is not part of
+          any tsubame binary and not stored in this repository.
+          scripts/fetch-model.sh downloads it.
+
+tsubame does not modify the file. If you redistribute it, or a model derived
+from it, CC BY-SA 4.0 requires attribution to its author, a link to the
+license, an indication of changes, and the same license for derivatives.

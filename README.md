@@ -2,14 +2,16 @@
 
 A Japanese input method (IME) for macOS and Windows with a Rust core.
 
-**Status: milestone 1.** The platform-independent core engine exists and is
-benchmarked: romaji composition, a memory-mapped dictionary, and a
-lattice/Viterbi kana-kanji converter with N-best, prefix-constrained search
-and an incremental per-keystroke API. So does the engine host, the process
-that frontends will talk to, with its IPC protocol, on Linux, macOS and
-Windows. There are no OS frontends yet, so tsubame cannot be installed as an
-input method today; what you can run is the command-line tool, the engine
-host and the benchmarks.
+**Status: milestone 2.** The platform-independent engine exists and is
+benchmarked. Milestone 1 built the dictionary lane: romaji composition, a
+memory-mapped dictionary, and a lattice/Viterbi kana-kanji converter with
+N-best, prefix-constrained search and an incremental per-keystroke API; and
+the engine host, the process that frontends will talk to, with its IPC
+protocol, on Linux, macOS and Windows. Milestone 2 adds the neural lane: a
+small local language model, run through llama.cpp, verifies each draft and
+corrects it through constraints on the lattice. There are no OS frontends
+yet, so tsubame cannot be installed as an input method today; what you can
+run is the command-line tool, the engine host and the benchmarks.
 
 ## Goals
 
@@ -32,12 +34,12 @@ never blocked by the model:
  keystroke
      │
      ▼
- ┌──────────────────────────── sync lane (this milestone) ───────────────────┐
+ ┌──────────────────────────── sync lane (tsubame-core) ─────────────────────┐
  │ romaji → kana → dictionary lattice → Viterbi → draft shown immediately    │
  └───────────────┬───────────────────────────────────────────▲───────────────┘
                  │ draft                                      │ "the result must
                  ▼                                            │  start with …"
- ┌──────────────────────────── async lane (milestone 2) ─────┴───────────────┐
+ ┌──────────────────────────── async lane (tsubame-neural) ──┴───────────────┐
  │ small local language model reads the draft in one forward pass;           │
  │ where it disagrees, it sends back a prefix constraint; the lattice is     │
  │ searched again under that constraint and the display is patched           │
@@ -48,24 +50,31 @@ The async lane follows the *Zenzai* approach described by the azooKey project
 ([article, in Japanese](https://zenn.dev/azookey/articles/ea15bacf81521e)): the
 model does not generate text freely, it *verifies* the dictionary lane's draft
 and corrects it through constraints, so every result is still a path through
-the dictionary lattice. The model is planned to be a small GPT-2-class network
-(zenz-v3.2 class, about 95M parameters) run locally through llama.cpp.
+the dictionary lattice. The model is a small GPT-2-class network
+([zenz-v3.2-small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf),
+about 95M parameters, a 74 MB file) run locally through llama.cpp. It is
+swappable, and it is optional: the engine builds and works without it.
 
-Milestone 1 builds the sync lane and the hook the async lane needs:
-[`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs)
-searches only the paths whose text starts with a given string.
+The two lanes meet in one call of the core,
+[`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs),
+which searches only the paths whose text starts with a given string. Every
+result of the async lane is tagged with the revision of the reading it was
+computed for, so a result that arrives after the next keystroke is dropped by
+comparing two numbers.
 
 ## What is in the repository
 
 | Path | Contents |
 | --- | --- |
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
+| `crates/tsubame-neural` | The neural lane: the verification loop, its worker thread, model pinning, and (behind the `llama` feature) inference through llama.cpp. [Its README](crates/tsubame-neural/README.md) covers the build. |
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
 
@@ -104,6 +113,28 @@ cargo run --release -p tsubame-cli -- convert --prefix 今日は良 きょうは
 `tsubame help` lists every command and option. Neither the downloaded data nor
 the compiled dictionary is stored in this repository; see
 [Third-party data](#third-party-data).
+
+### With the neural lane
+
+The steps above need only Rust. The neural lane also needs CMake (3.16 or
+newer), a C++17 compiler and `git`, because llama.cpp is compiled from source:
+
+```sh
+# 4. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
+scripts/fetch-llama.sh
+scripts/fetch-model.sh
+
+# 5. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
+cargo build --release -p tsubame-cli --features neural
+
+# 6. The model reads the draft and corrects it.
+target/release/tsubame convert --neural かれはしょうじょうをうったえた
+target/release/tsubame convert --neural --context 入賞して、 かれはしょうじょうをうけとった
+```
+
+By default llama.cpp is compiled for the CPU of the machine that builds it.
+Set `TSUBAME_LLAMA_CPU=baseline` for a build that runs on any x86-64 machine;
+[the crate's README](crates/tsubame-neural/README.md) has the details.
 
 ### As a library
 
@@ -383,10 +414,87 @@ caller decides what to do. Every position also offers the typed kana and its
 katakana form as expensive fallback words, so a constraint can always ask for
 plain kana.
 
-**Limits of this milestone.** No number, date or symbol rewriting (`さんびゃく`
-becomes `三百`, not `300`); unknown words fall back to single kana rather than
-katakana runs; no learning from user choices; no segment-by-segment candidate
-editing API yet; left context is carried but not scored.
+**Limits of the dictionary lane.** No number, date or symbol rewriting
+(`さんびゃく` becomes `三百`, not `300`); unknown words fall back to single kana
+rather than katakana runs; no learning from user choices; no
+segment-by-segment candidate editing API yet; left context is carried but not
+scored (the neural lane is what uses it).
+
+### The neural lane
+
+**Verification.** The model is given the left context, the reading and the
+draft as one sequence, and one forward pass yields, for every character of
+the draft, how likely the model found it and what it would have written
+instead. At the first character where the model prefers something else, the
+draft up to there plus the model's character becomes a prefix constraint, the
+lattice is searched again, and the new draft is read again. The loop ends when
+the model agrees with a whole draft, or after a fixed number of forward passes
+(8 by default; the benchmark reports how many are used). Because a new draft
+shares its beginning with the one before, the second pass onwards evaluates
+only the part that changed.
+
+**Dead ends.** Sometimes no path through the lattice starts the way the model
+wants: the model drifted from the reading, or wants a word the dictionary
+lacks. Then the constraint is refused and the loop goes on to the model's next
+objection. One case needs care: if the model wants `45` for `よんじゅうご`, the
+lattice can grant the `4` (`よん`) and then has nothing for `5`, which would
+leave `4十五`: worse than not listening at all. So when a dead end directly
+follows constraints that were just granted, those are taken back too.
+
+**Words the lattice lacks.** Measured with a stand-in model that always
+prefers an accepted output, the lattice could produce an accepted output for
+almost every benchmark sentence, so missing words are a small part of the
+errors (the numbers are below). The lane therefore admits a word from the
+model only when its reading can be *derived* rather than trusted: an Arabic
+numeral whose value the reading spells (`よんじゅうご` → `45`, never `54`), and a
+dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
+`がけ` after 夜). An admitted word is added to the lattice of that one
+composition and competes like any other word. Everything else the model
+proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
+can be switched off (`--no-admit`).
+
+**Left context.** The text before the cursor goes to the model as it is (the
+last 40 characters) and nowhere else. Milestone 1 tried to use it in the
+dictionary lane by guessing word classes and all three ways made results
+worse; those were not tried again.
+
+**Key-value cache.** The scorer remembers the token sequence whose state is
+in llama.cpp's cache and re-evaluates only from the first token that differs.
+In the prompt of the zenz models the reading comes before the conversion, so
+when a key is typed the reading changes and the conversion after it has to be
+read again; what survives a keystroke is the left context and the reading
+typed so far. Within one verification, and when the same text is asked about
+twice, much more survives. The typing benchmark measures what this is worth.
+
+**Across keystrokes.** A verification that has agreed on `教派良い` should not
+be forgotten when the next key arrives. The words of the previous result that
+lie wholly before the point where the reading changed are carried over as the
+starting constraint of the next verification (the word touching that point is
+not: it may still grow into another word). A frontend can ask for this prefix
+(`Verifier::carried_prefix`) and show the dictionary lane's draft constrained
+to it immediately, instead of the unconstrained draft, so that already
+corrected text does not flip back and forth; the churn numbers below compare
+the two.
+
+**Off the keystroke path.** `Lane` runs a verifier on its own thread.
+Submitting a request never blocks: it replaces any request still waiting and
+sets a flag that llama.cpp polls between computation steps, so a pass that is
+no longer wanted stops early. Results are tagged with the request's revision.
+
+**Not in the caller's address space, later.** The loop talks to the model
+through a trait with two calls whose arguments and results are plain owned
+data naming everything the model needs (left context, reading, draft). No
+model handle, token or cache state crosses that line, so the model can move
+into a separate low-privilege process without changing the loop, and so can
+the whole lane: `VerifyRequest` and `Verified` are plain data too.
+
+**Limits of this milestone.** One CPU instruction level per build, chosen at
+compile time (no run-time dispatch); GPU backends are compiled on macOS only
+and are unmeasured; worker threads are not lowered in priority; words are
+admitted only for numerals and voiced compounds; when the loop runs out of
+passes the tail of the result has not been read by the model; the policy for
+*when* to show a verified result (immediately, at a pause, at a clause
+boundary) is left to the frontends.
 
 ## Dependencies and supply chain
 
@@ -399,18 +507,45 @@ editing API yet; left context is carried but not scored.
   Microsoft's own bindings (with its companion `windows-link`), on Windows.
   There is no async runtime and no serialization framework; the codec is a
   few hundred lines in this repository. `Cargo.lock` has four third-party
-  packages: `memmap2`, `libc`, `windows-sys`, `windows-link`.
-* `unsafe` is confined to two places: the call that maps the dictionary file
-  (all reads from the map are bounds-checked), and the transport's calls
+  packages: `memmap2`, `libc`, `windows-sys`, `windows-link`. The neural
+  lane did not add any.
+* **llama.cpp** is the one large dependency, and it is not a crate. It is
+  compiled from source at one pinned commit, only when the `neural` feature
+  is asked for; no prebuilt binary is downloaded or linked. The source is
+  fetched by `scripts/fetch-llama.sh`, limited to the paths that are compiled,
+  and checked against a SHA-256 in
+  [`llama.cpp.lock`](crates/tsubame-neural/llama.cpp.lock); the build refuses
+  a tree that was not verified, and never downloads. Of llama.cpp only the
+  `llama` and `ggml` libraries are built: not its server, tools, HTTP client
+  or `common` library.
+* The binding is hand-written and small on purpose: a C++ shim of about 350
+  lines with a C interface of 17 functions is the only code that calls
+  llama.cpp, and Rust declares those functions by hand. The alternative, a
+  binding crate, would have added `bindgen`, `cmake`, `cc` and their trees to
+  `Cargo.lock`, tied the llama.cpp revision to the crate's releases, and
+  exposed all of llama.cpp's API where a handful of calls are needed. The
+  cost is that moving to a newer llama.cpp means reading its header diff and
+  adjusting the shim by hand.
+* `tsubame-core` contains no C or C++ and does not depend on the neural
+  crate. Without the feature the whole workspace is Rust.
+* Model files are pinned by SHA-256 in
+  [`models.lock`](crates/tsubame-neural/models.lock). The engine hashes a
+  model through the same file handle the runtime then reads from, and refuses
+  to load a file whose hash is not the pinned one. The SHA-256 is a small
+  module in this repository, tested against the standard vectors.
+* `unsafe` is confined to three places: the call that maps the dictionary
+  file (all reads from the map are bounds-checked); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
-  comment saying why it is sound. The protocol, the client and the host
-  contain none. (The Windows access-control tests also call the system
-  directly, to start processes at a lower integrity level.)
+  comment saying why it is sound; and the module that calls the llama.cpp
+  shim (`tsubame-neural/src/llama.rs`; the rest of that crate denies
+  `unsafe`). The protocol, the client and the host contain none. (The
+  Windows access-control tests also call the system directly, to start
+  processes at a lower integrity level.)
 * The fuzzing runtime is a development tool with its own lockfile under
   `fuzz/`; it is not a dependency of any tsubame crate.
-* Nothing in tsubame performs network access. Data is fetched by a separate
-  shell script, from pinned commits, and verified against SHA-256 checksums
-  recorded in the script.
+* Nothing in tsubame performs network access, with or without the neural
+  lane. Data, llama.cpp and models are fetched by separate shell scripts,
+  from pinned revisions, and verified against recorded SHA-256 checksums.
 * CI runs `cargo-deny` (licenses, advisories, duplicate versions, crate
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
@@ -429,18 +564,26 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
 * **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
   from which `tsubame bench derive` builds the larger evaluation set.
 
+For the neural lane, two more scripts fetch:
+
+* **llama.cpp** ([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)),
+  MIT, as source. It is linked into binaries built with the neural lane:
+  distribute its notices with such a binary.
+* **zenz-v3.2-small** by Miwa-Keita, CC BY-SA 4.0: the model weights, read as
+  data at run time. Never committed here and not part of any binary.
+
 The dictionaries used by the tests are tiny and hand-written for this project.
-Model weights for later milestones (CC BY-SA 4.0) will likewise be downloaded,
-never committed.
 
 No code was taken from other input methods.
 
 ## Roadmap
 
-* **M1 (this milestone):** core engine, dictionary, benchmarks, CI; the
-  engine host process and its IPC protocol.
-* **M2:** neural verification lane: local inference through llama.cpp, the
-  verify → constrain → re-search loop, patching the displayed draft.
+* **M1:** core engine, dictionary, benchmarks, CI; the engine host process
+  and its IPC protocol.
+* **M2 (this milestone):** neural verification lane: local inference through
+  llama.cpp, the verify → constrain → re-search loop, reuse of the model's
+  cache between keystrokes, results tagged for the frontends to patch the
+  displayed draft.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host),
   including a decision on input in sandboxed (AppContainer) applications.
