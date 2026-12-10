@@ -1081,6 +1081,13 @@ in short:
   the reply: it is what the reply carries. It costs microseconds; `bench
   ipc` times a key with live conversion on and off, and the policy alone
   ([measured below](#with-edits-and-through-the-host)).
+* **The Windows frontend** uses all of this when the setting is on: keys as
+  `EDIT`, the display as the host says, pushed displays from its timer,
+  Space as `CONVERTING` and `PHRASES`, Enter as the setting says
+  ([windows-frontend.md](windows-frontend.md#live-conversion)). A
+  candidate the user chose after Space is committed when they type on, so
+  nothing the host does afterwards can replace it; `DECIDE` is not used
+  there yet.
 
 ## Reproducing
 

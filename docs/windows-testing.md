@@ -363,10 +363,77 @@ milestone; nobody has seen any of it on a real machine.
     window is open. What was on screen should stay where it was typed.
 30. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
-Not in the build yet, so not worth reporting: the conversion appearing while
-you type (live conversion), katakana or full-width letters as modes of their
-own, a menu on the mode indicator, clicking in the candidate window, settings
+Not in the build yet, so not worth reporting: katakana or full-width
+letters as modes of their own, a menu on the mode indicator, clicking in the candidate window, settings
 of any kind.
+
+## Live conversion
+
+The text converts while you type, without Space, as the engine host decides
+([live-conversion.md](live-conversion.md)). It is **off** unless you switch
+it on; off, everything above is unchanged. Nobody has typed with it on a
+real machine yet: everything below is new.
+
+**Switching it on.** In a PowerShell window (not elevated):
+
+```powershell
+& "C:\Program Files\tsubame\tools\tsubame.exe" live status
+& "C:\Program Files\tsubame\tools\tsubame.exe" live on
+```
+
+Then click back into the program you type in (the setting is read when the
+focus comes to a text field, or after the next thing you commit there).
+`live status` shows whether it is on, the preset, what Enter does, and the
+waiting times the host has adapted to your typing and to the model. Other
+settings, each taking effect the same way:
+
+```powershell
+& "C:\Program Files\tsubame\tools\tsubame.exe" live preset calm      # steady (default), eager, calm
+& "C:\Program Files\tsubame\tools\tsubame.exe" live enter twice      # shown (default), convert, twice
+& "C:\Program Files\tsubame\tools\tsubame.exe" live off
+```
+
+The keys, while live conversion is on:
+
+| Key | Typing (live) | After Space |
+|---|---|---|
+| letters, digits, symbols | typed at the cursor; what is before it converts as the preset decides | commit the conversion, start typing again |
+| a capital letter | a Latin word, as without live conversion, converted with the rest | as letters do |
+| ← →, Home, End, Delete, Backspace | move and delete at the cursor; the word the cursor is in shows as kana | as without live conversion |
+| Space, 変換 | convert what is shown, phrase by phrase, with candidates | next candidate, as without live conversion |
+| Enter | as the setting `enter` says: `shown` commits what is shown; `convert` converts what is still kana and commits; `twice` converts and shows it, a second Enter commits | commit |
+| Esc | discard | close the list; again: back to live typing |
+| F6–F10, 無変換 | as without live conversion; the text goes on as an ordinary composition (shown as kana) | the same, for the focused phrase |
+
+Please try, in Notepad and in a browser at least:
+
+31. **Typing a sentence** (`kyouhaiitenkidesune`): does the text convert
+    while you type, one word behind the cursor (`steady`)? Does the last
+    word convert when you stop for a moment? Does anything flicker, or
+    change after you have read it? Try `eager` and `calm` too, and say which
+    you would keep.
+32. **Space in the middle of it**: the phrases should be what was on screen,
+    with the words that were still kana converted. Choose another candidate
+    for a phrase, **wait a few seconds**, then type on or press Enter:
+    **what you chose must stay exactly as you chose it**. If anything you
+    chose by hand ever changes by itself, that is the most important thing
+    to report.
+33. **Enter**, with each of `shown`, `convert` and `twice`, while the last
+    word is still kana. Which do you want as the default?
+34. **Corrections**: Backspace over a converted word, move the cursor into
+    the middle and type, Delete. Does the text around the cursor behave?
+35. **Typing fast, and pasting-speed bursts** (hold a key, or type a long
+    word quickly): the host waits for the burst to end before converting.
+    Does the display lag behind your typing?
+36. **The keystroke**: does typing feel any slower than with live conversion
+    off? (It should not: each key is still one request to the host.)
+37. **Without the model** (no language model installed) and with it: the
+    first converts from the dictionary only.
+38. **Killing the host** in the middle of a live composition: nothing typed
+    may be lost; the composition goes on as an ordinary one (kana) and
+    converts with Space.
+
+Afterwards `live off` puts everything back as it was.
 
 ## Your own words
 

@@ -147,7 +147,7 @@ convenience.
 | Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M3, M4 |
 | Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M2, M20; G4; A18, A20 |
 | Input by Unicode code point | ❓ | ✅ `U+xxxx` | ❓ | ❌ | P3 | Z `rewriter/unicode_rewriter.cc` |
-| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 4, `EDIT`/`DISPLAY`, with the caret in the reading); a setting of the user, **off by default** (`tsubame live on`), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. The Windows frontend does not use it yet: Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
+| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 4, `EDIT`/`DISPLAY`, with the caret in the reading); a setting of the user, **off by default** (`tsubame live on`), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. Win: the frontend shows it while typing when it is on; Space converts what is shown phrase by phrase; a choice is committed by typing on, never replaced; checked by the frontend's tests and the CI probe, not by a person | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
 | Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ❌ only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2 |
 
 Why the top tier: phrase resizing and in-place editing are how a wrong
@@ -277,7 +277,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 4), switched on by a setting; the Windows frontend does not use it yet | A5; R1, R10 |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 4), switched on by a setting; the Windows frontend uses it; a macOS frontend would too | A5; R1, R10 |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ | | A18 |
@@ -442,12 +442,11 @@ item 11 the owner has decided that sandboxed applications must be supported.)
 5. **The neural lane in front of the user.** The engine host runs it (the
    model in a process of its own, results pushed as updates), and the
    Windows frontend takes an update for a conversion the user has not
-   touched. What is missing before the installed product has the accuracy
-   this project reports: the frontend showing what the display policy
-   decides while typing (the host runs the policy and the protocol carries
-   it, behind a setting that is off by default;
-   [live-conversion.md](live-conversion.md)), and the model on the
-   machine. *Depends on:* how the 74 MB model is delivered (*decision*:
+   touched, and shows what the display policy decides while typing when
+   the user has switched live conversion on (off by default;
+   [live-conversion.md](live-conversion.md)). What is missing before the
+   installed product has the accuracy this project reports: people typing
+   with it, and the model on the machine. *Depends on:* how the 74 MB model is delivered (*decision*:
    today a script the user runs).
 6. **Suggestions while typing**, from the user's history and the
    dictionary, picked with Tab, forgotten with Ctrl+Delete. *Depends on:* a
