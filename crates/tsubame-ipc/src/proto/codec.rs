@@ -505,6 +505,8 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
                 status.load_millis,
                 status.warm_micros,
                 status.last_micros,
+                status.longest_micros,
+                status.cancel_micros,
             ] {
                 w.u32(value);
             }
@@ -1029,6 +1031,8 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             load_millis: r.u32()?,
             warm_micros: r.u32()?,
             last_micros: r.u32()?,
+            longest_micros: r.u32()?,
+            cancel_micros: r.u32()?,
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
@@ -1057,6 +1061,7 @@ fn neural_state_to_wire(state: NeuralState) -> u8 {
         NeuralState::Restarting => 8,
         NeuralState::Paused => 9,
         NeuralState::Failed => 10,
+        NeuralState::OldProcessor => 11,
     }
 }
 
@@ -1073,6 +1078,7 @@ fn neural_state_from_wire(value: u8) -> Result<NeuralState, DecodeError> {
         8 => NeuralState::Restarting,
         9 => NeuralState::Paused,
         10 => NeuralState::Failed,
+        11 => NeuralState::OldProcessor,
         _ => return Err(DecodeError::InvalidValue),
     })
 }
@@ -1298,6 +1304,8 @@ mod tests {
                 load_millis: 120,
                 warm_micros: 61_000,
                 last_micros: 143_000,
+                longest_micros: 498_000,
+                cancel_micros: 9_500,
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
             }),
@@ -1558,16 +1566,17 @@ mod tests {
 
         // A neural status with a state that is not defined, and one whose
         // model name is not a plain name.
-        let mut status = vec![0u8; 1 + 2 + 2 + 13 * 4 + 2 + 2];
+        let numbers = 1 + 2 + 2 + 15 * 4;
+        let mut status = vec![0u8; numbers + 2 + 2];
         assert!(decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)).is_ok());
-        status[0] = 11;
+        status[0] = 12;
         assert_eq!(
             decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)),
             Err(DecodeError::InvalidValue)
         );
         status[0] = 2;
-        status[57] = 1;
-        status.insert(59, b'\n');
+        status[numbers] = 1;
+        status.insert(numbers + 2, b'\n');
         assert_eq!(
             decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)),
             Err(DecodeError::InvalidValue)

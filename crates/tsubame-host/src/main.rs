@@ -398,6 +398,13 @@ fn print_neural(neural: &NeuralStatus) {
         neural.verified, neural.changed, neural.abandoned, neural.timeouts
     );
     println!(
+        "    times             latest {} ms, longest {} ms; stopping for a new reading \
+         took at most {} ms",
+        neural.last_micros / 1000,
+        neural.longest_micros / 1000,
+        neural.cancel_micros / 1000
+    );
+    println!(
         "    processes         {} started, {} failed",
         neural.starts, neural.faults
     );

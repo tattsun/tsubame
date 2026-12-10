@@ -73,6 +73,29 @@ foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x
     }
 }
 
+# Optional parts: the inference program and a model fetched for it.
+$infer = Join-Path $Dest 'tsubame-infer.exe'
+if (Test-Path -LiteralPath $infer) {
+    $item = Get-Item -LiteralPath $infer
+    $hash = (Get-FileHash -LiteralPath $infer -Algorithm SHA256).Hash.Substring(0, 16)
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f 'tsubame-infer.exe', $item.Length, $hash, (Get-AuthenticodeSignature -LiteralPath $infer).Status)
+} else {
+    Write-Output ("{0,-22} not installed (no neural lane)" -f 'tsubame-infer.exe')
+}
+$models = @(Get-ChildItem -LiteralPath (Join-Path $Dest 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue)
+if ($models.Count -eq 0) { Write-Output ("{0,-22} none (fetch-model.ps1 downloads one)" -f 'models') }
+foreach ($model in $models) {
+    $hash = (Get-FileHash -LiteralPath $model.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}" -f ('models\' + $model.Name), $model.Length, $hash)
+}
+try {
+    $rules = @(Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' })
+    Write-Output ("firewall rules that block the inference program: {0} of 2" -f $rules.Count)
+} catch {
+    Write-Output 'firewall rules of the inference program: could not be read'
+}
+
 Section 'Registration'
 foreach ($view in @(@('64-bit', 'HKLM:\SOFTWARE'), @('32-bit', 'HKLM:\SOFTWARE\WOW6432Node'))) {
     $server = "$($view[1])\Classes\CLSID\$Clsid\InprocServer32"

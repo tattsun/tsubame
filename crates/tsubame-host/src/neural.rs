@@ -284,8 +284,13 @@ struct Inner {
     worker: Option<Worker>,
     /// Someone typed while the lane could not verify.
     interest: bool,
+    /// Someone asked for the status while no usable model was installed:
+    /// the file is looked at again now, not after the usual interval.
+    look: bool,
     /// The inference process was found dead while the lane was idle.
     lost: bool,
+    /// When the verification that is running was told to stop.
+    interrupted: Option<Instant>,
     /// Counters and timings; `state` and `worker_pid` are filled in when
     /// asked.
     status: NeuralStatus,
@@ -345,7 +350,9 @@ impl NeuralLane {
                 interrupter: None,
                 worker: None,
                 interest: false,
+                look: false,
                 lost: false,
+                interrupted: None,
                 status,
             }),
             wake: Condvar::new(),
@@ -369,7 +376,9 @@ impl NeuralLane {
     }
 
     /// The lane's state, for a status request. Also the moment an inference
-    /// process that died while idle is noticed.
+    /// process that died while idle is noticed, and the moment a model that
+    /// was installed since is: whoever installs one asks for the status
+    /// next.
     pub(crate) fn status(&self) -> NeuralStatus {
         let mut inner = lock(&self.inner);
         if matches!(inner.phase, Phase::Ready | Phase::Paused(_))
@@ -378,6 +387,14 @@ impl NeuralLane {
         {
             inner.lost = true;
             inner.phase = Phase::Restarting;
+            self.wake.notify_all();
+        }
+        if matches!(
+            inner.phase,
+            Phase::Off(NeuralState::NoModel | NeuralState::WrongModel)
+        ) && !inner.look
+        {
+            inner.look = true;
             self.wake.notify_all();
         }
         let mut status = inner.status.clone();
@@ -408,6 +425,7 @@ impl NeuralLane {
                 && let Some(interrupter) = &inner.interrupter
             {
                 interrupter.interrupt();
+                inner.interrupted.get_or_insert_with(Instant::now);
             }
             inner.queue.retain(|job| job.conn.id != conn.id);
             let Some(request) = request else {
@@ -451,6 +469,7 @@ impl NeuralLane {
             && let Some(interrupter) = &inner.interrupter
         {
             interrupter.interrupt();
+            inner.interrupted.get_or_insert_with(Instant::now);
         }
         inner.queue.retain(|job| job.conn.id != conn);
     }
@@ -485,7 +504,9 @@ impl NeuralLane {
             inner.queue.clear();
             inner.running = None;
             inner.interrupter = None;
+            inner.interrupted = None;
             inner.lost = false;
+            inner.look = false;
             inner.worker.take()
         };
         // Killed and waited for outside the lock.
@@ -505,6 +526,7 @@ impl NeuralLane {
             }
             if let Some(job) = inner.queue.pop_front() {
                 inner.running = Some((job.conn.id, job.generation));
+                inner.interrupted = None;
                 if let Some(interrupter) = &inner.interrupter {
                     interrupter.reset();
                 }
@@ -571,7 +593,7 @@ impl NeuralLane {
         let mut checked = Instant::now();
         let mut inner = lock(&self.inner);
         loop {
-            while !inner.interest {
+            while !inner.interest && !inner.look {
                 if self.stopped() {
                     return false;
                 }
@@ -580,15 +602,18 @@ impl NeuralLane {
                     .wait(inner)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
-            inner.interest = false;
             if self.stopped() {
                 return false;
             }
-            if checked.elapsed() < interval {
+            // Keys are many: for them the file is looked at once in a
+            // while. A status request is one, and gets its answer.
+            let asked = std::mem::take(&mut inner.look) && state != NeuralState::TooSlow;
+            inner.interest = false;
+            if !asked && checked.elapsed() < interval {
                 continue;
             }
             checked = Instant::now();
-            if state == NeuralState::TooSlow || signature(&self.options.model) != seen {
+            if (state == NeuralState::TooSlow && !asked) || signature(&self.options.model) != seen {
                 return true;
             }
         }
@@ -646,6 +671,7 @@ impl NeuralLane {
                     StartFailure::ModelUnreadable => NeuralState::NoModel,
                     StartFailure::NoRuntime => NeuralState::NoRuntime,
                     StartFailure::Sandbox => NeuralState::NoSandbox,
+                    StartFailure::Processor => NeuralState::OldProcessor,
                     StartFailure::Usage | StartFailure::Backend => NeuralState::Failed,
                 });
             }
@@ -758,14 +784,23 @@ impl NeuralLane {
                 };
                 verifier.verify_on(&mut lattice, &request)
             }));
-            lock(&self.inner).running = None;
+            let took = micros(began.elapsed());
+            {
+                let mut inner = lock(&self.inner);
+                inner.running = None;
+                let stopping = inner.interrupted.take().map(|at| micros(at.elapsed()));
+                let status = &mut inner.status;
+                status.longest_micros = status.longest_micros.max(took);
+                if let Some(stopping) = stopping {
+                    status.cancel_micros = status.cancel_micros.max(stopping);
+                }
+            }
             let Ok(verified) = result else {
                 return End::Fault {
                     reason: "the verification loop failed",
                     served,
                 };
             };
-            let took = micros(began.elapsed());
 
             let mut paused = None;
             match verified.status {

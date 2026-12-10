@@ -539,6 +539,9 @@ pub enum NeuralState {
     Paused,
     /// The inference process cannot be started at all.
     Failed,
+    /// The inference program was built for a newer processor than this
+    /// machine's; the lane stays off.
+    OldProcessor,
 }
 
 impl NeuralState {
@@ -568,6 +571,7 @@ impl NeuralState {
             NeuralState::Restarting => "restarting the inference process",
             NeuralState::Paused => "paused after repeated time-outs",
             NeuralState::Failed => "the inference process cannot be started",
+            NeuralState::OldProcessor => "this processor is too old for the inference program",
         }
     }
 }
@@ -612,6 +616,11 @@ pub struct NeuralStatus {
     pub warm_micros: u32,
     /// How long the latest verification took, in microseconds.
     pub last_micros: u32,
+    /// The longest any verification ran, however it ended, in microseconds.
+    pub longest_micros: u32,
+    /// The longest a verification took to stop after its reading had moved
+    /// on, in microseconds.
+    pub cancel_micros: u32,
     /// Name of the model, from the list this build pins. Printable ASCII.
     pub model: String,
     /// What the inference process says about its runtime. Printable ASCII.

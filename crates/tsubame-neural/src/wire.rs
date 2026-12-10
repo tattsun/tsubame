@@ -114,6 +114,8 @@ pub enum StartFailure {
     Sandbox = 5,
     /// The program was built without the runtime.
     NoRuntime = 6,
+    /// The processor lacks instructions the runtime was built to use.
+    Processor = 7,
 }
 
 impl StartFailure {
@@ -125,6 +127,7 @@ impl StartFailure {
             4 => StartFailure::Backend,
             5 => StartFailure::Sandbox,
             6 => StartFailure::NoRuntime,
+            7 => StartFailure::Processor,
             _ => return None,
         })
     }

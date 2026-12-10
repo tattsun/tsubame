@@ -17,7 +17,10 @@
 //!    program (to the extent the operating system allows; the host is told
 //!    what is in force);
 //! 3. only then read the model: hash it, and load it if it is the file the
-//!    lock file names;
+//!    lock file names (and before that, check that this processor has the
+//!    instructions the runtime was compiled to use: a program that is
+//!    distributed is built for AVX2, and without the check it would simply
+//!    crash on a processor without it);
 //! 4. run one forward pass, to have touched the weights and to tell the
 //!    host how fast this machine is;
 //! 5. answer questions until the pipe closes.
@@ -122,6 +125,9 @@ fn serve_model(
     let Some(spec) = ModelSpec::named(&arguments.model) else {
         return refuse(channel, StartFailure::Usage, 4);
     };
+    if !processor_is_enough() {
+        return refuse(channel, StartFailure::Processor, 10);
+    }
     let options = LlamaOptions {
         threads: arguments.threads,
         gpu_layers: 0,
@@ -184,6 +190,30 @@ fn serve_model(
         return ExitCode::from(9);
     }
     end(serve::serve(channel, &mut scorer, linger))
+}
+
+/// Whether this processor has the instructions the runtime was compiled to
+/// use (`TSUBAME_LLAMA_CPU` when it was built; see `build.rs`). A build for
+/// the machine it was built on (`native`) is taken at its word.
+#[cfg(feature = "llama")]
+fn processor_is_enough() -> bool {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        match env!("TSUBAME_LLAMA_CPU_BUILT") {
+            "x86-64-v3" => {
+                std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("fma")
+                    && std::arch::is_x86_feature_detected!("f16c")
+                    && std::arch::is_x86_feature_detected!("bmi2")
+            }
+            "baseline" => std::arch::is_x86_feature_detected!("sse4.2"),
+            _ => true,
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        true
+    }
 }
 
 /// Called when the pipe has closed: the process has nothing left to do,

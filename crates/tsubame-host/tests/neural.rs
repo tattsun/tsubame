@@ -202,6 +202,10 @@ fn stand_in(args: &[String]) -> ! {
     if mode == "die" {
         std::process::exit(9);
     }
+    if mode == "old-processor" {
+        let _ = refuse(&inherited.channel, StartFailure::Processor);
+        std::process::exit(4);
+    }
     if mode == "no-runtime" {
         let _ = refuse(&inherited.channel, StartFailure::NoRuntime);
         std::process::exit(4);
@@ -732,6 +736,19 @@ fn without_a_model_the_host_converts_and_says_so() {
         update_for(&client, composition.revision).candidates[0].text,
         "ネコ"
     );
+    drop(client);
+
+    // Whoever installs a model asks for the status next, and does not have
+    // to type first or wait for the next look at the file.
+    let fixture = Fixture::new();
+    let mut patient = self::lane(&fixture, "normal");
+    patient.recheck = Duration::from_secs(3600);
+    std::fs::remove_file(model_path(&fixture)).unwrap();
+    let _host = host_with_lane(&fixture, patient);
+    let client = Client::connect(&fixture.endpoint, client_options()).unwrap();
+    wait_for_state(&client, NeuralState::NoModel);
+    std::fs::write(model_path(&fixture), MODEL).unwrap();
+    wait_for_state(&client, NeuralState::Ready);
 }
 
 fn a_file_that_is_not_the_model_is_refused() {
@@ -783,6 +800,19 @@ fn without_an_inference_program_the_host_converts_and_says_so() {
     let client = listening_client(&fixture);
     let off = wait_for_state(&client, NeuralState::NoRuntime);
     assert_eq!(off.starts, 1);
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(&client).starts, 1, "it is not asked again");
+    drop(client);
+
+    // A program built for a newer processor than this one says so
+    // instead of crashing.
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "old-processor"));
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::OldProcessor);
+    assert_eq!((off.starts, off.faults), (1, 0));
+    assert!(!client.status().unwrap().late_updates_available);
     assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(status(&client).starts, 1, "it is not asked again");

@@ -102,9 +102,24 @@ fn build() -> Result<(), String> {
             "TSUBAME_LLAMA_CPU must be native, x86-64-v3 or baseline, not `{cpu}`"
         ));
     }
+    // The program checks, before it loads anything, that the processor it
+    // runs on has what the runtime was compiled to use (`process.rs`).
+    println!("cargo:rustc-env=TSUBAME_LLAMA_CPU_BUILT={cpu}");
+    // With MSVC, the C++ objects must use the C runtime the Rust ones use:
+    // the DLLs by default, or, with `-C target-feature=+crt-static`, the
+    // static libraries (a program that then needs no Visual C++ runtime to
+    // be installed: how the Windows package's inference program is built).
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
+    let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|features| features.split(',').any(|f| f == "crt-static"));
+    let variant = if msvc && crt_static {
+        format!("{cpu}-static-crt")
+    } else {
+        cpu.clone()
+    };
     let build_dir = match env::var_os("TSUBAME_LLAMA_BUILD_DIR") {
         Some(path) => PathBuf::from(path),
-        None => default_build_dir(&cpu)?,
+        None => default_build_dir(&variant)?,
     };
     fs::create_dir_all(&build_dir).map_err(|e| format!("creating {}: {e}", build_dir.display()))?;
 
@@ -119,6 +134,16 @@ fn build() -> Result<(), String> {
         .arg(format!("-DTSUBAME_LLAMA_SRC={}", cmake_path(&source)))
         .arg(format!("-DTSUBAME_LLAMA_COMMIT={commit}"))
         .arg(format!("-DTSUBAME_LLAMA_CPU={cpu}"));
+    if msvc {
+        configure.arg(format!(
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY={}",
+            if crt_static {
+                "MultiThreaded"
+            } else {
+                "MultiThreadedDLL"
+            }
+        ));
+    }
     run(&mut configure, "cmake (configure)")?;
 
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());

@@ -25,7 +25,8 @@
 //!    desktop or to global atoms; killed when the host exits or closes the
 //!    job, and on an unhandled exception without an error dialog.
 //! 5. Below-normal priority, a minimal environment, the system directory as
-//!    working directory, no console.
+//!    working directory, no console, and no error dialogs: a program that
+//!    cannot be loaded fails quietly.
 //!
 //! What is left open is said in `docs/ipc-security.md`: files that every
 //! user may read can still be read, and sockets are not blocked by any of
@@ -55,6 +56,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -442,6 +446,17 @@ impl Worker {
             lpAttributeList: handles.as_ptr(),
         };
         let mut info = PROCESS_INFORMATION::default();
+        // A worker that cannot even be loaded (a DLL it needs is not on
+        // this machine) is a failed start like any other, not a dialog on
+        // the user's screen. The mode is inherited by the worker; the
+        // host, which keeps it, has no window to show such a dialog for.
+        let quiet = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX;
+        // SAFETY: these set and return flags of this process; no memory is
+        // involved.
+        unsafe {
+            let before = SetErrorMode(quiet);
+            SetErrorMode(before | quiet);
+        }
         // SAFETY: `token` is a primary token made from this process's own,
         // which needs no privilege to assign. Every string is
         // NUL-terminated and outlives the call; the command line is a

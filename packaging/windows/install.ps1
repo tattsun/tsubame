@@ -8,7 +8,12 @@
 #      administrators only; the text service runs inside other programs,
 #      including elevated ones, so its files must not be writable by others),
 #   2. registers the text service, 64-bit and 32-bit, with regsvr32,
-#   3. makes the engine host start when a user signs in.
+#   3. makes the engine host start when a user signs in,
+#   4. tells Windows Firewall to keep the inference program (the process
+#      that runs the optional language model) off the network.
+#
+# It downloads nothing. The language model is optional and is fetched by a
+# separate script that you run yourself: fetch-model.ps1.
 #
 # It does not change any user's keyboard list unless -AddToLanguageList is
 # given: see docs\windows-testing.md for how to select tsubame.
@@ -33,6 +38,7 @@ $Clsid = '{5D2A4971-57DA-45F1-975C-4A413454E9F7}'
 $ProfileGuid = '{3517F251-76BE-44A2-81E0-D582196CAE09}'
 $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'tsubame-host'
+$FirewallRules = @('tsubame-infer-out', 'tsubame-infer-in')
 
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
@@ -67,8 +73,9 @@ foreach ($file in $Files) {
 
 Write-Host "Installing tsubame to $Dest"
 
-# A host that is running keeps its files open.
-Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object {
+# A host that is running keeps its files open; its inference process ends
+# with it, and is stopped here in case it has not yet.
+Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
     try { $_ | Stop-Process -Force } catch { }
 }
 Start-Sleep -Milliseconds 300
@@ -101,8 +108,10 @@ function Install-File([string]$Relative) {
 
 foreach ($file in $Files) { Install-File $file }
 
-# Everything else in the package (scripts, notices, tools) is optional.
-foreach ($extra in @('install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'README.txt', 'BUILD-INFO.txt')) {
+# Everything else in the package (the inference program, scripts, notices,
+# tools) is optional. A model that was fetched earlier stays where it is.
+foreach ($extra in @('tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
+        'install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'README.txt', 'BUILD-INFO.txt')) {
     if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
 }
 foreach ($dir in @('licenses', 'tools', 'docs')) {
@@ -133,6 +142,22 @@ if ($NoAutostart) {
     Write-Host 'The engine host will start when a user signs in'
 }
 
+# The inference program only computes. On Windows the restrictions it is
+# started with do not cover sockets, so the firewall is told instead.
+$infer = Join-Path $Dest 'tsubame-infer.exe'
+if (Test-Path -LiteralPath $infer) {
+    try {
+        Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        New-NetFirewallRule -Name $FirewallRules[0] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
+        New-NetFirewallRule -Name $FirewallRules[1] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
+        Write-Host 'Windows Firewall will keep the inference program off the network'
+    } catch {
+        Write-Host "note: could not add the firewall rules for the inference program: $($_.Exception.Message)"
+    }
+}
+
 if ($AddToLanguageList) {
     $tip = '0411:' + $Clsid + $ProfileGuid
     $list = Get-WinUserLanguageList
@@ -156,4 +181,11 @@ if (-not $AddToLanguageList) {
 }
 Write-Host '  - Switch input methods with Win+Space; switch back the same way if anything misbehaves.'
 Write-Host '  - Programs that were already running pick tsubame up after they are restarted.'
+if (Test-Path -LiteralPath $infer) {
+    $installed = @(Get-ChildItem -LiteralPath (Join-Path $Dest 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue)
+    if ($installed.Count -eq 0) {
+        Write-Host '  - Optional: fetch-model.ps1 in the same directory downloads the language model'
+        Write-Host '    (74 MB) that checks conversions. Without it tsubame uses its dictionary alone.'
+    }
+}
 Write-Host '  - To remove everything: uninstall.ps1 in the same directory.'

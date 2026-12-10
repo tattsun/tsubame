@@ -100,6 +100,12 @@ set(ENV{GIT_CEILING_DIRECTORIES} "${tsubame_src_parent}")
 set(LLAMA_BUILD_COMMIT "${TSUBAME_LLAMA_COMMIT}")
 set(LLAMA_BUILD_NUMBER 0)
 
+# MSVC: which C runtime the objects use is chosen by build.rs
+# (CMAKE_MSVC_RUNTIME_LIBRARY), to match the Rust side. llama.cpp asks for
+# an older CMake than the one that introduced that variable, which would
+# switch it off for its directory: keep it on there too.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+
 add_subdirectory("${TSUBAME_LLAMA_SRC}" llama.cpp EXCLUDE_FROM_ALL)
 
 add_library(tsubame_llama STATIC tsubame_llama.cpp)

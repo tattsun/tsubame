@@ -11,7 +11,14 @@ Contents
 
   install.ps1, uninstall.ps1   install and remove (elevated PowerShell)
   diagnose.ps1                 prints the state of the installation
+  fetch-model.ps1              optional: downloads the language model that
+                               checks conversions (74 MB, not in this
+                               package), from the address and with the
+                               SHA-256 that models.lock pins
   tsubame-host.exe             the engine host (64-bit, no window)
+  tsubame-infer.exe            the inference program: runs the model, in a
+                               process of its own with reduced rights; does
+                               nothing until a model is installed
   tsubame.dic                  the dictionary, compiled from Mozc's
                                open-source dictionary data
   x64\tsubame_tsf.dll          the text service for 64-bit programs
@@ -32,4 +39,6 @@ To remove:
 
   powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"
 
-tsubame makes no network connections and keeps no log of what is typed.
+tsubame's programs make no network connections and keep no log of what is
+typed. The one thing that uses the network is fetch-model.ps1, when you run
+it: it downloads one file and checks it against models.lock.
