@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bumped whenever a signature below changes; checked by the Rust side. */
-#define TSU_LLAMA_ABI 1
+#define TSU_LLAMA_ABI 2
 int32_t tsu_llama_abi(void);
 
 /* The llama.cpp commit this library was built from (from llama.cpp.lock). */
@@ -40,6 +40,15 @@ int32_t tsu_llama_system_info(char *out, int32_t cap);
  */
 typedef struct tsu_file tsu_file;
 tsu_file *tsu_file_open(const char *path);
+/*
+ * Takes over a file that is already open for reading: a file descriptor
+ * (POSIX) or a file HANDLE (Windows), passed as an integer. The file is
+ * read from its start. This is how the inference process, which may not
+ * open anything, gets the model: its parent opened the file. Takes
+ * ownership of the descriptor in every case: on failure (NULL) it has been
+ * closed.
+ */
+tsu_file *tsu_file_adopt(intptr_t os_handle);
 /* Bytes read (0 at end of file), or -1 on error. */
 int64_t tsu_file_read(tsu_file *file, uint8_t *buf, size_t cap);
 void tsu_file_close(tsu_file *file);

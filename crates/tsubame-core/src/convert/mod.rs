@@ -735,7 +735,16 @@ impl Session {
 
     /// Learns from `text` having been committed for the current reading.
     /// Returns the path of `text` after learning and what was changed.
-    fn learn(&mut self, user: &Arc<UserData>, text: &str) -> (Option<Vec<Word>>, Vec<Change>) {
+    ///
+    /// `shown` is what the user was looking at when they committed, if that
+    /// was not this session's own first choice (see
+    /// [`Session::commit_shown`]).
+    fn learn(
+        &mut self,
+        user: &Arc<UserData>,
+        text: &str,
+        shown: Option<&str>,
+    ) -> (Option<Vec<Word>>, Vec<Change>) {
         let mut changes = Vec::new();
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes);
@@ -783,6 +792,24 @@ impl Session {
             changes.extend(step);
             self.refresh();
         }
+        // The user was shown `shown` and committed something else: the words
+        // they replaced were wrong for them and the words they put there
+        // right, whatever this session would have put first by itself. One
+        // step, so that the pairs are on record (`UserData::taught`) for
+        // whoever proposed `shown` and will propose it again.
+        if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
+            let words = words.clone();
+            if let Some((_, rejected)) = self.path_of(shown) {
+                let features = self.differing_words(user, &words, &rejected);
+                if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
+                    let step = user.teach(&features, 0);
+                    if !step.is_empty() {
+                        changes.extend(step);
+                        self.refresh();
+                    }
+                }
+            }
+        }
         if let Some(words) = &chosen {
             let readings: Vec<String> = words
                 .iter()
@@ -812,6 +839,22 @@ impl Session {
     /// say), nothing is learned and the next conversion starts as at the
     /// beginning of a sentence.
     pub fn commit(&mut self, text: &str) -> CommitReport {
+        self.commit_shown(text, None)
+    }
+
+    /// [`Session::commit`], for a commit made while the user was looking at
+    /// `shown`: a conversion of the same reading that somebody other than
+    /// this session put first (the neural lane's verified result).
+    ///
+    /// If the user committed something else, they corrected `shown`, and
+    /// that is learned too: the words only `shown` has become dearer and the
+    /// words only `text` has cheaper, by one step. Without this a user whose
+    /// spelling the dictionary lane already agrees with could correct the
+    /// same change of the other lane for ever: comparing with this session's
+    /// own first choice, there would be nothing to learn. `shown` equal to
+    /// `text`, or not a conversion of the reading, teaches nothing more than
+    /// [`Session::commit`] does.
+    pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
             left_context: self.left_context.clone(),
@@ -824,7 +867,7 @@ impl Session {
             .clone()
             .filter(|user| user.learning_enabled() && !self.private);
         let (words, changes) = match &learner {
-            Some(user) => self.learn(user, text),
+            Some(user) => self.learn(user, text, shown),
             None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
         };
         let report = CommitReport {

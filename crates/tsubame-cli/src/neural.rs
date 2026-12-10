@@ -136,7 +136,7 @@ impl Config {
 #[cfg(feature = "neural")]
 mod backend {
     use super::*;
-    use tsubame_neural::{LlamaOptions, LlamaScorer};
+    use tsubame_infer::{LlamaOptions, LlamaScorer};
 
     pub fn options(config: &Config) -> LlamaOptions {
         let mut options = LlamaOptions {
@@ -167,9 +167,9 @@ mod backend {
     pub fn describe() -> String {
         format!(
             "llama.cpp {} | {}",
-            &tsubame_neural::llama::llama_commit()
-                [..12.min(tsubame_neural::llama::llama_commit().len())],
-            tsubame_neural::llama::system_info()
+            &tsubame_infer::llama::llama_commit()
+                [..12.min(tsubame_infer::llama::llama_commit().len())],
+            tsubame_infer::llama::system_info()
         )
     }
 }

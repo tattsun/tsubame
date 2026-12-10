@@ -1,0 +1,239 @@
+//! The inference process, from start to exit.
+//!
+//! ```text
+//! tsubame-infer --model <name> [--threads <n>]
+//! ```
+//!
+//! It is started by the engine host (`tsubame_ipc::worker::Worker::spawn`)
+//! with the pipe as its standard input and the model file, already open, as
+//! its standard output. Started any other way it exits at once: there is
+//! nothing it could do.
+//!
+//! The order of the steps is the point:
+//!
+//! 1. take the pipe and the file ([`tsubame_ipc::worker::inherit`]);
+//! 2. give up everything else ([`tsubame_ipc::worker::lockdown`]): from
+//!    here on the process cannot open a file, reach the network or start a
+//!    program (to the extent the operating system allows; the host is told
+//!    what is in force);
+//! 3. only then read the model: hash it, and load it if it is the file the
+//!    lock file names;
+//! 4. run one forward pass, to have touched the weights and to tell the
+//!    host how fast this machine is;
+//! 5. answer questions until the pipe closes.
+//!
+//! Nothing is read from the pipe before step 5, and nothing typed is ever
+//! written anywhere but back into the pipe, as numbers and proposed
+//! characters.
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use tsubame_ipc::transport::Connection;
+use tsubame_ipc::worker;
+use tsubame_neural::serve;
+use tsubame_neural::wire::StartFailure;
+
+/// Most inference threads a host may ask for.
+pub const MAX_THREADS: usize = 64;
+
+/// How long the process may go on after its pipe has closed. The model
+/// stops within milliseconds; this is for one that does not.
+const LINGER: Duration = Duration::from_secs(2);
+
+/// What the host asked for on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Arguments {
+    model: String,
+    threads: usize,
+}
+
+fn parse(args: &[String]) -> Option<Arguments> {
+    let mut model = None;
+    let mut threads = 1;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = args.next()?;
+        match arg.as_str() {
+            "--model" => model = Some(value.clone()),
+            "--threads" => {
+                threads = value
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=MAX_THREADS).contains(n))?;
+            }
+            _ => return None,
+        }
+    }
+    Some(Arguments {
+        model: model?,
+        threads,
+    })
+}
+
+fn refuse(channel: &Connection, reason: StartFailure, code: u8) -> ExitCode {
+    let _ = serve::refuse(channel, reason);
+    ExitCode::from(code)
+}
+
+/// The program. `args` are the arguments after the program's name.
+pub fn run(args: Vec<String>) -> ExitCode {
+    let Ok(inherited) = worker::inherit() else {
+        // Not started by a host; there is nobody to tell.
+        return ExitCode::from(2);
+    };
+    let channel = inherited.channel;
+    let restrictions = match worker::lockdown() {
+        Ok(bits) => bits,
+        Err(_) => return refuse(&channel, StartFailure::Sandbox, 3),
+    };
+    let Some(arguments) = parse(&args) else {
+        return refuse(&channel, StartFailure::Usage, 4);
+    };
+    serve_model(&channel, inherited.file, restrictions, &arguments)
+}
+
+#[cfg(not(feature = "llama"))]
+fn serve_model(
+    channel: &Connection,
+    _file: std::fs::File,
+    _restrictions: u16,
+    _arguments: &Arguments,
+) -> ExitCode {
+    refuse(channel, StartFailure::NoRuntime, 5)
+}
+
+#[cfg(feature = "llama")]
+fn serve_model(
+    channel: &Connection,
+    file: std::fs::File,
+    restrictions: u16,
+    arguments: &Arguments,
+) -> ExitCode {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use tsubame_neural::wire::{MAX_RUNTIME_BYTES, Ready, WIRE_VERSION};
+    use tsubame_neural::{ModelError, ModelSpec, ScoreRequest, Scorer};
+
+    use crate::llama::{self, Model};
+    use crate::{LlamaOptions, LlamaScorer};
+
+    let Some(spec) = ModelSpec::named(&arguments.model) else {
+        return refuse(channel, StartFailure::Usage, 4);
+    };
+    let options = LlamaOptions {
+        threads: arguments.threads,
+        gpu_layers: 0,
+        ..LlamaOptions::default()
+    };
+    let model = match Model::load_file(file, &spec, options.gpu_layers) {
+        Ok(model) => Arc::new(model),
+        Err(ModelError::HashMismatch { .. }) => {
+            return refuse(channel, StartFailure::WrongHash, 6);
+        }
+        Err(ModelError::Open(_)) => return refuse(channel, StartFailure::ModelUnreadable, 7),
+        Err(_) => return refuse(channel, StartFailure::Backend, 8),
+    };
+    let times = model.load_times();
+    let mut scorer = match LlamaScorer::with_model(model, spec.format, options) {
+        Ok(scorer) => scorer,
+        Err(_) => return refuse(channel, StartFailure::Backend, 8),
+    };
+
+    // A fixed sentence of the size of a long composition. The first pass
+    // pages the weights in; the second is what a pass costs here.
+    let warm = ScoreRequest {
+        left_context: "きのうは雨が降っていたので、家で本を読んでいました。".to_string(),
+        reading: "きょうはてんきがいいのでこうえんまでさんぽにいきます".to_string(),
+        draft: "今日は天気がいいので公園まで散歩に行きます".to_string(),
+    };
+    let mut warm_micros = u32::MAX;
+    for _ in 0..2 {
+        scorer.clear_cache();
+        let started = Instant::now();
+        if scorer.score(&warm).is_err() {
+            return refuse(channel, StartFailure::Backend, 8);
+        }
+        warm_micros = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+    }
+    scorer.clear_cache();
+
+    let commit = llama::llama_commit();
+    let mut runtime: String = format!(
+        "llama.cpp {} | {}",
+        &commit[..commit.len().min(12)],
+        llama::system_info()
+    )
+    .chars()
+    .filter(|c| (' '..='~').contains(c))
+    .collect();
+    runtime.truncate(MAX_RUNTIME_BYTES);
+    let millis = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX);
+    let ready = Ready {
+        version: WIRE_VERSION,
+        threads: arguments.threads as u16,
+        restrictions,
+        hash_millis: millis(times.hash),
+        load_millis: millis(times.load),
+        warm_micros,
+        model: spec.name.clone(),
+        runtime,
+    };
+    if serve::announce(channel, &ready).is_err() {
+        return ExitCode::from(9);
+    }
+    end(serve::serve(channel, &mut scorer, linger))
+}
+
+/// Called when the pipe has closed: the process has nothing left to do,
+/// whatever the model is in the middle of.
+#[cfg_attr(not(feature = "llama"), allow(dead_code))]
+fn linger() {
+    let _ = std::thread::Builder::new().spawn(|| {
+        std::thread::sleep(LINGER);
+        std::process::exit(0);
+    });
+}
+
+#[cfg_attr(not(feature = "llama"), allow(dead_code))]
+fn end(end: serve::ServeEnd) -> ExitCode {
+    match end {
+        serve::ServeEnd::Closed => ExitCode::SUCCESS,
+        serve::ServeEnd::Violation(_) => ExitCode::from(10),
+        serve::ServeEnd::Io(_) => ExitCode::from(11),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn arguments_are_parsed_strictly() {
+        assert_eq!(
+            parse(&args(&["--model", "zenz-v3.2-small", "--threads", "2"])),
+            Some(Arguments {
+                model: "zenz-v3.2-small".to_string(),
+                threads: 2
+            })
+        );
+        assert_eq!(parse(&args(&["--model", "m"])).unwrap().threads, 1);
+        for bad in [
+            &[][..],
+            &["--model"],
+            &["--threads", "2"],
+            &["--model", "m", "--threads", "0"],
+            &["--model", "m", "--threads", "65"],
+            &["--model", "m", "--threads", "two"],
+            &["--model", "m", "--path", "/etc/passwd"],
+            &["m"],
+        ] {
+            assert_eq!(parse(&args(bad)), None, "{bad:?}");
+        }
+    }
+}

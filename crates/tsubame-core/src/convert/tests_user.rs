@@ -882,3 +882,81 @@ fn phrase_candidates_keep_to_the_count_and_to_real_spellings() {
         }
     }
 }
+
+#[test]
+fn what_was_taught_about_a_spelling_can_be_asked() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    assert_eq!(user.taught("はし", "箸"), 0);
+    session.set_reading("はし");
+    session.commit("箸");
+    // The chosen spelling became cheaper, the one it replaced dearer.
+    assert!(user.taught("はし", "箸") < 0);
+    assert!(user.taught("はし", "橋") > 0);
+    assert_eq!(user.taught("はし", "端"), 0);
+    assert_eq!(user.taught("てんき", "天気"), 0);
+    // Nothing learned is applied while learning is off, so nothing is
+    // reported either.
+    user.set_learning(false);
+    assert_eq!(user.taught("はし", "箸"), 0);
+    user.set_learning(true);
+    assert!(user.taught("はし", "箸") < 0);
+
+    assert!(!user.has_entry("つばめ", "乙鳥"));
+    user.add_entry(entry("つばめ", "乙鳥", "名詞")).unwrap();
+    assert!(user.has_entry("つばめ", "乙鳥"));
+    assert!(!user.has_entry("つばめ", "燕"));
+}
+
+#[test]
+fn correcting_what_another_lane_showed_is_a_lesson() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // The dictionary lane's first choice is what the user commits, so by
+    // itself the commit teaches nothing...
+    assert_eq!(best(&mut session, "はし"), "橋");
+    assert_eq!(session.commit("橋").learned, 0);
+    assert_eq!(user.taught("はし", "橋"), 0);
+    // ...but the user was shown 箸 (by the other lane) and changed it back.
+    session.set_reading("はし");
+    let report = session.commit_shown("橋", Some("箸"));
+    assert!(report.recognized);
+    assert!(report.learned > 0);
+    assert!(user.taught("はし", "橋") < 0);
+    assert!(user.taught("はし", "箸") > 0);
+    // It can be taken back like any other lesson.
+    assert!(session.undo_commit());
+    assert_eq!(user.taught("はし", "橋"), 0);
+    assert_eq!(user.taught("はし", "箸"), 0);
+
+    // Accepting what was shown, or being shown something that is not a
+    // conversion of the reading, teaches nothing more than a plain commit.
+    for shown in ["橋", "これは違う", ""] {
+        session.set_reading("はし");
+        assert_eq!(
+            session.commit_shown("橋", Some(shown)).learned,
+            0,
+            "{shown}"
+        );
+    }
+    assert_eq!(user.lesson_count(), 0);
+
+    // A commit that differs from both is learned once from each side.
+    session.set_reading("はし");
+    session.commit_shown("端", Some("箸"));
+    assert!(user.taught("はし", "端") < 0);
+    assert!(user.taught("はし", "橋") > 0);
+    assert!(user.taught("はし", "箸") > 0);
+    session.clear();
+    assert_eq!(best(&mut session, "はし"), "端");
+
+    // In a private session (secure input) nothing is learned.
+    let other = UserData::new(Arc::clone(&dict));
+    let mut private = Session::with_user_data(Arc::clone(&other));
+    private.set_private(true);
+    private.set_reading("はし");
+    assert_eq!(private.commit_shown("橋", Some("箸")).learned, 0);
+    assert_eq!(other.lesson_count(), 0);
+}

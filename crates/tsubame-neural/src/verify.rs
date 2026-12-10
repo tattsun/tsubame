@@ -16,8 +16,26 @@
 //! that no path offers, [`crate::admit`] decides whether its word may be
 //! added to the lattice for this request.
 //!
-//! A [`Verifier`] owns its own [`Session`]: the keystroke path never shares
-//! state with it and never waits for it.
+//! The loop runs on a [`Lattice`]. [`Verifier::verify`] uses a [`Session`]
+//! of the verifier's own, which suits a caller that only has a reading (the
+//! command line, the benchmarks). The engine host uses
+//! [`Verifier::verify_on`] with the lattice of the composition itself, so
+//! that the result is chosen among exactly the paths the keystroke path
+//! has: with the user's dictionary and what the user taught. That data
+//! stays where it is; the model is only ever asked about a draft.
+//!
+//! # What the user taught wins
+//!
+//! The dictionary lane learns from corrections (`docs/learning.md`). A model
+//! that reads the learned draft and prefers the spelling the user corrected
+//! away from would undo the lesson on screen, every time. Two rules, both
+//! asked of the lattice through [`Lattice::taught`], prevent that:
+//!
+//! * an objection to a word of the draft that the user has chosen before is
+//!   acted on only above [`VerifyOptions::taught_margin`] (by default,
+//!   never);
+//! * a constraint whose word the user has corrected away from is not
+//!   applied ([`VerifyOptions::refuse_corrected`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -58,6 +76,22 @@ pub struct VerifyOptions {
     pub carry: bool,
     /// What to do when the model wants a word the lattice cannot produce.
     pub admission: Admission,
+    /// A forward pass that is still running this long after the request
+    /// began is abandoned ([`Scorer::set_deadline`]). `time_budget` only
+    /// stops new passes from starting; this bounds the request whatever the
+    /// machine is doing. What earlier passes established is kept; if not
+    /// even the first one finished the request ends as
+    /// [`Status::TimedOut`]. `None`: no bound.
+    pub deadline: Option<Duration>,
+    /// The margin an objection needs when it is against a word that the
+    /// user has taught the dictionary lane to prefer (see the module
+    /// documentation), instead of `min_margin`. Infinite, the default: such
+    /// a word is never changed. Equal to `min_margin`: no special
+    /// treatment.
+    pub taught_margin: f32,
+    /// Do not apply a constraint that brings in a word the user has
+    /// corrected away from.
+    pub refuse_corrected: bool,
 }
 
 impl Default for VerifyOptions {
@@ -68,6 +102,9 @@ impl Default for VerifyOptions {
             min_margin: 1.0,
             carry: true,
             admission: Admission::default(),
+            deadline: None,
+            taught_margin: f32::INFINITY,
+            refuse_corrected: true,
         }
     }
 }
@@ -92,7 +129,8 @@ pub enum Status {
     /// The model agrees with the whole result.
     Agreed,
     /// The model agrees with the result except where it wanted something the
-    /// lattice cannot produce (and that was not admitted).
+    /// lattice cannot produce (and that was not admitted), or something the
+    /// user has taught otherwise.
     Unresolved,
     /// The allowance of forward passes or of time ran out; the result is
     /// confirmed only up to [`Verified::confirmed`].
@@ -101,6 +139,9 @@ pub enum Status {
     Skipped,
     /// A newer request arrived first.
     Cancelled,
+    /// Not even one forward pass finished within
+    /// [`VerifyOptions::deadline`]; the result is the unverified draft.
+    TimedOut,
     /// The model failed; the result is the unverified draft.
     Failed(String),
 }
@@ -140,6 +181,9 @@ pub struct Verified {
     pub admitted: Vec<AdmittedWord>,
     /// Forward passes over a draft that this request used.
     pub passes: u32,
+    /// Objections of the model that were not followed because the user has
+    /// taught otherwise.
+    pub kept: u32,
     pub usage: Usage,
 }
 
@@ -158,6 +202,76 @@ impl Verified {
     pub fn changed(&self) -> bool {
         self.candidate.is_some() && self.text() != self.draft
     }
+}
+
+/// The conversion lattice of one reading, as far as the loop needs it.
+///
+/// [`Session`] is one. The engine host implements it over the session of a
+/// connection, which other threads change while a verification runs: there,
+/// every method answers for the reading the verification was started for,
+/// or reports nothing once that reading is gone.
+pub trait Lattice {
+    /// The dictionary the lattice was built from.
+    fn dictionary(&self) -> Arc<Dictionary>;
+
+    /// The best path: the draft. `None` if there is no reading.
+    fn best(&mut self) -> Option<Candidate>;
+
+    /// The best path whose text starts with `prefix`, if there is one.
+    fn constrained(&mut self, prefix: &str) -> Option<Candidate>;
+
+    /// Adds a word to the lattice of this reading; see
+    /// `Session::add_word`.
+    fn add_word(&mut self, start: usize, end: usize, surface: &str, class: Entry) -> bool;
+
+    /// What the user has taught about writing `reading` as `surface`:
+    /// negative if they prefer it, positive if they corrected away from it,
+    /// zero if nothing is known.
+    fn taught(&mut self, _reading: &str, _surface: &str) -> i32 {
+        0
+    }
+
+    /// True once the lattice no longer belongs to the reading the request
+    /// was made for. The loop then stops and keeps nothing.
+    fn is_stale(&mut self) -> bool {
+        false
+    }
+}
+
+impl Lattice for Session {
+    fn dictionary(&self) -> Arc<Dictionary> {
+        Session::dictionary(self).clone()
+    }
+
+    fn best(&mut self) -> Option<Candidate> {
+        Session::best(self)
+    }
+
+    fn constrained(&mut self, prefix: &str) -> Option<Candidate> {
+        self.candidates_with_prefix(prefix, 1).pop()
+    }
+
+    fn add_word(&mut self, start: usize, end: usize, surface: &str, class: Entry) -> bool {
+        Session::add_word(self, start, end, surface, class)
+    }
+
+    fn taught(&mut self, reading: &str, surface: &str) -> i32 {
+        match self.user_data() {
+            // A word the user registered is a word the user wants.
+            Some(user) if user.has_entry(reading, surface) => -1,
+            Some(user) => user.taught(reading, surface),
+            None => 0,
+        }
+    }
+}
+
+/// The word of `candidate` that byte `at` of its text lies in.
+fn word_at(candidate: &Candidate, at: usize) -> Option<&tsubame_core::Segment> {
+    let mut end = 0;
+    candidate.segments.iter().find(|segment| {
+        end += segment.surface.len();
+        end > at
+    })
 }
 
 /// What the previous request established, to start the next one from.
@@ -208,6 +322,8 @@ struct Step {
 /// Runs verification requests against one model.
 #[derive(Debug)]
 pub struct Verifier<S> {
+    /// The lattice of [`Verifier::verify`]; unused by
+    /// [`Verifier::verify_on`].
     session: Session,
     scorer: S,
     options: VerifyOptions,
@@ -253,274 +369,360 @@ impl<S: Scorer> Verifier<S> {
     /// A frontend may show the dictionary lane's draft constrained to this
     /// prefix right away, instead of the unconstrained draft.
     pub fn carried_prefix(&self, left_context: &str, reading: &str) -> String {
-        let Some(carry) = &self.carry else {
-            return String::new();
-        };
-        if !self.options.carry || carry.left_context != left_context {
-            return String::new();
-        }
-        let common = carry
-            .reading
-            .iter()
-            .zip(reading.chars())
-            .take_while(|(a, b)| **a == *b)
-            .count();
-        let mut text = String::new();
-        let mut chars = 0;
-        for segment in &carry.candidate.segments {
-            chars += segment.reading.chars().count();
-            // The word that touches the point of change may still re-form.
-            if chars >= common {
-                break;
-            }
-            let room = carry.confirmed.saturating_sub(text.len());
-            if segment.surface.len() > room {
-                // The model has read only the start of this word (the loop
-                // ran out of passes there): keep that much.
-                let mut cut = room;
-                while !segment.surface.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                text.push_str(&segment.surface[..cut]);
-                break;
-            }
-            text.push_str(&segment.surface);
-        }
-        text
+        carried_prefix(&self.carry, &self.options, left_context, reading)
     }
 
-    /// Verifies the conversion of `request.reading`.
+    /// Verifies the conversion of `request.reading` on the verifier's own
+    /// session (the system dictionary alone).
     pub fn verify(&mut self, request: &VerifyRequest) -> Verified {
-        let started = Instant::now();
         self.session.set_left_context(&request.left_context);
         self.session.set_reading(&request.reading);
-        let sync_draft = self.session.best();
-        let mut result = Verified {
-            revision: request.revision,
-            reading: request.reading.clone(),
-            draft: sync_draft
-                .as_ref()
-                .map_or(String::new(), |c| c.text.clone()),
-            candidate: None,
-            status: Status::Skipped,
-            confirmed: 0,
-            admitted: Vec::new(),
-            passes: 0,
-            usage: Usage::default(),
-        };
-        let Some(sync_draft) = sync_draft else {
-            self.carry = None;
-            return result;
-        };
+        run(
+            &mut self.session,
+            &mut self.scorer,
+            &self.options,
+            &mut self.carry,
+            request,
+        )
+    }
 
-        let carried = self.carried_prefix(&request.left_context, &request.reading);
-        let mut draft = if carried.is_empty() {
-            sync_draft
-        } else {
-            self.session
-                .candidates_with_prefix(&carried, 1)
-                .pop()
-                .unwrap_or(sync_draft)
-        };
-
-        // Constraints that are not to be tried (again): the lattice cannot
-        // satisfy them, or following them led to a dead end. They are kept
-        // while the reading only grows, so that a dead end is not walked
-        // into again on every keystroke.
-        let mut rejected: HashSet<String> = match &self.carry {
-            Some(carry)
-                if self.options.carry
-                    && carry.left_context == request.left_context
-                    && request.reading.chars().count() >= carry.reading.len()
-                    && carry
-                        .reading
-                        .iter()
-                        .copied()
-                        .eq(request.reading.chars().take(carry.reading.len())) =>
-            {
-                carry.rejected.clone()
-            }
-            _ => HashSet::new(),
-        };
-        // The dead ends of this request that later keystrokes may rely on.
-        let mut settled: HashSet<String> = rejected.clone();
-        let reading_len = request.reading.chars().count();
-        let mut admitted: Vec<AdmittedWord> = Vec::new();
-        let mut admissions_left = self.options.admission.max_attempts;
-        let limit = self.options.inference_limit.max(1);
-        let mut status = Status::LimitReached;
-        let mut confirmed = 0;
-        // Constraints applied so far, oldest first.
-        let mut steps: Vec<Step> = Vec::new();
-        // Objections to the current draft that have not been looked at; set
-        // when a step is taken back, so that no forward pass is repeated.
-        let mut pending: Option<Vec<Disagreement>> = None;
-        let mut unresolved = false;
-
-        'passes: loop {
-            let disagreements = match pending.take() {
-                Some(remaining) => remaining,
-                None => {
-                    let out_of_time = self
-                        .options
-                        .time_budget
-                        .is_some_and(|budget| result.passes > 0 && started.elapsed() >= budget);
-                    if result.passes as usize >= limit || out_of_time {
-                        break;
-                    }
-                    match self.scorer.score(&ScoreRequest {
-                        left_context: request.left_context.clone(),
-                        reading: request.reading.clone(),
-                        draft: draft.text.clone(),
-                    }) {
-                        Ok(score) => {
-                            result.passes += 1;
-                            result.usage.add(score.usage);
-                            score.disagreements
-                        }
-                        Err(error) => {
-                            status = failure(error);
-                            break;
-                        }
-                    }
-                }
-            };
-
-            for (index, disagreement) in disagreements.iter().enumerate() {
-                if disagreement.margin < self.options.min_margin {
-                    continue;
-                }
-                let mut constraint = draft.text[..disagreement.at].to_string();
-                constraint.push_str(&disagreement.proposal);
-                if rejected.contains(&constraint) {
-                    unresolved = true;
-                    continue;
-                }
-                if let Some(candidate) = self.session.candidates_with_prefix(&constraint, 1).pop() {
-                    steps.push(Step {
-                        before: std::mem::replace(&mut draft, candidate),
-                        remaining: disagreements[index + 1..].to_vec(),
-                        confirmed_before: confirmed,
-                        at: disagreement.at,
-                        constraint: constraint.clone(),
-                    });
-                    confirmed = constraint.len();
-                    continue 'passes;
-                }
-
-                // A dead end: no path spells what the model wants here. If
-                // the model was led here by constraints it asked for just
-                // before (each one continuing where the last ended), what it
-                // wants is a longer stretch that the lattice only offered the
-                // beginning of. Take those constraints back: a draft that
-                // follows the model for a character and then cannot continue
-                // is worse than the draft it started from.
-                let mut origin = disagreement.at;
-                let mut chain = 0;
-                for step in steps.iter().rev() {
-                    if step.constraint.len() != origin {
-                        break;
-                    }
-                    origin = step.at;
-                    chain += 1;
-                }
-                if reading_through(&draft, disagreement.at) + SETTLED_KANA <= reading_len {
-                    settled.insert(constraint.clone());
-                }
-                let mut target = (draft.clone(), disagreement.at);
-                let mut proposal = disagreement.proposal.clone();
-                let mut resume = disagreements[index + 1..].to_vec();
-                if chain > 0 {
-                    let first = steps.len() - chain;
-                    let step = steps.drain(first..).next().expect("chain is not empty");
-                    draft = step.before;
-                    confirmed = step.confirmed_before;
-                    if reading_through(&draft, step.at) + SETTLED_KANA <= reading_len {
-                        settled.insert(step.constraint.clone());
-                    }
-                    target = (draft.clone(), step.at);
-                    proposal = step.constraint[step.at..].to_string();
-                    rejected.insert(step.constraint);
-                    resume = step.remaining;
-                } else {
-                    rejected.insert(constraint);
-                }
-
-                // Perhaps the dictionary lacks the word; see `admit`.
-                if admissions_left > 0 {
-                    admissions_left -= 1;
-                    match admit::try_admit(
-                        &self.options.admission,
-                        &mut self.session,
-                        &mut self.scorer,
-                        request,
-                        admit::Objection {
-                            draft: &target.0,
-                            at: target.1,
-                            proposal: &proposal,
-                        },
-                        &mut result.usage,
-                    ) {
-                        Ok(Some(admission)) => {
-                            steps.clear();
-                            draft = admission.candidate;
-                            confirmed = admission.confirmed;
-                            if !admitted.contains(&admission.word) {
-                                admitted.push(admission.word);
-                            }
-                            continue 'passes;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            status = failure(error);
-                            break 'passes;
-                        }
-                    }
-                }
-                unresolved = true;
-                if chain > 0 {
-                    // Back on the earlier draft: go on with the objections
-                    // to it that come after the one just given up.
-                    pending = Some(resume);
-                    continue 'passes;
-                }
-            }
-
-            // Nothing left to act on in this draft.
-            confirmed = draft.text.len();
-            status = if unresolved {
-                Status::Unresolved
-            } else {
-                Status::Agreed
-            };
-            break;
-        }
-
-        // Admitted words stay only if they are still in the final text.
-        admitted.retain(|word| draft.text.contains(&word.surface));
-        self.carry = match status {
-            Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
-                left_context: request.left_context.clone(),
-                reading: request.reading.chars().collect(),
-                candidate: draft.clone(),
-                confirmed,
-                rejected: settled,
-            }),
-            // Keep what an interrupted request had to start from.
-            Status::Cancelled => self.carry.take(),
-            Status::Skipped | Status::Failed(_) => None,
-        };
-        result.candidate = Some(draft);
-        result.status = status;
-        result.confirmed = confirmed;
-        result.admitted = admitted;
-        result
+    /// Verifies the conversion of `request.reading` on `lattice`, which the
+    /// caller has built for that reading and context.
+    ///
+    /// What is carried from one request to the next assumes that both were
+    /// about the same composition: call [`Verifier::reset`] when the
+    /// lattice is another one's.
+    pub fn verify_on<L: Lattice + ?Sized>(
+        &mut self,
+        lattice: &mut L,
+        request: &VerifyRequest,
+    ) -> Verified {
+        run(
+            lattice,
+            &mut self.scorer,
+            &self.options,
+            &mut self.carry,
+            request,
+        )
     }
 }
 
-fn failure(error: ScoreError) -> Status {
+fn carried_prefix(
+    carry: &Option<Carry>,
+    options: &VerifyOptions,
+    left_context: &str,
+    reading: &str,
+) -> String {
+    let Some(carry) = carry else {
+        return String::new();
+    };
+    if !options.carry || carry.left_context != left_context {
+        return String::new();
+    }
+    let common = carry
+        .reading
+        .iter()
+        .zip(reading.chars())
+        .take_while(|(a, b)| **a == *b)
+        .count();
+    let mut text = String::new();
+    let mut chars = 0;
+    for segment in &carry.candidate.segments {
+        chars += segment.reading.chars().count();
+        // The word that touches the point of change may still re-form.
+        if chars >= common {
+            break;
+        }
+        let room = carry.confirmed.saturating_sub(text.len());
+        if segment.surface.len() > room {
+            // The model has read only the start of this word (the loop
+            // ran out of passes there): keep that much.
+            let mut cut = room;
+            while !segment.surface.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.push_str(&segment.surface[..cut]);
+            break;
+        }
+        text.push_str(&segment.surface);
+    }
+    text
+}
+
+/// One request: the loop described at the top of this module.
+fn run<L: Lattice + ?Sized, S: Scorer>(
+    lattice: &mut L,
+    scorer: &mut S,
+    options: &VerifyOptions,
+    carry_slot: &mut Option<Carry>,
+    request: &VerifyRequest,
+) -> Verified {
+    let started = Instant::now();
+    scorer.set_deadline(options.deadline.map(|limit| started + limit));
+    let sync_draft = lattice.best();
+    let mut result = Verified {
+        revision: request.revision,
+        reading: request.reading.clone(),
+        draft: sync_draft
+            .as_ref()
+            .map_or(String::new(), |c| c.text.clone()),
+        candidate: None,
+        status: Status::Skipped,
+        confirmed: 0,
+        admitted: Vec::new(),
+        passes: 0,
+        kept: 0,
+        usage: Usage::default(),
+    };
+    let Some(sync_draft) = sync_draft else {
+        *carry_slot = None;
+        scorer.set_deadline(None);
+        return result;
+    };
+
+    let carried = carried_prefix(carry_slot, options, &request.left_context, &request.reading);
+    let mut draft = if carried.is_empty() {
+        sync_draft
+    } else {
+        lattice.constrained(&carried).unwrap_or(sync_draft)
+    };
+
+    // Constraints that are not to be tried (again): the lattice cannot
+    // satisfy them, or following them led to a dead end. They are kept
+    // while the reading only grows, so that a dead end is not walked
+    // into again on every keystroke.
+    let mut rejected: HashSet<String> = match carry_slot.as_ref() {
+        Some(carry)
+            if options.carry
+                && carry.left_context == request.left_context
+                && request.reading.chars().count() >= carry.reading.len()
+                && carry
+                    .reading
+                    .iter()
+                    .copied()
+                    .eq(request.reading.chars().take(carry.reading.len())) =>
+        {
+            carry.rejected.clone()
+        }
+        _ => HashSet::new(),
+    };
+    // The dead ends of this request that later keystrokes may rely on.
+    let mut settled: HashSet<String> = rejected.clone();
+    let reading_len = request.reading.chars().count();
+    let mut admitted: Vec<AdmittedWord> = Vec::new();
+    let mut admissions_left = options.admission.max_attempts;
+    let limit = options.inference_limit.max(1);
+    let mut status = Status::LimitReached;
+    let mut confirmed = 0;
+    // Constraints applied so far, oldest first.
+    let mut steps: Vec<Step> = Vec::new();
+    // Objections to the current draft that have not been looked at; set
+    // when a step is taken back, so that no forward pass is repeated.
+    let mut pending: Option<Vec<Disagreement>> = None;
+    let mut unresolved = false;
+
+    'passes: loop {
+        let disagreements = match pending.take() {
+            Some(remaining) => remaining,
+            None => {
+                let out_of_time = options
+                    .time_budget
+                    .is_some_and(|budget| result.passes > 0 && started.elapsed() >= budget);
+                if result.passes as usize >= limit || out_of_time {
+                    break;
+                }
+                match scorer.score(&ScoreRequest {
+                    left_context: request.left_context.clone(),
+                    reading: request.reading.clone(),
+                    draft: draft.text.clone(),
+                }) {
+                    Ok(score) => {
+                        result.passes += 1;
+                        result.usage.add(score.usage);
+                        score.disagreements
+                    }
+                    Err(error) => {
+                        status = failure(error, result.passes);
+                        break;
+                    }
+                }
+            }
+        };
+
+        for (index, disagreement) in disagreements.iter().enumerate() {
+            if disagreement.margin < options.min_margin {
+                continue;
+            }
+            // A scorer's answer is not trusted to fit the draft.
+            if !draft.text.is_char_boundary(disagreement.at) || disagreement.proposal.is_empty() {
+                continue;
+            }
+            // The user chose this word before: leave it, unless the model
+            // is surer than `taught_margin` asks.
+            if disagreement.margin < options.taught_margin
+                && word_at(&draft, disagreement.at)
+                    .is_some_and(|word| lattice.taught(&word.reading, &word.surface) < 0)
+            {
+                result.kept += 1;
+                unresolved = true;
+                continue;
+            }
+            let mut constraint = draft.text[..disagreement.at].to_string();
+            constraint.push_str(&disagreement.proposal);
+            if rejected.contains(&constraint) {
+                unresolved = true;
+                continue;
+            }
+            let found = lattice.constrained(&constraint);
+            if lattice.is_stale() {
+                status = Status::Cancelled;
+                break 'passes;
+            }
+            // The user corrected away from the word this would bring in.
+            if options.refuse_corrected
+                && found
+                    .as_ref()
+                    .and_then(|candidate| word_at(candidate, disagreement.at))
+                    .is_some_and(|word| lattice.taught(&word.reading, &word.surface) > 0)
+            {
+                result.kept += 1;
+                unresolved = true;
+                rejected.insert(constraint);
+                continue;
+            }
+            if let Some(candidate) = found {
+                steps.push(Step {
+                    before: std::mem::replace(&mut draft, candidate),
+                    remaining: disagreements[index + 1..].to_vec(),
+                    confirmed_before: confirmed,
+                    at: disagreement.at,
+                    constraint: constraint.clone(),
+                });
+                confirmed = constraint.len();
+                continue 'passes;
+            }
+
+            // A dead end: no path spells what the model wants here. If
+            // the model was led here by constraints it asked for just
+            // before (each one continuing where the last ended), what it
+            // wants is a longer stretch that the lattice only offered the
+            // beginning of. Take those constraints back: a draft that
+            // follows the model for a character and then cannot continue
+            // is worse than the draft it started from.
+            let mut origin = disagreement.at;
+            let mut chain = 0;
+            for step in steps.iter().rev() {
+                if step.constraint.len() != origin {
+                    break;
+                }
+                origin = step.at;
+                chain += 1;
+            }
+            if reading_through(&draft, disagreement.at) + SETTLED_KANA <= reading_len {
+                settled.insert(constraint.clone());
+            }
+            let mut target = (draft.clone(), disagreement.at);
+            let mut proposal = disagreement.proposal.clone();
+            let mut resume = disagreements[index + 1..].to_vec();
+            if chain > 0 {
+                let first = steps.len() - chain;
+                let step = steps.drain(first..).next().expect("chain is not empty");
+                draft = step.before;
+                confirmed = step.confirmed_before;
+                if reading_through(&draft, step.at) + SETTLED_KANA <= reading_len {
+                    settled.insert(step.constraint.clone());
+                }
+                target = (draft.clone(), step.at);
+                proposal = step.constraint[step.at..].to_string();
+                rejected.insert(step.constraint);
+                resume = step.remaining;
+            } else {
+                rejected.insert(constraint);
+            }
+
+            // Perhaps the dictionary lacks the word; see `admit`.
+            if admissions_left > 0 {
+                admissions_left -= 1;
+                match admit::try_admit(
+                    &options.admission,
+                    &mut *lattice,
+                    &mut *scorer,
+                    request,
+                    admit::Objection {
+                        draft: &target.0,
+                        at: target.1,
+                        proposal: &proposal,
+                    },
+                    &mut result.usage,
+                ) {
+                    Ok(Some(admission)) => {
+                        steps.clear();
+                        draft = admission.candidate;
+                        confirmed = admission.confirmed;
+                        if !admitted.contains(&admission.word) {
+                            admitted.push(admission.word);
+                        }
+                        continue 'passes;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        status = failure(error, result.passes);
+                        break 'passes;
+                    }
+                }
+            }
+            unresolved = true;
+            if chain > 0 {
+                // Back on the earlier draft: go on with the objections
+                // to it that come after the one just given up.
+                pending = Some(resume);
+                continue 'passes;
+            }
+        }
+
+        // Nothing left to act on in this draft.
+        confirmed = draft.text.len();
+        status = if unresolved {
+            Status::Unresolved
+        } else {
+            Status::Agreed
+        };
+        break;
+    }
+
+    // Admitted words stay only if they are still in the final text.
+    admitted.retain(|word| draft.text.contains(&word.surface));
+    scorer.set_deadline(None);
+    if lattice.is_stale() {
+        status = Status::Cancelled;
+    }
+    *carry_slot = match status {
+        Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
+            left_context: request.left_context.clone(),
+            reading: request.reading.chars().collect(),
+            candidate: draft.clone(),
+            confirmed,
+            rejected: settled,
+        }),
+        // Keep what an interrupted request had to start from.
+        Status::Cancelled | Status::TimedOut => carry_slot.take(),
+        Status::Skipped | Status::Failed(_) => None,
+    };
+    result.candidate = Some(draft);
+    result.status = status;
+    result.confirmed = confirmed;
+    result.admitted = admitted;
+    result
+}
+
+/// How a request ends when the scorer gave no answer, after `passes`
+/// forward passes that did.
+fn failure(error: ScoreError, passes: u32) -> Status {
     match error {
         ScoreError::Cancelled => Status::Cancelled,
+        // What the earlier passes established stands.
+        ScoreError::TimedOut if passes > 0 => Status::LimitReached,
+        ScoreError::TimedOut => Status::TimedOut,
         ScoreError::TooLong => Status::Skipped,
         ScoreError::Backend(message) => Status::Failed(message),
     }

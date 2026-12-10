@@ -19,6 +19,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #ifndef TSU_LLAMA_COMMIT
@@ -155,6 +159,36 @@ tsu_file *tsu_file_open(const char *path) {
     fp = std::fopen(path, "rb");
 #endif
     if (fp == nullptr) {
+        return nullptr;
+    }
+    return new tsu_file{fp};
+}
+
+tsu_file *tsu_file_adopt(intptr_t os_handle) {
+    FILE *fp = nullptr;
+#ifdef _WIN32
+    int fd = _open_osfhandle(os_handle, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(reinterpret_cast<HANDLE>(os_handle));
+        return nullptr;
+    }
+    fp = _fdopen(fd, "rb");
+    if (fp == nullptr) {
+        // Closes the handle with it.
+        _close(fd);
+        return nullptr;
+    }
+#else
+    int fd = static_cast<int>(os_handle);
+    fp = fdopen(fd, "rb");
+    if (fp == nullptr) {
+        close(fd);
+        return nullptr;
+    }
+#endif
+    if (std::fseek(fp, 0, SEEK_SET) != 0) {
+        // Not a regular file. The stream owns the descriptor by now.
+        std::fclose(fp);
         return nullptr;
     }
     return new tsu_file{fp};

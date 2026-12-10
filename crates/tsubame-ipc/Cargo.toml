@@ -26,9 +26,16 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    # Job objects: a worker process cannot start others and ends with the host.
+    "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+# Both the tests and the worker process they start; see the file.
+[[test]]
+name = "worker"
+harness = false
 
 [lints]
 workspace = true

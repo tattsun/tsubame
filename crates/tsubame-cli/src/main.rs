@@ -270,6 +270,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
                 tsubame_neural::Status::LimitReached => "out of forward passes".to_string(),
                 tsubame_neural::Status::Skipped => "not verified (too long)".to_string(),
                 tsubame_neural::Status::Cancelled => "cancelled".to_string(),
+                tsubame_neural::Status::TimedOut => "not verified (timed out)".to_string(),
                 tsubame_neural::Status::Failed(message) => format!("failed: {message}"),
             };
             writeln!(

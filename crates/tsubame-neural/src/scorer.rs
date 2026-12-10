@@ -15,6 +15,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Instant;
 
 /// A draft to judge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +103,10 @@ pub struct Completion {
 pub enum ScoreError {
     /// A newer request made this one pointless; see [`Canceller`].
     Cancelled,
+    /// The answer did not come within the time the caller allowed. Unlike
+    /// [`ScoreError::Cancelled`] the question is still worth asking: the
+    /// machine was too slow or too busy this time.
+    TimedOut,
     /// The request does not fit in the model's context.
     TooLong,
     /// The backend failed.
@@ -112,6 +117,7 @@ impl fmt::Display for ScoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ScoreError::Cancelled => f.write_str("cancelled"),
+            ScoreError::TimedOut => f.write_str("timed out"),
             ScoreError::TooLong => f.write_str("the request does not fit in the model's context"),
             ScoreError::Backend(message) => write!(f, "inference backend: {message}"),
         }
@@ -167,6 +173,13 @@ pub trait Scorer {
     /// depend on it; benchmarks use it to measure what the cache saves.
     /// Scorers without a cache ignore it.
     fn set_cache_reuse(&mut self, _reuse: bool) {}
+
+    /// The moment after which a call gives up with
+    /// [`ScoreError::TimedOut`] instead of running on; `None` lifts it.
+    /// The verification loop sets it for the length of one request
+    /// (`VerifyOptions::deadline`). Scorers that cannot interrupt
+    /// themselves ignore it.
+    fn set_deadline(&mut self, _deadline: Option<Instant>) {}
 }
 
 impl<S: Scorer + ?Sized> Scorer for Box<S> {
@@ -184,5 +197,9 @@ impl<S: Scorer + ?Sized> Scorer for Box<S> {
 
     fn set_cache_reuse(&mut self, reuse: bool) {
         (**self).set_cache_reuse(reuse);
+    }
+
+    fn set_deadline(&mut self, deadline: Option<Instant>) {
+        (**self).set_deadline(deadline);
     }
 }

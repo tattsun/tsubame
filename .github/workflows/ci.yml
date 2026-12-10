@@ -52,6 +52,16 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The model's runtime (llama.cpp, in tsubame-infer) belongs in the
+      # process without rights. The engine host, which sees every keystroke,
+      # must never link it, whatever features are on.
+      - name: The host does not link the model runtime
+        run: |
+          cargo tree --locked -p tsubame-host -e normal,build --all-features > host-tree.txt
+          if grep -E 'tsubame-infer|tsubame-cli' host-tree.txt; then
+            echo "tsubame-host depends on the inference runtime" >&2
+            exit 1
+          fi
       - name: Minimum supported Rust version
         run: |
           rustup toolchain install "$MSRV" --profile minimal --no-self-update
@@ -227,7 +237,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
-          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
       - name: Fetch pinned llama.cpp
         run: scripts/fetch-llama.sh
       # Compiled objects are reused only for the same source, build files and
@@ -239,7 +249,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tsubame-llama
-          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
       - name: Cache the model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -249,10 +259,17 @@ jobs:
       - name: Fetch the pinned model
         run: scripts/fetch-model.sh
       - name: Build
-        run: cargo build --release --locked -p tsubame-cli --features neural
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+      # tsubame-infer's tests start the inference process the way the engine
+      # host does: with reduced rights, the model as an open file, and a
+      # private pipe. They fail if the restrictions of that operating system
+      # are not in force.
       - name: Tests
         run: |
-          cargo test --release --locked -p tsubame-neural --features llama
+          cargo test --release --locked -p tsubame-neural
+          cargo test --release --locked -p tsubame-infer --features llama -- --nocapture
           cargo test --release --locked -p tsubame-cli --features neural
       # A look at the lane on each system, on the hand-written test
       # dictionary (no data to download): which backend was built, and how
@@ -272,7 +289,7 @@ jobs:
       - name: Clippy (with the runtime)
         if: runner.os == 'Linux'
         run: |
-          cargo clippy --release --locked -p tsubame-neural --features llama --all-targets -- -D warnings
+          cargo clippy --release --locked -p tsubame-infer --features llama --all-targets -- -D warnings
           cargo clippy --release --locked -p tsubame-cli --features neural --all-targets -- -D warnings
       # Benchmarks, on Linux only. Model inference on a shared 4-core runner
       # without a GPU: the times say how the lane behaves on a slow machine.
