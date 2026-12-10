@@ -95,7 +95,7 @@ use crate::com::{
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
     CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE,
-    PRESERVED_KANJI,
+    PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, ModeButton};
 use crate::ticker::Ticker;
@@ -146,11 +146,14 @@ const POLL_FOR: Duration = Duration::from_millis(1500);
 
 /// The key left of `1` on a US keyboard.
 const VK_OEM_3: u32 = 0xC0;
+/// The key that turns Japanese input on (あ on some keyboards).
+const VK_IME_ON: u32 = 0x16;
 
 /// The keys that switch the mode however the application handles its
 /// keyboard: they are registered with the framework ("preserved"), which
-/// then reports them through `OnPreservedKey`, also when Alt is held.
-const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
+/// then reports them through `OnPreservedKey`, also when Alt is held. With
+/// Alt held that is the only way a key reaches a text service.
+const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 3] = [
     (
         PRESERVED_KANJI,
         TF_PRESERVEDKEY {
@@ -162,6 +165,13 @@ const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
         PRESERVED_ALT_GRAVE,
         TF_PRESERVEDKEY {
             uVKey: VK_OEM_3,
+            uModifiers: TF_MOD_ALT,
+        },
+    ),
+    (
+        PRESERVED_ALT_IME_ON,
+        TF_PRESERVEDKEY {
+            uVKey: VK_IME_ON,
             uModifiers: TF_MOD_ALT,
         },
     ),
@@ -953,7 +963,11 @@ impl Core {
         // itself deliver them.
         let mut preserved = true;
         for (id, key) in &PRESERVED_KEYS {
-            let description = crate::com::wide("tsubame: Japanese input on/off");
+            let description = crate::com::wide(if same_guid(id, &PRESERVED_ALT_IME_ON) {
+                "tsubame: kana or romaji input"
+            } else {
+                "tsubame: Japanese input on/off"
+            });
             // SAFETY: the pointers are valid for the call and the length
             // is that of the description without its terminator.
             let hr = unsafe {
@@ -1514,14 +1528,24 @@ impl Core {
         if !PRESERVED_KEYS.iter().any(|(known, _)| same_guid(known, id)) {
             return false;
         }
-        let event = KeyEvent::plain(Key::ToggleMode);
+        // Alt+ImeOn is the key with Alt, and does what the key table says;
+        // the others switch Japanese input on or off.
+        let toggle = !same_guid(id, &PRESERVED_ALT_IME_ON);
+        let event = if toggle {
+            KeyEvent::plain(Key::ToggleMode)
+        } else {
+            KeyEvent {
+                alt: true,
+                ..KeyEvent::plain(Key::ModeOn)
+            }
+        };
         self.follow(context);
         let Some(mut guard) = self.active() else {
             return false;
         };
         let state = &mut *guard;
         trace::count(Counter::Keys);
-        let out = if state.focus.is_some() && !state.policy_known {
+        let out = if toggle && state.focus.is_some() && !state.policy_known {
             // What may be done here is not known yet (the application has
             // not let the document be read). Composing has to wait for
             // that; switching the mode does not.

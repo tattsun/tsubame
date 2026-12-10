@@ -160,12 +160,10 @@ mod probe {
     /// The key of `/` and `?`, on the American and the Japanese layout.
     const VK_OEM_2: u16 = 0xBF;
     /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
-    /// the key that switches Japanese input on and off. The @ key (゛ in
-    /// kana input) of the Japanese layout.
+    /// the key that switches Japanese input on and off.
     const VK_OEM_3: u16 = 0xC0;
-    /// The Japanese layout's [ key (゜ in kana input), ¥ key (ー) and ろ
-    /// key, and the , key (ね).
-    const VK_OEM_4: u16 = 0xDB;
+    /// The Japanese layout's ¥ key and ろ key on a Japanese keyboard, and
+    /// the , key (ね in kana input).
     const VK_OEM_5: u16 = 0xDC;
     const VK_OEM_102: u16 = 0xE2;
     const VK_OEM_COMMA: u16 = 0xBC;
@@ -339,6 +337,52 @@ mod probe {
         unsafe {
             GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0
                 && info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE) != 0
+        }
+    }
+
+    /// The arrangement of the kana of the Japanese layout this thread has:
+    /// a Japanese keyboard's if the layout has its ろ and ¥ keys.
+    fn layout_arrangement() -> kana_input::Arrangement {
+        // SAFETY: plain queries of the keyboard layout.
+        let (ro, yen) = unsafe {
+            (
+                MapVirtualKeyW(0x73, MAPVK_VSC_TO_VK),
+                MapVirtualKeyW(0x7D, MAPVK_VSC_TO_VK),
+            )
+        };
+        if ro == u32::from(VK_OEM_102) && yen == u32::from(VK_OEM_5) {
+            kana_input::Arrangement::Jis
+        } else {
+            kana_input::Arrangement::Us
+        }
+    }
+
+    /// What the keyboard layout types for a key with the kana lock on, and
+    /// the key's virtual-key code.
+    fn layout_kana(scan: u32, shift: bool) -> (u32, Option<char>) {
+        // SAFETY: plain queries with buffers of the sizes passed.
+        unsafe {
+            let vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+            let mut state = [0u8; 256];
+            state[usize::from(VK_KANA)] = 0x81;
+            if shift {
+                state[usize::from(VK_SHIFT)] = 0x80;
+            }
+            let mut units = [0u16; 8];
+            let count = ToUnicode(
+                vk,
+                scan,
+                state.as_ptr(),
+                units.as_mut_ptr(),
+                units.len() as i32,
+                1 << 2,
+            );
+            (
+                vk,
+                (count == 1)
+                    .then(|| char::from_u32(u32::from(units[0])))
+                    .flatten(),
+            )
         }
     }
 
@@ -1654,9 +1698,11 @@ mod probe {
         }
 
         /// What the keyboard layout types with the kana lock on, compared
-        /// with the table of the Japanese keyboard's kana that tsubame uses
-        /// for layouts without kana ([`kana_input::at_position`]).
-        fn kana_layout(&mut self) {
+        /// with tsubame's copy of the arrangement it has
+        /// ([`kana_input::Arrangement`]): the one for a Japanese keyboard,
+        /// or the one for a 101/102-key keyboard. The arrangement is
+        /// returned, for typing kana with it.
+        fn kana_layout(&mut self) -> Option<kana_input::Arrangement> {
             let name = "kana-input/layout-table";
             // SAFETY: a plain query of this thread's keyboard layout.
             let layout = unsafe { GetKeyboardLayout(0) } as usize;
@@ -1665,39 +1711,17 @@ mod probe {
                     name,
                     format!("skipped: keyboard layout {layout:#x} is not Japanese"),
                 );
-                return;
+                return None;
             }
+            let arrangement = layout_arrangement();
             let mut differ = Vec::new();
             let mut compared = 0;
-            for scan in kana_input::positions() {
+            for (scan, _, _) in arrangement.keys() {
                 for shift in [false, true] {
-                    // SAFETY: plain queries with buffers of the sizes passed.
-                    let (vk, got) = unsafe {
-                        let vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
-                        let mut state = [0u8; 256];
-                        state[usize::from(VK_KANA)] = 0x81;
-                        if shift {
-                            state[usize::from(VK_SHIFT)] = 0x80;
-                        }
-                        let mut units = [0u16; 8];
-                        let count = ToUnicode(
-                            vk,
-                            scan,
-                            state.as_ptr(),
-                            units.as_mut_ptr(),
-                            units.len() as i32,
-                            1 << 2,
-                        );
-                        (
-                            vk,
-                            (count == 1)
-                                .then(|| char::from_u32(u32::from(units[0])))
-                                .flatten(),
-                        )
-                    };
+                    let (vk, got) = layout_kana(scan, shift);
                     compared += 1;
                     let from_layout = got.and_then(kana_input::from_layout);
-                    let table = kana_input::at_position(scan, shift);
+                    let table = arrangement.kana(scan, shift);
                     if from_layout != table {
                         let show = |c: Option<char>| {
                             c.map_or("nothing".to_string(), |c| code_points(&c.to_string()))
@@ -1715,7 +1739,12 @@ mod probe {
                 name,
                 differ.is_empty(),
                 format!(
-                    "layout {layout:#x}: {compared} keys and Shift forms compared; {}",
+                    "layout {layout:#x}, the arrangement for {}: {compared} keys and Shift \
+                     forms compared; {}",
+                    match arrangement {
+                        kana_input::Arrangement::Jis => "a Japanese keyboard (106/109 keys)",
+                        kana_input::Arrangement::Us => "a 101/102-key keyboard",
+                    },
                     if differ.is_empty() {
                         "all agree".to_string()
                     } else {
@@ -1723,6 +1752,7 @@ mod probe {
                     }
                 ),
             );
+            Some(arrangement)
         }
 
         /// Kana input, switched on with the command-line tool: the keys
@@ -1730,7 +1760,7 @@ mod probe {
         /// before them, the ろ and ¥ keys type different kana, Shift types
         /// the small kana, and Alt+あ switches back to romaji.
         fn kana_input(&mut self, control: HWND) {
-            self.kana_layout();
+            let arrangement = self.kana_layout().unwrap_or(kana_input::Arrangement::Jis);
             let name = "kana-input/setting";
             if !user_data().is_some_and(|status| status.available) {
                 self.note(name, "skipped: this host keeps nothing for the user".into());
@@ -1787,22 +1817,22 @@ mod probe {
                 ),
             );
 
-            // か ゛ ハ ゜ う ゛ ろ ー, then Shift: ぁ を っ.
+            // か ゛ は ゜ う ゛ ろ ー ぁ を っ, on the keys the layout's
+            // arrangement has them on: ろ and ー are where the two differ.
             self.clear(control);
             let kana_keys = counter("kana_keys");
-            for (vk, shift) in [
-                (b'T' as u16, false),
-                (VK_OEM_3, false),
-                (b'F' as u16, false),
-                (VK_OEM_4, false),
-                (b'4' as u16, false),
-                (VK_OEM_3, false),
-                (VK_OEM_102, false),
-                (VK_OEM_5, false),
-                (b'3' as u16, true),
-                (b'0' as u16, true),
-                (b'Z' as u16, true),
-            ] {
+            let mut keys = Vec::new();
+            for kana in "か゛は゜う゛ろーぁをっ".chars() {
+                let Some((scan, shift)) = arrangement.keys().find_map(|(scan, plain, shifted)| {
+                    (plain == kana)
+                        .then_some((scan, false))
+                        .or((shifted == kana).then_some((scan, true)))
+                }) else {
+                    continue;
+                };
+                // SAFETY: a plain query of the keyboard layout.
+                let vk = unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) } as u16;
+                keys.push(format!("{}{scan:#04x}", if shift { "Shift+" } else { "" }));
                 if shift {
                     chord(VK_SHIFT, vk);
                 } else {
@@ -1811,13 +1841,15 @@ mod probe {
             }
             let kana_keys = counter("kana_keys") - kana_keys;
             press(VK_RETURN);
-            let typed = self.expect_text("kana-input/typed", control, "がぱゔろーぁをっ");
-            if !typed {
-                self.note(
-                    "kana-input/typed-keys",
-                    format!("{kana_keys} of the 11 keys typed a kana"),
-                );
-            }
+            self.expect_text("kana-input/typed", control, "がぱゔろーぁをっ");
+            self.note(
+                "kana-input/typed-keys",
+                format!(
+                    "{kana_keys} of the {} keys typed a kana; by scan code: {}",
+                    keys.len(),
+                    keys.join(" ")
+                ),
+            );
             // ね こ, converted.
             self.clear(control);
             press(VK_OEM_COMMA);

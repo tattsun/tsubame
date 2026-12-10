@@ -316,9 +316,11 @@ milestone; nobody has seen any of it on a real machine.
    after が (tsubame deletes all of it); F10 after ちか (tsubame writes the
    keys you pressed, `at`); the digit keys while the candidate list is
    open (tsubame picks a candidate); Shift with the keys that have no
-   small kana. **On an English (US) keyboard layout**, tsubame goes by the
-   key's place on a Japanese keyboard (`[` is ゛, `'` is け) and cannot
-   type ろ or ー: what does Microsoft IME do there? Alt+あ switches back to
+   small kana. **On a 101/102-key (US) keyboard** with Windows set to an
+   English keyboard for Japanese, tsubame follows Windows' layout: ろ is
+   the `` ` `` key, ー is Shift+`-`, 「 」 are Shift+`[` and Shift+`]`. Is that
+   what Microsoft IME does on your keyboard? With a keyboard layout that
+   has no kana at all, tsubame places them the same way. Alt+あ switches back to
    romaji in every program; nothing on screen shows which one is on. To go
    back: `... tsubame.exe settings reset input.method`.
 8. **The あ and A keys** (ImeOn and ImeOff, on newer Japanese keyboards

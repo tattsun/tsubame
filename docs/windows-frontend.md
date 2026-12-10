@@ -555,6 +555,9 @@ resource named at registration; the list shows a generic one).
 **Keys.** 半角/全角 and Alt+\` are registered with the framework as
 *preserved keys* (so they also work in applications that do not route every
 key to the text service) and switch between Japanese and direct input.
+Alt+ImeOn is a preserved key too, because a key pressed with Alt never
+reaches a text service's key event sink (the probe showed it: before it was
+preserved, Alt+ImeOn went to the window); what it does is the key table's.
 Everything else, the mode keys included, is in the key table
 ([below](#key-tables)). With the default table, Microsoft IME's:
 
@@ -618,21 +621,34 @@ printed on a Japanese keyboard (the JIS kana layout) instead of spelling
 kana in romaji. That holds in the three kana modes; in full-width
 alphanumeric a key types its character, and direct input is direct input.
 
-| Key of a Japanese keyboard | Types |
-|---|---|
-| the 45 keys with a kana of the gojūon table | that kana, in the mode's form (か, カ, ｶ) |
-| @ | the voiced sound mark ゛, joined to the kana before it if that kana takes it (か゛ → が, う゛ → ゔ); otherwise it stays beside it (あ゛) |
-| [ | the semi-voiced mark ゜, joined the same way (は゜ → ぱ); with Shift 「 |
-| ] | む; with Shift 」 |
-| ¥ | ー |
-| ろ (the `\` `_` key next to the right Shift) | ろ |
-| Shift with 3 E 4 5 6 | ぁ ぃ ぅ ぇ ぉ |
-| Shift with 7 8 9 | ゃ ゅ ょ |
-| Shift with 0 | を |
-| Shift with Z | っ |
-| Shift with , . / | 、 。 ・ |
-| Shift with the other kana keys | the same kana as without Shift |
-| the number pad | digits, as in romaji input |
+| Key of a Japanese keyboard | Of a 101/102-key keyboard | Types |
+|---|---|---|
+| the 44 keys with a kana of the gojūon table but ろ | the same keys | that kana, in the mode's form (か, カ, ｶ) |
+| ろ (the `\` `_` key next to the right Shift) | `` ` `` (left of 1) | ろ |
+| @ | `[` | the voiced sound mark ゛, joined to the kana before it if that kana takes it (か゛ → が, う゛ → ゔ); otherwise it stays beside it (あ゛) |
+| [ | `]` | the semi-voiced mark ゜, joined the same way (は゜ → ぱ) |
+| Shift with [ | Shift with `[` | 「 |
+| Shift with ] | Shift with `]` | 」 |
+| ¥ | Shift with `-` (ほ) | ー |
+| Shift with 3 E 4 5 6 | the same | ぁ ぃ ぅ ぇ ぉ |
+| Shift with 7 8 9 | the same | ゃ ゅ ょ |
+| Shift with 0 | the same | を |
+| Shift with Z | the same | っ |
+| Shift with , . / | the same | 、 。 ・ |
+| Shift with the other kana keys | the same | the same kana as without Shift |
+| the number pad | the same | digits, as in romaji input |
+
+The two columns are the two arrangements of Windows' own Japanese layout,
+one for each kind of keyboard it can be set to ("Japanese keyboard
+(106/109 keys)" or "English keyboard (101/102 keys)" in the language
+settings). Both come from Microsoft's sources of the layout, published with
+the Windows driver samples (`input/layout/fe_kbds/jpn/106/kbd106.c` and
+`101/kbd101.c`, the kana columns of their tables); on the 101/102-key
+keyboard the key right of the left Shift, where there is one, types む as
+`\` does. The test machine's layout is the 101/102-key one, and the probe
+compares it with tsubame's copy key by key (`kana-input/layout-table`):
+they agree. The 106/109-key arrangement is checked against Microsoft's
+source only; no Japanese keyboard has typed into tsubame.
 
 **How the kana are found.** The text service asks the keyboard layout what
 the key types with the kana lock on (`ToUnicode` with `VK_KANA` set, Ctrl
@@ -653,12 +669,12 @@ takes it: a lock some program left on used to send such keys to the
 application as half-width katakana; now they are romaji).
 
 **A layout without kana** (US English, for one) answers with its usual
-character. Then the key's place on the keyboard decides (its scan code):
-the key where a Japanese keyboard has a kana types that kana, so a kana
-typist's fingers find the same kana (the US `[` key types ゛, `'` types け,
-`\` types む). A US keyboard has neither the ろ key nor the ¥ key, so ろ
-and ー cannot be typed with kana input on it (ー can in romaji input). What
-Microsoft IME does with kana input on a US layout is not in its
+character. Then the key's place on the keyboard decides (its scan code),
+as Windows' Japanese layout places the kana on a 101/102-key keyboard,
+since a layout without kana is most likely on such a keyboard: the US `A`
+key types ち, `[` types ゛, `` ` `` types ろ, Shift+`-` types ー. The ろ and
+¥ keys of a Japanese keyboard, if there are any, type ろ and ー. What
+Microsoft IME does with kana input on a layout without kana is not in its
 documentation (the support page has a tab for English keyboards, without
 kana) and nobody has tried; Google Japanese Input's client asks the layout
 the same way and, as far as the AI model that wrote this read its source,

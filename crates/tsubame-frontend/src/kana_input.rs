@@ -9,12 +9,22 @@
 //! the ¥ key are told apart: a Japanese layout gives them the same
 //! character without the lock (`\`) and different kana with it (`ろ`, `ー`).
 //!
+//! Windows' Japanese layout has two arrangements of the kana, one for each
+//! kind of keyboard it can be set to ([`Arrangement`]): the JIS one for a
+//! Japanese keyboard (106/109 keys) and its own one for a 101/102-key
+//! keyboard, which has neither the ろ key nor the ¥ key. There ろ is on
+//! the key left of `1`, ー is Shift+ほ, and 「 」 are Shift+゛ and
+//! Shift+゜. Both are taken from Microsoft's sources of the two layouts
+//! (`input/layout/fe_kbds/jpn/106/kbd106.c` and `101/kbd101.c` in the
+//! Windows driver samples), and the Windows test probe compares the one
+//! the test machine has with the layout itself.
+//!
 //! A layout without kana (US English, for one) answers with its usual
 //! character. Then the key's place on the keyboard decides
-//! ([`at_position`], by scan code): the key where a Japanese keyboard has a
-//! kana types it, so that a kana typist's fingers find the same kana. A
-//! keyboard without the ろ and ¥ keys (a US keyboard has neither) cannot
-//! type those two kana this way.
+//! ([`at_position`], by scan code), as the 101/102-key arrangement places
+//! the kana, since such a layout is most likely on such a keyboard; and
+//! the ろ and ¥ keys of a Japanese keyboard, if there are any, type ろ and
+//! ー.
 //!
 //! The sound marks (`゛` `゜`) are typed as they are; the engine joins
 //! them to the kana before them (`か` `゛` → `が`).
@@ -58,10 +68,14 @@ pub fn from_layout(c: char) -> Option<char> {
     })
 }
 
-/// The JIS kana layout by scan code (scan code set 1, as Windows reports
-/// it): the kana without Shift and with it. The keys without a Shift form
-/// type the same kana either way.
-const POSITIONS: [(u32, char, char); 48] = [
+/// An arrangement of the kana on the keys: by scan code (scan code set 1,
+/// as Windows reports it), the kana without Shift and with it. A key
+/// without a Shift form types the same kana either way.
+type Keys = [(u32, char, char); 48];
+
+/// The JIS kana layout, as Windows' Japanese layout has it for a Japanese
+/// keyboard (`kbd106.c`).
+const JIS: Keys = [
     // The digit row, then - ^ and the ¥ key.
     (0x02, 'ぬ', 'ぬ'),
     (0x03, 'ふ', 'ふ'),
@@ -116,18 +130,100 @@ const POSITIONS: [(u32, char, char); 48] = [
     (0x73, 'ろ', 'ろ'),
 ];
 
-/// The kana on the key with this scan code on a Japanese keyboard.
-pub fn at_position(scan: u32, shift: bool) -> Option<char> {
-    POSITIONS
-        .iter()
-        .find(|(code, _, _)| *code == scan)
-        .map(|&(_, plain, shifted)| if shift { shifted } else { plain })
+/// The kana as Windows' Japanese layout has them for a 101/102-key
+/// keyboard (`kbd101.c`): the same places, but for the keys that keyboard
+/// lacks or has elsewhere.
+const US: Keys = [
+    // The key left of 1, the digit row, then - and =.
+    (0x29, 'ろ', 'ろ'),
+    (0x02, 'ぬ', 'ぬ'),
+    (0x03, 'ふ', 'ふ'),
+    (0x04, 'あ', 'ぁ'),
+    (0x05, 'う', 'ぅ'),
+    (0x06, 'え', 'ぇ'),
+    (0x07, 'お', 'ぉ'),
+    (0x08, 'や', 'ゃ'),
+    (0x09, 'ゆ', 'ゅ'),
+    (0x0A, 'よ', 'ょ'),
+    (0x0B, 'わ', 'を'),
+    (0x0C, 'ほ', 'ー'),
+    (0x0D, 'へ', 'へ'),
+    // Q to P, then [ and ].
+    (0x10, 'た', 'た'),
+    (0x11, 'て', 'て'),
+    (0x12, 'い', 'ぃ'),
+    (0x13, 'す', 'す'),
+    (0x14, 'か', 'か'),
+    (0x15, 'ん', 'ん'),
+    (0x16, 'な', 'な'),
+    (0x17, 'に', 'に'),
+    (0x18, 'ら', 'ら'),
+    (0x19, 'せ', 'せ'),
+    (0x1A, '゛', '「'),
+    (0x1B, '゜', '」'),
+    // A to L, then ; ' and \.
+    (0x1E, 'ち', 'ち'),
+    (0x1F, 'と', 'と'),
+    (0x20, 'し', 'し'),
+    (0x21, 'は', 'は'),
+    (0x22, 'き', 'き'),
+    (0x23, 'く', 'く'),
+    (0x24, 'ま', 'ま'),
+    (0x25, 'の', 'の'),
+    (0x26, 'り', 'り'),
+    (0x27, 'れ', 'れ'),
+    (0x28, 'け', 'け'),
+    (0x2B, 'む', 'む'),
+    // The key right of the left Shift on a 102-key keyboard, Z to M,
+    // then , . and /.
+    (0x56, 'む', 'む'),
+    (0x2C, 'つ', 'っ'),
+    (0x2D, 'さ', 'さ'),
+    (0x2E, 'そ', 'そ'),
+    (0x2F, 'ひ', 'ひ'),
+    (0x30, 'こ', 'こ'),
+    (0x31, 'み', 'み'),
+    (0x32, 'も', 'も'),
+    (0x33, 'ね', '、'),
+    (0x34, 'る', '。'),
+    (0x35, 'め', '・'),
+];
+
+/// An arrangement of the kana of Windows' Japanese layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrangement {
+    /// For a Japanese keyboard (106/109 keys).
+    Jis,
+    /// For a 101/102-key keyboard.
+    Us,
 }
 
-/// Every scan code [`at_position`] knows, for comparing the table with a
-/// keyboard layout (the Windows test probe does).
-pub fn positions() -> impl Iterator<Item = u32> {
-    POSITIONS.iter().map(|(code, _, _)| *code)
+impl Arrangement {
+    /// Every key of the arrangement: its scan code, and its kana without
+    /// Shift and with it.
+    pub fn keys(self) -> impl Iterator<Item = (u32, char, char)> {
+        match self {
+            Arrangement::Jis => JIS.iter(),
+            Arrangement::Us => US.iter(),
+        }
+        .copied()
+    }
+
+    /// The kana on the key with this scan code.
+    pub fn kana(self, scan: u32, shift: bool) -> Option<char> {
+        self.keys()
+            .find(|&(code, _, _)| code == scan)
+            .map(|(_, plain, shifted)| if shift { shifted } else { plain })
+    }
+}
+
+/// The kana a key types with a layout that has none: the 101/102-key
+/// arrangement, and on the two keys only a Japanese keyboard has, their
+/// kana.
+pub fn at_position(scan: u32, shift: bool) -> Option<char> {
+    Arrangement::Us
+        .kana(scan, shift)
+        .or_else(|| Arrangement::Jis.kana(scan, shift))
 }
 
 #[cfg(test)]
@@ -171,9 +267,19 @@ mod tests {
         // of their own.
         assert_eq!(typed(Some('/'), 0x35, true, false), None);
         assert_eq!(typed(Some('1'), 0x4F, false, false), None);
-        // Nor have the space bar and the keys around the letters.
+        // Nor has the space bar.
         assert_eq!(typed(Some(' '), 0x39, false, false), None);
-        assert_eq!(typed(Some('`'), 0x29, false, false), None);
+        // The keys a 101/102-key keyboard lacks or has elsewhere are as
+        // Windows has them on one: ろ left of 1, ー on Shift+ほ, the
+        // brackets on Shift+゛ and Shift+゜.
+        assert_eq!(typed(Some('`'), 0x29, false, false), Some('ろ'));
+        assert_eq!(typed(Some('_'), 0x0C, false, true), Some('ー'));
+        assert_eq!(typed(Some('{'), 0x1A, false, true), Some('「'));
+        assert_eq!(typed(Some('}'), 0x1B, false, true), Some('」'));
+        assert_eq!(typed(Some('|'), 0x2B, false, true), Some('む'));
+        assert_eq!(typed(Some('\\'), 0x56, false, false), Some('む'));
+        // And the two keys only a Japanese keyboard has, as there.
+        assert_eq!(typed(Some('\\'), 0x7D, false, false), Some('ー'));
     }
 
     #[test]
@@ -197,29 +303,61 @@ mod tests {
     }
 
     #[test]
-    fn the_positions_are_the_kana_layout() {
-        let mut seen = std::collections::HashSet::new();
-        for &(code, plain, shifted) in &POSITIONS {
-            assert!(seen.insert(code), "{code:#x} twice");
-            // Every kana of the layout is one the layout table above has a
-            // half-width form for, so a Japanese layout can agree.
-            for kana in [plain, shifted] {
+    fn the_arrangements_are_the_kana_layout() {
+        for arrangement in [Arrangement::Jis, Arrangement::Us] {
+            let mut seen = std::collections::HashSet::new();
+            for (code, plain, shifted) in arrangement.keys() {
+                assert!(seen.insert(code), "{code:#x} twice");
+                // Every kana of an arrangement is one the layout has a
+                // half-width form for, so that the layout can agree.
+                for kana in [plain, shifted] {
+                    assert!(
+                        HALF.chars().any(|half| from_layout(half) == Some(kana)),
+                        "{kana}"
+                    );
+                }
+            }
+            // Each of the 46 kana of the gojūon table (ゐ and ゑ are not
+            // on the layout) and the sound marks are on a key of their own.
+            let plain: std::collections::HashSet<char> =
+                arrangement.keys().map(|(_, plain, _)| plain).collect();
+            for kana in "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん゛゜"
+                .chars()
+            {
+                assert!(plain.contains(&kana), "{arrangement:?} {kana}");
+            }
+            // ー and the brackets have a key, with Shift or without.
+            for kana in "ー「」、。・".chars() {
                 assert!(
-                    HALF.chars().any(|half| from_layout(half) == Some(kana)),
-                    "{kana}"
+                    arrangement.keys().any(|(_, p, s)| p == kana || s == kana),
+                    "{arrangement:?} {kana}"
                 );
             }
         }
-        // Each of the 46 kana of the gojūon table and ー, ゛, ゜ is on a key
-        // of its own (ゐ and ゑ are not on the layout).
-        let plain: std::collections::HashSet<char> =
-            POSITIONS.iter().map(|&(_, plain, _)| plain).collect();
-        assert_eq!(plain.len(), POSITIONS.len());
-        for kana in "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん"
-            .chars()
-        {
-            assert!(plain.contains(&kana), "{kana}");
-        }
-        assert_eq!(positions().count(), POSITIONS.len());
+        // Where the two differ: what a 101/102-key keyboard lacks or has
+        // elsewhere.
+        let differ: Vec<(u32, bool)> = (0..0x80)
+            .flat_map(|code| [(code, false), (code, true)])
+            .filter(|&(code, shift)| {
+                Arrangement::Jis.kana(code, shift) != Arrangement::Us.kana(code, shift)
+            })
+            .collect();
+        assert_eq!(
+            differ,
+            [
+                (0x0C, true),
+                (0x1A, true),
+                (0x1B, true),
+                (0x29, false),
+                (0x29, true),
+                (0x2B, true),
+                (0x56, false),
+                (0x56, true),
+                (0x73, false),
+                (0x73, true),
+                (0x7D, false),
+                (0x7D, true),
+            ]
+        );
     }
 }
