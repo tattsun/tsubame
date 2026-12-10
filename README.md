@@ -62,8 +62,16 @@ The two lanes meet in one call of the core,
 [`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs),
 which searches only the paths whose text starts with a given string. Every
 result of the async lane is tagged with the revision of the reading it was
-computed for, so a result that arrives after the next keystroke is dropped by
-comparing two numbers.
+computed for, so a result that arrives after the next keystroke is recognised
+by comparing two numbers.
+
+Two sources of different speed mean that text on screen can change after it
+was shown. What is shown, and when, is decided in one place, the display
+policy ([`tsubame_core::live`](crates/tsubame-core/src/live/mod.rs)): by
+default a word is converted when the next one is begun, and appears as the
+model read it, so that what has been shown rarely changes again.
+[`docs/live-conversion.md`](docs/live-conversion.md) has the rules, the
+presets and the measurements. It is not wired into the engine host yet.
 
 ## What is in the repository
 
@@ -83,6 +91,7 @@ comparing two numbers.
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
+| `docs/live-conversion.md` | Live conversion: what is shown while the user types and when it may change. The rules, the settings and presets, how they were measured, what is open. |
 | `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
 
@@ -101,6 +110,10 @@ Inside the core:
   boundaries and spellings can be changed, and learns from commits.
 * **`user`**: the user dictionary and what was learned, merged into the
   lattice next to the system dictionary's words.
+* **`live`**: the display policy of live conversion: a state machine that is
+  given keys, drafts, verifications as they arrive, manual choices and the
+  time, and says which words are shown converted
+  ([`docs/live-conversion.md`](docs/live-conversion.md)).
 
 ## Quick start
 
@@ -704,31 +717,55 @@ target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
     --neural --items 60 --cache-items 15 --paced-items 10
 ```
 
-### Churn
+### What the typist sees
 
-A second lane means text on screen can change after it was shown. The typing
-benchmark counts how often, and how far back from the cursor the change
-reaches. Two display policies are compared: show the dictionary lane's draft
-for each new key, or show that draft *held to* the words earlier
-verifications settled (`Verifier::carried_prefix`). These counts do not depend
-on the machine and were the same in all three runs:
+A second lane means text on screen can change after it was shown. How much
+of that a typist sees depends on the display policy
+([`docs/live-conversion.md`](docs/live-conversion.md)), and `tsubame bench
+typing` measures it: the sentences are typed on a virtual clock, the policy
+decides what is on screen after every key, every result and every timer, and
+the displays are compared. The model's answers are the real ones; how long
+they take is a parameter (here fitted to a four-core CI runner), so the
+counts do not depend on the speed of the machine that ran them. The typing
+is simulated: nobody has typed with this yet.
 
-| Event | Draft shown | Keys where shown text changed | Mean reach (characters) | p95 reach |
-| --- | --- | --- | --- | --- |
-| A verified result replaces the draft | dictionary draft | 51.7% | 11.6 | 37 |
-| | draft held to earlier results | 30.9% | 2.0 | 4 |
-| The next key's draft replaces the last result | dictionary draft | 64.9% | 9.3 | 34 |
-| | draft held to earlier results | 42.2% | 1.3 | 2 |
-| For comparison, no verification: next draft replaces the last | | 46.0% | 1.6 | 3 |
+60 AJIMEE-Bench sentences, one key every 120 ms, as printed by the "Live
+conversion study" workflow on a CI runner. A *rewrite* is a display in
+which text that was already shown converted is replaced by other text; kana
+turning into its conversion for the first time is not one.
 
-Shown naively, the two lanes fight: every key brings back the dictionary's
-wrong homophone and the verification corrects it again, eleven characters
-behind the cursor on average. Holding the draft to what was already verified
-removes that; what remains is close to the churn a dictionary-only input
-method has anyway (text near the cursor re-forming as a word is completed).
-After the last key 49 of the 60 sentences were correct, against 30 for the
-dictionary lane. The benchmark measures the mechanics; when a change should
-be shown at all is a decision for the frontends.
+| Display policy | Rewrites per 100 kana | of which starting 10+ characters back | Mean reach (characters) | Median time until a character is shown converted | Wrong text on screen (share of time) | Sentences right at the end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `raw`: both lanes as they come | 96.7 | 41.89 | 11.5 | 0 ms | 7.1% | 49 |
+| `held`: drafts kept to the verified words | 49.1 | 0.23 | 1.7 | 0 ms | 6.0% | 49 |
+| `eager`: everything at once, corrected afterwards | 43.7 | 0.11 | 1.6 | 0 ms | 5.9% | 50 |
+| **`steady`** (default): a word converts when the next is begun, as the model read it | 5.6 | 0.11 | 3.5 | 377 ms | 3.9% | 50 |
+| `calm`: two words behind the cursor | 1.7 | 0.11 | 4.2 | 720 ms | 2.3% | 50 |
+
+Shown as they come, the two lanes fight: every key brings back the
+dictionary's wrong homophone and the verification corrects it again, eleven
+characters behind the cursor on average. Holding the drafts to what was
+already verified confines the changes to the last word or two. Most of what
+is left is the word at the cursor being converted before it is finished; the
+default policy leaves that word in kana until the next one is begun and
+shows it as the model read it. `calm` waits one word longer. The policies
+end with the same text, give or take a sentence (49 or 50 of 60 right; the
+dictionary lane alone: 30).
+
+With a model twice as expensive nothing changes (5.8). At four
+and ten times, where the model no longer answers within the 150 ms a word
+waits for it, the default shows the dictionary's draft and corrects it
+later (8.7 and 10.1 rewrites per 100 kana). Without a
+model the same rules give 5.8 against 28.9 for
+converting everything at once.
+The document has the tables by model speed and typing pace, what each
+setting does, what the simulation cannot show, and what is still open (above
+all: what Enter should do while the last word is still kana).
+
+```sh
+# Dictionary lane only; add --neural for the model, --policy to choose.
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60
+```
 
 ## How it works
 
@@ -831,7 +868,11 @@ lacks. Then the constraint is refused and the loop goes on to the model's next
 objection. One case needs care: if the model wants `45` for `よんじゅうご`, the
 lattice can grant the `4` (`よん`) and then has nothing for `5`, which would
 leave `4十五`: worse than not listening at all. So when a dead end directly
-follows constraints that were just granted, those are taken back too.
+follows constraints that were just granted, those are taken back too. In
+aggregate the rule changes nothing that can be measured: without it, one
+sentence of the 2,167 in the KNB dev set comes out differently, and one of
+120 typed key by key
+([the measurements](docs/live-conversion.md#the-neural-lanes-heuristics)).
 
 **Words the lattice lacks.** Measured with a stand-in model that always
 prefers an accepted output, the lattice could produce an accepted output for
@@ -862,11 +903,15 @@ twice, much more survives. The typing benchmark measures what this is worth.
 be forgotten when the next key arrives. The words of the previous result that
 lie wholly before the point where the reading changed are carried over as the
 starting constraint of the next verification (the word touching that point is
-not: it may still grow into another word). A frontend can ask for this prefix
-(`Verifier::carried_prefix`) and show the dictionary lane's draft constrained
-to it immediately, instead of the unconstrained draft, so that already
-corrected text does not flip back and forth; the [churn numbers](#churn)
-compare the two.
+not: it may still grow into another word). The display policy does the same
+on its side: the drafts it shows are held to the words that were verified, so
+that corrected text does not flip back to the dictionary's reading with the
+next key ([what the typist sees](#what-the-typist-sees) compares the two).
+Carrying saves about a tenth of the forward passes while typing. The lane
+also remembers refusals from one key to the next, but only those 12 kana or
+more behind the cursor; measured, that memory saves nothing, and
+remembering nearer ones would cost a quarter of the correct sentences
+([the measurements](docs/live-conversion.md#the-neural-lanes-heuristics)).
 
 **Off the keystroke path.** `Lane` runs a verifier on its own thread.
 Submitting a request never blocks: it replaces any request still waiting and
@@ -884,9 +929,10 @@ the whole lane: `VerifyRequest` and `Verified` are plain data too.
 compile time (no run-time dispatch); GPU backends are compiled on macOS only
 and are unmeasured; worker threads are not lowered in priority; words are
 admitted only for numerals and voiced compounds; when the loop runs out of
-passes the tail of the result has not been read by the model; the policy for
-*when* to show a verified result (immediately, at a pause, at a clause
-boundary) is left to the frontends.
+passes the tail of the result has not been read by the model; the display
+policy ([`docs/live-conversion.md`](docs/live-conversion.md)) exists in the
+core and is measured by simulated typing, but the engine host and the
+frontends do not use it yet.
 
 ## Dependencies and supply chain
 
@@ -986,7 +1032,8 @@ No code was taken from other input methods.
   llama.cpp, the verify → constrain → re-search loop, reuse of the model's
   cache between keystrokes, results tagged for the frontends to patch the
   displayed draft. Also: the user dictionary with import, learning from
-  commits, phrase editing, secure input in the protocol.
+  commits, phrase editing, secure input in the protocol; the display policy
+  of live conversion, in the core and measured, not yet wired in.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but

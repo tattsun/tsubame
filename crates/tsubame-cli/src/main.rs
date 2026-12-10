@@ -39,7 +39,7 @@ USAGE:
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
-    tsubame bench typing --data <FILE> --neural [OPTIONS]
+    tsubame bench typing --data <FILE> [--neural | --oracle] [OPTIONS]
 
 COMMON OPTIONS:
     -d, --dict <FILE>     Compiled dictionary [default: $TSUBAME_DICT or data/tsubame.dic]
@@ -133,10 +133,28 @@ bench derive: build the dev and held-out evaluation sets from the KNB corpus
     -o, --output <DIR>    Where to write knbc-dev.json and knbc-heldout.json
         --allow-mismatch  Write the files even if they are not the reference set
 
-bench typing: type the sentences key by key with the neural lane on; time to the
-              verified result, cache reuse, churn, keystroke latency under load
+bench typing: type the sentences key by key and measure what a typist would see
+              under each display policy (docs/live-conversion.md). With --neural
+              also: time to the verified result, cache reuse, keystroke latency
+              under load
         --data <FILE>     Evaluation items, as for `bench accuracy`
         --items <N>       Sentences to type [default: all]
+        --every <K>       Take every K-th sentence of the file [default: 1]
+        --policy <SPEC>   A display policy: a preset (steady, eager, calm, held,
+                          raw), settings, or both, as in `steady,hold=2`
+                          (repeatable) [default: every preset]
+        --pace <LIST>     Typing paces: milliseconds per key, or `bursty`
+                          [default: 120]
+        --model-speed <LIST>  What the model costs, as a factor on the reference
+                          cost (1, 4, ...), `instant`, or `none` for no model
+                          [default: 1 with a model, none without]
+        --model-pass-ms <MS>, --model-token-ms <MS>
+                          The reference cost: per forward pass and per token
+                          evaluated [default: 11.8 and 0.98]
+        --oracle          A stand-in model that knows the references
+        --score-cache <FILE>  Keep the model's answers in FILE between runs
+        --trace <LIST>    Print every display of these sentences (numbered from 0)
+        --no-timings      With --neural: only the display simulation
         --cache-items <N> Sentences typed again without cache reuse [default: 20]
         --paced-items <N> Sentences typed against the clock [default: 8]
         --key-interval <MS>  Time between keys in that run [default: 120]
@@ -260,6 +278,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
                 revision: 0,
                 left_context: context.to_string(),
                 reading: reading.clone(),
+                ..tsubame_neural::VerifyRequest::default()
             });
             let elapsed = started.elapsed();
             let outcome = match &verified.status {
@@ -719,22 +738,35 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
 }
 
 fn bench_typing(raw: &[String]) -> Result<(), String> {
+    use bench::live::{Model, Pace, Plan, Speed};
+    use bench::simmodel::{Cost, SimScorer, VirtualTime};
+    use tsubame_core::live::{Config as LiveConfig, PRESETS};
+
     let mut spec = vec![
         DICT,
         value("data", None),
         value("items", None),
+        value("every", None),
         value("cache-items", None),
         value("paced-items", None),
         value("key-interval", None),
+        flag("oracle"),
+        flag("no-timings"),
+        value("policy", None),
+        value("pace", None),
+        value("model-speed", None),
+        value("model-pass-ms", None),
+        value("model-token-ms", None),
+        value("score-cache", None),
+        value("trace", None),
     ];
     spec.extend(neural::OPTIONS);
     let args = Args::parse(raw, &spec)?;
     let Some(data) = args.get("data") else {
         return Err("`bench typing` needs --data <evaluation_items.json>".to_string());
     };
-    let Some(config) = neural::Config::from_args(&args)? else {
-        return Err("`bench typing` measures the neural lane: add `--neural`".to_string());
-    };
+    let config = neural::Config::from_args(&args)?;
+    let oracle = args.flag("oracle");
     let items = bench::load_items(data)?;
     let (_, dict) = open_dict(&args)?;
     let options = bench::typing::Options {
@@ -743,13 +775,170 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         paced_items: args.number("paced-items", 8)?,
         key_interval: std::time::Duration::from_millis(args.number("key-interval", 120)? as u64),
     };
-    let verifier = neural::open(&config, &dict)?;
-    bench::typing::run(
-        &dict,
-        verifier,
-        &items,
-        &options,
-        &config.describe(),
-        &neural::describe_backend(),
-    )
+    // A sample that spans the whole set: every so-manieth sentence.
+    let every = args.number("every", 1)?.max(1);
+    let items: Vec<bench::Item> = items.into_iter().step_by(every).collect();
+    let items = &items[..options.items.min(items.len())];
+    if items.is_empty() {
+        return Err("no sentences to type".to_string());
+    }
+
+    // What to simulate.
+    let mut policies = Vec::new();
+    for policy in args.all("policy") {
+        policies.push((
+            policy.clone(),
+            LiveConfig::parse(policy).map_err(|e| format!("`--policy`: {e}"))?,
+        ));
+    }
+    if policies.is_empty() {
+        for name in PRESETS {
+            policies.push((
+                name.to_string(),
+                LiveConfig::preset(name).expect("a preset"),
+            ));
+        }
+    }
+    let list = |name: &str, default: &str| -> Vec<String> {
+        args.get(name)
+            .unwrap_or(default)
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    let has_model = oracle || config.is_some();
+    let paces = list("pace", "120")
+        .iter()
+        .map(|text| Pace::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("`--pace`: {e}"))?;
+    let speeds = list("model-speed", if has_model { "1" } else { "none" })
+        .iter()
+        .map(|text| Speed::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("`--model-speed`: {e}"))?;
+    if !has_model && speeds.iter().any(|speed| *speed != Speed::NoModel) {
+        return Err(
+            "`--model-speed` needs a model: add `--neural`, or `--oracle` for a stand-in"
+                .to_string(),
+        );
+    }
+    let trace = list("trace", "")
+        .iter()
+        .map(|text| {
+            text.parse::<usize>()
+                .map_err(|_| format!("`--trace` expects sentence numbers, got `{text}`"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let millis = |name: &str, default: f64| -> Result<std::time::Duration, String> {
+        match args.get(name) {
+            None => Ok(std::time::Duration::from_secs_f64(default / 1e3)),
+            Some(text) => text
+                .parse::<f64>()
+                .ok()
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .map(|ms| std::time::Duration::from_secs_f64(ms / 1e3))
+                .ok_or_else(|| format!("`--{name}` expects milliseconds, got `{text}`")),
+        }
+    };
+    let reference = Cost {
+        pass: millis("model-pass-ms", bench::live::REFERENCE_PASS_MS)?,
+        token: millis("model-token-ms", bench::live::REFERENCE_TOKEN_MS)?,
+    };
+    let plan = Plan {
+        policies,
+        paces,
+        speeds,
+        trace,
+    };
+    let describe_cost = |cost: Cost| {
+        format!(
+            "{:.1} ms per forward pass + {:.2} ms per token evaluated",
+            cost.pass.as_secs_f64() * 1e3,
+            cost.token.as_secs_f64() * 1e3
+        )
+    };
+    let announce = |model: &str| {
+        println!("\ndisplay simulation: what a typist sees under each policy ({model})");
+        println!(
+            "typed       {} sentences from {data}, on a virtual clock",
+            items.len()
+        );
+        if has_model {
+            println!("model cost  x1 = {}", describe_cost(reference));
+        }
+    };
+    let verify = config
+        .as_ref()
+        .map(|config| config.verify.clone())
+        .unwrap_or_default();
+
+    if oracle {
+        let time = VirtualTime::default();
+        let scorer = SimScorer::new(bench::live::incremental_oracle(&dict, items), time.clone());
+        let verifier = tsubame_neural::Verifier::new(Arc::clone(&dict), scorer, verify)
+            .with_clock(time.clock());
+        let mut model = Model::new(verifier, time, reference);
+        announce("a stand-in model that knows the reference");
+        return promise_kept(bench::live::study(&dict, items, Some(&mut model), &plan));
+    }
+    let Some(config) = config else {
+        announce("dictionary lane only");
+        return promise_kept(bench::live::study::<tsubame_neural::OracleScorer>(
+            &dict, items, None, &plan,
+        ));
+    };
+
+    let time = VirtualTime::default();
+    let inner: neural::AnyScorer = Box::new(neural::load_scorer(&config)?);
+    let mut scorer = SimScorer::new(inner, time.clone());
+    if let Some(path) = args.get("score-cache") {
+        let loaded = scorer.load(path)?;
+        eprintln!("score cache: {loaded} answers read from {path}");
+    }
+    let mut verifier =
+        tsubame_neural::Verifier::new(Arc::clone(&dict), scorer, verify).with_clock(time.clock());
+    let timings = !args.flag("no-timings");
+    if timings {
+        bench::typing::timings(
+            &mut verifier,
+            items,
+            &options,
+            &config.describe(),
+            &neural::describe_backend(),
+        )?;
+    }
+    let measured = verifier.scorer().measured_cost();
+    let mut model = Model::new(verifier, time, reference);
+    announce(&config.describe());
+    if let Some((cost, calls)) = measured {
+        println!(
+            "            this machine, for comparison: {} (fitted to {calls} calls)",
+            describe_cost(cost)
+        );
+    }
+    let reverted = bench::live::study(&dict, items, Some(&mut model), &plan);
+    let mut verifier = model.verifier;
+    if let Some(path) = args.get("score-cache") {
+        let saved = verifier.scorer_mut().save(path)?;
+        eprintln!("score cache: {saved} new answers written to {path}");
+    }
+    verifier.scorer_mut().set_cost(None);
+    if timings {
+        bench::typing::paced(&dict, verifier, items, &options)?;
+    }
+    promise_kept(reverted)
+}
+
+/// Fails the command if the display simulation saw converted text go back
+/// to kana: the policy promises that it never does.
+fn promise_kept(reverted: usize) -> Result<(), String> {
+    if reverted == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "converted text went back to kana {reverted} times; the display policy must never do that"
+        ))
+    }
 }
