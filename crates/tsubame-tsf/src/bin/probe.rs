@@ -156,6 +156,18 @@ mod probe {
     const EM_SETEDITSTYLE: u32 = 0x0400 + 204;
     /// Makes a rich edit control use the Text Services Framework.
     const SES_USECTF: isize = 0x0001_0000;
+    // Character formats and the undo history of a rich edit control
+    // (richedit.h, winuser.h; values as in Microsoft's `windows` crate).
+    const EM_GETCHARFORMAT: u32 = 0x0400 + 58;
+    const EM_SETCHARFORMAT: u32 = 0x0400 + 68;
+    const EM_CANUNDO: u32 = 0x00C6;
+    const EM_UNDO: u32 = 0x00C7;
+    const EM_EMPTYUNDOBUFFER: u32 = 0x00CD;
+    const SCF_SELECTION: WPARAM = 0x0001;
+    const CFM_BOLD: u32 = 0x0001;
+    const CFM_ITALIC: u32 = 0x0002;
+    const CFE_BOLD: u32 = CFM_BOLD;
+    const CFE_ITALIC: u32 = CFM_ITALIC;
     /// The input scope of a password field.
     const IS_PASSWORD: i32 = 31;
     /// The input scope of a field whose text must not be kept (a private
@@ -313,6 +325,100 @@ mod probe {
             SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
         }
         pump(Duration::from_millis(100));
+    }
+
+    /// `CHARFORMATW` of richedit.h, which the bindings used do not have:
+    /// as far as the probe sets and reads it (bold and italic).
+    #[repr(C)]
+    struct CharFormat {
+        size: u32,
+        mask: u32,
+        effects: u32,
+        height: i32,
+        offset: i32,
+        color: u32,
+        charset: u8,
+        pitch_and_family: u8,
+        face: [u16; 32],
+    }
+
+    impl CharFormat {
+        fn new(mask: u32, effects: u32) -> Self {
+            CharFormat {
+                size: size_of::<CharFormat>() as u32,
+                mask,
+                effects,
+                height: 0,
+                offset: 0,
+                color: 0,
+                charset: 0,
+                pitch_and_family: 0,
+                face: [0; 32],
+            }
+        }
+    }
+
+    /// Makes `from..to` (UTF-16 units) of a rich edit control plain,
+    /// bold or italic.
+    fn set_effects(control: HWND, from: isize, to: isize, effects: u32) {
+        let format = CharFormat::new(CFM_BOLD | CFM_ITALIC, effects);
+        // SAFETY: messages to our own control; the structure is
+        // initialized with its size and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
+            SendMessageW(
+                control,
+                EM_SETCHARFORMAT,
+                SCF_SELECTION,
+                &format as *const CharFormat as LPARAM,
+            );
+        }
+    }
+
+    /// The bold and italic of each UTF-16 unit of a rich edit control:
+    /// `.` plain, `b` bold, `i` italic, `B` both. Moves the selection.
+    fn effects_of(control: HWND) -> String {
+        let units = text_of(control).encode_utf16().count();
+        (0..units)
+            .map(|at| {
+                let mut format = CharFormat::new(0, 0);
+                // SAFETY: messages to our own control; the structure is
+                // initialized with its size and valid for writes.
+                unsafe {
+                    SendMessageW(control, EM_SETSEL, at as WPARAM, (at + 1) as LPARAM);
+                    SendMessageW(
+                        control,
+                        EM_GETCHARFORMAT,
+                        SCF_SELECTION,
+                        &mut format as *mut CharFormat as LPARAM,
+                    );
+                }
+                match (
+                    format.effects & CFE_BOLD != 0,
+                    format.effects & CFE_ITALIC != 0,
+                ) {
+                    (false, false) => '.',
+                    (true, false) => 'b',
+                    (false, true) => 'i',
+                    (true, true) => 'B',
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the control has something to undo, then what undoing
+    /// once leaves: its text and its formatting.
+    fn undo_once(control: HWND) -> (bool, String, String) {
+        // SAFETY: messages to our own control.
+        let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+        if undoable {
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_UNDO, 0, 0);
+            }
+            pump(Duration::from_millis(100));
+        }
+        (undoable, text_of(control), effects_of(control))
     }
 
     /// Whether the candidate window comes up within a few seconds.
@@ -1941,6 +2047,61 @@ mod probe {
             self.clear(control);
         }
 
+        /// What a reconversion does to the formatting of the text it takes,
+        /// and to the control's undo history: cancelled, and committed
+        /// unchanged. The composition writes the taken text over itself
+        /// when it starts. Reported, not judged: what Microsoft IME does
+        /// here is not known.
+        fn reconversion_formatting(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            for (how, commit) in [("cancelled", false), ("unchanged", true)] {
+                // 日本語を話す with 本 bold and 語 italic; 日本語 selected,
+                // nothing to undo yet.
+                self.clear(control);
+                put_text(control, "日本語を話す", 0, 0);
+                set_effects(control, 1, 2, CFE_BOLD);
+                set_effects(control, 2, 3, CFE_ITALIC);
+                let before = effects_of(control);
+                // SAFETY: messages to our own control.
+                unsafe {
+                    SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+                    SendMessageW(control, EM_SETSEL, 0, 3);
+                }
+                pump(Duration::from_millis(100));
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let back = if commit {
+                    press(VK_RETURN);
+                    wait_for(TEXT_TIMEOUT, || {
+                        text_of(control) == "日本語を話す" && self.phase() == "idle"
+                    })
+                } else {
+                    self.escape_back(control, "にほんごを話す", "日本語を話す")
+                        .1
+                };
+                let after = effects_of(control);
+                let (undoable, undone, undone_effects) = undo_once(control);
+                self.note(
+                    &format!("richedit/reconvert-{how}-formatting"),
+                    format!(
+                        "before: {before}; reconverted: {made}; the text is back: {back}; \
+                         after: {after}; the control can undo: {undoable}, and undoing once \
+                         leaves {} formatted {undone_effects}",
+                        code_points(&undone)
+                    ),
+                );
+            }
+            // Plain again, nothing to undo, for the checks that follow.
+            set_effects(control, 0, -1, 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            self.clear(control);
+        }
+
         /// An application that is busy with its document when the keys
         /// arrive: the text service is not let in until it is done. The
         /// probe is that application here: it holds the document's lock
@@ -3145,6 +3306,7 @@ mod probe {
         probe.keys("richedit", rich);
         probe.editing("richedit", rich);
         probe.reconversion("richedit", rich);
+        probe.reconversion_formatting(rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.modes("edit", plain);
