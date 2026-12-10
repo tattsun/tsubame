@@ -80,6 +80,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}

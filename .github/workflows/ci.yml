@@ -108,6 +108,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
@@ -117,8 +118,11 @@ jobs:
         # tsubame-host too: the latency benchmark times keystrokes through it.
         run: cargo build --release --locked -p tsubame-cli -p tsubame-host
       - name: Build the dictionary
+        # The postal code file is named so that a build without it fails
+        # here; by default it is found next to data/mozc.
         run: |
-          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
           target/release/tsubame dict info data/tsubame.dic --verify
       - name: Accuracy (AJIMEE-Bench)
         run: |
@@ -290,6 +294,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
