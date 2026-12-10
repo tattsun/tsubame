@@ -1,0 +1,388 @@
+# Suggestions while typing
+
+While the user types, a list under the composition offers what they may be
+about to type: phrases they committed before, their own dictionary words,
+and words of the system dictionary that begin with what is typed. Tab
+enters the list and Enter takes the selected entry, so a phrase typed every
+day takes three or four keys instead of twenty. Microsoft IME calls this
+予測入力 and Google Japanese Input calls it サジェスト.
+
+> **How this was made.** An AI model did all of the following. Nobody else
+> has checked it.
+>
+> * It researched what the other input methods do, by reading Microsoft's
+>   and Google's help pages, press articles and the Mozc source code.
+> * It wrote the code and the tests.
+> * It ran the measurements below.
+>
+> **No person has typed with this list.** On Windows, the only evidence is
+> a probe on a CI runner: it typed into two test windows and checked that
+> the list appears and that a suggestion can be committed
+> ([below](#what-is-verified-and-what-is-not)).
+
+## What the others do
+
+The research was done on 2026-12-10. Mozc facts come from the source at
+commit [`2b9916d`](https://github.com/google/mozc/tree/2b9916deb8204f121a91e6ddad7bf88f0567d706).
+Sources:
+
+* **M1**: Microsoft's support page
+  [Microsoft Japanese IME](https://support.microsoft.com/ja-jp/windows/microsoft-japanese-ime-da40471d-6b91-4042-ae8b-713a96476916).
+* **m5, m6, m7**: press articles and PC makers' FAQs (Mynavi, HP, Fujitsu),
+  listed in [parity.md](parity.md#sources). *sec.* marks a fact that only
+  such a secondary source gives.
+* **Z**: files in the Mozc source.
+* **G**: Google Japanese Input help pages:
+  [サジェスト](https://support.google.com/ime/japanese/answer/166768) and
+  the [FAQ](https://support.google.com/ime/japanese/answer/166771).
+
+| | Microsoft IME | Google Japanese Input / Mozc |
+|---|---|---|
+| On by default, and from when | On. Sec.: from the first character. The choices are オフ, 1文字, 2文字 and 3文字 (m5, m7) | On (`use_history_suggest`, `use_dictionary_suggest`, Z `protocol/config.proto`). The history suggests from the first character; dictionary words need three characters before Tab (`min_key_len`, Z `prediction/dictionary_decoder.cc`) |
+| Sources | Switches for the input history, the system dictionary and an online service that is off by default and sends what is typed to Microsoft (M1) | The input history and the system dictionary; the history comes first and the dictionary only fills what is left (Z `prediction/predictor.cc`). Nothing is sent anywhere (G FAQ) |
+| How many | Sec.: 5 at first, up to 9 after ↓ or Tab (m5). Not confirmed by Microsoft, nor whether the number can be changed | 3 by default, 1–9 (`suggestions_size`, Z `config.proto`, `predictor.cc`) |
+| Entering the list | Tab, Shift+Tab, ↓, ↑ (M1) | Tab or ↓ (Z `data/keymap/ms-ime.tsv`, the default keymap on Windows) |
+| In the list | Tab and ↓ move down; Shift+Tab and ↑ move up; a digit picks; Enter commits the selected entry (M1) | The same keymap. Typing on commits the selected entry (G) |
+| Enter before entering the list | ❓ | Commits what was typed, not a suggestion (`Composition Enter Commit`); Shift+Enter commits the first suggestion |
+| Esc | ❓ | Throws the composition away (`EditCancel`) |
+| Forgetting one entry | Ctrl+Delete or an × button. Some entries, such as dates, cannot be removed (M1) | Ctrl+Delete, in the list opened with Tab only, and only on history entries (Z `converter/converter.cc`) |
+| Space | Converts. The conversion list holds candidates for exactly what was typed, without predictions (M1) | Converts. The conversion list adds history entries for exactly the same reading only |
+| Password fields | ❓ Microsoft's rule for all text services: "All passwords fields should have text services disabled" | Nothing is suggested. On Windows the password scope switches to direct input (Z `engine/engine_converter.cc`, `win32/tip/tip_input_mode_manager.cc`) |
+| Private mode | Ctrl+Shift+F10. Nothing typed in it is kept. Whether older history is still shown is ❓: two secondary sources contradict each other (m6 and a 2016 press article) | Secret mode: no history suggestions and nothing learned. Dictionary suggestions continue |
+| History size, ranking | ❓ | 10,000 entries (Z `prediction/user_history_storage.cc`), ranked by last use, with shorter entries and bigrams boosted |
+| Clearing | 入力履歴の消去. Sec.: it clears the predictions too (m5) | One button that clears both the learning and the history |
+| Suggestions with nothing typed | ❓ | Android only (`zero_query_suggestion`) |
+
+Not confirmed for Microsoft IME:
+
+* how many entries are shown, and whether that can be set;
+* what Enter, Esc and Shift+Enter do before the list is entered;
+* whether Ctrl+Delete works on dictionary entries;
+* the ranking, the size of the history, and where it is kept;
+* what the private mode shows.
+
+## What tsubame does
+
+Where the two differ, tsubame follows Microsoft IME, because that is what
+a Windows user knows. Where Microsoft's behaviour is not confirmed,
+tsubame picks something and says so below.
+
+**When the list appears.** From the first kana by default, as Microsoft
+IME does. The list appears only in these conditions:
+
+* while typing;
+* with the cursor at the end of the composition;
+* not inside a Latin run;
+* in an ordinary field.
+
+Only the input history and the user dictionary suggest from the first
+kana. The system dictionary waits for the second kana, because with one
+kana it guesses wildly. Microsoft IME's behaviour here is not confirmed;
+Mozc waits for the third. While a romaji key is pending, the suggestions
+must continue with a kana that key can still become. For example, after
+`きょうt` only words that go on with た, ち, つ, て, と or っ are shown.
+
+**Where they come from, in order:**
+
+1. The input history ([below](#the-input-history)), heaviest first.
+2. The user dictionary. This includes entries marked `サジェストのみ`,
+   which are offered only here and never as a conversion.
+3. The system dictionary: its best words whose reading begins with what
+   was typed and is longer than it.
+
+Mozc uses the same order. Each text is offered once. Nothing comes from a
+network: tsubame has no network code, so there is no online source.
+
+**How many.** Five by default, settable from 1 to 9.
+
+*Difference:* Microsoft IME reportedly shows up to nine once the list is
+entered (sec.). tsubame keeps showing the same five.
+
+**Keys** (`crates/tsubame-frontend/src/machine.rs`):
+
+| Key | Before entering the list | In the list |
+|---|---|---|
+| Tab, ↓ | enter at the first entry | next entry |
+| Shift+Tab, ↑ | enter at the last entry | previous entry |
+| Space | converts, as without suggestions | next entry |
+| Enter | commits what was typed | commits the selected entry |
+| 1–9 | typed as a digit | commits that entry |
+| A character | typed | commits the selected entry, then starts a new composition with the character |
+| Ctrl+Delete | — | removes the entry from the input history if it came from there; dictionary words cannot be removed |
+| Esc, Backspace | as without suggestions | leave the list, with the composition as typed |
+| Any other key | — | leaves the list, then does what it does while typing |
+
+Microsoft's page does not say what these keys do, so they are tsubame's
+choices:
+
+* Enter before the list is entered commits what was typed, as Mozc does.
+* Space moves within the list.
+* Esc leaves the list but keeps the composition.
+
+When the list is entered, the composition shows the selected entry.
+
+**Relation to the Space list.** None. Space converts what was typed, and
+its candidate list holds conversions of that reading only, as in
+Microsoft IME. The two lists share a window, but never at the same time.
+
+**Committing a suggestion.** The host is told the suggestion's whole
+reading before the commit. The converter learns from it as from a
+conversion, and the history records it again.
+
+**Secure input and private fields.** Nothing is suggested at all, not
+even from the system dictionary. This applies when the frontend has
+switched *secure input* on for the field
+([user-data.md](user-data.md#secure-input)): a password field, or a field
+that declares itself private, such as a private browser window. Nothing
+typed there is recorded. This is stricter than Mozc, which keeps offering
+dictionary words in secret mode. The list is a window drawn over the
+field, and a password field should show nothing. Microsoft IME's
+behaviour here is not confirmed.
+
+**With learning off.** The system dictionary still suggests. The history
+and the user dictionary do not, and nothing is recorded.
+
+## Settings
+
+The settings belong to the user, not to a program. The engine host keeps
+them in `suggestions.txt` in the user-data directory
+([user-data.md](user-data.md)) and applies them to every connection at the
+next keystroke. Until the settings window is built, they are changed from
+the command line:
+
+| Name | Values | Default | Command |
+|---|---|---|---|
+| `on` | on, off | on | `tsubame suggest on`, `tsubame suggest off` |
+| `count` | 1–9 | 5 | `tsubame suggest set --count <N>` |
+| `min_chars` | 1–32: kana typed before anything is suggested | 1 | `tsubame suggest set --min-chars <N>` |
+| `history` | on, off: suggest from the input history and the user dictionary | on | `tsubame suggest set --history on\|off` |
+| `dictionary` | on, off: suggest from the system dictionary | on | `tsubame suggest set --dictionary on\|off` |
+
+Other commands:
+
+* `tsubame suggest status` shows the settings and how many entries the
+  history holds.
+* `tsubame suggest clear` forgets the history.
+* `tsubame suggest forget <READING> <TEXT>` removes one entry, as
+  Ctrl+Delete does.
+
+Frontends use the protocol requests `SUGGESTION_SETTINGS`,
+`SET_SUGGESTION_SETTINGS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`
+([ipc-protocol.md](ipc-protocol.md)).
+
+The settings file is plain text: one `name=value` line per setting,
+with `0` and `1` for off and on. A line the host cannot read keeps that
+setting's default. The rest of the file is still used.
+
+## The input history
+
+`crates/tsubame-core/src/user/history.rs` keeps (reading, text) pairs.
+Each commit adds:
+
+* the whole commit;
+* each of its phrases (文節), if it has more than one. Phrases of one kana
+  and phrases made only of particles or auxiliaries (`は`, `ですね`) are
+  left out.
+
+Each pair has a weight. A use adds one to it, and it halves for every
+1,000 commits after the pair was last used. A phrase typed every day stays
+on top, while one typed often a year ago falls behind one typed twice this
+morning. At most 10,000 pairs are kept, as in Mozc. When the store is
+full, the lightest pairs are dropped. A lookup costs a logarithmic search
+plus a walk over the pairs that match.
+
+**Why a store of its own, and not the learning data.** The learning data
+([learning.md](learning.md)) keeps weights for (reading, spelling) pairs of
+single words. The converter uses them to prefer one candidate over
+another, and looks them up by exact reading. The history needs three
+things the learning data cannot give:
+
+* whole phrases and sentences, which are many words;
+* a lookup by the beginning of the reading;
+* a ranking of its own.
+
+It also differs in what it reveals. The learning data shows which words
+were corrected. The history *is* what the user wrote: a commit of
+`お世話になっております` is kept as that text.
+
+So it gets its own file (`input-history.tsv`), its own clear command and
+a way to delete one entry. It also follows every rule of the learning
+data:
+
+* it is in the same directory, with the same permissions;
+* it is written in the same way, with a checksum and an atomic
+  replacement;
+* a damaged file is set aside in the same way;
+* it is governed by the same learning switch;
+* it records nothing under secure input;
+* `tsubame learning clear` clears it too.
+
+## The protocol
+
+Protocol version 4 adds new message types only. Nothing existing was
+renumbered or reshaped ([ipc-protocol.md](ipc-protocol.md)).
+
+* A connection asks for suggestions with `CONFIGURE` setting 8, giving how
+  many it can show.
+* After that, a composition that has suggestions comes back as `SUGGESTED`
+  (`0xB0`): the same body as `COMPOSITION` with the list after it. A
+  composition without suggestions is still `COMPOSITION`, byte for byte
+  as before.
+* A key press therefore stays one round trip.
+* The decoder is strict and bounded: at most 16 entries on the wire, each
+  text and reading at most 1,024 bytes. The host sends at most 9. The
+  decoder is fuzzed, with new seeds in `fuzz/seeds/`.
+* An older host or client never sees the new types. The client does not
+  send setting 8 to a host that negotiated version 3.
+
+## Measurements
+
+### Speed: does it slow a key press?
+
+`tsubame bench latency` types the AJIMEE-Bench readings key by key. Each
+keystroke runs the composer and an incremental conversion, with and
+without a lookup of five suggestions. It does this twice:
+
+* in-process;
+* through the engine host, on two connections in the same rounds: one
+  that shows suggestions and one that does not.
+
+Before the host is timed, every reading is committed once, so that the
+history has something to offer at most keys. The table gives p50 and p95
+over all keystrokes. Numbers are from GitHub-hosted runners, which are
+shared machines, so expect noise.
+
+| Keystroke | before (main) | with this change, no suggestions | with this change, 5 suggestions |
+|---|---|---|---|
+| Linux, in-process | *to be filled from CI* | | |
+| Linux, through the host | | | |
+| Windows, through the host (fixture dictionary) | | | |
+
+The sync lane's goal is a p95 under 2 ms for readings of up to 30 kana
+([README](../README.md#latency)). The difference has to be read against
+that goal.
+
+### Quality: is what the user wants in the list?
+
+`tsubame bench suggest` uses the dev half of the KNB corpus
+([evaluation.md](evaluation.md)). It plays each of its 39 authors as a
+user, going through their sentences in the order they were written. For
+each sentence:
+
+1. Before the sentence is committed, each of its phrases is typed one at
+   a time, kana by kana.
+2. After every kana but the last, the bench checks whether the
+   suggestions hold the whole phrase, or a beginning of the phrase that
+   is longer than what was typed.
+3. The author's text is committed, which adds it to the history.
+
+No phrase is ever looked for in a history that holds its own sentence.
+There is no timing in this bench, so the result is the same on every
+machine. CI runs it and fails if fewer than 22% of phrases are offered
+whole before their last kana.
+
+The held-out half was not used, and is not used by CI for this.
+
+Result: 14,297 phrases from 2,167 sentences. 25 sentences were skipped
+because the dictionaries cannot spell them. Five suggestions were shown.
+
+| Kana typed | Phrases longer than that | System dictionary alone: whole phrase / a beginning | Every source: whole phrase / a beginning |
+|---|---|---|---|
+| 1 | 14,297 | 0.0% / 0.0% | 9.4% / 15.1% |
+| 2 | 13,259 | 11.3% / 43.6% | 18.5% / 48.4% |
+| 3 | 10,830 | 12.9% / 44.4% | 19.0% / 49.2% |
+| 4 | 7,368 | 6.1% / 28.4% | 11.5% / 32.3% |
+| 5 | 4,754 | 4.3% / 23.6% | 8.4% / 27.0% |
+
+* **Offered whole before the last kana:** 15.9% of phrases with the
+  system dictionary alone, 24.3% with every source.
+* **Kana a user would not have typed**, by taking the whole phrase the
+  first time it was offered: 5.1% and 10.3% of all phrase kana.
+* **Where the phrase first came from**, with every source: the history in
+  47.3% of cases, the system dictionary in 52.7%. The simulated users
+  have no user dictionary.
+* **By how much the user had typed before** (whole phrase offered before
+  its last kana, every source): 21.4% with 0–9 earlier sentences, 23.4%
+  with 10–49, 24.7% with 50–199, 31.3% with 200 or more. The system
+  dictionary alone stays between 15% and 17%.
+
+What this measure cannot tell:
+
+* Whether a person would look at the list and take what is there. Taking
+  a suggestion costs a glance and two keys, and the bench does not charge
+  for either.
+* How people split their typing into compositions. Here every phrase is a
+  composition of its own, but many people type several phrases before
+  converting. The history then suggests only at the start of a
+  composition.
+* Anything beyond the blog posts by university students in the KNB
+  corpus: their topics, and the size of their vocabulary.
+* What a history built over months looks like. The longest simulated user
+  wrote a few hundred sentences.
+* How it compares with Microsoft IME or Google Japanese Input. They were
+  not measured.
+
+## Not built
+
+* **Continuations from the neural model** (the next few words, as a
+  language model would guess them). They would take:
+  * a generation step in the inference process: today it only scores
+    candidates the dictionary lane offers;
+  * a time budget per keystroke, with the result pushed as an update the
+    way verified conversions already are;
+  * a rule for when a guess is good enough to show;
+  * a measure like the one above for continuations longer than a phrase.
+
+  The model runs in its own process and the protocol already carries
+  pushed updates. The list could take continuations without changing
+  shape.
+* **Suggestions with nothing typed**, after a commit. Mozc does this on
+  Android only, and Microsoft IME is not confirmed to do it.
+* **Dates, times and conversions** (`きょう` → today's date) as
+  suggestions. Microsoft IME offers them (sec.). They belong with candidate
+  rewriting ([parity.md](parity.md#4-special-conversions)).
+* **Presentation mode**, which hides suggestions for a while without
+  changing the setting.
+* **An × button** on an entry. Only Ctrl+Delete removes one.
+* **The settings window.** It is planned separately. Until then the
+  settings are changed from the command line.
+
+## What is verified, and what is not
+
+Verified:
+
+* **Core.** Tests cover:
+  * the order of the sources, the limits, pending keys, and the private
+    and learning-off rules (`crates/tsubame-core/src/convert/suggest.rs`);
+  * the history's ranking, eviction, file format and damage handling
+    (`user/history.rs`);
+  * the dictionary's prefix search (`dict/predict.rs`).
+* **Engine host** (`crates/tsubame-host/tests/suggest.rs`). Tests run a
+  real host process and check:
+  * that suggestions come with each composition only when asked for;
+  * that none come under secure input;
+  * that a committed suggestion is learned and recorded;
+  * the settings, forgetting one entry, clearing, and that clearing
+    learning clears the history;
+  * that the settings survive a restart.
+* **Frontend state machine** (`crates/tsubame-frontend/tests/suggestions.rs`).
+  Tests check every key in the table above against a fake engine.
+* **Windows.** The probe on the CI runner checks, in a rich-edit control
+  and a plain edit control, that:
+  * typing `arigatou` shows the list without Space;
+  * Tab enters the list;
+  * Enter commits a suggestion that differs from what was typed;
+  * the list closes;
+  * in a field with the private input scope, nothing is suggested.
+
+  It also takes a screenshot of the list.
+
+Not verified:
+
+* Whether the list is readable, placed well on screen, and comfortable to
+  use. Nobody has looked at it except through that screenshot.
+* Ctrl+Delete and the history in a real application. The probe switches
+  learning off while it types, which also switches the history off, so it
+  sees dictionary suggestions only.
+* Screen readers, high contrast, and several monitors.
+* Anything on macOS. There is no macOS frontend.

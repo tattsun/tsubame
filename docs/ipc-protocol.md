@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 3. A later version may add message
+This document describes versions 1 to 4. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -91,6 +91,22 @@ frontend that has switched late updates on (possible since version 1) now
 gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
+
+**Version 4** adds suggestions while typing ([suggestions.md](suggestions.md)),
+marked (4) below. It works as follows:
+
+* A connection asks for suggestions with a new setting.
+* After that, a keystroke whose composition has suggestions is answered
+  with a new reply type, `SUGGESTED`. This is the body of `COMPOSITION`
+  with the list after it, so a keystroke stays one round trip.
+* A composition without suggestions is still `COMPOSITION`, byte for byte
+  as before. A connection that never asks gets nothing new.
+* Four new requests read and change the user's suggestion settings and
+  edit the input history.
+
+Nothing existing was renumbered or reshaped. Clients do not send the new
+setting on a connection that agreed on an older version. A host that
+receives it there answers `ERROR Unsupported`.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -144,6 +160,10 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
+| 0x30 | `FORGET_SUGGESTION` (4) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
+| 0x31 | `SUGGESTION_SETTINGS` (4) | none | `SUGGESTION_STATUS` |
+| 0x32 | `SET_SUGGESTION_SETTINGS` (4) | `settings` | `ACK` |
+| 0x33 | `CLEAR_HISTORY` (4) | none | `ACK` |
 
 What they do:
 
@@ -231,6 +251,30 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
+* **`FORGET_SUGGESTION`** (4) removes one (reading, text) pair from the
+  user's input history. A frontend sends it on Ctrl+Delete in the list.
+  The reply counts the pairs removed: 1, or 0 if there was none.
+  Dictionary words cannot be removed this way.
+* **`SUGGESTION_SETTINGS`** (4) asks for the user's suggestion settings,
+  whether they are stored, whether this connection is in secure input,
+  and how many pairs the history holds. It is answered with
+  `ERROR NotReady` while the host is warming.
+* **`SET_SUGGESTION_SETTINGS`** (4) changes the settings for the user,
+  that is, for every connection from the next keystroke on:
+
+  ```
+  settings = flags:u8 count:u8 min_chars:u8
+  ```
+
+  The flag bits are 0 `on`, 1 `history` (the input history and the user
+  dictionary) and 2 `dictionary` (the system dictionary). Other bits must
+  be 0. `count` is 1 to 9 and `min_chars` is 1 to 32. Anything else is a
+  decoding error.
+
+  A host that keeps user data stores the settings, and they survive a
+  restart. A host without user data keeps them until it stops.
+* **`CLEAR_HISTORY`** (4) forgets the whole input history, in memory and
+  on disk. `CLEAR_LEARNING` does this too.
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -238,6 +282,7 @@ What they do:
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
   | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
+  | 8 | suggestions (4) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
 
 ### Secure input
 
@@ -267,6 +312,8 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
+SUGGESTED       0xB0   the body of COMPOSITION, then suggestions                       (4)
+SUGGESTION_STATUS 0xB1 settings history:u32                                            (4)
 NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
                        starts:u32 faults:u32 timeouts:u32 verified:u32
                        changed:u32 abandoned:u32 budget_millis:u32
@@ -278,6 +325,8 @@ ERROR           0xFF   code:u16
 candidates = count:u8 candidate*
 candidate  = text:string cost:u32 segment_count:u16 segment*
 segment    = reading:string surface:string known:u8
+suggestions = count:u8 suggestion*                                                     (4)
+suggestion  = text:string reading:string source:u8
 ```
 
 * `kana` is the kana produced so far and `pending` the typed keys that do
@@ -307,6 +356,24 @@ segment    = reading:string surface:string known:u8
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
+* `SUGGESTED` (4): `count` is 1 to 16. An empty list is sent as
+  `COMPOSITION`, never as `SUGGESTED`. `text` and `reading` are 1 to 1024
+  bytes each.
+  * `reading` is the whole reading of the suggestion, which begins with
+    what was typed.
+  * `source` is 1 for the input history, 2 for the user dictionary and 3
+    for the system dictionary. A frontend reads any other value as "not
+    from the history".
+
+  To take a suggestion, a frontend sends `COMMIT` with its `text`. The
+  host then takes it for the suggestion's whole reading, as long as the
+  composition is still the one the suggestion came with. So the commit is
+  learned and recorded like a conversion.
+* `SUGGESTION_STATUS` (4): the `settings` as in `SET_SUGGESTION_SETTINGS`.
+  Two more flag bits come with them: bit 3 `stored` (the host keeps user
+  data) and bit 4 `secure_input` (this connection has it on). `history`
+  is the number of (reading, text) pairs in the input history. These are
+  counts only: no message returns what is in the history.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host

@@ -231,19 +231,20 @@ bold).
 | Key | Nothing being typed | Typing | Converting |
 |---|---|---|---|
 | small letters | start typing | romaji → kana | commit the conversion and start typing again |
-| digits | start typing | the digit, shown full-width (`１`) | 1–9 pick from the list when it is open; otherwise as letters do |
+| digits | start typing | the digit, shown full-width (`１`); in the suggestion list, 1–9 commit that suggestion | 1–9 pick from the list when it is open; otherwise as letters do |
 | symbols (`?` `!` `(` …) | start typing | the full-width symbol (`？`); `-` `,` `.` `[` `]` `/` `~` give `ー` `、` `。` `「` `」` `・` `〜` | as letters do |
 | a capital letter (Shift) | start a Latin word | start a Latin word: from here on keys are typed as they are (`Windows11`), until the text is committed or the cursor moves; after two capitals or more (`PC`) a small letter is kana again | as letters do |
-| Space | a full-width space (Shift+Space: an ordinary one) | convert | next candidate (Shift+Space: previous); the second press opens the list |
+| Space | a full-width space (Shift+Space: an ordinary one) | convert; in the suggestion list, the next suggestion | next candidate (Shift+Space: previous); the second press opens the list |
 | 変換 | | convert | next candidate |
-| Tab, Shift+Tab | | | next, previous candidate |
-| ↑ ↓, PageUp, PageDown | | | move in the candidate list, a page at a time |
+| Tab, Shift+Tab | | enter the suggestion list at the first, the last suggestion; in it, next, previous | next, previous candidate |
+| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time |
 | ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
 | Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
-| Enter (Ctrl+M) | | commit what is shown | commit what is shown |
-| Esc | | discard | close the list; again: back to kana; again: discard |
-| Backspace (Ctrl+H) | | delete what is in front of the cursor | back to kana |
+| Enter (Ctrl+M) | | commit what is shown (in the suggestion list: the selected suggestion) | commit what is shown |
+| Esc | | discard; in the suggestion list, leave it | close the list; again: back to kana; again: discard |
+| Backspace (Ctrl+H) | | delete what is in front of the cursor; in the suggestion list, leave it | back to kana |
+| Ctrl+Delete | | in the suggestion list: forget the selected suggestion, if it came from what you typed before | |
 | Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
 | F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
 | F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
@@ -363,10 +364,41 @@ milestone; nobody has seen any of it on a real machine.
     window is open. What was on screen should stay where it was typed.
 30. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
+**Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
+they work and how they differ from Microsoft IME's)
+
+31. **The list.** In Notepad, type `arigatou` without pressing Space. A
+    list should appear under the text. Is it in the right place, readable,
+    and out of the way of what you type? Microsoft IME shows its list from
+    the first character, with five entries: does tsubame's feel the same?
+32. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+    on: the suggestion should be committed and the new letter start the
+    next word. Shift+Tab or ↑ to start from the bottom. Space inside the
+    list. Esc and Backspace inside the list: you should be back to what you
+    typed. Which of these differ from what your hands expect?
+33. **Your own phrases.** Commit a phrase you often type, say
+    お世話になっております. Then type `osewa`: it should be the first
+    suggestion, in every program. Ctrl+Delete on it in the list should remove it until
+    you type it again.
+34. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+    next key there should be no list, in every program. `suggest on`
+    brings it back. Also try `suggest set --count 3 --min-chars 2`, and
+    `suggest status`.
+35. **Private places.** In an InPrivate window, nothing should be suggested
+    at all. What you commit there should not be suggested anywhere else
+    later. A password field should show no list.
+36. **Learning off and cleared.** After `learning off`, your own phrases
+    should no longer be suggested, though dictionary words still are.
+    After `learning clear`, `suggest status` should show an empty history.
+37. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+    you feel any difference?
+
 Not in the build yet, so not worth reporting: the conversion appearing while
 you type (live conversion), katakana or full-width letters as modes of their
-own, a menu on the mode indicator, clicking in the candidate window, settings
-of any kind.
+own, a menu on the mode indicator, clicking in the candidate window or the
+suggestion list, an × button on a suggestion, the suggestion list growing
+past its setting when entered, settings of any kind except from the
+command line.
 
 ## Your own words
 
@@ -421,9 +453,9 @@ contain any: they are states, counts and timings.
   state), registration, your keyboard list, whether the host runs
   and what it answers (the state of the neural lane included: counts and
   times), whether a model is installed and which, whether the firewall
-  rules for the inference program are there, and how large your user
-  dictionary and the learning data are (sizes and numbers of entries, never
-  the entries). No elevation
+  rules for the inference program are there, how large your user
+  dictionary, the learning data and the input history are (sizes and
+  numbers of entries, never the entries), and whether suggestions are on. No elevation
   needed, and run it without: an elevated PowerShell sees the host of
   elevated programs. Read the output before posting it: it contains the
   language tags of your language list. It also runs from the extracted

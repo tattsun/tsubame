@@ -1076,7 +1076,8 @@ mod probe {
                 &format!("{kind}/suggestions-listed"),
                 listed && shown > 0 && phase == "composing",
                 format!(
-                    "the list is on screen: {listed}; shown {shown} time(s); the text service                      is `{phase}`"
+                    "the list is on screen: {listed}; shown {shown} time(s); the text service \
+                     is `{phase}`"
                 ),
             );
             if let Some(path) = self.screenshot.clone() {
@@ -1112,7 +1113,8 @@ mod probe {
                 &format!("{kind}/suggestion-commits"),
                 committed && taken == 1 && got != "ありがとう",
                 format!(
-                    "after Tab the text service is `{entered}`; {taken} suggestion(s) committed;                      the control has {}",
+                    "after Tab the text service is `{entered}`; {taken} suggestion(s) committed; \
+                     the control has {}",
                     code_points(&got)
                 ),
             );

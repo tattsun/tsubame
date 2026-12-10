@@ -82,6 +82,11 @@ been verified and by whom. For installing and trying a build, see
 * **A better answer pushed by the host** after Space replaces the first
   candidate only while the user has not touched the conversion. See
   [Pushed updates](#pushed-updates).
+* **Suggestions while typing** (protocol version 4): a list under the
+  composition, without Space, from the user's input history and the
+  dictionaries. It uses Microsoft IME's keys: Tab or ↓ to enter it, Enter
+  or a digit to commit, Ctrl+Delete to forget a phrase. See
+  [Candidate window](#candidate-window) and [suggestions.md](suggestions.md).
 
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), katakana and full-width
@@ -239,6 +244,19 @@ keep the keyboard), topmost, without an owner window.
   fits and above it otherwise.
 * This reasoning has **not been checked on a multi-monitor machine**. The CI
   runner has one display at 100%.
+* **Suggestions** use the same window while typing, placed the same way
+  under the composition. Candidates and suggestions never show at once:
+  Space replaces the suggestions with candidates. The list is numbered
+  once it is entered. While the selected entry came from the history,
+  the list ends with a line saying that Ctrl+Delete removes it. The state
+  machine decides when there is a list, at all only:
+  * while typing;
+  * with the cursor at the end;
+  * outside a Latin run;
+  * in an ordinary field.
+
+  So the window shows nothing in a private field, whatever the host
+  sends.
 
 ### Phrases and their candidates
 
@@ -395,7 +413,9 @@ windows) is composed in normally, with the connection in the host's
 nothing, keeps nothing of the text and forgets its context. If the host
 cannot be put into that mode (a version 1 host, or the setting was lost with
 a connection and not yet restored) the composition is cancelled at the host
-instead of committed, as the first milestone always did.
+instead of committed, as the first milestone always did. No suggestions are
+shown there: the host sends none in secure input, and the state machine
+shows none outside an ordinary field.
 
 ### Japanese and direct input
 
@@ -906,7 +926,14 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   converted, and removed again.
 * *Secrets*: a password edit control and a control that declares the
   password input scope get plain letters; in a control that declares the
-  private scope conversion works and nothing is learned.
+  private scope conversion works, nothing is learned and no suggestion is
+  shown.
+* *Suggestions*: typing `arigatou` without Space shows the list (the
+  window is on screen and `suggestions_shown` counted it). Tab enters it,
+  and Enter commits a suggestion, which differs from what was typed. The
+  list then closes. This is checked in both controls, and the list is
+  painted into a screenshot. The probe types with learning off, so the
+  input history is not exercised there, and neither is Ctrl+Delete.
 * *The host*: killed in the middle of a composition, the word is finished
   once a new host is up; a host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has

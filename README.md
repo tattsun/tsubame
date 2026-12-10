@@ -101,6 +101,7 @@ process of its own that is allowed nothing but computation
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
+| `docs/suggestions.md` | Suggestions while typing: what Microsoft IME and Google Japanese Input do, what tsubame does, the input history, the settings, speed and quality measured. |
 | `docs/live-conversion.md` | Live conversion: what is shown while the user types and when it may change. The rules, the settings and presets, how they were measured, what is open. |
 | `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
@@ -117,9 +118,11 @@ Inside the core:
 * **`convert`**: lattice construction and Viterbi search over the mapped
   dictionary, exact N-best, prefix constraints, and a `Session` that reuses
   work between keystrokes, splits a conversion into phrases whose
-  boundaries and spellings can be changed, and learns from commits.
-* **`user`**: the user dictionary and what was learned, merged into the
-  lattice next to the system dictionary's words.
+  boundaries and spellings can be changed, learns from commits, and
+  suggests what the user may be about to type.
+* **`user`**: the user dictionary, what was learned, and the input history
+  that suggestions come from. The first two are merged into the lattice
+  next to the system dictionary's words.
 * **`live`**: the display policy of live conversion: a state machine that is
   given keys, drafts, verifications as they arrive, manual choices and the
   time, and says which words are shown converted

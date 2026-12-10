@@ -16,7 +16,21 @@ learning step).
 change to the cost of every word with that reading and that spelling,
 whatever its word class. Negative means preferred. `とき → とき: -900` and
 `とき → 時: +900` together say "this user writes とき in kana". Nothing else
-is kept: no sentences, no neighbouring words, no times.
+is kept here: no sentences, no neighbouring words, no times.
+
+The same commit also goes into the *input history*: the whole text and
+its phrases, so that they can be suggested while the user types them
+again ([suggestions.md](suggestions.md)). That store is separate because
+it holds what the user wrote, not weights, and is looked up by the
+beginning of a reading. It obeys this document's switch:
+
+* while learning is off, nothing is recorded in it and nothing is
+  suggested from it;
+* nothing is recorded in a private session;
+* clearing what was learned clears it too.
+
+Taking a commit back (`UNDO_COMMIT`) takes back what the commit recorded
+in the history as well.
 
 **When it changes.** A commit is compared with what the converter would
 have put first for the same reading.

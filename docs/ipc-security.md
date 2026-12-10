@@ -329,6 +329,37 @@ the same crate (`tsubame-ipc/src/store`):
   nothing of its commits. This is a statement the frontend makes, and the
   host cannot check it: a frontend that does not say so is believed.
 
+**The input history** (protocol version 4, [suggestions.md](suggestions.md))
+is the first user data that holds what the user *wrote*: whole commits and
+their phrases. A connection that asks for suggestions gets, with each
+composition, the history's heaviest phrases that begin with what it typed.
+So a process that can connect can read much of the history, one prefix at
+a time. That includes phrases the user typed into other applications.
+
+This is no wider than the trust a connection already had: it sees what
+the user types into it, it can list the user dictionary, and the rule
+about who may connect has not changed. It is still more than before, and
+it sets these conditions:
+
+* **Sandboxed processes stay out.** If a second endpoint for sandboxed
+  applications is built (see [Sandboxed and elevated
+  processes](#sandboxed-and-elevated-processes) and the Windows frontend's
+  plan), its connections must get no history and no user-dictionary
+  suggestions. At most they may get the system dictionary's. They must
+  also be refused the requests that change or reveal the user's data:
+  * `FORGET_SUGGESTION`, `CLEAR_HISTORY` and `SET_SUGGESTION_SETTINGS`;
+  * `SUGGESTION_SETTINGS`, which reveals the size of the history;
+  * the learning and user-dictionary requests of version 2.
+* **Secure input shows nothing.** A connection in secure input gets no
+  suggestions at all, not even the system dictionary's. Nothing it
+  commits is recorded.
+* **No message returns the history as a list.** `SUGGESTION_STATUS`
+  carries a count only. There is no request to page through the entries,
+  unlike the user dictionary, which is meant to be listed.
+* **The decoder is bounded like the rest.** At most 16 suggestions are
+  decoded, each text and reading at most 1,024 bytes. The new message
+  types are among the fuzzing seeds.
+
 ## The inference process
 
 The host verifies conversions with a small language model
