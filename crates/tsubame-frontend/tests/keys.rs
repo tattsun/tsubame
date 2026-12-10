@@ -277,6 +277,7 @@ fn ctrl_shortcuts_stand_in_for_the_function_keys() {
             ctrl: true,
             alt: false,
             character: Some(char::from(letter).to_ascii_lowercase()),
+            kana: None,
         })
     };
     let mut rig = Rig::new();

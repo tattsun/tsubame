@@ -136,5 +136,25 @@ DirectInput	Ctrl CapsLock	InputModeHiragana
 Precomposition	Ctrl CapsLock	InputModeHiragana
 Composition	Ctrl CapsLock	InputModeHiragana
 Conversion	Ctrl CapsLock	InputModeHiragana
+# The ImeOn (あ) and ImeOff (A) keys of newer keyboards with Shift, Ctrl
+# and Alt, as both of Microsoft's templates have them (the keys alone keep
+# Google's lines): Shift+あ katakana, Ctrl+あ reconversion (with nothing
+# typed), Alt+あ kana or romaji input; Ctrl+A the kana types in turn,
+# Shift+A the letter cases of the full-width letters.
+DirectInput	Shift ON	InputModeFullKatakana
+Precomposition	Shift ON	InputModeFullKatakana
+Composition	Shift ON	InputModeFullKatakana
+Conversion	Shift ON	InputModeFullKatakana
+DirectInput	Ctrl ON	Reconvert
+Precomposition	Ctrl ON	Reconvert
+DirectInput	Alt ON	ToggleKanaInput
+Precomposition	Alt ON	ToggleKanaInput
+Composition	Alt ON	ToggleKanaInput
+Conversion	Alt ON	ToggleKanaInput
+Precomposition	Ctrl OFF	InputModeSwitchKanaType
+Composition	Ctrl OFF	SwitchKanaType
+Conversion	Ctrl OFF	SwitchKanaType
+Composition	Shift OFF	ConvertToFullAlphanumeric
+Conversion	Shift OFF	ConvertToFullAlphanumeric
 # See above: Down while converting.
 Conversion	Down	CandidateNext

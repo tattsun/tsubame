@@ -110,12 +110,17 @@ pub enum Counter {
     /// The host made a conversion of the text and the application would
     /// not have a composition over it: the text stayed as it was.
     ReconversionsFailed,
-    /// The key table the user set was taken from the host (once per
-    /// connection, and again when it changed).
+    /// The key table and input method the user set were taken from the
+    /// host (once per connection, and again when they changed).
     KeyTables,
+    /// The user's switch between kana and romaji input was kept by the
+    /// host as their setting.
+    SettingsWritten,
+    /// A key typed a kana (kana input).
+    KanaKeys,
 }
 
-const COUNTERS: usize = Counter::KeyTables as usize + 1;
+const COUNTERS: usize = Counter::KanaKeys as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -154,6 +159,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "reconversions_empty",
     "reconversions_failed",
     "key_tables",
+    "settings_written",
+    "kana_keys",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -191,9 +198,12 @@ pub enum Timer {
     WindowMeasure,
     /// The part of showing the candidate window that puts it on screen.
     WindowPlace,
+    /// Asking the engine host whether the user's keys changed, after a
+    /// key is released or when the focus moves (at most once a second).
+    Settings,
 }
 
-const TIMERS: usize = Timer::WindowPlace as usize + 1;
+const TIMERS: usize = Timer::Settings as usize + 1;
 const TIMER_NAMES: [&str; TIMERS] = [
     "key_test",
     "key_down",
@@ -205,6 +215,7 @@ const TIMER_NAMES: [&str; TIMERS] = [
     "warm",
     "window_measure",
     "window_place",
+    "settings",
 ];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket

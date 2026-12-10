@@ -20,6 +20,10 @@ pub const KEYS_PRESET: &str = "keys.preset";
 pub const KEYS_TABLE: &str = "keys.table";
 /// Longest key table, in bytes.
 pub const MAX_KEY_TABLE_BYTES: usize = 32 * 1024;
+/// Name of the setting that chooses how keys type kana: `romaji` (the
+/// default) or `kana`, the kana printed on the keys of a Japanese
+/// keyboard.
+pub const INPUT_METHOD: &str = "input.method";
 
 /// What values a setting takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +70,12 @@ pub const ALL: &[Spec] = &[
         },
         default: "",
         summary: "the user's own key bindings, in Google Japanese Input's keymap format",
+    },
+    Spec {
+        name: INPUT_METHOD,
+        kind: Kind::Choice(&["romaji", "kana"]),
+        default: "romaji",
+        summary: "how keys type kana: spelled in romaji, or the kana printed on a Japanese keyboard",
     },
 ];
 
@@ -155,6 +165,9 @@ mod tests {
     fn values_are_checked() {
         let preset = spec(KEYS_PRESET).unwrap();
         assert_eq!(preset.check("atok"), Ok(()));
+        let method = spec(INPUT_METHOD).unwrap();
+        assert_eq!(method.check("kana"), Ok(()));
+        assert_eq!(method.check("Kana"), Err(Invalid::NotAChoice));
         assert_eq!(preset.check("ATOK"), Err(Invalid::NotAChoice));
         assert_eq!(preset.check("../x"), Err(Invalid::NotAChoice));
         let table = spec(KEYS_TABLE).unwrap();

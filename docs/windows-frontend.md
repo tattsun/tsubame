@@ -80,6 +80,10 @@ been verified and by whom. For installing and trying a build, see
   Kotoeri's can be chosen, and the user can lay a table of their own over
   any of them, in the format Google Japanese Input exports. See
   [Key tables](#key-tables).
+* **Kana input**: the kana printed on a Japanese keyboard instead of
+  romaji, as the keyboard layout says (the ろ and ¥ keys told apart), with
+  the sound marks joining the kana before them; a setting, switched with
+  Alt+ImeOn too. See [Kana input](#kana-input).
 * **Phrases come from the host** (`PHRASES`, `PHRASE_CANDIDATES` of protocol
   version 2) instead of being guessed, and choosing or resizing does not
   touch the reading on the connection.
@@ -478,9 +482,9 @@ tsubame has Microsoft IME's five input modes ([`mode.rs`](../crates/tsubame-fron
 
 | Mode | Indicator | Typing | Enter commits |
 |---|---|---|---|
-| ひらがな | あ | romaji, shown as hiragana | hiragana |
-| 全角カタカナ | カ | romaji, shown as katakana | katakana |
-| 半角カタカナ | ｶ | romaji, shown as half-width katakana | half-width katakana |
+| ひらがな | あ | romaji (or kana, [below](#kana-input)), shown as hiragana | hiragana |
+| 全角カタカナ | カ | romaji or kana, shown as katakana | katakana |
+| 半角カタカナ | ｶ | romaji or kana, shown as half-width katakana | half-width katakana |
 | 全角英数 | Ａ | keys as typed, shown full-width | full-width letters |
 | 半角英数 | A | direct input: keys reach the application | — |
 
@@ -523,9 +527,14 @@ or an application changes them (a form field that asks for alphanumeric
 input; `ImmSetOpenStatus` and `ImmSetConversionStatus` in an older
 application). "On" with neither NATIVE nor FULLSHAPE is direct input. Bits
 tsubame does not use (`CHARCODE`, `NOCONVERSION`, ...) are left as they
-are; `ROMAN` is always set, since tsubame has no kana-layout input yet. The
-text service declares the category that says it keeps its mode there
-(`GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT`).
+are. `ROMAN` says romaji input: it is cleared with [kana input](#kana-input)
+(hiragana is then 0x09), as Google Japanese Input clears it
+(`win32/base/conversion_mode_util.cc`). It is written and never read: an
+application that sets the mode without it does not switch tsubame to kana
+input, which is also what Google's client does ("we will intentionally
+ignore kRoman. This behaviour is the same to that of MS-IME 98 or later",
+its source says). The text service declares the category that says it
+keeps its mode there (`GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT`).
 
 **How it is shown.** Since Windows 8 the taskbar's input indicator shows a
 mode icon for exactly one kind of language bar item: a button whose
@@ -553,7 +562,14 @@ Everything else, the mode keys included, is in the key table
 |---|---|---|
 | 変換, in direct input | Japanese input on, and a selection reconverted | kept from before (reconversion added by [reconversion.md](reconversion.md)); not in Microsoft's template |
 | 変換, nothing typed | reconversion (再変換) | Microsoft IME template |
-| Ctrl+ImeOn (the あ key of newer keyboards), nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M5) |
+| ImeOn (the あ key of newer keyboards) | hiragana, switching Japanese input on | Microsoft IME template |
+| Shift+ImeOn | full-width katakana, switching Japanese input on | Microsoft IME template |
+| Ctrl+ImeOn, nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M5) |
+| Ctrl+ImeOn, typing or converting | nothing (the key is kept from the application) | tsubame's choice: the template gives no stage |
+| Alt+ImeOn | kana input ↔ romaji input ([below](#kana-input)) | Microsoft IME template |
+| ImeOff (the A key) | direct input (half-width alphanumeric) | Microsoft IME template |
+| Ctrl+ImeOff | what 無変換 does: with nothing typed the kana modes in turn, while typing the kana types of the composition | Microsoft IME template, which describes it in the same words as 無変換 |
+| Shift+ImeOff, typing or converting | the composition in full-width letters: small, capitals, capitalised in turn (what F9 does) | Microsoft IME template |
 | ひらがな (the カタカナ/ひらがな key) | hiragana | Microsoft IME template |
 | Shift+ひらがな | full-width katakana | Microsoft IME template |
 | 英数 | hiragana ↔ direct input | Microsoft IME template |
@@ -566,12 +582,13 @@ Everything else, the mode keys included, is in the key table
 "Microsoft IME template" is Microsoft's support page on its Japanese IME
 ([parity.md](parity.md) source M1), which lists the keys of its two key
 templates; it was read by the AI model that wrote this, and nobody has
-pressed these keys on Microsoft IME to compare. Not told apart: Shift held
-with the ImeOn and ImeOff keys of newer keyboards, and Ctrl with ImeOff,
-which Microsoft's keyboard guide gives meanings of their own (full-width
-katakana; the kana and alphanumeric forms while typing): they do what the
-key does alone. Ctrl with ImeOn is reconversion; a table without a line for
-it gets what ImeOn does alone. Ctrl+Caps Lock is two things depending on the keyboard layout:
+pressed these keys on Microsoft IME to compare. The ImeOn and ImeOff rows
+are the same in both of Microsoft's templates, and the ATOK preset has the
+ones with modifiers too (its keys alone keep the lines of Google's ATOK
+table: ImeOff there discards what is typed). A table that names no
+modifier with ImeOn or ImeOff (Google's Kotoeri table, a user's table
+exported from Google Japanese Input) gets what the key does alone for
+every modifier, as before. Ctrl+Caps Lock is two things depending on the keyboard layout:
 on the CI runner, whose layout is the Japanese one (`0x04110411`), it
 reached the text service not as Caps Lock but as a mode key with Ctrl still
 held (the ひらがな key, by elimination: until such keys were looked up
@@ -592,6 +609,82 @@ input", is what Microsoft's *requirements for IMEs* page recommends as the
 default for an IME, and what some people prefer; it should be a setting once
 there are settings, and it is one line (`starting_mode` in `service.rs`).
 
+### Kana input
+
+With the `input.method` setting at `kana` (`tsubame settings set
+input.method kana`, [user-data.md](user-data.md#settings)), or after
+Alt+ImeOn in the Microsoft IME and ATOK presets, the keys type the kana
+printed on a Japanese keyboard (the JIS kana layout) instead of spelling
+kana in romaji. That holds in the three kana modes; in full-width
+alphanumeric a key types its character, and direct input is direct input.
+
+| Key of a Japanese keyboard | Types |
+|---|---|
+| the 45 keys with a kana of the gojūon table | that kana, in the mode's form (か, カ, ｶ) |
+| @ | the voiced sound mark ゛, joined to the kana before it if that kana takes it (か゛ → が, う゛ → ゔ); otherwise it stays beside it (あ゛) |
+| [ | the semi-voiced mark ゜, joined the same way (は゜ → ぱ); with Shift 「 |
+| ] | む; with Shift 」 |
+| ¥ | ー |
+| ろ (the `\` `_` key next to the right Shift) | ろ |
+| Shift with 3 E 4 5 6 | ぁ ぃ ぅ ぇ ぉ |
+| Shift with 7 8 9 | ゃ ゅ ょ |
+| Shift with 0 | を |
+| Shift with Z | っ |
+| Shift with , . / | 、 。 ・ |
+| Shift with the other kana keys | the same kana as without Shift |
+| the number pad | digits, as in romaji input |
+
+**How the kana are found.** The text service asks the keyboard layout what
+the key types with the kana lock on (`ToUnicode` with `VK_KANA` set, Ctrl
+and Alt taken as up), as Google Japanese Input's Windows client does
+(`win32/base/keyevent_handler.cc`), whatever the lock's real state. The
+Japanese layout answers with half-width katakana, which
+[`kana_input.rs`](../crates/tsubame-frontend/src/kana_input.rs) makes
+hiragana. That is how the ろ key and the ¥ key are told apart: without the
+kana lock both type `\`, with it they type different kana (the layout
+knows them as `VK_OEM_102` and `VK_OEM_5`). The state machine sends the
+kana to the engine and keeps the key's own character for F9 and F10; the
+engine's composer joins a sound mark to the kana before it, whatever the
+romaji table says ([`romaji.rs`](../crates/tsubame-core/src/romaji.rs)).
+The layout is asked only while kana input is in use and the mode types
+kana; with romaji input a key costs what it did, plus one byte cleared (the
+kana lock is taken as off for the key's own character, as Google's client
+takes it: a lock some program left on used to send such keys to the
+application as half-width katakana; now they are romaji).
+
+**A layout without kana** (US English, for one) answers with its usual
+character. Then the key's place on the keyboard decides (its scan code):
+the key where a Japanese keyboard has a kana types that kana, so a kana
+typist's fingers find the same kana (the US `[` key types ゛, `'` types け,
+`\` types む). A US keyboard has neither the ろ key nor the ¥ key, so ろ
+and ー cannot be typed with kana input on it (ー can in romaji input). What
+Microsoft IME does with kana input on a US layout is not in its
+documentation (the support page has a tab for English keyboards, without
+kana) and nobody has tried; Google Japanese Input's client asks the layout
+the same way and, as far as the AI model that wrote this read its source,
+has nothing for a layout without kana. Not tried either.
+
+**F9 and F10** write the keys that were pressed: ちか typed with A and T
+gives `at` with F10 and `ａｔ` with F9, and が is two keys (`t@`). That is
+what Google Japanese Input's source does (its composition keeps the raw
+keys as well as the kana); what Microsoft IME does is neither documented
+nor tried. F6 to F8 work on the kana as in romaji input.
+
+**Other keys.** With the candidate list open the digit keys still pick a
+candidate by the digit printed on them. Ctrl and Alt with a key make a
+shortcut, never a kana (Ctrl+T is Ctrl+T). Backspace deletes a joined kana
+(が) whole. Shift never starts a Latin word.
+
+**Switching.** Alt+ImeOn switches between kana and romaji input, as in
+Microsoft's templates. The text service writes the choice to the host as
+the `input.method` setting, so every application follows it within a
+second (the next key release there), and it is kept. The elevated host
+keeps no settings: there the switch lasts in that application until the
+next connection. Microsoft IME also switches with Alt+カタカナひらがな when a
+setting of its is on (off by default, per its support page); tsubame does
+not bind that key, and what the Japanese layout reports for it was not
+observed. Thumb-shift (NICOLA) input is not supported.
+
 ### Key tables
 
 What a key does is data: a table of *stage, key with modifiers → command*
@@ -605,7 +698,8 @@ Japanese Input's keymap export (`DirectInput`, `Precomposition`,
 that a table exported from it can be read as it is, plus a few commands of
 tsubame's own for what Microsoft's templates do and Google's tables have no
 name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
-`IMEOnAndReconvertSelection`), and `None`, which removes a binding.
+`IMEOnAndReconvertSelection`, `ToggleKanaInput`), and `None`, which removes
+a binding.
 
 **Presets.** A table that ships with tsubame, chosen with the `keys.preset`
 setting ([user-data.md](user-data.md#settings)):
@@ -641,7 +735,7 @@ reads a file (a Google Japanese Input export, or a few lines written by
 hand), lists the lines it leaves out and why, and stores it in the host;
 `--complete` lays it over no preset, for an export that says everything.
 
-**The mode keys have no modifiers.** A Japanese keyboard layout makes some
+**The mode keys have no modifiers; ImeOn and ImeOff have theirs.** A Japanese keyboard layout makes some
 key combinations into the mode keys themselves, and the modifier is still
 held when the key arrives: Shift with the カタカナ/ひらがな key arrives as
 `VK_DBE_KATAKANA` with Shift down, and on the CI runner Ctrl+Caps Lock
@@ -651,14 +745,28 @@ that names a modifier with one of them (`Ctrl Hiragana`) means the key
 alone. Google Japanese Input does the same: its Windows key handling clears
 the modifiers of these keys (`ClearModifyerKeyIfNeeded` in Mozc's
 `win32/base/keyevent_handler.cc`, read by the AI model that wrote this).
+`ON` and `OFF` (the ImeOn and ImeOff keys) are looked up with their
+modifiers, Alt included (with any other key, Alt is the application's), as
+Microsoft's template gives Shift, Ctrl and Alt with them meanings of their
+own. A table that names no line of `ON` with a combination of modifiers, at
+any stage, gets what `ON` alone does for it; the same for `OFF`. So a table
+from Google Japanese Input, which names none, works as it does there, and
+in the Microsoft IME preset Ctrl+ImeOn while typing does nothing, since the
+preset names Ctrl+ImeOn for the other stages.
 
 **How the text service gets it.** The engine host keeps the setting; the
-DLL reads no file. It asks the host (`GET_SETTING`, protocol version 5) when
-the focus moves (at most once a second) and at the first key release on a
-new connection, never on the way of a key press, and builds the table
-then. A change made with the command-line tool therefore reaches an
-application when it next gets the focus. A host of version 4 or older, and
-the elevated host, which keeps no user data, mean Microsoft IME's keys.
+DLL reads no file. It asks the host (`GET_SETTING`, protocol version 5)
+after a key is released and when the focus moves, at most once a second on
+a connection, never on the way of a key press. Each question is one short
+request (`keys.preset`, whose answer carries the generation of all the
+settings); only when the generation changed does it read the table and the
+input method and build the table again. A change made with the
+command-line tool therefore reaches an application that is being typed in
+within about a second, at a key release, and one that is not when it next
+gets the focus. A host of version 4 or older, and the elevated host, which
+keeps no user data, mean Microsoft IME's keys and romaji input; a host of
+version 5 that does not know `input.method` (one older than the text
+service) means romaji input.
 
 **Untrusted input.** The table comes from a file the user (or anything
 running as the user) can write, and it is read inside every application.
@@ -1311,19 +1419,30 @@ Stated plainly, for whoever reviews this:
   alphanumeric is the same as off, and that commits in the katakana and
   alphanumeric modes teach nothing are tsubame's choices; the keys follow
   Microsoft's description of its key template as an AI model read it.
-* **`ROMAN` is always written.** Kana-layout input does not exist yet, so an
-  application or a key that clears `TF_CONVERSIONMODE_ROMAN` is ignored, and
-  the bit is set again at the next switch of mode.
-* **The ImeOn and ImeOff keys are not told apart from their Shift forms, nor
-  ImeOff from Ctrl+ImeOff**, which Microsoft's keyboard documentation gives
-  meanings of their own; only Ctrl+ImeOn (reconversion) reaches the table
-  as a key of its own. Nobody has pressed either key: CI sends the
-  virtual-key codes.
-* **A changed key table arrives at the next focus change.** The text
-  service asks the host when the focus moves and at the first key release
-  on a new connection, so that no key press waits for it; a user who
-  imports a table and goes on typing in the same window sees the old keys
-  until they switch away and back. Nothing is pushed.
+* **`ROMAN` is written, never read.** An application or the system that
+  clears or sets `TF_CONVERSIONMODE_ROMAN` does not switch between kana and
+  romaji input, and the bit is written again at the next switch of mode,
+  as Google Japanese Input does; the setting decides.
+* **Kana input was built from the layout's answers and other programs'
+  sources, not from watching Microsoft IME.** F9 and F10 writing the keys,
+  a sound mark joining the kana before it whatever the table says, the
+  digit keys picking candidates and the switch being kept as a setting
+  are Google's behaviour as read in its source, or tsubame's choices. On a
+  layout without kana, tsubame goes by the key's position, which no
+  document of either program describes, and a US keyboard cannot type ろ
+  and ー. CI types through the Japanese layout with injected keys; nobody
+  has typed kana on a real keyboard.
+* **ImeOn and ImeOff with modifiers follow Microsoft's template as text**:
+  nobody has pressed either key, with or without modifiers (CI sends the
+  virtual-key codes), and what Microsoft IME does with Ctrl+ImeOn while
+  typing is not documented (tsubame does nothing).
+* **A changed key table is asked for once a second while typing.** The
+  text service asks the host after a key is released (and when the focus
+  moves), at most once a second on a connection: one short request when
+  nothing changed, so a table imported while typing is used about a second
+  later. That request costs a round trip to the host on the application's
+  thread after some key releases, never during a key press; nothing is
+  pushed.
 * **The presets are other programs' tables, translated.** Google's ATOK and
   Kotoeri tables lose the lines whose command tsubame lacks (prediction,
   committing one phrase), so ATOK's ↓ and Tab do something else or

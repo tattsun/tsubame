@@ -56,10 +56,10 @@ mod probe {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use tsubame_frontend::InputMode;
+    use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientOptions};
     use tsubame_ipc::proto::UserDataStatus;
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+    use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -100,8 +100,9 @@ mod probe {
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VSC_TO_VK,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
+        ToUnicode,
     };
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
@@ -147,16 +148,27 @@ mod probe {
     const VK_CAPITAL: u16 = 0x14;
     const VK_NONCONVERT: u16 = 0x1D;
     const VK_J: u16 = 0x4A;
+    /// The ImeOn (あ) and ImeOff (A) keys of newer Japanese keyboards.
+    const VK_IME_ON: u16 = 0x16;
+    const VK_IME_OFF: u16 = 0x1A;
+    const VK_KANA: u16 = 0x15;
     /// The keys of a Japanese keyboard: 英数, Shift+カタカナ (the
     /// katakana key), カタカナ・ひらがな.
     const VK_DBE_ALPHANUMERIC: u16 = 0xF0;
     const VK_DBE_KATAKANA: u16 = 0xF1;
     const VK_DBE_HIRAGANA: u16 = 0xF2;
-    /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
-    /// the key that switches Japanese input on and off.
     /// The key of `/` and `?`, on the American and the Japanese layout.
     const VK_OEM_2: u16 = 0xBF;
+    /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
+    /// the key that switches Japanese input on and off. The @ key (゛ in
+    /// kana input) of the Japanese layout.
     const VK_OEM_3: u16 = 0xC0;
+    /// The Japanese layout's [ key (゜ in kana input), ¥ key (ー) and ろ
+    /// key, and the , key (ね).
+    const VK_OEM_4: u16 = 0xDB;
+    const VK_OEM_5: u16 = 0xDC;
+    const VK_OEM_102: u16 = 0xE2;
+    const VK_OEM_COMMA: u16 = 0xBC;
     const EM_GETSEL: u32 = 0x00B0;
     const EM_SETSEL: u32 = 0x00B1;
     const EM_SETREADONLY: u32 = 0x00CF;
@@ -1002,7 +1014,8 @@ mod probe {
             }
             if self.input_mode() != "hiragana" {
                 let current = self.conversion().unwrap_or(0) as u32;
-                self.set_conversion(modes::with_mode(current, InputMode::Hiragana) as i32);
+                let kana = current & modes::ROMAN == 0 && self.conversion().is_some();
+                self.set_conversion(modes::with_mode(current, InputMode::Hiragana, kana) as i32);
                 wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
             }
         }
@@ -1605,6 +1618,267 @@ mod probe {
             if caps_after != caps_before {
                 press(VK_CAPITAL);
             }
+
+            // The ImeOn (あ) and ImeOff (A) keys with modifiers, as
+            // Microsoft's template has them: Shift+あ katakana, あ
+            // hiragana; while typing Ctrl+A the next kana type, Shift+A
+            // full-width letters.
+            self.clear(control);
+            chord(VK_SHIFT, VK_IME_ON);
+            let katakana = wait_for(Duration::from_secs(2), || {
+                self.input_mode() == "full-katakana"
+            });
+            press(VK_IME_ON);
+            let hiragana = wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
+            self.check(
+                &format!("{kind}/mode-shift-ime-on"),
+                katakana && hiragana,
+                format!(
+                    "Shift+ImeOn gave full-width katakana: {katakana}; ImeOn then hiragana: \
+                     {hiragana} (`{}`)",
+                    self.input_mode()
+                ),
+            );
+            for (name, modifier, expected) in [
+                ("ctrl-ime-off-typing", VK_CONTROL, "ネコ"),
+                ("shift-ime-off-typing", VK_SHIFT, "ｎｅｋｏ"),
+            ] {
+                self.clear(control);
+                type_text("neko");
+                chord(modifier, VK_IME_OFF);
+                press(VK_RETURN);
+                self.expect_text(&format!("{kind}/mode-{name}"), control, expected);
+            }
+            self.clear(control);
+            self.japanese();
+        }
+
+        /// What the keyboard layout types with the kana lock on, compared
+        /// with the table of the Japanese keyboard's kana that tsubame uses
+        /// for layouts without kana ([`kana_input::at_position`]).
+        fn kana_layout(&mut self) {
+            let name = "kana-input/layout-table";
+            // SAFETY: a plain query of this thread's keyboard layout.
+            let layout = unsafe { GetKeyboardLayout(0) } as usize;
+            if layout & 0xFFFF != 0x0411 {
+                self.note(
+                    name,
+                    format!("skipped: keyboard layout {layout:#x} is not Japanese"),
+                );
+                return;
+            }
+            let mut differ = Vec::new();
+            let mut compared = 0;
+            for scan in kana_input::positions() {
+                for shift in [false, true] {
+                    // SAFETY: plain queries with buffers of the sizes passed.
+                    let (vk, got) = unsafe {
+                        let vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+                        let mut state = [0u8; 256];
+                        state[usize::from(VK_KANA)] = 0x81;
+                        if shift {
+                            state[usize::from(VK_SHIFT)] = 0x80;
+                        }
+                        let mut units = [0u16; 8];
+                        let count = ToUnicode(
+                            vk,
+                            scan,
+                            state.as_ptr(),
+                            units.as_mut_ptr(),
+                            units.len() as i32,
+                            1 << 2,
+                        );
+                        (
+                            vk,
+                            (count == 1)
+                                .then(|| char::from_u32(u32::from(units[0])))
+                                .flatten(),
+                        )
+                    };
+                    compared += 1;
+                    let from_layout = got.and_then(kana_input::from_layout);
+                    let table = kana_input::at_position(scan, shift);
+                    if from_layout != table {
+                        let show = |c: Option<char>| {
+                            c.map_or("nothing".to_string(), |c| code_points(&c.to_string()))
+                        };
+                        differ.push(format!(
+                            "scan {scan:#04x}{} (VK {vk:#04x}): the layout {}, the table {}",
+                            if shift { " with Shift" } else { "" },
+                            show(got),
+                            show(table)
+                        ));
+                    }
+                }
+            }
+            self.check(
+                name,
+                differ.is_empty(),
+                format!(
+                    "layout {layout:#x}: {compared} keys and Shift forms compared; {}",
+                    if differ.is_empty() {
+                        "all agree".to_string()
+                    } else {
+                        differ.join("; ")
+                    }
+                ),
+            );
+        }
+
+        /// Kana input, switched on with the command-line tool: the keys
+        /// type the kana printed on them, the sound marks join the kana
+        /// before them, the ろ and ¥ keys type different kana, Shift types
+        /// the small kana, and Alt+あ switches back to romaji.
+        fn kana_input(&mut self, control: HWND) {
+            self.kana_layout();
+            let name = "kana-input/setting";
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(name, "skipped: this host keeps nothing for the user".into());
+                return;
+            }
+            let method = || {
+                Client::connect(&Endpoint::new(), ClientOptions::default())
+                    .ok()
+                    .and_then(|client| client.setting(INPUT_METHOD).ok())
+            };
+            match method() {
+                None => {
+                    self.note(name, "skipped: this host has no settings".into());
+                    return;
+                }
+                Some(setting) if setting.user_set => {
+                    // On a person's machine the choice is theirs.
+                    self.note(name, "skipped: the user has chosen an input method".into());
+                    return;
+                }
+                Some(_) => {}
+            }
+            let Some(tool) = command_line_tool() else {
+                self.note(name, "skipped: tsubame.exe is not next to the probe".into());
+                return;
+            };
+            let run = |arguments: &[&str]| {
+                std::process::Command::new(&tool)
+                    .args(arguments)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let tables = counter("key_tables");
+            let set = run(&["settings", "set", "input.method", "kana"]);
+            // Taken at a key release, at most a second later.
+            let taken = wait_for(Duration::from_secs(10), || {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
+                counter("key_tables") > tables
+            });
+            let conversion = self.conversion();
+            let roman = conversion.map(|bits| bits as u32 & modes::ROMAN != 0);
+            self.check(
+                name,
+                set && taken && roman == Some(false),
+                format!(
+                    "set: {set}; taken by the text service at a key release: {taken}; the \
+                     conversion compartment holds {conversion:#x?}, ROMAN set: {roman:?}"
+                ),
+            );
+
+            // か ゛ ハ ゜ う ゛ ろ ー, then Shift: ぁ を っ.
+            self.clear(control);
+            let kana_keys = counter("kana_keys");
+            for (vk, shift) in [
+                (b'T' as u16, false),
+                (VK_OEM_3, false),
+                (b'F' as u16, false),
+                (VK_OEM_4, false),
+                (b'4' as u16, false),
+                (VK_OEM_3, false),
+                (VK_OEM_102, false),
+                (VK_OEM_5, false),
+                (b'3' as u16, true),
+                (b'0' as u16, true),
+                (b'Z' as u16, true),
+            ] {
+                if shift {
+                    chord(VK_SHIFT, vk);
+                } else {
+                    press(vk);
+                }
+            }
+            let kana_keys = counter("kana_keys") - kana_keys;
+            press(VK_RETURN);
+            let typed = self.expect_text("kana-input/typed", control, "がぱゔろーぁをっ");
+            if !typed {
+                self.note(
+                    "kana-input/typed-keys",
+                    format!("{kana_keys} of the 11 keys typed a kana"),
+                );
+            }
+            // ね こ, converted.
+            self.clear(control);
+            press(VK_OEM_COMMA);
+            press(b'B' as u16);
+            press(VK_SPACE);
+            press(VK_RETURN);
+            self.expect_text("kana-input/converted", control, "猫");
+            // F10 writes the keys: ち か were A and T.
+            self.clear(control);
+            press(b'A' as u16);
+            press(b'T' as u16);
+            press(VK_F10);
+            if in_menu_mode() {
+                press(VK_ESCAPE);
+            }
+            press(VK_RETURN);
+            self.expect_text("kana-input/f10", control, "at");
+
+            // Alt+あ: back to romaji, kept as the user's setting.
+            self.clear(control);
+            let written = counter("settings_written");
+            watch_keys();
+            chord(VK_MENU, VK_IME_ON);
+            let passed = keys_arrived();
+            let menu = in_menu_mode();
+            if menu {
+                press(VK_ESCAPE);
+            }
+            let back = wait_for(Duration::from_secs(3), || {
+                method().is_some_and(|setting| setting.value == "romaji")
+            });
+            let written = counter("settings_written") - written;
+            let conversion = self.conversion();
+            let roman = conversion.map(|bits| bits as u32 & modes::ROMAN != 0);
+            self.check(
+                "kana-input/alt-ime-on",
+                back && written == 1 && roman == Some(true) && !menu,
+                format!(
+                    "the setting is romaji again: {back}; written by the text service: \
+                     {written}; the conversion compartment holds {conversion:#x?}, ROMAN set: \
+                     {roman:?}; the window got {passed}; a menu opened: {menu}"
+                ),
+            );
+            type_text("ka");
+            press(VK_RETURN);
+            self.expect_text("kana-input/romaji-again", control, "か");
+            let reset = run(&["settings", "reset", "input.method"]);
+            if !reset {
+                self.check(
+                    "kana-input/reset",
+                    false,
+                    "the setting could not be put back".into(),
+                );
+            }
+            // Taken before the next test types.
+            let tables = counter("key_tables");
+            wait_for(Duration::from_secs(5), || {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
+                counter("key_tables") > tables
+            });
             self.clear(control);
             self.japanese();
         }
@@ -1674,21 +1948,24 @@ mod probe {
             let tables = counter("key_tables");
             let imported = run(&["keys".as_ref(), "import".as_ref(), file.as_os_str()]);
             let _ = std::fs::remove_file(&file);
-            // The text service asks again when the focus moves, at most
-            // once a second.
+            // The text service asks again after a key is released, at most
+            // once a second: the focus need not move.
+            let asked = Instant::now();
             let taken = wait_for(Duration::from_secs(10), || {
-                self.focus(other);
-                pump(Duration::from_millis(600));
-                self.focus(control);
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
                 counter("key_tables") > tables
             });
+            let took = asked.elapsed();
             let after = typed(self);
             self.check(
                 name,
                 imported && taken && before == "ねこ" && after == "ネコ",
                 format!(
-                    "imported: {imported}; taken by the text service at a focus change: \
-                     {taken}; Ctrl+J while typing gave {} before and {} after",
+                    "imported: {imported}; taken by the text service at a key release, \
+                     without a focus change: {taken}, {} ms after the import; Ctrl+J while \
+                     typing gave {} before and {} after",
+                    took.as_millis(),
                     code_points(&before),
                     code_points(&after)
                 ),
@@ -3481,6 +3758,7 @@ mod probe {
         probe.learning(rich);
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
+        probe.kana_input(rich);
         probe.secrets();
         probe.host_death("richedit", rich);
         probe.updates("richedit", rich);

@@ -58,11 +58,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::machine::{RECONVERT_CONTEXT_CHARS, Stats};
-use tsubame_frontend::user_keys::{Moment, UserKeys};
+use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{
     HostEngine, InputMode, Key, KeyEvent, Machine, Outcome, Phase, Policy, Reach, Surrounding,
 };
+use tsubame_ipc::client::LinkState;
 use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
+use tsubame_ipc::settings::INPUT_METHOD;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -471,7 +473,7 @@ struct State {
     secure: bool,
     machine: Machine,
     engine: HostEngine,
-    /// The user's key table, as the host has it.
+    /// The user's key table and input method, as the host has them.
     keys: UserKeys,
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
@@ -638,6 +640,16 @@ fn read_number(compartment: &ITfCompartment) -> Option<i32> {
     }
 }
 
+/// Writes the mode Japanese input is on in to the conversion compartment;
+/// the bits that are not the mode's stay as they are.
+fn write_conversion(conversion: &ITfCompartment, client: u32, mode: InputMode, kana_input: bool) {
+    let current = read_number(conversion);
+    let wanted = modes::with_mode(current.unwrap_or(0) as u32, mode, kana_input) as i32;
+    if current != Some(wanted) {
+        write_number(conversion, client, wanted);
+    }
+}
+
 fn write_number(compartment: &ITfCompartment, client: u32, number: i32) {
     let value = variant_i32(number);
     // SAFETY: the VARIANT holds a plain integer and outlives the call.
@@ -725,16 +737,55 @@ fn window_corner(context: &ITfContext) -> Option<RECT> {
 }
 
 impl State {
-    /// Asks the host for the user's key table if it is time
-    /// ([`UserKeys::refresh`]), and has the machine use it if it changed.
-    fn refresh_keys(&mut self, moment: Moment) {
+    /// Asks the host for the user's key table and input method if it is
+    /// time ([`UserKeys::refresh`]), and has the machine use them if they
+    /// changed. Returns whether kana input was switched on or off, which
+    /// the conversion compartment shows ([`Service::write_kana_input`]).
+    fn refresh_keys(&mut self) -> bool {
         if self.secure {
             // A secure desktop's host keeps no user data.
+            return false;
+        }
+        let questions = self.keys.questions();
+        let started = Instant::now();
+        let chosen = self.keys.refresh(&mut self.engine, started);
+        if self.keys.questions() != questions {
+            trace::time(Timer::Settings, started.elapsed());
+        }
+        let Some(chosen) = chosen else {
+            return false;
+        };
+        trace::count(Counter::KeyTables);
+        self.machine.set_keymap(chosen.keymap);
+        self.machine.set_kana_input(chosen.kana_input)
+    }
+
+    /// Keeps the user's switch between kana and romaji input (Alt+あ) as
+    /// their setting, so that every program follows it. A host without
+    /// settings keeps nothing; the switch then lasts in this program until
+    /// the host is next asked.
+    fn keep_kana_input(&mut self) {
+        if self.secure {
             return;
         }
-        if let Some(keymap) = self.keys.refresh(&mut self.engine, moment, Instant::now()) {
-            trace::count(Counter::KeyTables);
-            self.machine.set_keymap(keymap);
+        let value = if self.machine.kana_input() {
+            "kana"
+        } else {
+            "romaji"
+        };
+        let link = self.engine.link_mut();
+        let current = link.state() == LinkState::Connected
+            && link
+                .client()
+                .is_some_and(|client| client.protocol_version() >= 5);
+        if current {
+            let now = Instant::now();
+            if link
+                .with(now, |client| client.set_setting(INPUT_METHOD, value))
+                .is_ok()
+            {
+                trace::count(Counter::SettingsWritten);
+            }
         }
     }
 
@@ -1308,8 +1359,34 @@ impl Core {
         let _ = state.machine.enter(policy, &mut state.engine);
         // The user may have changed the key table while the focus was
         // elsewhere.
-        state.refresh_keys(Moment::Focus);
+        let switched = state.refresh_keys();
         state.publish();
+        if switched {
+            self.write_kana_input(guard);
+        }
+    }
+
+    /// Writes the conversion compartment again after kana input was
+    /// switched on or off: its `ROMAN` bit says which ([`modes`]).
+    fn write_kana_input(&self, mut guard: RefMut<'_, State>) {
+        let state = &mut *guard;
+        if !state.machine.is_open() {
+            return;
+        }
+        let Some(conversion) = state.conversion.clone() else {
+            return;
+        };
+        let (client, input_mode, kana) = (
+            state.client,
+            state.machine.input_mode(),
+            state.machine.kana_input(),
+        );
+        state.publishing = true;
+        drop(guard);
+        write_conversion(&conversion, client, input_mode, kana);
+        if let Some(mut state) = self.borrow() {
+            state.publishing = false;
+        }
     }
 
     // -- Keys -----------------------------------------------------------------
@@ -1357,11 +1434,11 @@ impl Core {
             return false;
         }
         let started = Instant::now();
-        let event = keys::event(wparam, lparam);
         self.follow(context);
         let Some(mut state) = self.active() else {
             return false;
         };
+        let event = keys::event(wparam, lparam, state.machine.wants_kana());
         let eaten = state.machine.would_eat(&event);
         state.tested = Some(Tested {
             wparam,
@@ -1383,7 +1460,6 @@ impl Core {
         }
         let started = Instant::now();
         trace::count(Counter::Keys);
-        let event = keys::event(wparam, lparam);
         // What was answered when this very key was tested, if it was.
         let promised = match self.active() {
             Some(mut state) => state
@@ -1403,6 +1479,7 @@ impl Core {
             return promised.unwrap_or(false);
         };
         let state = &mut *guard;
+        let event = keys::event(wparam, lparam, state.machine.wants_kana());
         if !state.machine.would_eat(&event) {
             if promised == Some(true) {
                 // Something changed between the two calls. The promise is
@@ -1419,6 +1496,9 @@ impl Core {
         let out = state.machine.key_down(&event, &mut state.engine);
         state.account(before);
         trace::count(Counter::KeysEaten);
+        if event.kana.is_some() {
+            trace::count(Counter::KanaKeys);
+        }
         trace::time(Timer::Machine, started.elapsed());
         self.apply(guard, out);
         trace::time(Timer::KeyDown, started.elapsed());
@@ -1543,10 +1623,15 @@ impl Core {
             state.tested = None;
             state.passed = None;
             state.machine.key_up(&mut state.engine);
-            // A new connection is asked for the user's key table here,
-            // where a round trip is not felt.
-            state.refresh_keys(Moment::KeyUp);
+            // The host is asked about the user's keys here, at most once a
+            // second, where a round trip is not felt: a changed key table
+            // is used from the next key on, without waiting for the focus
+            // to move.
+            let switched = state.refresh_keys();
             state.publish();
+            if switched {
+                self.write_kana_input(guard);
+            }
         }
     }
 
@@ -1586,6 +1671,10 @@ impl Core {
         }
         let open = state.machine.is_open();
         let input_mode = state.machine.input_mode();
+        let kana_input = state.machine.kana_input();
+        if out.kana_input_changed {
+            state.keep_kana_input();
+        }
         let mode = if out.mode_changed {
             trace::count(Counter::ModeSwitches);
             // The compartment sinks are called while the compartments are
@@ -1615,13 +1704,7 @@ impl Core {
 
         if let Some((mode, conversion, client)) = mode {
             if open && let Some(conversion) = &conversion {
-                // The mode Japanese input is on in; the bits that are not
-                // the mode's stay as they are.
-                let current = read_number(conversion);
-                let wanted = modes::with_mode(current.unwrap_or(0) as u32, input_mode) as i32;
-                if current != Some(wanted) {
-                    write_number(conversion, client, wanted);
-                }
+                write_conversion(conversion, client, input_mode, kana_input);
             }
             if let Some(mode) = &mode {
                 write_number(mode, client, i32::from(open));

@@ -6,9 +6,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::Rig;
-use tsubame_frontend::user_keys::{Moment, UserKeys};
+use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{Engine, InputMode, Key, KeyEvent, Phase, Preset};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 fn with(preset: Preset) -> Rig {
     let mut rig = Rig::new();
@@ -169,78 +169,70 @@ fn the_key_table_the_user_set_in_the_host_is_used() {
     let mut keys = UserKeys::new();
     let start = Instant::now();
     let at = |seconds: u64| start + Duration::from_secs(seconds);
-    // Nothing set: the default preset, asked for once per connection at
-    // a key release.
-    let keymap = keys
-        .refresh(&mut rig.engine.inner, Moment::KeyUp, at(0))
+    // Nothing set: the default preset and romaji input.
+    let chosen = keys
+        .refresh(&mut rig.engine.inner, at(0))
         .expect("a new connection is asked");
-    assert_eq!(*keymap, *Preset::MsIme.keymap());
-    assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::KeyUp, at(10))
-            .is_none()
-    );
+    assert_eq!(*chosen.keymap, *Preset::MsIme.keymap());
+    assert!(!chosen.kana_input);
+    assert!(keys.refresh(&mut rig.engine.inner, at(10)).is_none());
 
     // The user chooses ATOK's keys and adds a line of their own, and one
-    // that is wrong (what `tsubame keys import` stores).
+    // that is wrong (what `tsubame keys import` stores), and kana input.
     rig.set_setting(KEYS_PRESET, "atok");
     rig.set_setting(KEYS_TABLE, "Composition\tCtrl k\tCommit\nbogus\n");
-    // Not seen at a key release, nor within a second of the last
-    // question; seen when the focus moves.
-    assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::KeyUp, at(20))
-            .is_none()
-    );
-    let keymap = keys
-        .refresh(&mut rig.engine.inner, Moment::Focus, at(20))
+    rig.set_setting(INPUT_METHOD, "kana");
+    // Not seen within a second of the last question; seen at the next
+    // moment after that, a key release or a change of focus alike.
+    assert!(keys.refresh(&mut rig.engine.inner, at(10)).is_none());
+    let chosen = keys
+        .refresh(&mut rig.engine.inner, at(11))
         .expect("changed");
-    assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::Focus, at(20))
-            .is_none()
-    );
+    assert!(keys.refresh(&mut rig.engine.inner, at(11)).is_none());
     let (expected, problems) = Preset::Atok
         .keymap()
         .overlaid("Composition\tCtrl k\tCommit\nbogus\n");
     assert_eq!(problems.len(), 1);
-    assert_eq!(*keymap, expected);
-    rig.machine.set_keymap(keymap);
+    assert_eq!(*chosen.keymap, expected);
+    assert!(chosen.kana_input);
+    rig.machine.set_keymap(chosen.keymap);
     rig.type_keys("neko");
     rig.press(ctrl('k'));
     assert_eq!(rig.document, "ねこ");
-    // Asked again, nothing changed: the key map stays.
-    assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::Focus, at(30))
-            .is_none()
-    );
+    // Asked again, nothing changed: the keys stay.
+    assert!(keys.refresh(&mut rig.engine.inner, at(30)).is_none());
 
-    // A host that starts again is asked at the first key release on the
-    // new connection; it still has what the user set.
+    // A host that starts again is asked on the new connection; it still
+    // has what the user set.
     rig.kill_host();
     rig.start_host();
     // A key press finds the old connection gone and a later one connects
     // again; the new connection may find the host still reading the
-    // user's data, and then the next key release, a second later, asks
-    // again.
+    // user's data, and then the next moment, a second later, asks again.
     rig.type_keys("ne");
-    let mut keymap = None;
+    let mut chosen = None;
     for second in 31..60 {
         rig.wait_for_retry();
         rig.engine.connection();
-        keymap = keys.refresh(&mut rig.engine.inner, Moment::KeyUp, at(second));
-        if keymap.is_some() {
+        chosen = keys.refresh(&mut rig.engine.inner, at(second));
+        if chosen.is_some() {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let keymap = keymap.expect("a new connection is asked");
-    assert_eq!(*keymap, expected);
+    let chosen = chosen.expect("a new connection is asked");
+    assert_eq!(*chosen.keymap, expected);
+    assert!(chosen.kana_input);
 
     // Back to the defaults.
     rig.set_setting(KEYS_PRESET, "");
     rig.set_setting(KEYS_TABLE, "");
-    let keymap = keys
-        .refresh(&mut rig.engine.inner, Moment::Focus, at(70))
+    rig.set_setting(INPUT_METHOD, "");
+    let chosen = keys
+        .refresh(&mut rig.engine.inner, at(70))
         .expect("changed");
-    assert_eq!(*keymap, *Preset::MsIme.keymap());
+    assert_eq!(*chosen.keymap, *Preset::MsIme.keymap());
+    assert!(!chosen.kana_input);
 }
 
 #[test]
@@ -248,12 +240,9 @@ fn without_a_host_nothing_is_asked() {
     let mut rig = Rig::without_host();
     let mut keys = UserKeys::new();
     let now = Instant::now();
+    assert!(keys.refresh(&mut rig.engine.inner, now).is_none());
     assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::Focus, now)
-            .is_none()
-    );
-    assert!(
-        keys.refresh(&mut rig.engine.inner, Moment::KeyUp, now)
+        keys.refresh(&mut rig.engine.inner, now + Duration::from_secs(5))
             .is_none()
     );
 }
