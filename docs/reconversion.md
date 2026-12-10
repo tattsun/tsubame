@@ -40,9 +40,12 @@ On Windows:
   then behaves as if the user had pressed 変換.
 * The key is a line of the key table: `Reconvert` (with nothing typed, or
   from direct input, where a caret alone is reconverted too) and
-  `IMEOnAndReconvertSelection` (変換 in direct input, as above). The ATOK
-  preset has Shift+変換 for it, the Kotoeri preset Ctrl+Shift+R, as in
-  Google Japanese Input's tables ([windows-frontend.md](windows-frontend.md#key-tables)).
+  `IMEOnAndReconvertSelection` (変換 in direct input, as above). Microsoft
+  IME's template also has Ctrl with the ImeOn (あ) key of newer keyboards,
+  and so does the default preset. The ATOK preset has Shift+変換, as in
+  Microsoft's ATOK template and Google Japanese Input's ATOK table, the
+  Kotoeri preset Ctrl+Shift+R
+  ([windows-frontend.md](windows-frontend.md#key-tables)).
 
 Nothing happens (the key does nothing visible) in these cases:
 

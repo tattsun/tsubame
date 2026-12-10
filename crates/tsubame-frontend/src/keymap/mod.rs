@@ -425,9 +425,16 @@ impl Chord {
             alt: event.alt,
         };
         match event.key {
-            Key::ToggleMode | Key::ModeOn | Key::ModeOff => {
+            Key::ToggleMode => {
                 chord.shift = false;
                 chord.ctrl = false;
+                chord.alt = false;
+            }
+            // Ctrl with the ImeOn key is reconversion in Microsoft's
+            // template; a table that has nothing for Ctrl with one of these
+            // keys gets what the key does alone ([`Keymap::action`]).
+            Key::ModeOn | Key::ModeOff => {
+                chord.shift = false;
                 chord.alt = false;
             }
             // A Japanese layout makes these keys out of a modifier and a
@@ -748,8 +755,23 @@ impl fmt::Debug for Keymap {
 impl Keymap {
     /// The action of a key press at a stage, if it has one.
     pub fn action(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
+        let chord = Chord::of(event);
+        let found = self.bound(stage, chord);
+        if found.is_none() && chord.ctrl && matches!(chord.key, Key::ModeOn | Key::ModeOff) {
+            return self.bound(
+                stage,
+                Chord {
+                    ctrl: false,
+                    ..chord
+                },
+            );
+        }
+        found
+    }
+
+    fn bound(&self, stage: Stage, chord: Chord) -> Option<Action> {
         // Keys without a place cannot be bound.
-        let at = place(stage, Chord::of(event))?;
+        let at = place(stage, chord)?;
         self.fast.get(at).copied().flatten()
     }
 

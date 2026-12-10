@@ -2887,6 +2887,15 @@ mod tests {
                         {
                             continue;
                         }
+                        // And with reconversion: Ctrl with the ImeOn key
+                        // reconverts with nothing typed, as in Microsoft's
+                        // template (tests/reconversion.rs).
+                        if key == Key::ModeOn
+                            && event.ctrl
+                            && matches!(stage, Stage::Direct | Stage::Idle)
+                        {
+                            continue;
+                        }
                         assert_eq!(
                             machine.decide(&event),
                             before_tables(stage, &event, last, engine_ok),

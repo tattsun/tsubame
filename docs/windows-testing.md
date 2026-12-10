@@ -256,6 +256,7 @@ while kana are being typed (dotted underline), "converting" after Space
 | 英数 | hiragana ↔ direct input | | |
 | Shift+無変換 | full-width ↔ half-width alphanumeric (direct input) | | |
 | Ctrl+Caps Lock | hiragana mode | | |
+| Ctrl+あ (the ImeOn key, newer Japanese keyboards only) | reconvert, as 変換 does; also from direct input | | |
 | Ctrl+Z, or Backspace over all of it, right after a commit | the application undoes or deletes it, and tsubame unlearns what the commit taught | | |
 
 Please try, and note what happens in each. The first group is new in this

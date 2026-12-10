@@ -551,7 +551,9 @@ Everything else, the mode keys included, is in the key table
 
 | Key | Does | Source |
 |---|---|---|
-| 変換, in direct input | Japanese input on | kept from before; not checked against Microsoft's template |
+| 変換, in direct input | Japanese input on, and a selection reconverted | kept from before (reconversion added by [reconversion.md](reconversion.md)); not in Microsoft's template |
+| 変換, nothing typed | reconversion (再変換) | Microsoft IME template |
+| Ctrl+ImeOn (the あ key of newer keyboards), nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M5) |
 | ひらがな (the カタカナ/ひらがな key) | hiragana | Microsoft IME template |
 | Shift+ひらがな | full-width katakana | Microsoft IME template |
 | 英数 | hiragana ↔ direct input | Microsoft IME template |
@@ -564,9 +566,12 @@ Everything else, the mode keys included, is in the key table
 "Microsoft IME template" is Microsoft's support page on its Japanese IME
 ([parity.md](parity.md) source M1), which lists the keys of its two key
 templates; it was read by the AI model that wrote this, and nobody has
-pressed these keys on Microsoft IME to compare. Not told apart: Shift or Ctrl
-held with the ImeOn and ImeOff keys of newer keyboards (they arrive as the
-same key). Ctrl+Caps Lock is two things depending on the keyboard layout:
+pressed these keys on Microsoft IME to compare. Not told apart: Shift held
+with the ImeOn and ImeOff keys of newer keyboards, and Ctrl with ImeOff,
+which Microsoft's keyboard guide gives meanings of their own (full-width
+katakana; the kana and alphanumeric forms while typing): they do what the
+key does alone. Ctrl with ImeOn is reconversion; a table without a line for
+it gets what ImeOn does alone. Ctrl+Caps Lock is two things depending on the keyboard layout:
 on the CI runner, whose layout is the Japanese one (`0x04110411`), it
 reached the text service not as Caps Lock but as a mode key with Ctrl still
 held (the ひらがな key, by elimination: until such keys were looked up
@@ -1309,9 +1314,11 @@ Stated plainly, for whoever reviews this:
 * **`ROMAN` is always written.** Kana-layout input does not exist yet, so an
   application or a key that clears `TF_CONVERSIONMODE_ROMAN` is ignored, and
   the bit is set again at the next switch of mode.
-* **The ImeOn and ImeOff keys are not told apart from their Shift and Ctrl
-  forms**, which Microsoft's keyboard documentation gives meanings of their
-  own; the key event does not carry the difference to the table.
+* **The ImeOn and ImeOff keys are not told apart from their Shift forms, nor
+  ImeOff from Ctrl+ImeOff**, which Microsoft's keyboard documentation gives
+  meanings of their own; only Ctrl+ImeOn (reconversion) reaches the table
+  as a key of its own. Nobody has pressed either key: CI sends the
+  virtual-key codes.
 * **A changed key table arrives at the next focus change.** The text
   service asks the host when the focus moves and at the first key release
   on a new connection, so that no key press waits for it; a user who
