@@ -83,6 +83,7 @@ comparing two numbers.
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
+| `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
 
 Inside the core:
@@ -995,6 +996,11 @@ No code was taken from other input methods.
 * **Later:** conjugation of user dictionary verbs, learning that knows its
   context, the neural lane inside the engine host, and training tsubame's
   own model.
+
+The roadmap above was written from the engine outward.
+[`docs/parity.md`](docs/parity.md) looks from the other side: what somebody
+switching from Microsoft IME or Google Japanese Input would miss, and a
+ranked list of what to build next.
 
 ## License
 
