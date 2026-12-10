@@ -23,9 +23,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::llama::{Context, EvalError, Model};
-use crate::model::{ModelError, ModelSpec};
-use crate::prompt::{PromptFormat, tail_chars};
-use crate::scorer::{
+use tsubame_neural::model::{ModelError, ModelSpec};
+use tsubame_neural::prompt::{PromptFormat, tail_chars};
+use tsubame_neural::scorer::{
     Canceller, CompleteRequest, Completion, Disagreement, Score, ScoreError, ScoreRequest, Scorer,
     Usage,
 };

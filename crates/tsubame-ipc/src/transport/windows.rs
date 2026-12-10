@@ -73,9 +73,9 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
-    GetCurrentThread, INFINITE, OpenProcess, OpenProcessToken, OpenThreadToken,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, SetEvent,
-    WaitForMultipleObjects,
+    GetCurrentProcessId, GetCurrentThread, INFINITE, OpenProcess, OpenProcessToken,
+    OpenThreadToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    SetEvent, WaitForMultipleObjects,
 };
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
@@ -120,16 +120,16 @@ pub fn integrity_class() -> io::Result<IntegrityClass> {
     Ok(own_identity()?.class)
 }
 
-fn last_error() -> io::Error {
+pub(crate) fn last_error() -> io::Error {
     io::Error::last_os_error()
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
 /// Takes ownership of a handle returned by a Windows API.
-fn owned(handle: HANDLE) -> OwnedHandle {
+pub(crate) fn owned(handle: HANDLE) -> OwnedHandle {
     // SAFETY: callers pass a handle they have just received from an API that
     // transfers ownership to the caller, have checked that it is valid, and
     // do not use the raw value again except through the returned object.
@@ -734,6 +734,96 @@ impl ListenerCloser {
 }
 
 // ---------------------------------------------------------------------------
+// A pipe for one worker process
+// ---------------------------------------------------------------------------
+
+/// Creates a pipe between this process and one worker it is about to
+/// start, and returns its two ends: the host's, and the worker's, which is
+/// inheritable. Both are opened for overlapped I/O.
+///
+/// It is a named pipe (anonymous ones cannot do overlapped I/O) under the
+/// rules of the host's public pipe: the same security descriptor, no remote
+/// clients. On top of that it has a single instance, which this function
+/// connects to itself before returning, so there is never a moment at which
+/// another process could open it; a pipe that somebody created first under
+/// the same name makes the call fail (`FILE_FLAG_FIRST_PIPE_INSTANCE`). The
+/// worker does not open anything: it inherits its end.
+pub(crate) fn private_pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = own_identity()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    // SAFETY: GetCurrentProcessId has no preconditions.
+    let pid = unsafe { GetCurrentProcessId() };
+    let name = wide(&format!(
+        r"\\.\pipe\tsubame-worker-{}-{pid}-{}-{stamp:x}",
+        own.sid_string,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let descriptor = SecurityDescriptor::from_sddl(&pipe_sddl(&own))?;
+    let attributes = descriptor.attributes();
+    // SAFETY: `name` is NUL-terminated; `attributes` points to a security
+    // descriptor that outlives the call.
+    let server = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            &raw const attributes,
+        )
+    };
+    if server == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    let server = owned(server);
+
+    let inheritable = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    // SAFETY: `name` is NUL-terminated; `inheritable` is a valid structure
+    // that outlives the call. SECURITY_IDENTIFICATION, as for the public
+    // pipe: the other end may learn who this is, not act as it.
+    let client = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &raw const inheritable,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            ptr::null_mut(),
+        )
+    };
+    if client == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    let client = owned(client);
+
+    // The client is already there, which is what this call must report.
+    let event = new_event()?;
+    let mut overlapped = OVERLAPPED {
+        hEvent: event.as_raw_handle(),
+        ..Default::default()
+    };
+    // SAFETY: `server` is a live pipe instance opened for overlapped I/O;
+    // `overlapped` and its event outlive the call, which completes at once
+    // because a client is connected.
+    let connected = unsafe { ConnectNamedPipe(server.as_raw_handle(), &raw mut overlapped) };
+    // SAFETY: GetLastError has no preconditions.
+    if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+        return Err(last_error());
+    }
+    Ok((server, client))
+}
+
+// ---------------------------------------------------------------------------
 // Connection
 // ---------------------------------------------------------------------------
 
@@ -773,6 +863,11 @@ impl Connection {
             expected_client,
             peer_pid: AtomicU32::new(0),
         })
+    }
+
+    /// One end of a pipe made for a worker process.
+    pub(super) fn private(handle: OwnedHandle) -> io::Result<Self> {
+        Connection::new(handle, None)
     }
 
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
@@ -1277,7 +1372,7 @@ fn append_argument(arg: &[u16], line: &mut Vec<u16>) {
     line.push(QUOTE);
 }
 
-fn command_line(program: &Path, args: &[OsString]) -> io::Result<Vec<u16>> {
+pub(crate) fn command_line(program: &Path, args: &[OsString]) -> io::Result<Vec<u16>> {
     let mut line = Vec::new();
     for (index, arg) in std::iter::once(program.as_os_str())
         .chain(args.iter().map(OsString::as_os_str))

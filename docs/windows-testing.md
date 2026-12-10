@@ -66,9 +66,11 @@ The build is **not signed**. Code signing is a later decision.
 * **Antivirus.** An unsigned program nobody has seen before, which is loaded
   into other programs and reads the keyboard, is what antivirus heuristics
   look for. A warning from Microsoft Defender or another product is possible.
-  tsubame makes no network connections. The only files it writes are your
-  user dictionary and what it learned from your corrections, in
-  `%LOCALAPPDATA%\tsubame` (see [Your own words](#your-own-words)).
+  tsubame's programs make no network connections. The only files they
+  write are your user dictionary and what was learned from your corrections,
+  in `%LOCALAPPDATA%\tsubame` (see [Your own words](#your-own-words)). The
+  one script that downloads something does so only when you run it (see
+  [The language model](#the-language-model-optional)).
 * **Applications that only load signed code.** Some programs refuse unsigned
   DLLs on their own. In those, tsubame will not appear or will not work.
 
@@ -144,6 +146,81 @@ under *Applications and Services Logs → Microsoft → Windows → CodeIntegrit
 Should the script stop in a way that leaves something behind (it says what),
 `uninstall.ps1` from the same package removes it; it is safe to run on a
 partial installation and more than once.
+
+## The language model (optional)
+
+Without it tsubame converts with its dictionary alone, as it did before.
+With it, a small language model reads each conversion after the dictionary
+has answered and says where it would have written something else; the
+engine host then offers the conversion the model does not object to. The
+model is not in the package (74 MB, and its own license: see
+`licenses\THIRD_PARTY_NOTICES`). To get it, in an elevated PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\fetch-model.ps1"
+```
+
+The script downloads one file from the address in `models.lock` (a model
+hub, at a pinned revision), checks its size and SHA-256 against the same
+file, and puts it into `C:\Program Files\tsubame\models`. `-List` shows what
+it would fetch without fetching. Nothing else in tsubame ever downloads
+anything, and the programs check the hash again every time they load the
+file.
+
+Then ask the host, twice, a few seconds apart, in an ordinary PowerShell:
+
+```powershell
+& "C:\Program Files\tsubame\tsubame-host.exe" status
+```
+
+(The first question is what makes the host look for the file; no restart is
+needed.) The line `neural lane` says `ready`, or why not: `no model
+installed`, a file that is not the pinned model, a processor too old for
+the inference program (it needs AVX2), a machine on which the model is too
+slow to be of use. None of those is an error: tsubame then converts with
+the dictionary alone.
+
+**What you should see.** In this build the model's result shows in one
+place: after **Space**, as the conversion (if you have not touched it yet:
+the first press only), sometimes a moment after the dictionary's
+conversion appeared. Nothing changes while you type, and nothing changes
+once you have chosen a candidate or moved between phrases. Whether it is
+*better* is what we would like to hear: sentences where the conversion
+changed for the worse after Space, or flickered, are worth reporting with
+the reading you typed.
+
+**What runs.** A second background program, `tsubame-infer.exe`, started
+by the host. It runs with reduced rights (it cannot read your files or
+start programs), at below-normal priority, and `install.ps1` has added two
+Windows Firewall rules that block it from the network in both directions.
+Those are precautions for a large body of third-party code that sees what
+is being typed, not signs of anything it does: it has no network code. What
+the reduced rights do **not** cover on Windows is written down in
+`docs\ipc-security.md`; that the firewall rules have their effect has not
+been tested by anyone.
+
+Please try, and note:
+
+* Task Manager → Details: `tsubame-infer.exe` should use CPU only in short
+  bursts while you type, and none otherwise. On a laptop: does the fan
+  notice?
+* **End `tsubame-infer.exe`** in Task Manager while typing. Typing and
+  conversion must go on without a pause; a new one appears within a few
+  seconds of your typing again. `tsubame-host.exe status` counts it under
+  `processes`.
+* **Something heavy beside it** (a build, a video export on all cores):
+  typing must stay as fast as without the model. The model's results will
+  arrive late or not at all (status: `out of time` counts up, then
+  `paused after repeated time-outs`); that is intended.
+* **A password field and a private browser window**: `verified` in the
+  status output must not grow while you type there. Nothing typed in such
+  a place is given to the inference program.
+* **An elevated program** gets its own host and with it its own
+  `tsubame-infer.exe`.
+* **Without the model again**: end `tsubame-host.exe` in Task Manager
+  (the inference program ends with it), delete
+  `C:\Program Files\tsubame\models` (elevated), and type something: the
+  host that is started then says `no model installed`.
 
 ## What to try
 
@@ -342,8 +419,11 @@ contain any: they are states, counts and timings.
   prints the state of the installation: Windows version, the installed files
   and their hashes, whether Windows can load them (and Smart App Control's
   state), registration, your keyboard list, whether the host runs
-  and what it answers, and how large your user dictionary and the learning
-  data are (sizes and numbers of entries, never the entries). No elevation
+  and what it answers (the state of the neural lane included: counts and
+  times), whether a model is installed and which, whether the firewall
+  rules for the inference program are there, and how large your user
+  dictionary and the learning data are (sizes and numbers of entries, never
+  the entries). No elevation
   needed, and run it without: an elevated PowerShell sees the host of
   elevated programs. Read the output before posting it: it contains the
   language tags of your language list. It also runs from the extracted
@@ -418,6 +498,8 @@ are running keep the DLL loaded until they are restarted; files they hold are
 deleted at the next restart of Windows. Other accounts that had added the
 keyboard keep a dead entry in their keyboard list, which Windows ignores; it
 can be removed in Settings. If `-AddToLanguageList` had to add Japanese as a
-language, the language stays, with Microsoft's input method. Your user
+language, the language stays, with Microsoft's input method. A downloaded
+model is deleted with the rest of `C:\Program Files\tsubame`, and the two
+firewall rules are removed. Your user
 dictionary and learning data in `%LOCALAPPDATA%\tsubame` stay too; delete
 that directory if you want them gone.

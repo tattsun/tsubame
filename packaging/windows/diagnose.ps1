@@ -79,6 +79,29 @@ foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x
     }
 }
 
+# Optional parts: the inference program and a model fetched for it.
+$infer = Join-Path $Dest 'tsubame-infer.exe'
+if (Test-Path -LiteralPath $infer) {
+    $item = Get-Item -LiteralPath $infer
+    $hash = (Get-FileHash -LiteralPath $infer -Algorithm SHA256).Hash.Substring(0, 16)
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f 'tsubame-infer.exe', $item.Length, $hash, (Get-AuthenticodeSignature -LiteralPath $infer).Status)
+} else {
+    Write-Output ("{0,-22} not installed (no neural lane)" -f 'tsubame-infer.exe')
+}
+$models = @(Get-ChildItem -LiteralPath (Join-Path $Dest 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue)
+if ($models.Count -eq 0) { Write-Output ("{0,-22} none (fetch-model.ps1 downloads one)" -f 'models') }
+foreach ($model in $models) {
+    $hash = (Get-FileHash -LiteralPath $model.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}" -f ('models\' + $model.Name), $model.Length, $hash)
+}
+try {
+    $rules = @(Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' })
+    Write-Output ("firewall rules that block the inference program: {0} of 2" -f $rules.Count)
+} catch {
+    Write-Output 'firewall rules of the inference program: could not be read'
+}
+
 Section 'Can Windows load it'
 # What keeps a text service from being loaded at all: a policy that refuses
 # unsigned files, a DLL it needs that this Windows lacks, a file made for
@@ -108,9 +131,12 @@ if (Test-Path -LiteralPath $checker) {
             continue
         }
         Write-Output ('{0}:' -f $place[0])
-        & $powershell -NoProfile -ExecutionPolicy Bypass -File $checker -Kind 64 `
-            (Join-Path $place[1] 'x64\tsubame_tsf.dll') (Join-Path $place[1] 'tsubame-host.exe') |
-            ForEach-Object { Write-Output "  $_" }
+        # The inference program is optional: looked at where it is present.
+        $programs = @((Join-Path $place[1] 'x64\tsubame_tsf.dll'), (Join-Path $place[1] 'tsubame-host.exe'))
+        $inferHere = Join-Path $place[1] 'tsubame-infer.exe'
+        if (Test-Path -LiteralPath $inferHere) { $programs += $inferHere }
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $checker, '-Kind', '64') + $programs
+        & $powershell @arguments | ForEach-Object { Write-Output "  $_" }
         & $powershell -NoProfile -ExecutionPolicy Bypass -File $checker -Kind 32 `
             (Join-Path $place[1] 'x86\tsubame_tsf.dll') |
             ForEach-Object { Write-Output "  $_" }

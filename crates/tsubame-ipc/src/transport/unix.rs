@@ -769,6 +769,19 @@ impl Connection {
         }
     }
 
+    /// One end of a socket pair made for a worker process.
+    pub(super) fn private(stream: UnixStream, pid: Option<u32>) -> io::Result<Self> {
+        no_sigpipe(&stream)?;
+        Ok(Connection::new(
+            stream,
+            Identity {
+                uid: effective_uid(),
+                session: None,
+                pid,
+            },
+        ))
+    }
+
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
         let own = own_identity()?;
         let paths = paths(endpoint, &own);

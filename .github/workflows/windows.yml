@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every
+# other run (a push to main, a scheduled or manual run) gets a group of its
+# own and is never cancelled: with a shared group, GitHub would still drop a
+# run that is waiting when a third one arrives, and the run on main is the
+# only one that evaluates the held-out set.
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -22,6 +27,9 @@ env:
   CARGO_INCREMENTAL: "0"
   # The class identifier of the text service (crates/tsubame-tsf/src/guids.rs).
   TSUBAME_CLSID: "{5D2A4971-57DA-45F1-975C-4A413454E9F7}"
+  # The inference program in the package must run on any machine it is
+  # copied to: AVX2, which it checks for when it starts, and nothing newer.
+  TSUBAME_LLAMA_CPU: x86-64-v3
 
 jobs:
   com-declarations:
@@ -99,6 +107,32 @@ jobs:
             -p tsubame-tsf -p tsubame-host -p tsubame-cli
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
+      # The inference program: the only C++ in the package (llama.cpp, from
+      # pinned source that is checked against its SHA-256 before it is
+      # built; see scripts/fetch-llama.sh). It is linked with the static C
+      # runtime like everything else here (.cargo/config.toml; its build.rs
+      # has CMake compile llama.cpp the same way), so that it needs no
+      # Visual C++ redistributable on the machine it is copied to. The
+      # import check on the staged package is where a mistake would show.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-pc-windows-msvc/tsubame-llama
+          key: llama-build-package-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: "Build (x64: inference program)"
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p tsubame-infer --features llama
       # Built to show that it builds. Nothing loads it: the runner is not an
       # ARM64 machine, and installing on one needs more than this file (see
       # docs/windows-frontend.md).
@@ -136,7 +170,11 @@ jobs:
           x86=target/i686-pc-windows-msvc/release
           arm64=target/aarch64-pc-windows-msvc/release
           mkdir -p "$out"/{x64,x86,tools/x86,licenses,docs,unsupported/arm64}
-          cp "$x64/tsubame-host.exe" data/tsubame.dic "$out/"
+          cp "$x64/tsubame-host.exe" "$x64/tsubame-infer.exe" data/tsubame.dic "$out/"
+          # The list of models the programs accept, with the address and the
+          # SHA-256 fetch-model.ps1 downloads and checks. The model itself
+          # is not in the package.
+          cp crates/tsubame-neural/models.lock "$out/"
           cp "$x64/tsubame_tsf.dll" "$out/x64/"
           cp "$x86/tsubame_tsf.dll" "$out/x86/"
           cp "$arm64/tsubame_tsf.dll" "$out/unsupported/arm64/"
@@ -149,12 +187,18 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
           cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
           cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
+          # tsubame-infer.exe contains llama.cpp.
+          cp third_party/llama.cpp/LICENSE "$out/licenses/LLAMA-CPP-LICENSE.txt"
           cp docs/windows-testing.md docs/windows-frontend.md "$out/docs/"
           {
             echo "commit $COMMIT"
             echo "workflow run $GITHUB_RUN_ID"
             echo "built by GitHub Actions on a hosted runner; unsigned"
           } > "$out/BUILD-INFO.txt"
+          if find "$out" -iname '*.gguf' | grep -q .; then
+            echo "error: a model file is in the package" >&2
+            exit 1
+          fi
           {
             echo '### Package'
             echo '```'
@@ -341,12 +385,77 @@ jobs:
           }
           foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on',
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
-              'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here') {
+              'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
+              'tsubame-infer.exe: the DLLs it needs are here',
+              'no model installed', 'firewall rules that block the inference program: 2 of 2') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
               Write-Host "diagnose.ps1 did not print: $expected"
               exit 1
             }
           }
+      # The neural lane as installed: no model at first (checked above), then
+      # the model fetched by the script a tester runs, then typing through
+      # the installed host, which starts the installed inference program
+      # with reduced rights. The model is cached between runs under its
+      # lock file's hash, so the download itself runs when the cache is
+      # empty; the script checks the file's SHA-256 either way. Nothing of
+      # it goes into the package or any artifact.
+      - name: Cache the model
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models-windows
+          key: model-windows-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+      - name: Fetch the model with the package's script
+        id: model
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path data\models-windows, "$dir\models" | Out-Null
+          Copy-Item data\models-windows\*.gguf "$dir\models\" -ErrorAction SilentlyContinue
+          & "$dir\fetch-model.ps1" -List
+          & "$dir\fetch-model.ps1"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A second run finds the file intact and downloads nothing.
+          $again = & "$dir\fetch-model.ps1" 6>&1 | Out-String
+          Write-Host $again
+          if ($again -notmatch '(?m)^ok ') { Write-Host 'the second run did not keep the file'; exit 1 }
+          Copy-Item "$dir\models\*.gguf" data\models-windows\ -Force
+      - name: The installed host finds the model and verifies with it
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          # Asking for the status is what makes the host look for the model.
+          $ready = $false
+          foreach ($try in 1..60) {
+            $answer = & "$dir\tsubame-host.exe" status 2>&1 | Out-String
+            if ($answer -match 'neural lane\s+ready') { $ready = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host $answer
+          if (-not $ready) { Write-Host 'the neural lane did not become ready'; exit 1 }
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          & "$dir\tools\tsubame.exe" bench typing --through-host --dict "$dir\tsubame.dic" `
+              --host "$dir\tsubame-host.exe" --model $model `
+              --data data\ajimee\evaluation_items.json --items 10 --paced-items 5 --starts 2 --loads 0,4 |
+            Tee-Object -FilePath evidence\neural-typing.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Neural lane as installed
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f evidence/neural-typing.txt ]; then
+            {
+              echo '### Neural lane through the installed host (shared CI runner, CPU only, expect noise)'
+              echo '```'
+              cat evidence/neural-typing.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Screenshots as PNG
         if: ${{ !cancelled() }}
         shell: powershell
@@ -379,6 +488,9 @@ jobs:
           if ($run) { Write-Host 'the sign-in entry is still there'; exit 1 }
           if (Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue) { Write-Host 'a host is still running'; exit 1 }
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\tsubame-host.exe") { Write-Host 'the host program is still installed'; exit 1 }
+          if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\models") { Write-Host 'the model is still installed'; exit 1 }
+          if (Get-Process -Name 'tsubame-infer' -ErrorAction SilentlyContinue) { Write-Host 'an inference process is still running'; exit 1 }
+          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'the firewall rules are still there'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0
 

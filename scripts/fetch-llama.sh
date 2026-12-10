@@ -2,7 +2,7 @@
 # Fetches the llama.cpp source the neural lane is built from (it is not in
 # this repository and nothing is downloaded during a build).
 #
-# The revision is pinned in crates/tsubame-neural/llama.cpp.lock twice: by
+# The revision is pinned in crates/tsubame-infer/llama.cpp.lock twice: by
 # git commit, and by the SHA-256 of an archive of the files tsubame compiles.
 # This script
 #
@@ -27,7 +27,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-lock="$root/crates/tsubame-neural/llama.cpp.lock"
+lock="$root/crates/tsubame-infer/llama.cpp.lock"
 
 print_only=0
 dest=""
@@ -149,5 +149,5 @@ llama.cpp $commit is in $dest. Build with the neural lane:
 
   cargo build --release --locked -p tsubame-cli --features neural
 
-(needs CMake 3.16 or newer and a C++17 compiler; see crates/tsubame-neural/README.md)
+(needs CMake 3.16 or newer and a C++17 compiler; see crates/tsubame-infer/README.md)
 NEXT

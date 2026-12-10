@@ -326,14 +326,17 @@ Source:   https://github.com/ggml-org/llama.cpp
 Commit:   756aea708a097e27c1aa437c4f1a2059c592ab8a (tag b13132)
 Files:    CMakeLists.txt, LICENSE, cmake, ggml, include, licenses, src, vendor
           (pinned, with the SHA-256 of their archive, in
-          crates/tsubame-neural/llama.cpp.lock)
+          crates/tsubame-infer/llama.cpp.lock)
 Used for: Model inference in the neural lane. Compiled from source and linked
           statically into binaries built with the `llama` feature of
-          tsubame-neural (the `neural` feature of tsubame-cli). Binaries built
-          without it, which is the default, contain none of this code.
+          tsubame-infer: the inference program (tsubame-infer), and the
+          command-line tool when built with its `neural` feature. Binaries
+          built without it, which is the default, contain none of this code;
+          the engine host never does. The Windows test package that CI
+          builds contains tsubame-infer.exe built with it, and this file.
 
 What is compiled is llama.cpp's `llama` library and the `ggml` library with
-its CPU backend (on macOS also its Metal backend). The `vendor` directory of
+its CPU backend (no GPU backend, on any system). The `vendor` directory of
 the repository (cpp-httplib, miniaudio, nlohmann/json, stb, and others) is
 fetched because llama.cpp's build files refer to it, but nothing in it is
 compiled into tsubame: it is used only by llama.cpp's tools and `common`
@@ -416,8 +419,10 @@ Author:   Miwa-Keita (the azooKey project's "zenz" family of kana-kanji
           conversion models)
 Used for: The model the neural lane loads by default. It is read as data at
           run time by binaries built with the neural lane; it is not part of
-          any tsubame binary and not stored in this repository.
-          scripts/fetch-model.sh downloads it.
+          any tsubame binary, not stored in this repository, and not in
+          the Windows test package or any other CI artifact.
+          scripts/fetch-model.sh downloads it; in the Windows package,
+          fetch-model.ps1 does, when the user runs it.
 
 tsubame does not modify the file. If you redistribute it, or a model derived
 from it, CC BY-SA 4.0 requires attribution to its author, a link to the

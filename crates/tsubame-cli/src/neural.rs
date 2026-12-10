@@ -34,7 +34,9 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
         --model-sha256 <HEX>  Load a model that is not in models.lock, if it has this digest
         --model-format <F>    Prompt format of such a model: zenz-v1, zenz-v2, zenz-v3
         --threads <N>         Inference threads [default: logical cores, at most 4]
-        --gpu-layers <N>      Layers to offload to a GPU backend, -1 for all [default: 0]
+        --gpu-layers <N>      Layers to offload to a GPU backend, -1 for all; no
+                              effect in a build without one, which is every
+                              build at present [default: 0]
         --inference-limit <N> Forward passes over a draft per request [default: 8]
         --min-margin <X>      Ignore disagreements weaker than X nats [default: 1]
         --no-carry            Do not start from the previous keystroke's result
@@ -154,7 +156,7 @@ impl Config {
 #[cfg(feature = "neural")]
 mod backend {
     use super::*;
-    use tsubame_neural::{LlamaOptions, LlamaScorer};
+    use tsubame_infer::{LlamaOptions, LlamaScorer};
 
     pub fn options(config: &Config) -> LlamaOptions {
         let mut options = LlamaOptions {
@@ -185,9 +187,9 @@ mod backend {
     pub fn describe() -> String {
         format!(
             "llama.cpp {} | {}",
-            &tsubame_neural::llama::llama_commit()
-                [..12.min(tsubame_neural::llama::llama_commit().len())],
-            tsubame_neural::llama::system_info()
+            &tsubame_infer::llama::llama_commit()
+                [..12.min(tsubame_infer::llama::llama_commit().len())],
+            tsubame_infer::llama::system_info()
         )
     }
 }

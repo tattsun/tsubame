@@ -38,8 +38,8 @@ use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
-    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request, Setting, Status,
-    TextList, Update, UserDataStatus, UserEntry, Want,
+    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request,
+    Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -445,6 +445,14 @@ impl Client {
         }
     }
 
+    /// What the host's neural lane is doing (protocol 3).
+    pub fn neural_status(&self) -> Result<NeuralStatus, ClientError> {
+        match self.call(&Request::NeuralStatus)? {
+            Reply::NeuralStatus(status) => Ok(status),
+            _ => Err(self.protocol_error("unexpected reply to a neural status request")),
+        }
+    }
+
     /// Tells the host whether this connection is in a place whose text must
     /// not be kept (a password field, a private window). While it is,
     /// nothing committed here is learned from or kept.
@@ -726,6 +734,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::Count { .. }
         | Reply::Entries(_)
         | Reply::UserData(_)
+        | Reply::NeuralStatus(_)
         | Reply::Error(_) => {}
     }
     state.reply = Some(reply);

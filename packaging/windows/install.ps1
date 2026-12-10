@@ -10,7 +10,12 @@
 #      administrators only; the text service runs inside other programs,
 #      including elevated ones, so its files must not be writable by others),
 #   3. registers the text service, 64-bit and 32-bit, with regsvr32,
-#   4. makes the engine host start when a user signs in.
+#   4. makes the engine host start when a user signs in,
+#   5. tells Windows Firewall to keep the inference program (the process
+#      that runs the optional language model) off the network.
+#
+# It downloads nothing. The language model is optional and is fetched by a
+# separate script that you run yourself: fetch-model.ps1.
 #
 # If a step after the first fails, it removes what it had installed (with
 # uninstall.ps1) and says what, if anything, is left.
@@ -38,6 +43,7 @@ $Clsid = '{5D2A4971-57DA-45F1-975C-4A413454E9F7}'
 $ProfileGuid = '{3517F251-76BE-44A2-81E0-D582196CAE09}'
 $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'tsubame-host'
+$FirewallRules = @('tsubame-infer-out', 'tsubame-infer-in')
 
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
@@ -138,6 +144,11 @@ function Get-Installed {
     if (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue) {
         $found += "registry value $RunName in $RunKey"
     }
+    try {
+        foreach ($rule in @(Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue)) {
+            $found += "Windows Firewall rule $($rule.Name)"
+        }
+    } catch { }
     return , $found
 }
 
@@ -159,7 +170,8 @@ function Undo-Install([string]$Reason) {
     $left = @()
     try { $left = Get-Installed } catch { $left = @("(could not look: $($_.Exception.Message))") }
     if ($left.Count -eq 0) {
-        Write-Host 'Nothing of tsubame is left on this machine: no files, no registration, no sign-in entry.'
+        Write-Host 'Nothing of tsubame is left on this machine: no files, no registration, no sign-in entry,'
+        Write-Host 'no firewall rule.'
     } else {
         Write-Host 'This is still on the machine:'
         foreach ($item in $left) { Write-Host "  $item" }
@@ -208,11 +220,15 @@ function Register-Dll([string]$Kind, [string]$Regsvr32, [string]$Dll) {
     throw "the $Kind-bit text service could not be registered (regsvr32 exit code $code)"
 }
 
+# The inference program: in the package, but nothing here depends on it.
+$infer = Join-Path $Dest 'tsubame-infer.exe'
+
 # From here on the machine is changed; if a step fails, it is taken back.
 Write-Host "Installing tsubame to $Dest"
 try {
-    # A host that is running keeps its files open.
-    Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object {
+    # A host that is running keeps its files open; its inference process
+    # ends with it, and is stopped here in case it has not yet.
+    Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
         try { $_ | Stop-Process -Force } catch { }
     }
     Start-Sleep -Milliseconds 300
@@ -227,8 +243,11 @@ try {
 
     foreach ($file in $Files) { Install-File $file }
 
-    # Everything else in the package (scripts, notices, tools) is optional.
-    foreach ($extra in @('install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'check-load.ps1', 'README.txt', 'BUILD-INFO.txt')) {
+    # Everything else in the package (the inference program, scripts,
+    # notices, tools) is optional. A model that was fetched earlier stays
+    # where it is.
+    foreach ($extra in @('tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
+            'install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'check-load.ps1', 'README.txt', 'BUILD-INFO.txt')) {
         if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
     }
     foreach ($dir in @('licenses', 'tools', 'docs')) {
@@ -250,6 +269,22 @@ try {
         $command = '"' + $hostExe + '" serve --dict "' + $dict + '" --quiet'
         Set-ItemProperty -Path $RunKey -Name $RunName -Value $command
         Write-Host 'The engine host will start when a user signs in'
+    }
+
+    # The inference program only computes. On Windows the restrictions it is
+    # started with do not cover sockets, so the firewall is told instead. A
+    # failure here is said and is not a reason to take the installation back.
+    if (Test-Path -LiteralPath $infer) {
+        try {
+            Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            New-NetFirewallRule -Name $FirewallRules[0] -DisplayName 'tsubame inference process (no network)' `
+                -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
+            New-NetFirewallRule -Name $FirewallRules[1] -DisplayName 'tsubame inference process (no network)' `
+                -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
+            Write-Host 'Windows Firewall will keep the inference program off the network'
+        } catch {
+            Write-Host "note: could not add the firewall rules for the inference program: $($_.Exception.Message)"
+        }
     }
 
     if ($AddToLanguageList) {
@@ -278,5 +313,12 @@ if (-not $AddToLanguageList) {
 }
 Write-Host '  - Switch input methods with Win+Space; switch back the same way if anything misbehaves.'
 Write-Host '  - Programs that were already running pick tsubame up after they are restarted.'
+if (Test-Path -LiteralPath $infer) {
+    $installed = @(Get-ChildItem -LiteralPath (Join-Path $Dest 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue)
+    if ($installed.Count -eq 0) {
+        Write-Host '  - Optional: fetch-model.ps1 in the same directory downloads the language model'
+        Write-Host '    (74 MB) that checks conversions. Without it tsubame uses its dictionary alone.'
+    }
+}
 Write-Host '  - To remove everything: uninstall.ps1 in the same directory.'
 exit 0

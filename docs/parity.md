@@ -73,8 +73,11 @@ in the tables):
 5. Committed text cannot be converted again.
 6. `きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
    number does not offer digits, and there are no emoji.
-7. The conversion itself is the dictionary lane's: the neural lane, which is
-   where tsubame's measured accuracy comes from, is not in the engine host.
+7. The conversion is the dictionary lane's until the model is fetched by
+   hand: the neural lane, which is where tsubame's measured accuracy comes
+   from, is in the engine host, but the 74 MB model is not in the package,
+   and its result shows only after Space, on a conversion the user has not
+   touched.
 8. There is no settings screen and no window for adding a word.
 9. tsubame is absent from the Start menu's search box and from Store
    applications.
@@ -184,7 +187,7 @@ the Mozc open-source dictionary (`R9`).
 |---|---|---|---|---|---|---|
 | Digits with a counter (`3にん` → `3人`) | ❓ not looked up | ❓ not looked up | ❓ | ✅ | — | R9 |
 | Number forms for typed digits: full-width, kanji, 大字, separators, Roman, circled | ❓ | ✅ also hexadecimal, octal, binary, superscript | ✅ full-width, ASCII, `百二十三`, `一二三`, `百弐拾参` | ❌ `100えん` offers `100円` and nothing else | **P1** | Z `base/number_util.h`; A11; R9 |
-| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ❌ gives `二千二十六年`; the neural lane can supply digits, in the command-line tool only | P2 | R1, R9 |
+| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ❌ gives `二千二十六年`; the neural lane can supply digits, where a model is installed | P2 | R1, R9 |
 | Today's date and the time from `きょう`, `あした`, `いま` | ✅ sec.: as suggestions, in several formats | ✅ a long list of readings (days, weekdays, months, years, `いま`, `にちじ`) | ❓ a 2018 article only | ❌ | P2 | m3, m5; Z `rewriter/date_rewriter.cc`; a2; R9 |
 | Era years ↔ Western years | ❓ | ✅ | ❓ | ❌ `へいせい20ねん` gives `平成20年` only | P3 | Z `rewriter/date_rewriter.cc`; R9 |
 | Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ❌ only the arrows and marks of the `z` romaji rules (`zh` → `←`) | P2 | m5; Z `data/symbol/symbol.tsv`; A12; R9, R8 `romaji_default.tsv` |
@@ -436,12 +439,16 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    phrases and their candidates from the engine instead of the frontend's
    guesses; Ctrl+Backspace; the secure-input flag. *Depends on:* the
    thread-free client learning version 2.
-5. **The neural lane in the engine host**, driving the display policy that
-   decides when converted and corrected text is shown (the policy is in the
-   core and measured by simulation; [live-conversion.md](live-conversion.md)
-   lists what the host and the protocol need). Until then the installed
-   product does not have the accuracy this project reports. *Depends on:* the host work listed under
-   "Later" in the roadmap; how the 74 MB model is delivered (*decision*).
+5. **The neural lane in front of the user.** The engine host runs it (the
+   model in a process of its own, results pushed as updates), and the
+   Windows frontend takes an update for a conversion the user has not
+   touched. What is missing before the installed product has the accuracy
+   this project reports: the display policy that decides when converted
+   and corrected text is shown while typing (it is in the core and
+   measured by simulation; [live-conversion.md](live-conversion.md) lists
+   what the host and the protocol need for it), and the model on the
+   machine. *Depends on:* how the 74 MB model is delivered (*decision*:
+   today a script the user runs).
 6. **Suggestions while typing**, from the user's history and the
    dictionary, picked with Tab, forgotten with Ctrl+Delete. *Depends on:* a
    prefix search and a history store in the engine, a protocol addition,

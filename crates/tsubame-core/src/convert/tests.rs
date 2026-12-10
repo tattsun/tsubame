@@ -552,9 +552,25 @@ fn added_words_join_the_lattice() {
         "卿はいい転帰ですね"
     );
 
+    // Another session, given the words, finds what this one finds.
+    let added = session.added_words();
+    assert_eq!(added.len(), 2);
+    assert_eq!((added[0].start, added[0].end), (6, 9));
+    assert_eq!((added[0].surface.as_str(), added[0].class), ("転帰", cheap));
+    assert!(!format!("{added:?}").contains("転帰"));
+    let mut other = Session::new(Arc::clone(&dict));
+    other.set_reading("きょうはいいてんきですねえ");
+    assert!(other.added_words().is_empty());
+    for word in &added {
+        assert!(other.add_word(word.start, word.end, &word.surface, word.class));
+    }
+    assert_eq!(other.best().unwrap().text, "今日はいい転帰ですねえ");
+    assert_eq!(other.added_words(), added);
+
     // Typing on keeps the word; changing the reading under it drops it.
     session.set_reading("きょうはいいてんきですねえ");
     assert!(session.best().unwrap().text.starts_with("今日はいい転帰"));
+    assert_eq!(session.added_words(), added);
     session.set_reading("きょうはいいてんきですね");
     assert_eq!(session.best().unwrap().text, "今日はいい転帰ですね");
     session.set_reading("きょうはいいてん");
