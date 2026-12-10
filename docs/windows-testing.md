@@ -1,16 +1,19 @@
 # Trying tsubame on Windows
 
 This is for someone who wants to try a CI build of the Windows frontend on a
-real Windows 11 machine. Until somebody does, **no person has typed through
-tsubame on Windows**: the build was made and tested by automation on a GitHub
-runner (edit controls in a test program), and the code was written by an AI
-model that could not run Windows. Real applications are untested. Expect
-problems and please report them.
+real Windows 11 machine. **Almost nothing is known from real machines**: the
+build was made and tested by automation on a GitHub runner (edit controls in
+a test program), and the code was written by an AI model that could not run
+Windows. One person has installed it on one freshly installed x64 Windows
+and reports that typing works; nothing in the list under
+[What to try](#what-to-try) has been reported on. Expect problems and please
+report them.
 
 The first attempt by a person ended at the install script, on a freshly
 installed Windows: `regsvr32 failed ... (exit code 3)`. That build needed the
 Visual C++ runtime, which the build machine had and a new Windows does not.
-Builds from the fix on need nothing but Windows; if you see that message, or
+Builds from the fix on need nothing but Windows, and the first of them
+installed on that same machine. If you see that message, or
 any other failure of the install script, go to
 [If the installation fails](#if-the-installation-fails).
 

@@ -93,7 +93,7 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
-| `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; not yet used by a person, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
+| `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; installed and typed with by one person on one machine so far, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
