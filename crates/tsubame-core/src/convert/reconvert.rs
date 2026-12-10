@@ -207,7 +207,7 @@ impl Session {
     ///
     /// The input history that suggestions come from follows the same rule:
     /// an unchanged reconversion records nothing, and a changed one only
-    /// the phrases the user changed ([`Session::changed_history_pairs`]).
+    /// the phrases (文節) the user changed.
     pub fn commit_reconversion(&mut self, text: &str, original: &str) -> CommitReport {
         self.refresh();
         let learner = self
