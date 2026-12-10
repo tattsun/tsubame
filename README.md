@@ -845,14 +845,14 @@ target/release/tsubame bench learning --data data/eval/knbc-dev.json --through-h
 ```
 
 The numbers are from the `neural lane through the engine host` job of the
-pull request that put the lane into the host: four runs, on shared runners
+pull request that put the lane into the host: five runs, on shared runners
 with four logical cores and no GPU that reported an `AMD EPYC 7763` (twice)
-and an `Intel Xeon 6975P-C` (twice); llama.cpp built for `x86-64-v3`; host
-defaults (two inference threads, 500 ms per verification). The first run
-was cancelled by a newer push after its typing part, so three busy threads,
-four inference threads, accuracy and learning are from three runs or fewer,
-as said where it matters. Four runs on two processors are a range, not a
-distribution.
+and an `Intel Xeon 6975P-C` (three times); llama.cpp built for
+`x86-64-v3`; host defaults (two inference threads, 500 ms per
+verification). The first run was cancelled by a newer push after its typing
+part, so three busy threads, four inference threads, accuracy and learning
+are from four runs or fewer, as said where it matters. Five runs on two
+processors are a range, not a distribution.
 
 **Start-up** (three starts per run). The host accepts connections after
 1.0 to 3.7 ms and converts with the dictionary after 88 to 124 ms, as
@@ -862,8 +862,8 @@ before; it does not wait for the model. Conversions are also verified after
 inference process runs to tell the host how fast the machine is. The hash
 is computed on every start and was left that way: it is off the path of any
 key, and a cache of "this file was fine" would be one more thing to get
-wrong. On the macOS runner (`Apple M1 (Virtual)`, three cores; two runs)
-the model was ready after 0.95 to 1.3 s (hash 455 to 620 ms), on the
+wrong. On the macOS runner (`Apple M1 (Virtual)`, three cores; three runs)
+the model was ready after 0.95 to 1.3 s (hash 455 to 630 ms), on the
 Windows runners after 0.5 to 0.7 s.
 
 **Memory.** Engine host 60 to 61 MiB resident with the full dictionary
@@ -876,9 +876,9 @@ each key waiting for its update (1,814 verifications):
 | | p50 | p95 | max |
 | --- | --- | --- | --- |
 | `AMD EPYC 7763`, two runs | 38.1 to 38.9 ms | 73.3 ms | 125 to 130 ms |
-| `Intel Xeon 6975P-C`, two runs | 33.0 to 33.3 ms | 63.6 to 64.0 ms | 109 to 125 ms |
-| 1 inference thread (20 sentences; four runs) | 63.3 to 72.9 ms | 120 to 143 ms | 164 to 194 ms |
-| 4 inference threads (20 sentences; three runs) | 32.2 to 38.1 ms | 66.0 to 81.0 ms | 105 to 191 ms |
+| `Intel Xeon 6975P-C`, three runs | 31.4 to 33.3 ms | 61.7 to 64.0 ms | 105 to 125 ms |
+| 1 inference thread (20 sentences; five runs) | 62.9 to 72.9 ms | 118 to 143 ms | 162 to 194 ms |
+| 4 inference threads (20 sentences; four runs) | 31.5 to 38.1 ms | 64.8 to 81.0 ms | 86 to 191 ms |
 
 These are in the range of the in-process numbers
 ([Time to a verified result](#time-to-a-verified-result): p50 21.6 to
@@ -887,8 +887,8 @@ cost of the two process boundaries was not isolated on one machine. A round
 trip through one of them costs tens of microseconds
 ([Latency through the engine host](#latency-through-the-engine-host)).
 Four threads are no faster than two on four cores. From the Windows package
-as installed (four runs on other `AMD EPYC` processors, ten sentences): p50
-42.0 to 52.5 ms, p95 79.3 to 98.6 ms.
+as installed (five runs on other `AMD EPYC` processors, ten sentences): p50
+42.0 to 52.5 ms, p95 79.3 to 98.9 ms.
 
 **The keystroke path while the model works.** One key through the host and
 its best candidate back, on a connection that gets updates, against the
@@ -896,8 +896,8 @@ same keys on one that does not:
 
 | | p50 | p95 | p99 | max |
 | --- | --- | --- | --- | --- |
-| lane idle | 38.5 to 50.8 µs | 48.6 to 67.2 µs | 55.9 to 81.6 µs | 89 to 699 µs |
-| lane verifying | 76.2 to 81.0 µs | 162 to 177 µs | 202 to 228 µs | 280 to 597 µs |
+| lane idle | 34.5 to 50.8 µs | 47.4 to 67.2 µs | 55.9 to 81.6 µs | 89 to 699 µs |
+| lane verifying | 68.2 to 81.0 µs | 162 to 177 µs | 202 to 228 µs | 280 to 597 µs |
 
 A key costs 30 to 40 µs more while the lane is busy (the request for the
 verification is handed over, and two more threads are awake), and never
@@ -909,10 +909,10 @@ four cores:
 
 | Busy threads | Keys whose verified result arrived before the next key | Key to verified result, p50 / p95 | Keystroke path, p50 / p99 / max |
 | --- | --- | --- | --- |
-| 0 | 100% | 35.0 to 41.5 ms / 63.0 to 80.7 ms | 134 to 278 µs / 238 to 584 µs / 0.26 to 2.1 ms |
-| 2 | 93.6 to 98.3% | 55.5 to 70.6 ms / 107 to 137 ms | 119 to 137 µs / 0.35 to 1.7 ms / 2.0 to 3.8 ms |
-| 3 (three runs) | 3.7 to 6.1% | 204 to 211 ms / 334 to 503 ms | 123 to 130 µs / 3.0 to 3.2 ms / 3.2 to 4.0 ms |
-| 4 | 0% | none | 76 to 115 µs / 2.0 to 3.0 ms / 3.5 to 5.7 ms |
+| 0 | 100% | 34.7 to 41.5 ms / 61.9 to 80.7 ms | 134 to 278 µs / 238 to 584 µs / 0.26 to 2.1 ms |
+| 2 | 93.2 to 98.3% | 55.5 to 70.6 ms / 107 to 137 ms | 119 to 137 µs / 0.35 to 2.3 ms / 2.0 to 3.8 ms |
+| 3 (four runs) | 3.7 to 7.1% | 203 to 211 ms / 334 to 503 ms | 123 to 130 µs / 3.0 to 3.2 ms / 3.2 to 4.0 ms |
+| 4 | 0% | none | 72 to 115 µs / 2.0 to 3.0 ms / 3.5 to 5.7 ms |
 
 The lane gives way completely, which is what lowering its priority asks
 for, and more abruptly than one would wish: as soon as there are more busy
@@ -926,11 +926,11 @@ enforced by telling the inference process to stop, and under this load it
 took up to 166 ms to do so. (The lane's first version had a 17.5 s outlier
 while a build was running.) On the other systems the picture is less
 clear. With four busy threads the macOS runner (three cores) verified
-every key of its short smoke run, both times it ran. The Windows runners
-verified 30 to 42% of the keys typed through the installed package (four
-runs), and in the smoke run 88%, 79% and 4% (three runs, 24 keys each):
-below-normal priority on Windows is sometimes as much of a cliff as nice 10
-on Linux.
+every key of its short smoke run, all three times it ran. The Windows
+runners verified 30 to 42% of the keys typed through the installed package
+in four runs and 6% in a fifth, and in the smoke run 88%, 79%, 4% and 75%
+(four runs, 24 keys each): below-normal priority on Windows is sometimes as
+much of a cliff as nice 10 on Linux.
 
 **Accuracy through the host** is the accuracy in one process:
 
@@ -970,11 +970,12 @@ And the rule that the model may not overrule a word the user taught buys
 nothing measurable here: the simulated user never disagrees with the
 reference, so the cases where the rule matters (a user who wants their
 spelling whatever the model thinks) are not in the data. It is kept for
-them. The last two rows are from one run. Two earlier runs gave 1266 and
-1269 for the first of them and 1270 and 1271 for the second, on the same
-processor: the host then recorded a verified conversion as told to the
-frontend a moment after writing it, and a commit that arrived in between
-was not learned as a correction of it. That is fixed, and
+them. The last two rows are from two runs, one on each processor, that
+agree in every figure. Two earlier runs gave 1266 and 1269 for the first of
+them and 1270 and 1271 for the second, on the same processor: the host then
+recorded a verified conversion as told to the frontend a moment after
+writing it, and a commit that arrived in between was not learned as a
+correction of it. That is fixed, and
 [`docs/learning.md`](docs/learning.md#with-the-neural-lane) has the
 details. The host's answers without the lane were compared with the
 in-process simulation of the same commits: 0 of 2,167 differ.
