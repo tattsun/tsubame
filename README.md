@@ -60,6 +60,7 @@ searches only the paths whose text starts with a given string.
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
 
 Inside the core:
@@ -156,6 +157,34 @@ Things to keep in mind when reading this number:
   the first ten candidates: the room a verifier has to work with before it
   needs words the dictionary does not have.
 * CI fails if top-1 accuracy drops below 53%.
+
+### Accuracy on the larger evaluation set
+
+AJIMEE-Bench is the number to compare with other input methods; it is too
+small to develop against. For that there is a set of 4,068 sentences derived
+from the [KNB corpus](https://nlp.ist.i.kyoto-u.ac.jp/kuntt/) (blog articles
+with hand-checked readings, BSD-3-Clause), split by author into a dev half for
+tuning and a held-out half for confirming:
+
+```sh
+target/release/tsubame bench derive --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json
+```
+
+| Set | Items | Top-1 accuracy (95% interval) | Top-10 | Mean CER |
+| --- | --- | --- | --- | --- |
+| KNB dev | 2,167 | **46.5%** (44.4–48.6) | 76.3% | 6.27% |
+| KNB held-out | 1,901 | **49.9%** (47.6–52.1) | 81.2% | 5.49% |
+
+Same engine and dictionary as above. The report also breaks results down by
+length, topic and content, sorts failures into kinds, and compares two runs
+item by item (`--dump`, `--baseline`), which is how a one-point change is
+told from noise. About a third of the failures are homophones that need the
+sentence to decide; more than half differ from what the author wrote only in
+spelling (`色々` for `いろいろ`), which no engine can fully match.
+[`docs/evaluation.md`](docs/evaluation.md) has the sources that were
+considered, the derivation rules, the error analysis and the limits of the
+measure. CI fails if dev accuracy drops below 46%.
 
 ### Latency
 
@@ -282,6 +311,8 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
   A dictionary compiled from it is a derivative work: distribute
   [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) with it.
 * **AJIMEE-Bench** evaluation data, CC BY-SA 3.0, used only as benchmark input.
+* **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
+  from which `tsubame bench derive` builds the larger evaluation set.
 
 The dictionaries used by the tests are tiny and hand-written for this project.
 Model weights for later milestones (CC BY-SA 4.0) will likewise be downloaded,

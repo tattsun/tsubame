@@ -9,13 +9,15 @@ Contents
 
   1. Mozc open-source dictionary data (default dictionary source)
   2. AJIMEE-Bench (accuracy benchmark data)
-  3. Rust crates compiled into tsubame binaries
+  3. KNB corpus (source of the larger evaluation set)
+  4. Rust crates compiled into tsubame binaries
 
-Nothing in sections 1 and 2 is stored in this repository. Both are downloaded
-by scripts/fetch-data.sh at pinned upstream commits with SHA-256 checks. The
-small dictionaries used by the test suite (crates/tsubame-core/src/testutil.rs
-and crates/tsubame-core/tests/fixtures) were written for tsubame and are not
-derived from any of the data below.
+Nothing in sections 1 to 3 is stored in this repository. All of it is
+downloaded by scripts/fetch-data.sh, at pinned upstream commits or as a pinned
+release archive, with SHA-256 checks. The small dictionaries and corpus
+fragments used by the test suite (crates/tsubame-core/src/testutil.rs,
+crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) were
+written for tsubame and are not derived from any of the data below.
 
 
 -------------------------------------------------------------------------------
@@ -171,7 +173,57 @@ no code was copied from it.
 
 
 -------------------------------------------------------------------------------
-3. Rust crates compiled into tsubame binaries
+3. KNB corpus (Kyoto University and NTT Blog Corpus)
+-------------------------------------------------------------------------------
+
+Source:   https://nlp.ist.i.kyoto-u.ac.jp/kuntt/
+Release:  KNBC_v1.0_090925_utf8.tar.bz2 (version 1.0, UTF-8 edition)
+SHA-256:  2df066f321f57413dc94404a60273b84a85c67b55fc5d2c8a34926074c1b83a4
+Files:    corpus1/ (one file per sentence: words and their readings)
+Used for: `tsubame bench derive` reads the corpus and writes the dev and
+          held-out evaluation sets (reading, expected text, left context) that
+          `tsubame bench accuracy` runs on. Neither the corpus nor the derived
+          files are compiled into tsubame or redistributed. The derived files
+          consist of the corpus's text and readings: if you pass them on, pass
+          on the notice below with them.
+
+The corpus is 249 blog articles written for it by university students and
+annotated by hand; see its README.txt and: 橋本 力, 黒橋 禎夫, 河原 大輔,
+新里 圭司, 永田 昌明. 構文・照応・評判情報つきブログコーパスの構築.
+言語処理学会 第15回年次大会, pp.614-617, 2009.
+
+The license below is reproduced from the README.txt in the archive. It is the
+3-clause BSD license in Japanese.
+
+Copyright (c) 2009, 京都大学大学院情報学研究科黒橋研究室
+All rights reserved.
+
+ソースコード形式かバイナリ形式か、変更するかしないかを問わず、以下の条
+件を満たす場合に限り、再頒布および使用が許可されます。
+
+    * ソースコードを再頒布する場合、上記の著作権表示、本条件一覧、およ
+      び下記免責条項を含めること。
+    * バイナリ形式で再頒布する場合、頒布物に付属のドキュメント等の資料
+      に、上記の著作権表示、本条件一覧、および下記免責条項を含めること。
+    * 書面による特別の許可なしに、本ソフトウェアから派生した製品の宣伝
+      または販売促進に、京都大学大学院情報学研究科黒橋研究室の名前また
+      はコントリビューターの名前を使用してはならない。
+
+本ソフトウェアは、著作権者およびコントリビューターによって「現状のまま」
+提供されており、明示黙示を問わず、商業的な使用可能性、および特定の目的
+に対する適合性に関する暗黙の保証も含め、またそれに限定されない、いかな
+る保証もありません。著作権者もコントリビューターも、事由のいかんを問わ
+ず、損害発生の原因いかんを問わず、かつ責任の根拠が契約であるか厳格責任
+であるか（過失その他の）不法行為であるかを問わず、仮にそのような損害が
+発生する可能性を知らされていたとしても、本ソフトウェアの使用によって発
+生した（代替品または代用サービスの調達、使用の喪失、データの喪失、利益
+の喪失、業務の中断も含め、またそれに限定されない）直接損害、間接損害、
+偶発的な損害、特別損害、懲罰的損害、または結果損害について、一切責任を
+負わないものとします。
+
+
+-------------------------------------------------------------------------------
+4. Rust crates compiled into tsubame binaries
 -------------------------------------------------------------------------------
 
 memmap2 (https://github.com/RazrFalcon/memmap2-rs), MIT OR Apache-2.0

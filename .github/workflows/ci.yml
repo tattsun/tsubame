@@ -87,6 +87,7 @@ jobs:
           path: |
             data/mozc
             data/ajimee
+            data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
       - name: Fetch pinned data
         run: scripts/fetch-data.sh data
@@ -106,6 +107,27 @@ jobs:
         run: |
           target/release/tsubame bench latency --data data/ajimee/evaluation_items.json \
             | tee latency.txt
+      # The larger evaluation set (docs/evaluation.md). Deriving it fails if
+      # the result is not the reference set, so everyone measures the same
+      # items. The dev half runs every time, with a floor. The held-out half
+      # exists to confirm what was tuned on dev, not to be studied: it runs
+      # only on pushes to main, never on pull requests, so that nobody
+      # iterates against its numbers while working on a change, and only its
+      # totals are printed. A gap opening between the two is still seen after
+      # each merge.
+      - name: Derive the evaluation set (KNB corpus)
+        run: |
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+      - name: Accuracy (KNB corpus, dev)
+        run: |
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --fail-under 46 | tee accuracy-knbc-dev.txt
+      - name: Accuracy (KNB corpus, held-out, totals only, main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          target/release/tsubame bench accuracy --data data/eval/knbc-heldout.json \
+            --summary | tee accuracy-knbc-heldout.txt
       - name: Summary
         if: always()
         run: |
@@ -117,6 +139,20 @@ jobs:
             echo '### Latency (shared CI runner; expect noise)'
             echo '```'
             cat latency.txt 2>/dev/null || echo 'not run'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary (KNB corpus evaluation set)
+        if: always()
+        run: |
+          {
+            echo '### Accuracy, KNB corpus dev set'
+            echo '```'
+            cat accuracy-knbc-dev.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### Accuracy, KNB corpus held-out set'
+            echo '```'
+            cat accuracy-knbc-heldout.txt 2>/dev/null \
+              || echo 'not run (only on pushes to main)'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
