@@ -37,11 +37,13 @@ use std::time::Duration;
 
 use tsubame_host::event::Event;
 use tsubame_host::late::StubLateSource;
+use tsubame_host::neural::NeuralOptions;
 use tsubame_host::{Host, HostError, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::proto::{EngineState, NeuralState, NeuralStatus};
 use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{Endpoint, TransportError};
+use tsubame_ipc::worker::restriction;
 
 const USAGE: &str = "\
 tsubame-host: the tsubame engine host
@@ -58,6 +60,23 @@ serve: listen for frontends of the current user and convert for them
                                 Development aid: push the second-best candidate
                                 MS milliseconds after each keystroke, standing
                                 in for the neural lane
+        --no-neural             Convert with the dictionary alone: start no
+                                inference process
+        --infer <FILE>          The inference program
+                                [default: tsubame-infer next to this program]
+        --model <FILE>          The model file; the host never downloads one
+                                [default: models/<model>.gguf next to this
+                                program]
+        --neural-threads <N>    Threads the model computes with
+                                [default: half the processors, at most 4]
+        --neural-budget-ms <MS> Time one verification may take; 0: no limit
+                                [default: 500]
+        --neural-shown-after-ms <MS>
+                                A verified conversion counts as seen by the
+                                user once the frontend has had it this long
+                                [default: 250]
+        --neural-ignore-taught  Experiments only: let the model overrule what
+                                the user taught
         --user-data-dir <DIR>   Where the user dictionary and the learning
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
@@ -91,6 +110,13 @@ struct Args {
     runtime_dir: Option<String>,
     max_connections: Option<usize>,
     stub_late_updates: Option<u64>,
+    no_neural: bool,
+    infer: Option<String>,
+    model: Option<String>,
+    neural_threads: Option<usize>,
+    neural_budget_ms: Option<u64>,
+    neural_shown_after_ms: Option<u64>,
+    neural_ignore_taught: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
     quiet: bool,
@@ -129,6 +155,19 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--stub-late-updates" => {
                 args.stub_late_updates = Some(number(name, value(name)?)?);
             }
+            "--no-neural" => args.no_neural = true,
+            "--infer" => args.infer = Some(value(name)?),
+            "--model" => args.model = Some(value(name)?),
+            "--neural-threads" => {
+                args.neural_threads = Some(number(name, value(name)?)? as usize);
+            }
+            "--neural-budget-ms" => {
+                args.neural_budget_ms = Some(number(name, value(name)?)?);
+            }
+            "--neural-shown-after-ms" => {
+                args.neural_shown_after_ms = Some(number(name, value(name)?)?);
+            }
+            "--neural-ignore-taught" => args.neural_ignore_taught = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
             "-q" | "--quiet" => args.quiet = true,
@@ -220,6 +259,7 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     if let Some(millis) = args.stub_late_updates {
         options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(millis))));
     }
+    options.neural = neural_options(args);
     options.user_data.dir = user_data_dir(args);
     if !args.quiet {
         // A log nobody reads any more (a closed pipe) must not stop the
@@ -248,6 +288,45 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
             ExitCode::from(EXIT_FAILURE)
         }
     }
+}
+
+/// The neural lane this host is to have, if any. A lane whose model or
+/// inference program is missing is still a lane: it says so in its status
+/// and the host converts with the dictionary alone.
+fn neural_options(args: &Args) -> Option<NeuralOptions> {
+    // The stub stands in for the lane; two sources of updates would only
+    // confuse whoever is developing a frontend against it.
+    if args.no_neural || args.stub_late_updates.is_some() {
+        return None;
+    }
+    let absolute = |path: &String| {
+        let path = std::path::PathBuf::from(path);
+        std::path::absolute(&path).unwrap_or(path)
+    };
+    let mut options = match (&args.infer, &args.model) {
+        (Some(infer), Some(model)) => NeuralOptions::new(absolute(infer), absolute(model)),
+        _ => NeuralOptions::installed()?,
+    };
+    if let Some(infer) = &args.infer {
+        options.program = absolute(infer);
+    }
+    if let Some(model) = &args.model {
+        options.model = absolute(model);
+    }
+    if let Some(threads) = args.neural_threads {
+        options.threads = threads.clamp(1, 64);
+    }
+    if let Some(budget) = args.neural_budget_ms {
+        options.budget = (budget > 0).then(|| Duration::from_millis(budget));
+    }
+    if let Some(millis) = args.neural_shown_after_ms {
+        options.shown_after = Duration::from_millis(millis);
+    }
+    if args.neural_ignore_taught {
+        options.verify.taught_margin = options.verify.min_margin;
+        options.verify.refuse_corrected = false;
+    }
+    Some(options)
 }
 
 /// Where this host keeps the user's data, if anywhere.
@@ -279,14 +358,83 @@ fn user_data_dir(args: &Args) -> Option<std::path::PathBuf> {
     PrivateDir::default_path()
 }
 
+/// Names of the bits of [`restriction`], for people.
+fn restrictions(bits: u16) -> String {
+    let names = [
+        (restriction::FILES, "no files"),
+        (restriction::SOCKETS, "no sockets"),
+        (restriction::PROCESSES, "no child processes"),
+        (restriction::PRIORITY, "low priority"),
+        (restriction::NO_DUMP, "no core dump"),
+    ];
+    let held: Vec<&str> = names
+        .iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if held.is_empty() {
+        "none".to_string()
+    } else {
+        held.join(", ")
+    }
+}
+
+fn print_neural(neural: &NeuralStatus) {
+    println!("  neural lane         {}", neural.state.describe());
+    if neural.state == NeuralState::Off {
+        return;
+    }
+    let budget = match neural.budget_millis {
+        0 => "no time limit".to_string(),
+        millis => format!("{millis} ms per verification"),
+    };
+    println!("    settings          {} threads, {budget}", neural.threads);
+    if !neural.model.is_empty() {
+        println!("    model             {}", neural.model);
+        println!("    runtime           {}", neural.runtime);
+        println!(
+            "    last start        {} ms (hashing the model {} ms, loading it {} ms); \
+             one pass {} ms",
+            neural.start_millis,
+            neural.hash_millis,
+            neural.load_millis,
+            neural.warm_micros / 1000
+        );
+    }
+    if neural.worker_pid != 0 {
+        println!(
+            "    inference process {}; taken away: {}",
+            neural.worker_pid,
+            restrictions(neural.restrictions)
+        );
+    }
+    println!(
+        "    verified          {} ({} changed the first candidate), {} abandoned, \
+         {} out of time",
+        neural.verified, neural.changed, neural.abandoned, neural.timeouts
+    );
+    println!(
+        "    times             latest {} ms, longest {} ms; stopping for a new reading \
+         took at most {} ms",
+        neural.last_micros / 1000,
+        neural.longest_micros / 1000,
+        neural.cancel_micros / 1000
+    );
+    println!(
+        "    processes         {} started, {} failed",
+        neural.starts, neural.faults
+    );
+}
+
 fn status(endpoint: &Endpoint) -> ExitCode {
     let status = Client::connect(endpoint, ClientOptions::default()).and_then(|c| {
         let status = c.status()?;
         // Counts only; a host that is still warming up has none to give.
-        Ok((status, c.user_data().ok()))
+        // An older host does not know the last question.
+        Ok((status, c.user_data().ok(), c.neural_status().ok()))
     });
     match status {
-        Ok((status, user_data)) => {
+        Ok((status, user_data, neural)) => {
             let state = match status.state {
                 EngineState::Warming => "warming up",
                 EngineState::Ready => "ready",
@@ -313,6 +461,9 @@ fn status(endpoint: &Endpoint) -> ExitCode {
                 ),
                 Some(_) => println!("  user data           none"),
                 None => {}
+            }
+            if let Some(neural) = neural {
+                print_neural(&neural);
             }
             if status.state == EngineState::Ready {
                 ExitCode::SUCCESS

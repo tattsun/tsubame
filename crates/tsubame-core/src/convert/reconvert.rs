@@ -178,7 +178,7 @@ impl Session {
                     ..word.clone()
                 });
             }
-            let (_, step) = part.learn(user, &wanted);
+            let (_, step) = part.learn(user, &wanted, None);
             changes.extend(step);
         }
         changes

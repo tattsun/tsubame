@@ -1,7 +1,8 @@
 name: Fuzz
 
-# Fuzzes the IPC decoders (see fuzz/README.md): weekly, on demand for a
-# chosen time, and briefly on pull requests that touch the protocol code.
+# Fuzzes the decoders of both IPC formats (see fuzz/README.md): weekly, on
+# demand for a chosen time, and briefly on pull requests that touch the
+# protocol code.
 on:
   schedule:
     - cron: "23 4 * * 1"
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - crates/tsubame-ipc/src/proto/**
+      - crates/tsubame-neural/src/wire.rs
       - fuzz/**
       - .github/workflows/fuzz.yml
 
@@ -20,9 +22,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every
+# other run (a push to main, a scheduled or manual run) gets a group of its
+# own and is never cancelled: with a shared group, GitHub would still drop a
+# run that is waiting when a third one arrives, and the run on main is the
+# only one that evaluates the held-out set.
 concurrency:
-  group: fuzz-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -42,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [decode_request, decode_reply, frames]
+        target: [decode_request, decode_reply, frames, wire_request, wire_reply, wire_frames]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

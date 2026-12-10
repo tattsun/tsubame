@@ -3,8 +3,9 @@
 //! Each connection has its own thread, its own composition state and its own
 //! settings. Nothing a frontend sends can reach the composition of another
 //! connection. What connections share are the read-only dictionary, the
-//! late-update thread, and the user's own data: the user dictionary and what
-//! commits have taught, which every connection of the user converts with.
+//! late-update thread, the neural lane, and the user's own data: the user
+//! dictionary and what commits have taught, which every connection of the
+//! user converts with.
 //! Changing that data only touches memory; a thread of its own writes it to
 //! disk (`userdata`), so no request waits for a file.
 //!
@@ -21,26 +22,29 @@
 //! * a panic while handling a request ends that connection only.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{Composer, EntryError, RomajiTable, Session};
+use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session};
 use tsubame_ipc::proto::codec::{
-    DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, composition_overhead,
-    decode_request, encode_reply, entry_len, fit_candidates, fit_texts, phrase_len,
+    DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, UPDATE_OVERHEAD,
+    composition_overhead, decode_request, encode_reply, entry_len, fit_candidates, fit_texts,
+    phrase_len,
 };
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
     MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, Reply,
-    Request, Segment, Setting, Status, TextList, UserDataStatus, UserEntry, Want,
+    Request, Segment, Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
+    Want,
 };
 use tsubame_ipc::transport::Connection;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
+use crate::neural::NeuralRequest;
 use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
 
@@ -86,6 +90,55 @@ struct State {
     late: Want,
     /// The frontend is in a place whose text must not be kept.
     secure: bool,
+    /// The part of the reading that the neural lane verifies: the reading
+    /// without keys that are not a kana yet. See [`lane_part`].
+    lane_reading: String,
+    /// Counts every change that makes what the neural lane has done for
+    /// this connection worthless: another lane reading, another left
+    /// context, secure input or late updates switched. What the lane does
+    /// is tagged with it.
+    generation: u64,
+    /// What the neural lane found for the current generation.
+    verified: Option<VerifiedResult>,
+}
+
+/// A conversion the neural lane has verified.
+struct VerifiedResult {
+    /// The conversion of the lane reading.
+    candidate: tsubame_core::Candidate,
+    /// When the frontend was first given it, if it was.
+    told: Option<Instant>,
+}
+
+impl VerifiedResult {
+    /// The verified conversion as it applies to the connection's reading
+    /// at this moment: itself, or, when keys that are not a kana yet follow
+    /// the part that was verified, the best conversion of the whole that
+    /// starts with it. `None` if there is no such conversion.
+    fn now(&self, lane_reading: &str, session: &mut Session) -> Option<tsubame_core::Candidate> {
+        if session.reading() == lane_reading {
+            return Some(self.candidate.clone());
+        }
+        session
+            .candidates_with_prefix(&self.candidate.text, 1)
+            .pop()
+    }
+}
+
+/// The part of `reading` that the neural lane is asked about.
+///
+/// Keys that are not a kana yet (`pending`: the `k` of a `か` to come) are
+/// part of the reading the dictionary lane converts, because the frontend
+/// shows them, but the next key replaces them. Verifying them would be
+/// work thrown away, and worse, it would end the verification of the kana
+/// before them just when the user is typing fastest. They are left out: a
+/// key that is not a kana yet leaves the lane to its work.
+fn lane_part<'a>(reading: &'a str, pending: &str) -> &'a str {
+    if pending.is_empty() {
+        return reading;
+    }
+    // A lone `n` is in the reading as `ん` already: nothing to leave out.
+    reading.strip_suffix(pending).unwrap_or(reading)
 }
 
 /// A connection as the rest of the host sees it.
@@ -98,6 +151,8 @@ pub(crate) struct Conn {
     state: Mutex<State>,
     /// Copy of `State::revision` readable without the lock.
     revision: AtomicU32,
+    /// Copy of `State::generation` readable without the lock.
+    generation: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -116,8 +171,12 @@ impl Conn {
                 revision: 0,
                 late: Want::NONE,
                 secure: false,
+                lane_reading: String::new(),
+                generation: 0,
+                verified: None,
             }),
             revision: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
         }
     }
@@ -235,6 +294,106 @@ impl Conn {
         let core = state.core.as_mut()?;
         Some(core.session.candidates_with_prefix(prefix, n))
     }
+
+    /// Whether work done for `generation` can no longer be used.
+    pub(crate) fn is_outdated(&self, generation: u64) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != generation
+    }
+
+    /// Takes what the neural lane found for `generation`: keeps it for
+    /// later requests and pushes it to the frontend, the verified
+    /// conversion first and the dictionary's own candidates after it.
+    /// `added` are the words the lane's lattice has that the dictionary
+    /// does not; the connection's lattice gets them too, so that it can
+    /// produce the verified conversion itself and so that a commit of it
+    /// teaches the word. Returns false, doing nothing, if the connection
+    /// has moved on.
+    pub(crate) fn deliver_verified(
+        &self,
+        shared: &Shared,
+        generation: u64,
+        reading: &str,
+        candidate: tsubame_core::Candidate,
+        added: &[AddedWord],
+    ) -> bool {
+        let update = {
+            let Ok(mut state) = self.state.lock() else {
+                return false;
+            };
+            if self.closed.load(Ordering::SeqCst)
+                || state.generation != generation
+                || state.secure
+                || state.lane_reading != reading
+            {
+                return false;
+            }
+            let state = &mut *state;
+            let want = state.late;
+            let wanted = usize::from(want.candidates);
+            let Some(core) = state.core.as_mut() else {
+                return false;
+            };
+            for word in added {
+                core.session
+                    .add_word(word.start, word.end, &word.surface, word.class);
+            }
+            let mut verified = VerifiedResult {
+                candidate,
+                told: None,
+            };
+            let update = match verified.now(&state.lane_reading, &mut core.session) {
+                Some(first) if wanted > 0 => {
+                    let mut candidates = vec![to_wire(first.clone(), want.segments)];
+                    candidates.extend(
+                        core.session
+                            .candidates(wanted)
+                            .into_iter()
+                            .filter(|other| other.text != first.text)
+                            .take(wanted - 1)
+                            .map(|other| to_wire(other, want.segments)),
+                    );
+                    let truncated = fit_candidates(&mut candidates, UPDATE_OVERHEAD);
+                    Some(Reply::Update(Update {
+                        revision: state.revision,
+                        source: UpdateSource::Neural,
+                        candidates,
+                        truncated,
+                        last: true,
+                    }))
+                }
+                // Nothing to say about the reading as it is now; kept for
+                // when the keys after the verified part are gone.
+                _ => None,
+            };
+            // Told from before it is on the wire, not from after: the
+            // frontend can answer an update the moment it has it, and a
+            // commit that arrives then has to find the conversion told.
+            // Recording it after the push left a gap in which such a commit
+            // was not taken as a correction of what the frontend had.
+            let told = update.as_ref().map(|_| Instant::now());
+            verified.told = told;
+            state.verified = Some(verified);
+            update.map(|update| (update, told))
+        };
+        let Some((update, told)) = update else {
+            return true;
+        };
+        // Checked again as late as possible; the frontend's client makes
+        // the final decision, because the two can still cross on the wire.
+        if self.is_outdated(generation) || !self.push(&update, shared.timeouts.push) {
+            // Not told after all. (A connection that moved on has dropped
+            // the result already.)
+            if let Ok(mut state) = self.state.lock()
+                && state.generation == generation
+                && let Some(verified) = &mut state.verified
+                && verified.told == told
+            {
+                verified.told = None;
+            }
+            return false;
+        }
+        true
+    }
 }
 
 /// What handling one request produced.
@@ -277,17 +436,45 @@ fn tail(text: &str, max: usize) -> &str {
 }
 
 impl State {
-    fn bump(&mut self, conn: &Conn) -> u32 {
+    /// Starts a new revision. What the neural lane found, or is finding,
+    /// is not affected: that depends on [`State::touch`].
+    fn renumber(&mut self, conn: &Conn) -> u32 {
         self.revision = self.revision.wrapping_add(1);
         conn.revision.store(self.revision, Ordering::SeqCst);
         self.revision
     }
 
-    fn set_left_context(&mut self, text: &str) {
-        self.left_context = tail(text, MAX_CONTEXT_BYTES).to_string();
+    /// Marks everything the neural lane has done or is doing for this
+    /// connection as outdated.
+    fn touch(&mut self, conn: &Conn) {
+        self.generation += 1;
+        conn.generation.store(self.generation, Ordering::SeqCst);
+        self.verified = None;
+    }
+
+    fn set_left_context(&mut self, conn: &Conn, text: &str) {
+        let text = tail(text, MAX_CONTEXT_BYTES);
+        if text == self.left_context {
+            return;
+        }
+        self.left_context = text.to_string();
         if let Some(core) = &mut self.core {
             core.session.set_left_context(&self.left_context);
         }
+        self.touch(conn);
+    }
+
+    /// What the neural lane should look at in the connection's current
+    /// state, if anything: a reading, of a frontend that wants updates and
+    /// is not in secure input.
+    fn neural_request(&self) -> Option<NeuralRequest> {
+        if self.late.candidates == 0 || self.secure || self.lane_reading.is_empty() {
+            return None;
+        }
+        Some(NeuralRequest {
+            reading: self.lane_reading.clone(),
+            position: self.core.as_ref()?.session.position(),
+        })
     }
 
     /// Ends the composition: nothing typed, nothing to convert.
@@ -297,7 +484,9 @@ impl State {
             core.composer.clear();
             core.session.set_reading("");
         }
-        self.bump(conn)
+        self.lane_reading.clear();
+        self.touch(conn);
+        self.renumber(conn)
     }
 
     /// The core, created on first use; an error code if the engine cannot
@@ -337,7 +526,27 @@ impl State {
         } else {
             core.session.candidates(usize::from(want.candidates))
         };
-        let revision = self.bump(conn);
+        let lane_reading = lane_part(&reading, &pending);
+        if self.lane_reading != lane_reading {
+            self.lane_reading.clear();
+            self.lane_reading.push_str(lane_reading);
+            self.touch(conn);
+        }
+        let revision = self.renumber(conn);
+        // The best there is at this moment. For a new reading that is the
+        // dictionary's draft; after a key that is not a kana yet (or when
+        // such a key was taken back) it may already be what the neural
+        // lane verified for the kana before it.
+        let mut shown = draft.clone();
+        if want.candidates > 0
+            && let (Some(verified), Some(core)) = (&mut self.verified, &mut self.core)
+            && let Some(first) = verified.now(&self.lane_reading, &mut core.session)
+        {
+            shown.retain(|other| other.text != first.text);
+            shown.insert(0, first);
+            shown.truncate(usize::from(want.candidates));
+            verified.told.get_or_insert_with(Instant::now);
+        }
 
         let late =
             (self.late.candidates > 0 && shared.late.is_some() && !reading.is_empty()).then(|| {
@@ -354,7 +563,7 @@ impl State {
             kana,
             pending,
             reading,
-            candidates: draft
+            candidates: shown
                 .into_iter()
                 .map(|c| to_wire(c, want.segments))
                 .collect(),
@@ -411,9 +620,20 @@ impl State {
                     host_version: env!("CARGO_PKG_VERSION").to_string(),
                     dictionary_entries,
                     connections: shared.connection_count().min(usize::from(u16::MAX)) as u16,
-                    late_updates_available: shared.late.is_some(),
+                    late_updates_available: shared.late.is_some()
+                        || shared
+                            .neural
+                            .as_ref()
+                            .is_some_and(|lane| lane.is_available()),
                 }))
             }
+            Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(
+                shared
+                    .neural
+                    .as_ref()
+                    .map(|lane| lane.status())
+                    .unwrap_or_default(),
+            )),
             Request::Input { keys, want } => {
                 let base_len = self.base.len();
                 let core = match self.core(shared) {
@@ -450,16 +670,29 @@ impl State {
                 self.composition(shared, conn, want)
             }
             Request::Candidates { want, prefix } => {
-                let core = match self.core(shared) {
-                    Ok(core) => core,
-                    Err(code) => return Outcome::error(code),
-                };
-                let found = if want.candidates == 0 {
+                if let Err(code) = self.core(shared) {
+                    return Outcome::error(code);
+                }
+                let core = self.core.as_mut().expect("the core was just created");
+                let mut found = if want.candidates == 0 {
                     Vec::new()
                 } else {
                     core.session
                         .candidates_with_prefix(&prefix, usize::from(want.candidates))
                 };
+                // The best there is at this moment: what the neural lane
+                // verified for this reading, if it has and it fits what was
+                // asked for.
+                if want.candidates > 0
+                    && let Some(verified) = &mut self.verified
+                    && let Some(first) = verified.now(&self.lane_reading, &mut core.session)
+                    && first.text.starts_with(&prefix)
+                {
+                    found.retain(|other| other.text != first.text);
+                    found.insert(0, first);
+                    found.truncate(usize::from(want.candidates));
+                    verified.told.get_or_insert_with(Instant::now);
+                }
                 let mut candidates: Vec<Candidate> = found
                     .into_iter()
                     .map(|c| to_wire(c, want.segments))
@@ -477,7 +710,19 @@ impl State {
                     // off or the connection is in secure input), remembers
                     // the class of the last word, and extends its context.
                     Some(core) => {
-                        core.session.commit(&text);
+                        // If the frontend has had a verified conversion for
+                        // long enough to have shown it, a commit of
+                        // something else is a correction of that too.
+                        let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
+                        let shown = self.verified.as_ref().and_then(|verified| {
+                            let told = verified.told?;
+                            if told.elapsed() < patience? {
+                                return None;
+                            }
+                            verified.now(&self.lane_reading, &mut core.session)
+                        });
+                        core.session
+                            .commit_shown(&text, shown.as_ref().map(|shown| shown.text.as_str()));
                         self.left_context.clear();
                         self.left_context.push_str(core.session.left_context());
                     }
@@ -497,6 +742,8 @@ impl State {
                 {
                     self.left_context.clear();
                     self.left_context.push_str(core.session.left_context());
+                    // What is before the cursor is not what it was.
+                    self.touch(conn);
                 }
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
@@ -651,7 +898,10 @@ impl State {
                 Err(code) => Outcome::error(code),
             },
             Request::Configure(Setting::SecureInput(on)) => {
-                self.secure = on;
+                if self.secure != on {
+                    self.secure = on;
+                    self.touch(conn);
+                }
                 if let Some(core) = &mut self.core {
                     core.session.set_private(on);
                 }
@@ -664,13 +914,16 @@ impl State {
                 Outcome::reply(Reply::Ack { revision })
             }
             Request::SetLeftContext { text } => {
-                self.set_left_context(&text);
+                self.set_left_context(conn, &text);
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
                 })
             }
             Request::Configure(Setting::LateUpdates(want)) => {
-                self.late = want;
+                if self.late != want {
+                    self.late = want;
+                    self.touch(conn);
+                }
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
                 })
@@ -766,17 +1019,23 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
 
     // The state lock is released before anything is written, so a frontend
     // that reads slowly never holds up the late-update thread's searches.
-    let outcome = {
+    let (outcome, neural) = {
         let Ok(mut state) = conn.state.lock() else {
             return Next::Close(CloseReason::Panicked);
         };
+        let before = state.generation;
         let outcome = catch_unwind(AssertUnwindSafe(|| state.handle(shared, conn, request)));
         if outcome.is_err() {
             // Marked before the lock is released, so that the late-update
             // thread never searches a half-updated session.
             conn.closed.store(true, Ordering::SeqCst);
         }
-        outcome
+        // Something changed that the neural lane's work depends on: what
+        // it is doing for this connection is to be dropped, and what it
+        // should do instead is this.
+        let neural = (outcome.is_ok() && shared.neural.is_some() && state.generation != before)
+            .then(|| (state.generation, state.neural_request()));
+        (outcome, neural)
     };
     let Ok(outcome) = outcome else {
         // The composition state may be half-updated; drop the connection so
@@ -807,6 +1066,10 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
             want: late.want,
         });
     }
+    // After the reply is on its way: the frontend does not wait for this.
+    if let (Some((generation, request)), Some(lane)) = (neural, &shared.neural) {
+        lane.submit(shared, conn, generation, request);
+    }
     Next::Continue
 }
 
@@ -821,6 +1084,9 @@ pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
         conn.linger(LINGER);
     }
     conn.close();
+    if let Some(lane) = &shared.neural {
+        lane.forget(conn.id);
+    }
     shared.remove_connection(conn.id);
     shared.emit(&Event::ConnectionClosed {
         id: conn.id,

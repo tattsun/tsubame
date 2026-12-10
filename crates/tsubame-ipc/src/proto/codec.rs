@@ -17,9 +17,10 @@ use super::{
     Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FRAME_HEADER_LEN,
     FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
     MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
-    MAX_KEYS_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES,
-    MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, Phrase, PhraseList, Reply, Request, Segment,
-    Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
+    MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES,
+    NeuralState, NeuralStatus, Phrase, PhraseList, Reply, Request, Segment, Setting, Status,
+    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -43,6 +44,8 @@ const T_CLEAR_LEARNING: u8 = 0x22;
 const T_ADD_ENTRY: u8 = 0x23;
 const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
+// Protocol 3.
+const T_NEURAL_STATUS: u8 = 0x26;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -56,6 +59,8 @@ const T_TEXT_LIST: u8 = 0x94;
 const T_COUNT: u8 = 0x95;
 const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
+// Protocol 3.
+const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 const T_UPDATE: u8 = 0xa0;
 const T_ERROR: u8 = 0xff;
 
@@ -187,6 +192,14 @@ impl<'a> Writer<'a> {
         self.u16(text.len() as u16);
         self.out.extend_from_slice(text.as_bytes());
         Ok(())
+    }
+
+    /// A string of printable ASCII: a name, not text.
+    fn label(&mut self, field: &'static str, text: &str, max: usize) -> Result<(), EncodeError> {
+        if !is_label(text.as_bytes()) {
+            return Err(EncodeError::InvalidValue(field));
+        }
+        self.string(field, text, max)
     }
 
     fn want(&mut self, want: Want) -> Result<(), EncodeError> {
@@ -343,6 +356,7 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.fixed(fixed)
         }),
         Request::UserData => framed(out, T_USER_DATA, seq, |_| Ok(())),
+        Request::NeuralStatus => framed(out, T_NEURAL_STATUS, seq, |_| Ok(())),
         Request::SetLearning { on } => framed(out, T_SET_LEARNING, seq, |w| {
             w.u8(u8::from(*on));
             Ok(())
@@ -472,6 +486,32 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u32(status.entries);
             w.u32(status.lessons);
             Ok(())
+        }),
+        Reply::NeuralStatus(status) => framed(out, T_NEURAL_STATUS_REPLY, seq, |w| {
+            w.u8(neural_state_to_wire(status.state));
+            w.u16(status.restrictions);
+            w.u16(status.threads);
+            for value in [
+                status.worker_pid,
+                status.starts,
+                status.faults,
+                status.timeouts,
+                status.verified,
+                status.changed,
+                status.abandoned,
+                status.budget_millis,
+                status.start_millis,
+                status.hash_millis,
+                status.load_millis,
+                status.warm_micros,
+                status.last_micros,
+                status.longest_micros,
+                status.cancel_micros,
+            ] {
+                w.u32(value);
+            }
+            w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
+            w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
         }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
@@ -633,6 +673,14 @@ impl<'a> Reader<'a> {
             Ok(text) => Ok(text.to_string()),
             Err(_) => Err(DecodeError::InvalidUtf8),
         }
+    }
+
+    fn label(&mut self, max: usize) -> Result<String, DecodeError> {
+        let text = self.string(max)?;
+        if !is_label(text.as_bytes()) {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok(text)
     }
 
     fn want(&mut self) -> Result<Want, DecodeError> {
@@ -823,6 +871,7 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             }
         }
         T_USER_DATA => Request::UserData,
+        T_NEURAL_STATUS => Request::NeuralStatus,
         T_SET_LEARNING => Request::SetLearning { on: r.boolean()? },
         T_CLEAR_LEARNING => Request::ClearLearning,
         T_ADD_ENTRY => Request::AddEntry(r.entry()?),
@@ -965,11 +1014,73 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 lessons: r.u32()?,
             })
         }
+        T_NEURAL_STATUS_REPLY => Reply::NeuralStatus(NeuralStatus {
+            state: neural_state_from_wire(r.u8()?)?,
+            restrictions: r.u16()?,
+            threads: r.u16()?,
+            worker_pid: r.u32()?,
+            starts: r.u32()?,
+            faults: r.u32()?,
+            timeouts: r.u32()?,
+            verified: r.u32()?,
+            changed: r.u32()?,
+            abandoned: r.u32()?,
+            budget_millis: r.u32()?,
+            start_millis: r.u32()?,
+            hash_millis: r.u32()?,
+            load_millis: r.u32()?,
+            warm_micros: r.u32()?,
+            last_micros: r.u32()?,
+            longest_micros: r.u32()?,
+            cancel_micros: r.u32()?,
+            model: r.label(MAX_MODEL_NAME_BYTES)?,
+            runtime: r.label(MAX_RUNTIME_BYTES)?,
+        }),
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
     Ok((seq, reply))
+}
+
+/// Printable ASCII, spaces included.
+fn is_label(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| (0x20..0x7f).contains(byte))
+}
+
+fn neural_state_to_wire(state: NeuralState) -> u8 {
+    match state {
+        NeuralState::Off => 0,
+        NeuralState::Starting => 1,
+        NeuralState::Ready => 2,
+        NeuralState::NoModel => 3,
+        NeuralState::WrongModel => 4,
+        NeuralState::NoRuntime => 5,
+        NeuralState::NoSandbox => 6,
+        NeuralState::TooSlow => 7,
+        NeuralState::Restarting => 8,
+        NeuralState::Paused => 9,
+        NeuralState::Failed => 10,
+        NeuralState::OldProcessor => 11,
+    }
+}
+
+fn neural_state_from_wire(value: u8) -> Result<NeuralState, DecodeError> {
+    Ok(match value {
+        0 => NeuralState::Off,
+        1 => NeuralState::Starting,
+        2 => NeuralState::Ready,
+        3 => NeuralState::NoModel,
+        4 => NeuralState::WrongModel,
+        5 => NeuralState::NoRuntime,
+        6 => NeuralState::NoSandbox,
+        7 => NeuralState::TooSlow,
+        8 => NeuralState::Restarting,
+        9 => NeuralState::Paused,
+        10 => NeuralState::Failed,
+        11 => NeuralState::OldProcessor,
+        _ => return Err(DecodeError::InvalidValue),
+    })
 }
 
 fn state_from_wire(value: u8) -> Result<EngineState, DecodeError> {
@@ -1061,6 +1172,7 @@ mod tests {
                 count: 64,
             },
             Request::UserData,
+            Request::NeuralStatus,
             Request::SetLearning { on: true },
             Request::SetLearning { on: false },
             Request::ClearLearning,
@@ -1174,6 +1286,29 @@ mod tests {
                 lessons: 345,
             }),
             Reply::UserData(UserDataStatus::default()),
+            Reply::NeuralStatus(NeuralStatus::default()),
+            Reply::NeuralStatus(NeuralStatus {
+                state: NeuralState::Ready,
+                restrictions: 0x1f,
+                threads: 4,
+                worker_pid: 4242,
+                starts: 2,
+                faults: 1,
+                timeouts: 3,
+                verified: 1000,
+                changed: 37,
+                abandoned: 512,
+                budget_millis: 400,
+                start_millis: 310,
+                hash_millis: 90,
+                load_millis: 120,
+                warm_micros: 61_000,
+                last_micros: 143_000,
+                longest_micros: 498_000,
+                cancel_micros: 9_500,
+                model: "example-model-q5".to_string(),
+                runtime: "llama.cpp b1234 (cpu)".to_string(),
+            }),
         ]
     }
 
@@ -1428,6 +1563,30 @@ mod tests {
             decode_reply(&with(T_ENTRY_LIST, &[0, 0, 0, 0, 0, 0, 0, 0, 9, 0])),
             Err(DecodeError::Truncated)
         );
+
+        // A neural status with a state that is not defined, and one whose
+        // model name is not a plain name.
+        let numbers = 1 + 2 + 2 + 15 * 4;
+        let mut status = vec![0u8; numbers + 2 + 2];
+        assert!(decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)).is_ok());
+        status[0] = 12;
+        assert_eq!(
+            decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)),
+            Err(DecodeError::InvalidValue)
+        );
+        status[0] = 2;
+        status[numbers] = 1;
+        status.insert(numbers + 2, b'\n');
+        assert_eq!(
+            decode_reply(&with(T_NEURAL_STATUS_REPLY, &status)),
+            Err(DecodeError::InvalidValue)
+        );
+        let named = Reply::NeuralStatus(NeuralStatus {
+            model: "モデル".to_string(),
+            ..NeuralStatus::default()
+        });
+        assert!(encode_reply(1, &named, &mut out).is_err());
+        assert!(out.is_empty());
         assert_eq!(
             decode_reply(&with(T_TEXT_LIST, &[0, 0, 0, 0, 0, 65])),
             Err(DecodeError::TooLong)

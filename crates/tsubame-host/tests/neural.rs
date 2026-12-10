@@ -1,0 +1,1295 @@
+//! The neural lane of the host, against a stand-in for the inference
+//! process. Runs on every platform, and needs no model.
+//!
+//! This file is two programs. Run by Cargo it is the tests, which start
+//! hosts whose inference program is this same file; started by such a host
+//! (`--stand-in <mode>` first among its arguments) it is the inference
+//! process. That process is real in everything but the model: it is
+//! started with reduced rights by the host, takes the rest away itself
+//! (`tsubame_ipc::worker::lockdown`, which must run before any other thread
+//! exists, hence no test harness), speaks the wire protocol with the real
+//! serving loop, and answers with an oracle whose preferences the tests
+//! know. Its modes are the ways an inference process can fail.
+//!
+//! The dictionary is the 13-entry fixture of the other host tests: `ねこ`
+//! is `猫` then `ネコ`, `さかな` is `魚` then `肴`. The oracle wants `ネコ`
+//! and `魚`, and has no opinion about any other reading.
+
+mod common;
+
+use std::ffi::OsString;
+use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use common::{Fixture, client_options, wait_for};
+use tsubame_frontend::{HostEngine, Key, KeyEvent, Machine, Policy};
+use tsubame_host::event::Event;
+use tsubame_host::neural::NeuralOptions;
+use tsubame_host::{Host, HostOptions};
+use tsubame_ipc::client::Client;
+use tsubame_ipc::inline::{InlineOptions, LinkOptions};
+use tsubame_ipc::proto::{
+    Composition, EngineState, NeuralState, NeuralStatus, Setting, Update, UpdateSource, Want,
+};
+use tsubame_ipc::worker::{self, restriction};
+use tsubame_neural::serve::{announce, refuse, serve};
+use tsubame_neural::wire::{Ready, StartFailure, WIRE_VERSION};
+use tsubame_neural::{
+    Canceller, CompleteRequest, Completion, OracleScorer, Score, ScoreError, ScoreRequest, Scorer,
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+/// What the stand-in accepts as its model.
+const MODEL: &[u8] = b"the stand-in's model\n";
+
+type Test = (&'static str, fn());
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--stand-in") {
+        stand_in(&args[1..]);
+    }
+    let tests: &[Test] = &[
+        (
+            "a_frontend_that_does_not_ask_is_served_as_before",
+            a_frontend_that_does_not_ask_is_served_as_before,
+        ),
+        (
+            "verified_results_are_pushed_and_lead_the_candidates",
+            verified_results_are_pushed_and_lead_the_candidates,
+        ),
+        (
+            "a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work",
+            a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work,
+        ),
+        (
+            "a_reading_that_moved_on_is_abandoned",
+            a_reading_that_moved_on_is_abandoned,
+        ),
+        (
+            "a_killed_inference_process_is_replaced",
+            a_killed_inference_process_is_replaced,
+        ),
+        (
+            "a_crashing_inference_process_is_replaced",
+            a_crashing_inference_process_is_replaced,
+        ),
+        (
+            "a_hung_inference_process_is_killed_and_replaced",
+            a_hung_inference_process_is_killed_and_replaced,
+        ),
+        (
+            "a_process_that_never_starts_is_given_up",
+            a_process_that_never_starts_is_given_up,
+        ),
+        (
+            "without_a_model_the_host_converts_and_says_so",
+            without_a_model_the_host_converts_and_says_so,
+        ),
+        (
+            "a_file_that_is_not_the_model_is_refused",
+            a_file_that_is_not_the_model_is_refused,
+        ),
+        (
+            "without_an_inference_program_the_host_converts_and_says_so",
+            without_an_inference_program_the_host_converts_and_says_so,
+        ),
+        (
+            "a_machine_too_slow_for_the_model_runs_without_it",
+            a_machine_too_slow_for_the_model_runs_without_it,
+        ),
+        (
+            "verifications_that_run_out_of_time_make_the_lane_rest",
+            verifications_that_run_out_of_time_make_the_lane_rest,
+        ),
+        (
+            "secure_input_sends_nothing_to_the_inference_process",
+            secure_input_sends_nothing_to_the_inference_process,
+        ),
+        (
+            "a_correction_of_the_verified_text_is_learned",
+            a_correction_of_the_verified_text_is_learned,
+        ),
+        (
+            "a_commit_as_soon_as_the_update_arrives_is_a_correction_too",
+            a_commit_as_soon_as_the_update_arrives_is_a_correction_too,
+        ),
+        (
+            "verification_does_not_undo_what_the_user_taught",
+            verification_does_not_undo_what_the_user_taught,
+        ),
+        (
+            "a_frontend_takes_what_the_lane_pushes_by_its_own_rule",
+            a_frontend_takes_what_the_lane_pushes_by_its_own_rule,
+        ),
+        (
+            "stopping_the_host_ends_the_inference_process",
+            stopping_the_host_ends_the_inference_process,
+        ),
+    ];
+    // Arguments that are not options select tests by substring, as with
+    // the standard harness.
+    let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    let mut failed = 0;
+    for (name, test) in tests {
+        if !filters.is_empty() && !filters.iter().any(|filter| name.contains(filter.as_str())) {
+            continue;
+        }
+        let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
+        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+        failed += usize::from(!passed);
+    }
+    if failed > 0 {
+        println!("{failed} test(s) failed");
+        std::process::exit(1);
+    }
+}
+
+// --- the stand-in inference process -------------------------------------------
+
+/// The oracle, with the ways to fail on a chosen reading.
+struct StandIn {
+    oracle: OracleScorer,
+    /// Asked about this reading, the process exits without a word.
+    crash_on: Option<String>,
+    /// Asked about this reading, the process never answers and does not
+    /// react to being told to stop.
+    hang_on: Option<String>,
+}
+
+impl StandIn {
+    fn check(&self, reading: &str) {
+        if self.crash_on.as_deref() == Some(reading) {
+            std::process::exit(7);
+        }
+        if self.hang_on.as_deref() == Some(reading) {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+impl Scorer for StandIn {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        self.check(&request.reading);
+        self.oracle.score(request)
+    }
+
+    fn complete(&mut self, request: &CompleteRequest) -> Result<Completion, ScoreError> {
+        self.check(&request.reading);
+        self.oracle.complete(request)
+    }
+
+    fn canceller(&self) -> Canceller {
+        self.oracle.canceller()
+    }
+}
+
+/// The inference process's `main`. `args` are the arguments after
+/// `--stand-in`: the mode, then what the host adds.
+fn stand_in(args: &[String]) -> ! {
+    let Ok(mut inherited) = worker::inherit() else {
+        std::process::exit(3);
+    };
+    let restrictions = match worker::lockdown() {
+        Ok(bits) => bits,
+        Err(_) => {
+            let _ = refuse(&inherited.channel, StartFailure::Sandbox);
+            std::process::exit(5);
+        }
+    };
+    let mode = args.first().map_or("normal", String::as_str);
+    let (mode, argument) = mode.split_once(':').unwrap_or((mode, ""));
+    let threads = args
+        .iter()
+        .position(|arg| arg == "--threads")
+        .and_then(|at| args.get(at + 1))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    if mode == "die" {
+        std::process::exit(9);
+    }
+    if mode == "old-processor" {
+        let _ = refuse(&inherited.channel, StartFailure::Processor);
+        std::process::exit(4);
+    }
+    if mode == "no-runtime" {
+        let _ = refuse(&inherited.channel, StartFailure::NoRuntime);
+        std::process::exit(4);
+    }
+    let mut model = Vec::new();
+    if inherited.file.read_to_end(&mut model).is_err() {
+        let _ = refuse(&inherited.channel, StartFailure::ModelUnreadable);
+        std::process::exit(4);
+    }
+    if model != MODEL {
+        let _ = refuse(&inherited.channel, StartFailure::WrongHash);
+        std::process::exit(4);
+    }
+
+    // An oracle agrees with any draft of a reading it was told nothing
+    // about, including the kana left over from the reading before; the
+    // tests ask for updates only about these.
+    let mut oracle = OracleScorer::new()
+        .with("ねこ", "ネコ")
+        .with("さかな", "魚")
+        .with("さかなを", "魚を");
+    if mode == "slow" {
+        oracle = oracle.with_delay(Duration::from_millis(argument.parse().unwrap_or(100)));
+    }
+    let mut scorer = StandIn {
+        oracle,
+        crash_on: (mode == "crash-on").then(|| argument.to_string()),
+        hang_on: (mode == "hang-on").then(|| argument.to_string()),
+    };
+    let ready = Ready {
+        version: WIRE_VERSION,
+        threads,
+        restrictions,
+        hash_millis: 1,
+        load_millis: 2,
+        warm_micros: if mode == "too-slow" { 30_000_000 } else { 3000 },
+        model: "stand-in".to_string(),
+        runtime: "an oracle, no model".to_string(),
+    };
+    if announce(&inherited.channel, &ready).is_err() {
+        std::process::exit(6);
+    }
+    serve(&inherited.channel, &mut scorer, || std::process::exit(0));
+    std::process::exit(0);
+}
+
+// --- helpers ------------------------------------------------------------------
+
+fn model_path(fixture: &Fixture) -> std::path::PathBuf {
+    fixture.dir.join("model.bin")
+}
+
+/// A lane whose inference program is this file in `mode`, with short waits
+/// everywhere so that the tests of failures finish quickly, and a model
+/// file the stand-in accepts.
+fn lane(fixture: &Fixture, mode: &str) -> NeuralOptions {
+    std::fs::write(model_path(fixture), MODEL).unwrap();
+    let mut options = NeuralOptions::new(std::env::current_exe().unwrap(), model_path(fixture));
+    options.program_args = vec![OsString::from("--stand-in"), OsString::from(mode)];
+    options.threads = 1;
+    options.budget = Some(Duration::from_secs(20));
+    options.restart_delay = Duration::from_millis(20);
+    options.max_restart_delay = Duration::from_millis(100);
+    options.recheck = Duration::from_millis(10);
+    options.slow_recheck = Duration::from_millis(10);
+    options.shown_after = Duration::from_millis(20);
+    options
+}
+
+fn host_with_lane(fixture: &Fixture, lane: NeuralOptions) -> Host {
+    let mut options: HostOptions = fixture.options();
+    options.neural = Some(lane);
+    fixture.host_with(options)
+}
+
+fn status(client: &Client) -> NeuralStatus {
+    client.neural_status().expect("the host answers")
+}
+
+/// The lane's status once it has counted `verified` deliveries. An update
+/// is on its way to the frontend before the lane counts it, so the status
+/// asked for on receiving one can still be the one from before.
+fn status_after(client: &Client, verified: u32) -> NeuralStatus {
+    let mut last = status(client);
+    assert!(
+        wait_for(WAIT, || {
+            last = status(client);
+            last.verified >= verified
+        }),
+        "the lane never counted {verified} verifications: {last:?}"
+    );
+    last
+}
+
+fn wait_for_state(client: &Client, state: NeuralState) -> NeuralStatus {
+    let mut last = status(client);
+    assert!(
+        wait_for(WAIT, || {
+            last = status(client);
+            last.state == state
+        }),
+        "the lane never became {state:?}: {last:?}"
+    );
+    last
+}
+
+/// A client that has switched late updates on.
+fn listening_client(fixture: &Fixture) -> Client {
+    let client = Client::connect(&fixture.endpoint, client_options()).unwrap();
+    client
+        .configure(Setting::LateUpdates(Want::top(3).with_segments()))
+        .unwrap();
+    client
+}
+
+/// Types `keys` one by one and returns the last answer.
+fn typed(client: &Client, keys: &str) -> Composition {
+    let mut last = None;
+    for key in keys.chars() {
+        last = Some(client.input(&key.to_string(), Want::BEST).unwrap());
+    }
+    last.expect("at least one key")
+}
+
+/// Waits for the update for `revision`.
+fn update_for(client: &Client, revision: u32) -> Update {
+    let mut found = None;
+    assert!(
+        wait_for(WAIT, || {
+            while let Some(update) = client.take_update() {
+                if update.revision == revision {
+                    found = Some(update);
+                }
+            }
+            found.is_some()
+        }),
+        "no update arrived for the revision"
+    );
+    found.unwrap()
+}
+
+fn texts(update: &Update) -> Vec<&str> {
+    update.candidates.iter().map(|c| c.text.as_str()).collect()
+}
+
+/// What the lane takes away from its process on this system, as the tests
+/// of `tsubame-ipc` establish it.
+fn expected_restrictions() -> u16 {
+    if cfg!(windows) {
+        restriction::FILES | restriction::PROCESSES | restriction::PRIORITY
+    } else {
+        restriction::ALL
+    }
+}
+
+/// Ends a process from outside, as a user or the system might.
+fn kill(pid: u32) {
+    let status = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    };
+    assert!(status.is_ok_and(|status| status.success()), "kill {pid}");
+}
+
+/// Whether `event` was reported.
+fn reported(fixture: &Fixture, wanted: impl Fn(&Event) -> bool) -> bool {
+    fixture.events().iter().any(wanted)
+}
+
+// --- tests --------------------------------------------------------------------
+
+fn a_frontend_that_does_not_ask_is_served_as_before() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "normal"));
+    let client = fixture.client();
+    let ready = wait_for_state(&client, NeuralState::Ready);
+    assert!(client.status().unwrap().late_updates_available);
+    assert_eq!(ready.model, "stand-in");
+    assert_eq!(ready.threads, 1);
+    assert_ne!(ready.worker_pid, 0);
+    assert_eq!(ready.starts, 1);
+
+    // The answers of the dictionary, whatever the oracle would say.
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    let list = client.candidates(Want::top(3), "").unwrap();
+    let got: Vec<&str> = list.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(got[..2], ["猫", "ネコ"]);
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(client.take_update().is_none());
+    assert_eq!(
+        client.candidates(Want::BEST, "").unwrap().candidates[0].text,
+        "猫"
+    );
+    client.commit("猫").unwrap();
+
+    // Nothing was verified for it: the inference process was not asked.
+    let after = status(&client);
+    assert_eq!((after.verified, after.abandoned, after.timeouts), (0, 0, 0));
+    assert_eq!(after.state, NeuralState::Ready);
+}
+
+fn verified_results_are_pushed_and_lead_the_candidates() {
+    let fixture = Fixture::new();
+    // Slow enough that the first answer can be seen to be the draft.
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:300"));
+    let client = listening_client(&fixture);
+    let ready = wait_for_state(&client, NeuralState::Ready);
+    assert_eq!(
+        ready.restrictions,
+        expected_restrictions(),
+        "what the inference process says was taken away from it"
+    );
+
+    // The keystroke is answered by the dictionary, at once.
+    let began = Instant::now();
+    let composition = typed(&client, "neko");
+    assert_eq!(composition.candidates[0].text, "猫");
+    let list = client.candidates(Want::top(3), "").unwrap();
+    let answered = began.elapsed();
+    assert_eq!(list.candidates[0].text, "猫", "the draft, while unverified");
+
+    // The verified conversion follows, for that revision.
+    let update = update_for(&client, composition.revision);
+    assert!(
+        began.elapsed() >= Duration::from_millis(250),
+        "the oracle takes 300 ms; the update cannot have been faster"
+    );
+    assert!(
+        answered < began.elapsed() / 2,
+        "the keystrokes were not held up by the verification"
+    );
+    assert_eq!(update.source, UpdateSource::Neural);
+    assert!(update.last);
+    assert_eq!(texts(&update)[..2], ["ネコ", "猫"]);
+    assert_eq!(
+        update.candidates[0].segments.len(),
+        1,
+        "segments were asked for"
+    );
+
+    // From then on a request for candidates has the verified one first,
+    // once, and the dictionary's after it.
+    let list = client.candidates(Want::top(3), "").unwrap();
+    let got: Vec<&str> = list.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(got[..2], ["ネコ", "猫"]);
+    // A prefix it does not have leaves it out.
+    let list = client.candidates(Want::top(3), "猫").unwrap();
+    assert_eq!(list.candidates[0].text, "猫");
+    assert!(list.candidates.iter().all(|c| c.text != "ネコ"));
+
+    // A key that is not a kana yet is not the model's business: a new
+    // revision, whose answer already starts with the verified conversion
+    // of the kana before it, and nothing verified again.
+    let before = status(&client);
+    let pending = client.input("g", Want::top(2)).unwrap();
+    assert_eq!(
+        (pending.reading.as_str(), pending.pending.as_str()),
+        ("ねこg", "g")
+    );
+    assert_ne!(pending.revision, composition.revision);
+    let got: Vec<&str> = pending.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(got, ["ネコg", "猫g"]);
+    let list = client.candidates(Want::top(2), "").unwrap();
+    assert_eq!(list.candidates[0].text, "ネコg");
+    // Taking the key back gives the verified conversion as it was.
+    let back = client.backspace(Want::top(2)).unwrap();
+    let got: Vec<&str> = back.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        (back.reading.as_str(), &got[..]),
+        ("ねこ", &["ネコ", "猫"][..])
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let after = status(&client);
+    assert_eq!(
+        (after.verified, after.abandoned),
+        (before.verified, before.abandoned)
+    );
+    assert!(client.take_update().is_none());
+    // The kana it becomes is a new reading, answered by the dictionary.
+    let next = client.input("ga", Want::BEST).unwrap();
+    assert_eq!(next.candidates[0].text, "猫が");
+
+    // A reading the oracle agrees with is confirmed: an update that says
+    // the same as the draft.
+    client.cancel().unwrap();
+    let composition = typed(&client, "sakana");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(texts(&update)[..2], ["魚", "肴"]);
+
+    let after = status_after(&client, 2);
+    assert!(after.changed >= 1, "{after:?}");
+    assert!(after.last_micros > 0);
+    assert_eq!(after.timeouts, 0);
+}
+
+fn a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:300"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    // The consonant arrives while the kana before it are being verified.
+    let composition = client.input("neko", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+    let pending = client.input("g", Want::BEST).unwrap();
+    assert_eq!(pending.candidates[0].text, "猫g");
+    assert_eq!(pending.revision, composition.revision.wrapping_add(1));
+
+    // The verification is neither abandoned nor started again, and its
+    // result is pushed for the reading as it is by then.
+    let update = update_for(&client, pending.revision);
+    assert_eq!(texts(&update)[..2], ["ネコg", "猫g"]);
+    let after = status_after(&client, 1);
+    assert_eq!((after.verified, after.abandoned), (1, 0), "{after:?}");
+
+    // The same when the key completes a kana while the model is busy:
+    // that is a new reading, and the old one's verification is dropped.
+    let next = client.input("a", Want::BEST).unwrap();
+    assert_eq!(next.reading, "ねこが");
+    let update = update_for(&client, next.revision);
+    // (The oracle has no opinion on this reading: the draft is confirmed.)
+    assert_eq!(update.candidates[0].text, "猫が");
+    let after = status_after(&client, 2);
+    assert_eq!((after.verified, after.abandoned), (2, 0), "{after:?}");
+}
+
+fn a_reading_that_moved_on_is_abandoned() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:400"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    // Each key arrives while the previous reading is being verified.
+    let began = Instant::now();
+    let mut composition = None;
+    for key in "neko".chars() {
+        composition = Some(client.input(&key.to_string(), Want::BEST).unwrap());
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let composition = composition.unwrap();
+    let update = update_for(&client, composition.revision);
+    let took = began.elapsed();
+    assert_eq!(update.candidates[0].text, "ネコ");
+    // Four readings at 400 ms a pass, were they all verified to the end;
+    // the last one alone needs two passes.
+    assert!(took < Duration::from_millis(4 * 400 + 800), "{took:?}");
+    let after = status(&client);
+    assert!(after.abandoned >= 1, "{after:?}");
+
+    // No update for a composition that ended.
+    client.input("sakana", Want::BEST).unwrap();
+    client.cancel().unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(client.take_update().is_none());
+}
+
+/// After the inference process was lost by whatever `lose` does: typing
+/// was never interrupted, and a new process verifies.
+fn replaced_after(mode: &str, lose: impl FnOnce(&Client, &NeuralStatus)) {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, mode));
+    let client = listening_client(&fixture);
+    let first = wait_for_state(&client, NeuralState::Ready);
+
+    lose(&client, &first);
+    client.cancel().unwrap();
+    // The dictionary answers whatever state the lane is in.
+    for _ in 0..20 {
+        assert_eq!(typed(&client, "nekoga").candidates[0].text, "猫が");
+        client.cancel().unwrap();
+    }
+
+    let mut second = status(&client);
+    assert!(
+        wait_for(WAIT, || {
+            second = status(&client);
+            second.state == NeuralState::Ready && second.starts >= 2
+        }),
+        "the lane did not come back: {second:?}"
+    );
+    assert_ne!(second.worker_pid, first.worker_pid);
+    assert!(second.faults >= 1);
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralStopped { .. }
+    )));
+
+    let composition = typed(&client, "neko");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "ネコ");
+}
+
+fn a_killed_inference_process_is_replaced() {
+    replaced_after("normal", |_, status| kill(status.worker_pid));
+}
+
+fn a_crashing_inference_process_is_replaced() {
+    replaced_after("crash-on:さかな", |client, _| {
+        client.set_reading("さかな", Want::BEST).unwrap();
+        // Until the process has been asked, and has died of it.
+        assert!(wait_for(WAIT, || status(client).faults >= 1));
+    });
+}
+
+fn a_hung_inference_process_is_killed_and_replaced() {
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "hang-on:さかな");
+    lane.budget = Some(Duration::from_millis(100));
+    lane.remote.grace = Duration::from_millis(200);
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    let first = wait_for_state(&client, NeuralState::Ready);
+
+    client.set_reading("さかな", Want::BEST).unwrap();
+    // While the process hangs, and while it is replaced, the keys of
+    // another frontend are answered as fast as ever.
+    let other = fixture.client();
+    let mut slowest = Duration::ZERO;
+    let mut second = status(&client);
+    assert!(
+        wait_for(WAIT, || {
+            let began = Instant::now();
+            let composition = other.set_reading("ねこが", Want::BEST).unwrap();
+            slowest = slowest.max(began.elapsed());
+            assert_eq!(composition.candidates[0].text, "猫が");
+            second = status(&client);
+            second.state == NeuralState::Ready && second.starts >= 2
+        }),
+        "the lane did not come back: {second:?}"
+    );
+    assert!(slowest < Duration::from_secs(2), "{slowest:?}");
+    assert_ne!(second.worker_pid, first.worker_pid);
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralStopped {
+            reason: "the inference process does not answer",
+            ..
+        }
+    )));
+
+    client.cancel().unwrap();
+    let composition = typed(&client, "neko");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "ネコ");
+}
+
+fn a_process_that_never_starts_is_given_up() {
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "die");
+    lane.max_failed_starts = 3;
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+
+    // The second and later attempts are made only when a key is pressed.
+    let mut last = status(&client);
+    assert!(
+        wait_for(WAIT, || {
+            assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+            client.cancel().unwrap();
+            last = status(&client);
+            last.state == NeuralState::Failed
+        }),
+        "the lane was not given up: {last:?}"
+    );
+    assert_eq!(last.starts, 4, "one start and three more tries");
+    assert_eq!(last.worker_pid, 0);
+    assert!(!client.status().unwrap().late_updates_available);
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralOff {
+            state: NeuralState::Failed
+        }
+    )));
+    // And that is the end of it.
+    for _ in 0..5 {
+        typed(&client, "neko");
+        client.cancel().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(status(&client).starts, 4);
+}
+
+/// Types with updates on until the lane is ready: a lane that is off for
+/// want of a usable model looks again when a key is pressed.
+fn type_until_ready(client: &Client) -> NeuralStatus {
+    let mut last = status(client);
+    assert!(
+        wait_for(WAIT, || {
+            typed(client, "ne");
+            client.cancel().unwrap();
+            last = status(client);
+            last.state == NeuralState::Ready
+        }),
+        "the lane did not start: {last:?}"
+    );
+    last
+}
+
+fn without_a_model_the_host_converts_and_says_so() {
+    let fixture = Fixture::new();
+    let lane = lane(&fixture, "normal");
+    std::fs::remove_file(model_path(&fixture)).unwrap();
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+
+    let off = wait_for_state(&client, NeuralState::NoModel);
+    assert_eq!(
+        off.starts, 0,
+        "no process is started for a file that is not there"
+    );
+    let host_status = client.status().unwrap();
+    assert_eq!(host_status.state, EngineState::Ready);
+    assert!(!host_status.late_updates_available);
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralOff {
+            state: NeuralState::NoModel
+        }
+    )));
+
+    // Typing works, and nothing but the dictionary's answer arrives.
+    let composition = typed(&client, "neko");
+    assert_eq!(composition.candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.take_update().is_none());
+    client.commit("猫").unwrap();
+    assert_eq!(status(&client).starts, 0);
+
+    // The model is installed while the host runs.
+    std::fs::write(model_path(&fixture), MODEL).unwrap();
+    type_until_ready(&client);
+    assert!(client.status().unwrap().late_updates_available);
+    let composition = typed(&client, "neko");
+    assert_eq!(
+        update_for(&client, composition.revision).candidates[0].text,
+        "ネコ"
+    );
+    drop(client);
+
+    // Whoever installs a model asks for the status next, and does not have
+    // to type first or wait for the next look at the file.
+    let fixture = Fixture::new();
+    let mut patient = self::lane(&fixture, "normal");
+    patient.recheck = Duration::from_secs(3600);
+    std::fs::remove_file(model_path(&fixture)).unwrap();
+    let _host = host_with_lane(&fixture, patient);
+    let client = Client::connect(&fixture.endpoint, client_options()).unwrap();
+    wait_for_state(&client, NeuralState::NoModel);
+    std::fs::write(model_path(&fixture), MODEL).unwrap();
+    wait_for_state(&client, NeuralState::Ready);
+}
+
+fn a_file_that_is_not_the_model_is_refused() {
+    let fixture = Fixture::new();
+    let lane = lane(&fixture, "normal");
+    std::fs::write(model_path(&fixture), b"something else entirely").unwrap();
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+
+    let off = wait_for_state(&client, NeuralState::WrongModel);
+    assert_eq!(
+        off.starts, 1,
+        "the inference process is what checks the file"
+    );
+    assert_eq!(off.worker_pid, 0);
+    assert!(!client.status().unwrap().late_updates_available);
+
+    // The same wrong file is not tried again, however much is typed.
+    for _ in 0..10 {
+        assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+        client.cancel().unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let still = status(&client);
+    assert_eq!((still.state, still.starts), (NeuralState::WrongModel, 1));
+
+    // The right file is.
+    std::fs::write(model_path(&fixture), MODEL).unwrap();
+    assert_eq!(type_until_ready(&client).starts, 2);
+}
+
+fn without_an_inference_program_the_host_converts_and_says_so() {
+    // No such program.
+    let fixture = Fixture::new();
+    let mut missing = lane(&fixture, "normal");
+    missing.program = fixture.dir.join("no-such-program");
+    let host = host_with_lane(&fixture, missing);
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::NoRuntime);
+    assert_eq!(off.starts, 0);
+    assert!(!client.status().unwrap().late_updates_available);
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    drop(client);
+    host.shutdown();
+
+    // A program that was built without a model runtime.
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "no-runtime"));
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::NoRuntime);
+    assert_eq!(off.starts, 1);
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(&client).starts, 1, "it is not asked again");
+    drop(client);
+
+    // A program built for a newer processor than this one says so
+    // instead of crashing.
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "old-processor"));
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::OldProcessor);
+    assert_eq!((off.starts, off.faults), (1, 0));
+    assert!(!client.status().unwrap().late_updates_available);
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(&client).starts, 1, "it is not asked again");
+}
+
+fn a_machine_too_slow_for_the_model_runs_without_it() {
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "too-slow");
+    lane.recheck = Duration::from_secs(3600);
+    lane.slow_recheck = Duration::from_secs(3600);
+    let host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::TooSlow);
+    assert_eq!(off.warm_micros, 30_000_000, "what was measured is reported");
+    assert_eq!(off.worker_pid, 0, "the process does not stay");
+    assert!(!client.status().unwrap().late_updates_available);
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.take_update().is_none());
+    assert_eq!(status(&client).starts, 1);
+    drop(client);
+    host.shutdown();
+
+    // One measurement may have been taken at a bad moment: the machine is
+    // measured again soon, and less and less often while the answer stays
+    // the same. Only while somebody types.
+    let fixture = Fixture::new();
+    let mut lane = self::lane(&fixture, "too-slow");
+    lane.recheck = Duration::from_millis(100);
+    lane.slow_recheck = Duration::from_secs(3600);
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::TooSlow);
+    let began = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(status(&client).starts, 1, "nobody typed");
+    assert!(
+        wait_for(WAIT, || {
+            typed(&client, "a");
+            client.cancel().unwrap();
+            status(&client).starts >= 4
+        }),
+        "the machine was not measured again"
+    );
+    // Three more measurements: after 100, 200 and 400 ms of being off.
+    assert!(
+        began.elapsed() >= Duration::from_millis(690),
+        "measured again after {:?}: the waits did not grow",
+        began.elapsed()
+    );
+    // And it is still without the model, whatever was being measured
+    // when the typing stopped.
+    wait_for_state(&client, NeuralState::TooSlow);
+}
+
+fn verifications_that_run_out_of_time_make_the_lane_rest() {
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "slow:2000");
+    lane.budget = Some(Duration::from_millis(40));
+    lane.slow_after = 2;
+    lane.pause = Duration::from_millis(300);
+    lane.max_pause = Duration::from_millis(300);
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    let ready = wait_for_state(&client, NeuralState::Ready);
+
+    // Two readings in a row that the model does not finish in time.
+    for (n, reading) in ["ね", "ねこ"].into_iter().enumerate() {
+        let began = Instant::now();
+        client.set_reading(reading, Want::BEST).unwrap();
+        let mut last = status(&client);
+        assert!(
+            wait_for(WAIT, || {
+                last = status(&client);
+                last.timeouts as usize > n
+            }),
+            "{last:?}"
+        );
+        // Bounded in time: given up well before the model would be done.
+        assert!(
+            began.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+    let resting = wait_for_state(&client, NeuralState::Paused);
+    assert_eq!(resting.worker_pid, ready.worker_pid, "the process is kept");
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralPaused { millis: 300 }
+    )));
+    assert!(client.take_update().is_none());
+    assert!(client.status().unwrap().late_updates_available);
+
+    // While it rests nothing is verified; the dictionary answers.
+    let before = status(&client).timeouts;
+    assert_eq!(
+        client.set_reading("ねこが", Want::BEST).unwrap().candidates[0].text,
+        "猫が"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(status(&client).timeouts, before);
+
+    // After the rest, the next key starts it again.
+    std::thread::sleep(Duration::from_millis(300));
+    client.set_reading("ねこ", Want::BEST).unwrap();
+    assert!(wait_for(WAIT, || reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralResumed
+    ))));
+    assert!(wait_for(WAIT, || status(&client).timeouts > before));
+}
+
+fn secure_input_sends_nothing_to_the_inference_process() {
+    let fixture = Fixture::new();
+    // An inference process that dies the moment it is asked about `さかな`:
+    // if it lives, it was not asked.
+    let _host = host_with_lane(&fixture, lane(&fixture, "crash-on:さかな"));
+    let client = listening_client(&fixture);
+    let ready = wait_for_state(&client, NeuralState::Ready);
+
+    client.set_secure_input(true).unwrap();
+    let composition = typed(&client, "sakana");
+    assert_eq!(composition.candidates[0].text, "魚");
+    assert_eq!(
+        client.candidates(Want::BEST, "").unwrap().candidates[0].text,
+        "魚"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let after = status(&client);
+    assert_eq!(after.state, NeuralState::Ready);
+    assert_eq!(after.worker_pid, ready.worker_pid);
+    assert_eq!((after.starts, after.faults), (1, 0));
+    assert_eq!(
+        (after.verified, after.abandoned),
+        (0, 0),
+        "nothing was even started"
+    );
+    assert!(client.take_update().is_none());
+
+    // Switching secure input on in the middle of a composition stops what
+    // was being verified for it.
+    client.cancel().unwrap();
+    client.set_secure_input(false).unwrap();
+    let composition = typed(&client, "neko");
+    update_for(&client, composition.revision);
+    client.set_secure_input(true).unwrap();
+    client.input("ga", Want::BEST).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.take_update().is_none());
+    assert_eq!(
+        client.candidates(Want::BEST, "").unwrap().candidates[0].text,
+        "猫が",
+        "nor is an earlier verified text offered"
+    );
+    client.cancel().unwrap();
+
+    // The probe works: outside secure input the same reading reaches the
+    // process, which dies of it.
+    client.set_secure_input(false).unwrap();
+    typed(&client, "sakana");
+    let mut last = status(&client);
+    assert!(
+        wait_for(WAIT, || {
+            last = status(&client);
+            last.faults >= 1
+        }),
+        "{last:?}"
+    );
+}
+
+/// Options of a host that keeps user data in the fixture's directory.
+fn learning_host(fixture: &Fixture, lane: NeuralOptions) -> Host {
+    let mut options = fixture.options();
+    options.user_data.dir = Some(fixture.dir.join("user"));
+    options.user_data.save_interval = Duration::from_millis(20);
+    options.neural = Some(lane);
+    fixture.host_with(options)
+}
+
+fn a_correction_of_the_verified_text_is_learned() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    // The lane changes 猫 to ネコ, and the frontend has had that for a
+    // while when the user commits 猫 after all.
+    let composition = typed(&client, "neko");
+    assert_eq!(
+        update_for(&client, composition.revision).candidates[0].text,
+        "ネコ"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    client.commit("猫").unwrap();
+    assert!(client.user_data().unwrap().lessons > 0);
+
+    // The lane does not bring ネコ back: the model still wants it, but the
+    // user corrected away from it.
+    let composition = typed(&client, "neko");
+    assert_eq!(composition.candidates[0].text, "猫");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(texts(&update)[..2], ["猫", "ネコ"]);
+    client.cancel().unwrap();
+
+    // A commit of the verified text itself is a lesson for the dictionary
+    // lane, which then says so by itself.
+    let composition = typed(&client, "sakanawo");
+    assert_eq!(
+        update_for(&client, composition.revision).candidates[0].text,
+        "魚を"
+    );
+    client.commit("魚を").unwrap();
+    assert_eq!(typed(&client, "sakanawo").candidates[0].text, "魚を");
+}
+
+fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {
+    // A frontend that shows an update the moment it has it, and a user (or
+    // a benchmark) that commits at once: the host has to have the verified
+    // conversion down as told by the time the update can be answered, not
+    // some time after it was written.
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "normal");
+    lane.shown_after = Duration::ZERO;
+    let _host = learning_host(&fixture, lane);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    for round in 0..40 {
+        client.clear_learning().unwrap();
+        let composition = typed(&client, "neko");
+        assert_eq!(
+            update_for(&client, composition.revision).candidates[0].text,
+            "ネコ"
+        );
+        client.commit("猫").unwrap();
+
+        let composition = typed(&client, "neko");
+        let update = update_for(&client, composition.revision);
+        assert_eq!(
+            texts(&update)[..2],
+            ["猫", "ネコ"],
+            "round {round}: the commit was not taken as a correction of ネコ"
+        );
+        client.cancel().unwrap();
+    }
+}
+
+fn verification_does_not_undo_what_the_user_taught() {
+    // The user prefers 肴; the model, asked, wants 魚.
+    let teach = |client: &Client| {
+        client.set_reading("さかな", Want::BEST).unwrap();
+        client.commit("肴").unwrap();
+        // In one request: the oracle agrees with every draft it has no
+        // opinion about, and what it agreed with for `さ` and `さか` would
+        // be carried into this reading. That is the loop's business
+        // (tested in `tsubame-neural`), not what this test is about.
+        let composition = client.input("sakana", Want::BEST).unwrap();
+        assert_eq!(
+            composition.candidates[0].text, "肴",
+            "the dictionary lane learned"
+        );
+        update_for(client, composition.revision)
+    };
+
+    let fixture = Fixture::new();
+    let host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let update = teach(&client);
+    assert_eq!(
+        texts(&update)[..2],
+        ["肴", "魚"],
+        "the lane leaves it alone"
+    );
+    drop(client);
+    host.shutdown();
+
+    // The control: without the guard the same model does undo it, so the
+    // above is the guard's doing.
+    let fixture = Fixture::new();
+    let mut unguarded = lane(&fixture, "normal");
+    unguarded.verify.taught_margin = unguarded.verify.min_margin;
+    unguarded.verify.refuse_corrected = false;
+    let _host = learning_host(&fixture, unguarded);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let update = teach(&client);
+    assert_eq!(texts(&update)[..2], ["魚", "肴"]);
+}
+
+/// The state machine of the frontends ("Space to convert"), typing through
+/// a host with the lane. Its rule: a pushed update replaces a conversion
+/// the user has not worked on, an update that arrived while they were
+/// still typing is used from the start, and nothing the user chose is
+/// replaced. The frontend's own tests pin that against the host's stub;
+/// this pins it against what the lane sends.
+struct Typist {
+    machine: Machine,
+    engine: HostEngine,
+    document: String,
+}
+
+impl Typist {
+    fn new(fixture: &Fixture) -> Typist {
+        let mut options = LinkOptions::new(fixture.endpoint.clone());
+        options.client = InlineOptions {
+            call_timeout: Duration::from_secs(20),
+            connect_timeout: Duration::from_secs(20),
+        };
+        options.probation_timeout = Duration::from_secs(20);
+        options.settings = vec![HostEngine::update_setting()];
+        let mut typist = Typist {
+            machine: Machine::new(true),
+            engine: HostEngine::new(options),
+            document: String::new(),
+        };
+        typist.machine.enter(Policy::Normal, &mut typist.engine);
+        assert!(typist.machine.engine_available());
+        typist
+    }
+
+    fn key(&mut self, key: Key) {
+        let out = self
+            .machine
+            .key_down(&KeyEvent::plain(key), &mut self.engine);
+        assert!(out.eaten, "{key:?} was not the frontend's");
+        if let Some(text) = &out.commit {
+            self.document.push_str(text);
+        }
+        self.machine.key_up(&mut self.engine);
+    }
+
+    fn type_keys(&mut self, keys: &str) {
+        for c in keys.chars() {
+            self.key(Key::Char(c));
+        }
+    }
+
+    /// Escape, until nothing is being composed.
+    fn discard(&mut self) {
+        for _ in 0..4 {
+            if self.machine.preedit().is_some() {
+                self.key(Key::Escape);
+            }
+        }
+        assert_eq!(self.shown(), "");
+    }
+
+    fn shown(&self) -> String {
+        self.machine
+            .preedit()
+            .map(|preedit| preedit.text())
+            .unwrap_or_default()
+    }
+
+    /// Polls as a frontend's timer does, until the display changes.
+    fn changes_within(&mut self, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        loop {
+            if self.machine.poll(&mut self.engine).changed {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+fn a_frontend_takes_what_the_lane_pushes_by_its_own_rule() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:300"));
+    let observer = fixture.client();
+    wait_for_state(&observer, NeuralState::Ready);
+    let mut typist = Typist::new(&fixture);
+
+    // Space at once: the dictionary's conversion is shown, and the
+    // verified one replaces it when it arrives, without a request.
+    typist.type_keys("neko");
+    typist.key(Key::Space);
+    if typist.shown() == "猫" {
+        assert!(typist.machine.wants_poll());
+        assert!(typist.changes_within(WAIT), "no update was taken");
+    }
+    assert_eq!(typist.shown(), "ネコ");
+    assert_eq!(typist.machine.stats().updates_applied, 1);
+    assert!(
+        !typist.machine.wants_poll(),
+        "the lane's update is the last for its reading"
+    );
+    // What was shown before is the next candidate, as with any update.
+    typist.key(Key::Space);
+    assert_eq!(typist.shown(), "猫");
+    typist.discard();
+
+    // Verified while the user was still typing: there from the start.
+    let before = status(&observer).verified;
+    typist.type_keys("neko");
+    assert!(
+        wait_for(WAIT, || status(&observer).verified > before),
+        "the reading was not verified"
+    );
+    // The update is on its way to the frontend, which is not looking yet.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(typist.shown(), "ねこ", "nothing is replaced while typing");
+    typist.key(Key::Space);
+    assert_eq!(typist.shown(), "ネコ");
+    assert_eq!(typist.machine.stats().updates_applied, 2);
+    typist.discard();
+
+    // The user chose before the model was done: their choice stays.
+    typist.type_keys("neko");
+    typist.key(Key::Space);
+    if typist.shown() == "猫" {
+        typist.key(Key::Down);
+        typist.key(Key::Down);
+        let chosen = typist.shown();
+        assert!(!typist.changes_within(Duration::from_millis(900)));
+        assert_eq!(typist.shown(), chosen);
+        assert_eq!(typist.machine.stats().updates_applied, 2);
+        typist.key(Key::Enter);
+        assert_eq!(typist.document, chosen);
+    }
+
+    // A reading the model agrees with: the update says so, and the
+    // frontend has nothing to change.
+    typist.type_keys("taberu");
+    typist.key(Key::Space);
+    let shown = typist.shown();
+    assert!(!typist.changes_within(Duration::from_millis(900)));
+    assert_eq!(typist.shown(), shown);
+}
+
+fn stopping_the_host_ends_the_inference_process() {
+    let fixture = Fixture::new();
+    let host = host_with_lane(&fixture, lane(&fixture, "hang-on:さかな"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    // In the middle of a request that will never be answered.
+    client.set_reading("さかな", Want::BEST).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let began = Instant::now();
+    drop(client);
+    host.shutdown();
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(!reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralStopped { .. }
+    )));
+}

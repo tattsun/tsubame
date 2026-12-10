@@ -110,6 +110,8 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
                           outputs: what the lattice allows at best (needs no model)
+        --through-host    Verify the way a frontend gets it: through the engine
+                          host and its inference process (see below)
 
 bench learning: what learning from commits recovers. Each author's items are
     converted in order; after each one the author's own text is committed, as
@@ -126,6 +128,11 @@ bench learning: what learning from commits recovers. Each author's items are
         --no-identity, --function-words
                           Parameters of the model, for experiments
                           (docs/learning.md)
+        --through-host    Learning and neural verification together, through
+                          the engine host: the same users, with the lane off
+                          and on, and with and without the rule that the model
+                          does not undo what the user taught (see below)
+        --jobs <N>        With --through-host: hosts to run at a time [default: 1]
 
 bench context: what remembering the class of the last committed word does.
     Each item is cut in two at a word boundary; the first part is committed
@@ -183,6 +190,26 @@ bench typing: type the sentences key by key and measure what a typist would see
         --cache-items <N> Sentences typed again without cache reuse [default: 20]
         --paced-items <N> Sentences typed against the clock [default: 8]
         --key-interval <MS>  Time between keys in that run [default: 120]
+        --through-host    Type into the engine host instead (no --neural): its
+                          start-up, the memory of both processes, key to verified
+                          result, and the keystroke path while the model is busy
+        --loads <N,N,..>  With --through-host: repeat the paced run with this
+                          many busy threads beside it [default: 0]
+        --starts <N>      With --through-host: times to start the host [default: 3]
+
+THROUGH THE ENGINE HOST (--through-host of bench accuracy, learning, typing):
+    Starts tsubame-host, which starts tsubame-infer with reduced rights, and
+    talks to the host as a frontend does. Needs no `neural` feature in this
+    program; the model is loaded by tsubame-infer.
+        --host <FILE>     Engine host [default: tsubame-host next to this program]
+        --infer <FILE>    Inference program [default: tsubame-infer next to the host]
+    -m, --model <FILE>    Model file [default: $TSUBAME_MODEL or data/models/<name>.gguf]
+        --threads <N>     Inference threads [default: the host's: half the
+                          processors, at most 4]
+        --budget-ms <MS>  Time one verification may take, 0 for no limit
+                          [default: 0 for accuracy and learning, so that the
+                          results do not depend on the machine's speed; the
+                          host's own (500) for typing]
 ";
 
 fn main() -> ExitCode {
@@ -315,6 +342,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
                 tsubame_neural::Status::LimitReached => "out of forward passes".to_string(),
                 tsubame_neural::Status::Skipped => "not verified (too long)".to_string(),
                 tsubame_neural::Status::Cancelled => "cancelled".to_string(),
+                tsubame_neural::Status::TimedOut => "not verified (timed out)".to_string(),
                 tsubame_neural::Status::Failed(message) => format!("failed: {message}"),
             };
             writeln!(
@@ -471,6 +499,56 @@ fn dict_info(raw: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Options of the commands that can run through the engine host.
+const HOSTED: [Opt; 4] = [
+    flag("through-host"),
+    value("host", None),
+    value("infer", None),
+    value("budget-ms", None),
+];
+
+/// What `--through-host` starts. `budget_ms` is the default for the time a
+/// verification may take.
+fn hosted_launch(args: &Args, budget_ms: Option<u64>) -> Result<bench::hosted::Launch, String> {
+    let host = bench::ipc::find_host(args.get("host"))?;
+    let infer = bench::hosted::find_infer(args.get("infer"), &host)?;
+    let model = args
+        .get("model")
+        .map(str::to_string)
+        .or_else(|| std::env::var("TSUBAME_MODEL").ok())
+        .unwrap_or_else(|| {
+            let name = tsubame_neural::DEFAULT_MODEL;
+            let file = tsubame_neural::ModelSpec::named(name)
+                .map_or_else(|| format!("{name}.gguf"), |spec| spec.file_name());
+            format!("data/models/{file}")
+        });
+    if !std::path::Path::new(&model).is_file() {
+        return Err(format!(
+            "{model}: no such file\n(download the model with scripts/fetch-model.sh, see the README)"
+        ));
+    }
+    let threads = match args.get("threads") {
+        None => None,
+        Some(_) => Some(args.number("threads", 1)?.max(1)),
+    };
+    let budget_ms = match args.get("budget-ms") {
+        None => budget_ms,
+        Some(_) => Some(args.number("budget-ms", 0)? as u64),
+    };
+    Ok(bench::hosted::Launch {
+        host,
+        infer,
+        model: model.into(),
+        dict: dict_path(args),
+        threads,
+        budget_ms,
+        lane: true,
+        user_data: false,
+        ignore_taught: false,
+        seen_at_once: false,
+    })
+}
+
 fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let mut spec = vec![
         DICT,
@@ -486,6 +564,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         flag("model-alone"),
     ];
     spec.extend(neural::OPTIONS);
+    spec.extend(HOSTED);
     let args = Args::parse(raw, &spec)?;
     let Some(data) = args.get("data") else {
         return Err("`bench accuracy` needs --data <evaluation_items.json>".to_string());
@@ -516,9 +595,32 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         // Needed by everything except the bare totals.
         classify: !summary || args.flag("failures") || args.get("dump").is_some(),
     };
-    let config = neural::Config::from_args(&args)?;
+    let through_host = args.flag("through-host");
+    let config = if through_host {
+        if args.flag("neural") || args.flag("oracle") || args.flag("failures") {
+            return Err(
+                "`--through-host` goes with neither `--neural`, `--oracle` nor `--failures`"
+                    .to_string(),
+            );
+        }
+        None
+    } else {
+        neural::Config::from_args(&args)?
+    };
     let mut failures = String::new();
-    let report = if args.flag("oracle") {
+    let report = if through_host {
+        // No time limit unless one is asked for: the result must not depend
+        // on how fast this machine is.
+        let launch = hosted_launch(&args, Some(0))?;
+        println!(
+            "tsubame accuracy benchmark: {data}, dictionary lane + neural verification, \
+             through the engine host"
+        );
+        let mut run = bench::hosted::accuracy(&launch, &items, options)?;
+        print!("{}", run.verified.render(&items, false));
+        print!("{}", run.render());
+        run.verified
+    } else if args.flag("oracle") {
         // A stand-in model that prefers the accepted outputs: what the loop
         // reaches if the model is never wrong.
         let mut oracle = tsubame_neural::OracleScorer::new();
@@ -632,6 +734,13 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             flag("no-penalize"),
             flag("no-identity"),
             flag("function-words"),
+            flag("through-host"),
+            value("host", None),
+            value("infer", None),
+            value("budget-ms", None),
+            value("model", Some('m')),
+            value("threads", None),
+            value("jobs", None),
         ],
     )?;
     let Some(data) = args.get("data") else {
@@ -654,6 +763,37 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     }
     let params = learning_params(&args)?;
     let (_, dict) = open_dict(&args)?;
+    if args.flag("through-host") {
+        if params != tsubame_core::LearningParams::default() || args.get("dump").is_some() {
+            return Err(
+                "`--through-host` measures the host as it is: no learning parameters, no --dump"
+                    .to_string(),
+            );
+        }
+        let launch = hosted_launch(&args, Some(0))?;
+        println!("tsubame learning benchmark: {data}, through the engine host");
+        println!(
+            "each user's sentences in order: convert, wait for the verified conversion where \
+             the lane is on,"
+        );
+        println!("score what is then shown, commit the user's own text");
+        let report = bench::hosted::learning(
+            &launch,
+            &dict,
+            &items,
+            args.flag("as-one-user"),
+            args.number("jobs", 1)?,
+        )?;
+        print!("{}", report.render());
+        return match floor {
+            Some(floor) if report.learning_gain_points() < floor => Err(format!(
+                "with verification on, learning gains {:+.2} points of top-1 accuracy, below \
+                 the required {floor:+.2}",
+                report.learning_gain_points()
+            )),
+            _ => Ok(()),
+        };
+    }
     let report = bench::learning::run(&dict, &items, params, args.flag("as-one-user"));
     println!("tsubame learning benchmark: {data}, dictionary lane only");
     println!("each user's sentences in order: convert, score, then commit the user's own text");
@@ -821,6 +961,8 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         value("cache-items", None),
         value("paced-items", None),
         value("key-interval", None),
+        value("loads", None),
+        value("starts", None),
         flag("oracle"),
         flag("no-timings"),
         value("policy", None),
@@ -832,10 +974,33 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         value("trace", None),
     ];
     spec.extend(neural::OPTIONS);
+    spec.extend(HOSTED);
     let args = Args::parse(raw, &spec)?;
     let Some(data) = args.get("data") else {
         return Err("`bench typing` needs --data <evaluation_items.json>".to_string());
     };
+    if args.flag("through-host") {
+        if args.flag("neural") {
+            return Err("`--through-host` goes without `--neural`".to_string());
+        }
+        let items = bench::load_items(data)?;
+        let loads = args
+            .get("loads")
+            .unwrap_or("0")
+            .split(',')
+            .map(|n| n.trim().parse::<usize>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "`--loads` expects numbers separated by commas".to_string())?;
+        let options = bench::hosted::TypingOptions {
+            items: args.number("items", usize::MAX)?,
+            paced_items: args.number("paced-items", 8)?,
+            key_interval: std::time::Duration::from_millis(args.number("key-interval", 120)? as u64),
+            loads,
+            starts: args.number("starts", 3)?,
+        };
+        // The host's own time limit: this is the product as it runs.
+        return bench::hosted::typing(&hosted_launch(&args, None)?, &items, &options);
+    }
     let config = neural::Config::from_args(&args)?;
     let oracle = args.flag("oracle");
     let items = bench::load_items(data)?;

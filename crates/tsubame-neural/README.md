@@ -3,68 +3,26 @@
 The neural verification lane of [tsubame](../../README.md): a small local
 language model reads the dictionary lane's draft and corrects it through
 prefix constraints on the lattice. The crate documentation (`cargo doc -p
-tsubame-neural --open`) describes the loop and the API; this file is about
-building it.
+tsubame-neural --open`) describes the loop and the API.
 
-## Two builds
+This crate is Rust only. It has no model runtime in it:
 
-| | Needs | Gives |
-| --- | --- | --- |
-| default | Rust only | The verification loop, the worker lane, the model pinning, and a stand-in scorer for tests. No C or C++ is compiled. |
-| `--features llama` | CMake 3.16+, a C++17 compiler, the llama.cpp source | `LlamaScorer`: inference through llama.cpp. |
+| Part | What it is |
+| --- | --- |
+| `verify`, `admit`, `prompt` | The verification loop: ask the model where it disagrees with a draft, constrain the lattice, search again; admit a word the lattice lacks after deriving its reading. Works on anything that is a `Lattice` (a `Session` of the core is one). |
+| `scorer` | `Scorer`: the two questions the loop asks a model. `OracleScorer` is a stand-in with known preferences, for tests. |
+| `lane` | A worker thread around a verifier, for a program that verifies in its own process (the command-line tool). |
+| `wire`, `remote`, `serve` | The same two questions over a pipe: the messages, `RemoteScorer` (the asking side, with deadlines, interruption and a verdict on a process that misbehaves) and the serving loop. The engine host uses the first; the inference program is the second. |
+| `model`, `sha256` | The pinned models ([`models.lock`](models.lock)) and the check that a file is one of them. |
 
-The workspace's default build and `cargo test --workspace` use the first.
-The command-line tool turns the second on with its `neural` feature.
-
-## Building with llama.cpp
-
-```sh
-scripts/fetch-llama.sh        # the pinned source, to third_party/llama.cpp
-scripts/fetch-model.sh        # the pinned model, to data/models/
-cargo build --release -p tsubame-cli --features neural
-target/release/tsubame convert --neural きょうはいいてんきですね
-```
-
-Nothing is downloaded during the build, and the engine never downloads
-anything.
-
-**The source.** [`llama.cpp.lock`](llama.cpp.lock) names one upstream commit,
-the paths of it that are compiled (the library, not its tools, server or
-examples), and the SHA-256 of an archive of exactly those paths.
-`scripts/fetch-llama.sh` fetches the commit with git, writes the archive,
-checks the hash, and unpacks the archive: the tree that gets compiled is the
-bytes that were hashed. The build script refuses a source directory the fetch
-script did not verify against the current lock file. No prebuilt binaries are
-used anywhere.
-
-**The build.** `build.rs` runs CMake on [`native/CMakeLists.txt`](native/CMakeLists.txt),
-which builds llama.cpp's `llama` and `ggml` libraries statically, with
-everything optional switched off (tools, server, the `common` library and
-its HTTP client, OpenMP, BLAS, dynamic backend loading), plus
-[`native/tsubame_llama.cpp`](native/tsubame_llama.cpp): a shim of about
-350 lines that is the only code calling llama.cpp. Rust sees the shim's C
-interface (opaque pointers, integers, byte buffers; declared by hand in
-`src/llama.rs`), never llama.cpp's own headers, so no binding generator and
-no binding crate are involved.
-
-Environment variables read by the build:
-
-| Variable | Meaning | Default |
-| --- | --- | --- |
-| `TSUBAME_LLAMA_CPU` | Instruction sets the CPU backend may use: `native` (what the build machine has), `x86-64-v3` (AVX2, FMA, F16C, BMI2), or `baseline` (SSE4.2). Ignored on ARM. | `native` |
-| `TSUBAME_LLAMA_SRC` | The verified source directory. | `third_party/llama.cpp` |
-| `TSUBAME_LLAMA_BUILD_DIR` | Where CMake builds. | `target/tsubame-llama/<cpu>` |
-| `CMAKE` | The CMake executable. | `cmake` |
-
-A build made with `native` or `x86-64-v3` will crash with an illegal
-instruction on a CPU that lacks those instructions; tsubame itself never
-requires AVX2, and `baseline` runs on any x86-64 CPU from the last fifteen
-years. There is no run-time dispatch between instruction sets yet (see the
-main README).
-
-On macOS the Metal and Accelerate backends are compiled in, as llama.cpp does
-by default. The model runs on the CPU unless `--gpu-layers` is given. On
-Linux and Windows only the CPU backend is built.
+The model itself runs through llama.cpp, in
+[`tsubame-infer`](../tsubame-infer/README.md): a separate program, so that
+the engine host, which sees every keystroke, never has that code in its
+process. How the host uses the two is in
+[`tsubame-host`'s `neural` module](../tsubame-host/src/neural.rs) and, for
+what a frontend sees, in [the protocol](../../docs/ipc-protocol.md#updates);
+why they are two processes, and what the second one is allowed, in
+[ipc-security.md](../../docs/ipc-security.md#the-inference-process).
 
 ## Models
 
@@ -89,10 +47,8 @@ Miwa-Keita, quantized to Q5_K_M, 74 MB, CC BY-SA 4.0).
 ## Tests
 
 ```sh
-cargo test -p tsubame-neural                     # the loop, with a stand-in model
-cargo test -p tsubame-neural --features llama    # plus the runtime and the real model
+cargo test -p tsubame-neural     # the loop, the wire and the remote scorer, with a stand-in model
 ```
 
-The tests that need the model look for it at `$TSUBAME_MODEL` or in
-`data/models/` and are skipped when it is not there. Set
-`TSUBAME_REQUIRE_MODEL=1` to make its absence a failure, as CI does.
+The tests with the real model are in `tsubame-infer`. The messages between
+the host and the inference process are fuzzed (`fuzz/`, targets `wire_*`).

@@ -12,15 +12,16 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
-use crate::model::{ModelError, ModelSpec};
-use crate::sha256::{Sha256, to_hex};
+use tsubame_neural::model::{ModelError, ModelSpec};
+use tsubame_neural::sha256::{Sha256, to_hex};
 
 mod ffi {
     use std::ffi::c_char;
 
     /// Must equal `TSU_LLAMA_ABI` in `native/tsubame_llama.h`.
-    pub const ABI: i32 = 1;
+    pub const ABI: i32 = 2;
 
     pub const EVAL_OK: i32 = 0;
     pub const EVAL_CANCELLED: i32 = 1;
@@ -45,6 +46,7 @@ mod ffi {
         pub fn tsu_llama_system_info(out: *mut c_char, cap: i32) -> i32;
 
         pub fn tsu_file_open(path: *const c_char) -> *mut File;
+        pub fn tsu_file_adopt(os_handle: isize) -> *mut File;
         pub fn tsu_file_read(file: *mut File, buf: *mut u8, cap: usize) -> i64;
         pub fn tsu_file_close(file: *mut File);
 
@@ -150,6 +152,16 @@ pub struct Model {
     context_length: usize,
     bos: Option<i32>,
     eos: Option<i32>,
+    times: LoadTimes,
+}
+
+/// What loading a model took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LoadTimes {
+    /// Reading the whole file and computing its SHA-256.
+    pub hash: Duration,
+    /// llama.cpp's own loading, after the hash matched.
+    pub load: Duration,
 }
 
 // SAFETY: llama.cpp does not mutate a model after loading; tokenization and
@@ -178,7 +190,42 @@ impl Model {
                 path.display()
             )));
         }
+        Self::load_opened(file, &path.display().to_string(), spec, gpu_layers)
+    }
 
+    /// [`Model::load`] for a file somebody else opened: the inference
+    /// process gets the model this way from the engine host, because it may
+    /// not open files itself.
+    pub fn load_file(
+        file: std::fs::File,
+        spec: &ModelSpec,
+        gpu_layers: i32,
+    ) -> Result<Model, ModelError> {
+        check_abi()?;
+        #[cfg(unix)]
+        let handle = std::os::fd::IntoRawFd::into_raw_fd(file) as isize;
+        #[cfg(windows)]
+        let handle = std::os::windows::io::IntoRawHandle::into_raw_handle(file) as isize;
+        // SAFETY: `handle` is an open file that this function owns (it was
+        // just taken out of `file`) and hands over: the shim closes it,
+        // also when it fails.
+        let file = unsafe { ffi::tsu_file_adopt(handle) };
+        if file.is_null() {
+            return Err(ModelError::Open(
+                "the inherited model file is not readable".to_string(),
+            ));
+        }
+        Self::load_opened(file, "the inherited model file", spec, gpu_layers)
+    }
+
+    /// Hashes and loads `file`, which this function takes over.
+    fn load_opened(
+        file: *mut ffi::File,
+        label: &str,
+        spec: &ModelSpec,
+        gpu_layers: i32,
+    ) -> Result<Model, ModelError> {
+        let started = Instant::now();
         let mut hasher = Sha256::new();
         let mut size: u64 = 0;
         let mut buffer = vec![0u8; 1 << 20];
@@ -188,7 +235,7 @@ impl Model {
             if n < 0 {
                 // SAFETY: `file` is open and not used again.
                 unsafe { ffi::tsu_file_close(file) };
-                return Err(ModelError::Open(format!("{}: read error", path.display())));
+                return Err(ModelError::Open(format!("{label}: read error")));
             }
             if n == 0 {
                 break;
@@ -207,6 +254,7 @@ impl Model {
             });
         }
 
+        let hashed = Instant::now();
         let mut err = vec![0u8; 2048];
         // SAFETY (for the call below): `file` is open and the call takes
         // ownership of it; `pre_tokenizer` is NULL or a NUL-terminated string
@@ -242,6 +290,10 @@ impl Model {
             context_length: context_length.max(0) as usize,
             bos: (bos >= 0).then_some(bos),
             eos: (eos >= 0).then_some(eos),
+            times: LoadTimes {
+                hash: hashed - started,
+                load: hashed.elapsed(),
+            },
         };
         if model.vocab_size == 0 {
             return Err(ModelError::Backend("the model has no vocabulary".into()));
@@ -251,6 +303,11 @@ impl Model {
 
     pub fn vocab_size(&self) -> usize {
         self.vocab_size
+    }
+
+    /// What loading took.
+    pub fn load_times(&self) -> LoadTimes {
+        self.times
     }
 
     /// The context length the model was trained with.

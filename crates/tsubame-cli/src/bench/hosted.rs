@@ -1,0 +1,1376 @@
+//! The neural lane measured where a frontend meets it: through the engine
+//! host.
+//!
+//! Everything here starts a real `tsubame-host`, which starts a real
+//! `tsubame-infer` with reduced rights and the real model, and talks to the
+//! host the way a frontend does: keys in, compositions back, verified
+//! conversions pushed as updates. Nothing of the lane runs in this process,
+//! so the numbers include what the in-process benchmarks leave out: two
+//! process boundaries, the host's queue, and the inference process's
+//! lowered priority.
+//!
+//! * [`accuracy()`]: every item's reading set at once, the verified result
+//!   taken from the pushed update. Comparable item by item with
+//!   `bench accuracy --neural`.
+//! * [`typing()`]: start-up, memory of both processes, the time from a key
+//!   to its verified result, the keystroke path while the model is busy,
+//!   and all of it again while other programs keep every processor busy.
+//! * [`learning()`]: the learning benchmark with verification on, the guard
+//!   that keeps the model from undoing what the user taught on and off.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use super::accuracy::{Options, Outcome, Report, min_cer};
+use super::latency::{BUCKETS, Samples, bucket_of, format_ns};
+use super::learning;
+use super::stats::sign_test;
+use super::{Item, machine};
+use tsubame_core::romaji::kana_to_romaji;
+use tsubame_core::{Dictionary, LearningParams, RomajiTable};
+use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+use tsubame_ipc::proto::{
+    Composition, EngineState, ErrorCode, MAX_CANDIDATES, NeuralState, NeuralStatus, Setting,
+    Update, Want,
+};
+use tsubame_ipc::transport::{Endpoint, TransportError};
+
+/// How long anything may take before the benchmark gives up on it. Far
+/// above what is expected: this is a measurement, not a frontend.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// How often a pushed update is looked for. Also the resolution of the
+/// times from a key to its verified result.
+const POLL: Duration = Duration::from_micros(200);
+
+/// What to start.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub host: PathBuf,
+    pub infer: PathBuf,
+    pub model: PathBuf,
+    pub dict: String,
+    /// Threads of the inference process; the host's default if `None`.
+    pub threads: Option<usize>,
+    /// Milliseconds one verification may take, 0 for no limit; the host's
+    /// default if `None`.
+    pub budget_ms: Option<u64>,
+    /// Without it the host converts with the dictionary alone.
+    pub lane: bool,
+    /// Keep a user dictionary and learning data, in a directory of this
+    /// run's own.
+    pub user_data: bool,
+    /// Let the model overrule what the user taught (the control).
+    pub ignore_taught: bool,
+    /// A verified conversion counts as seen at once: the simulated user
+    /// always looks before committing.
+    pub seen_at_once: bool,
+}
+
+/// The inference program next to the host program.
+pub fn find_infer(explicit: Option<&str>, host: &Path) -> Result<PathBuf, String> {
+    let path = match explicit {
+        Some(path) => PathBuf::from(path),
+        None => host.with_file_name(format!("tsubame-infer{}", std::env::consts::EXE_SUFFIX)),
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "{}: no such file; build it (`cargo build --release -p tsubame-infer --features \
+             llama`) or pass --infer <FILE>",
+            path.display()
+        ))
+    }
+}
+
+/// A directory that is removed with the run.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The host process, stopped when the benchmark ends however it ends.
+struct HostProcess(Child);
+
+impl Drop for HostProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A running host and what starting it took.
+pub struct Running {
+    // Dropped in this order: the process first, then its directory.
+    process: HostProcess,
+    _scratch: Option<Scratch>,
+    endpoint: Endpoint,
+    /// From launch until the host accepted a connection.
+    pub listening: Duration,
+    /// From launch until the dictionary lane was ready.
+    pub ready: Duration,
+    /// From launch until the neural lane was ready, and what it said then.
+    pub lane: Option<(Duration, NeuralStatus)>,
+}
+
+fn client_options() -> ClientOptions {
+    ClientOptions {
+        call_timeout: PATIENCE,
+        connect_timeout: PATIENCE,
+        ..ClientOptions::default()
+    }
+}
+
+fn call<T>(what: &str, result: Result<T, ClientError>) -> Result<T, String> {
+    result.map_err(|e| format!("{what}: {e}"))
+}
+
+static LAUNCHES: AtomicU32 = AtomicU32::new(0);
+
+impl Running {
+    /// Starts a host and waits until it converts, and, with the lane, until
+    /// the model is ready. A lane that is off is an error that says why.
+    pub fn start(launch: &Launch) -> Result<Running, String> {
+        let number = LAUNCHES.fetch_add(1, Ordering::Relaxed);
+        let name = format!("bench{}x{number}", std::process::id());
+        let endpoint = Endpoint::new()
+            .with_instance(&name)
+            .map_err(|e| e.to_string())?;
+        let mut command = Command::new(&launch.host);
+        command
+            .arg("serve")
+            .arg("--dict")
+            .arg(&launch.dict)
+            .args(endpoint.host_args())
+            .arg("-q")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if launch.lane {
+            command.arg("--infer").arg(&launch.infer);
+            command.arg("--model").arg(&launch.model);
+            if let Some(threads) = launch.threads {
+                command.arg("--neural-threads").arg(threads.to_string());
+            }
+            if let Some(budget) = launch.budget_ms {
+                command.arg("--neural-budget-ms").arg(budget.to_string());
+            }
+            if launch.ignore_taught {
+                command.arg("--neural-ignore-taught");
+            }
+            if launch.seen_at_once {
+                command.arg("--neural-shown-after-ms").arg("0");
+            }
+        } else {
+            command.arg("--no-neural");
+        }
+        let scratch = if launch.user_data {
+            let dir = std::env::temp_dir().join(format!("tsubame-{name}"));
+            command.arg("--user-data-dir").arg(&dir);
+            Some(Scratch(dir))
+        } else {
+            command.arg("--no-user-data");
+            None
+        };
+
+        let started = Instant::now();
+        let child = command
+            .spawn()
+            .map_err(|e| format!("starting {}: {e}", launch.host.display()))?;
+        let mut process = HostProcess(child);
+        let client = loop {
+            match Client::connect(&endpoint, client_options()) {
+                Ok(client) => break client,
+                Err(ClientError::Connect(TransportError::NotRunning)) => {
+                    if let Ok(Some(status)) = process.0.try_wait() {
+                        return Err(format!(
+                            "the host exited before it could be reached: {status}"
+                        ));
+                    }
+                    if started.elapsed() > PATIENCE {
+                        return Err("the host did not start listening".to_string());
+                    }
+                    std::thread::sleep(POLL);
+                }
+                Err(e) => return Err(format!("connecting to the host: {e}")),
+            }
+        };
+        let listening = started.elapsed();
+        loop {
+            match call("status", client.status())?.state {
+                EngineState::Ready => break,
+                EngineState::Failed => {
+                    return Err(format!("the host could not load {}", launch.dict));
+                }
+                EngineState::Warming if started.elapsed() > PATIENCE => {
+                    return Err("the host did not become ready".to_string());
+                }
+                EngineState::Warming => std::thread::sleep(POLL),
+            }
+        }
+        let ready = started.elapsed();
+        let lane = if launch.lane {
+            loop {
+                let status = call("neural status", client.neural_status())?;
+                match status.state {
+                    NeuralState::Ready => break Some((started.elapsed(), status)),
+                    NeuralState::Starting | NeuralState::Restarting
+                        if started.elapsed() <= PATIENCE =>
+                    {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    state => {
+                        let hint = if state == NeuralState::TooSlow {
+                            format!(
+                                " (one pass took {} ms; `--budget-ms 0` measures without a \
+                                 time limit)",
+                                status.warm_micros / 1000
+                            )
+                        } else {
+                            String::new()
+                        };
+                        return Err(format!(
+                            "the host's neural lane is not running: {}{hint}",
+                            state.describe()
+                        ));
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        Ok(Running {
+            process,
+            _scratch: scratch,
+            endpoint,
+            listening,
+            ready,
+            lane,
+        })
+    }
+
+    pub fn connect(&self) -> Result<Client, String> {
+        call(
+            "connecting",
+            Client::connect(&self.endpoint, client_options()),
+        )
+    }
+
+    /// A connection that is pushed verified conversions.
+    pub fn listening_client(&self, candidates: usize) -> Result<Client, String> {
+        let client = self.connect()?;
+        let want = Want::top(candidates.clamp(1, MAX_CANDIDATES) as u8);
+        call(
+            "asking for updates",
+            client.configure(Setting::LateUpdates(want)),
+        )?;
+        Ok(client)
+    }
+
+    pub fn host_pid(&self) -> u32 {
+        self.process.0.id()
+    }
+}
+
+/// Waits for the update for `revision`.
+fn await_update(client: &Client, revision: u32, deadline: Instant) -> Option<Update> {
+    loop {
+        if let Some(update) = client.take_update()
+            && update.revision == revision
+        {
+            return Some(update);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn first(candidates: &[tsubame_ipc::proto::Candidate]) -> String {
+    candidates.first().map_or(String::new(), |c| c.text.clone())
+}
+
+fn percent(part: usize, whole: usize) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        100.0 * part as f64 / whole as f64
+    }
+}
+
+/// Resident memory of a process in KiB: now, and at its highest if the
+/// system says.
+fn memory_kib(pid: u32) -> Option<(u64, Option<u64>)> {
+    if cfg!(target_os = "linux") {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|n| n.parse::<u64>().ok())
+        };
+        return Some((field("VmRSS:")?, field("VmHWM:")));
+    }
+    let output = if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()?
+    } else {
+        Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output()
+            .ok()?
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    // `ps`: the number alone. `tasklist`: the last field, `"12,345 K"`.
+    let field = text.trim().rsplit("\",\"").next()?;
+    let digits: String = field.chars().filter(char::is_ascii_digit).collect();
+    Some((digits.parse().ok()?, None))
+}
+
+fn print_memory(label: &str, pid: u32) {
+    match memory_kib(pid) {
+        Some((now, Some(peak))) => println!(
+            "  {label:<22} {:>7.1} MiB resident (at most {:.1} MiB)",
+            now as f64 / 1024.0,
+            peak as f64 / 1024.0
+        ),
+        Some((now, None)) => println!("  {label:<22} {:>7.1} MiB resident", now as f64 / 1024.0),
+        None => println!("  {label:<22} not available on this system"),
+    }
+}
+
+fn restrictions(bits: u16) -> String {
+    use tsubame_ipc::worker::restriction;
+    let names: Vec<&str> = [
+        (restriction::FILES, "files"),
+        (restriction::SOCKETS, "sockets"),
+        (restriction::PROCESSES, "new processes"),
+        (restriction::PRIORITY, "normal priority"),
+        (restriction::NO_DUMP, "core dumps"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| bits & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if names.is_empty() {
+        "nothing".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn print_lane(status: &NeuralStatus) {
+    let budget = match status.budget_millis {
+        0 => "no time limit".to_string(),
+        millis => format!("at most {millis} ms per verification"),
+    };
+    println!(
+        "inference   {} | {} threads, {budget}",
+        status.runtime, status.threads
+    );
+    println!(
+        "            its own process, without: {}",
+        restrictions(status.restrictions)
+    );
+}
+
+// ----- accuracy ---------------------------------------------------------------
+
+/// The accuracy benchmark through the host.
+pub struct HostedAccuracy {
+    /// What a frontend that applies the updates shows.
+    pub verified: Report,
+    /// What the keystroke's own answer said.
+    pub draft: Report,
+    /// Items for which no verified conversion arrived.
+    unverified: usize,
+    /// Items the host refused (a reading longer than it accepts).
+    refused: usize,
+    times: Samples,
+    before: NeuralStatus,
+    after: NeuralStatus,
+}
+
+/// Sets every item's reading on a connection of its own and takes the
+/// verified conversion from the pushed update.
+pub fn accuracy(
+    launch: &Launch,
+    items: &[Item],
+    options: Options,
+) -> Result<HostedAccuracy, String> {
+    let running = Running::start(launch)?;
+    let n_best = options.n_best.clamp(1, MAX_CANDIDATES);
+    let want = Want::top(n_best as u8);
+    let (_, before) = running.lane.clone().ok_or("the lane is needed")?;
+    print_lane(&before);
+    let mut run = HostedAccuracy {
+        verified: Report {
+            n_best,
+            outcomes: Vec::with_capacity(items.len()),
+        },
+        draft: Report {
+            n_best,
+            outcomes: Vec::with_capacity(items.len()),
+        },
+        unverified: 0,
+        refused: 0,
+        times: Samples::default(),
+        before,
+        after: NeuralStatus::default(),
+    };
+    let outcome = |item: &Item, ranked: &[String]| Outcome {
+        rank: ranked
+            .iter()
+            .position(|text| item.expected.contains(text))
+            .map(|at| at + 1),
+        cer: min_cer(&item.expected, ranked.first().map_or("", String::as_str)),
+        output: ranked.first().cloned().unwrap_or_default(),
+        kind: None,
+        detail: String::new(),
+    };
+    let control = running.connect()?;
+    for item in items {
+        // A connection per item: nothing of one item's verification is
+        // carried into the next, as in the in-process benchmark.
+        let client = running.listening_client(n_best)?;
+        if options.use_context && !item.context.is_empty() {
+            call("left context", client.set_left_context(&item.context))?;
+        }
+        let started = Instant::now();
+        let composition = match client.set_reading(&item.reading, want) {
+            Ok(composition) => composition,
+            Err(ClientError::Host(ErrorCode::LimitExceeded)) => {
+                run.refused += 1;
+                run.draft.outcomes.push(outcome(item, &[]));
+                run.verified.outcomes.push(outcome(item, &[]));
+                continue;
+            }
+            Err(e) => return Err(format!("set reading: {e}")),
+        };
+        let draft: Vec<String> = composition.candidates.into_iter().map(|c| c.text).collect();
+        let update = await_update(&client, composition.revision, started + PATIENCE);
+        let verified: Vec<String> = match update {
+            Some(update) => {
+                run.times.add(started.elapsed());
+                update.candidates.into_iter().map(|c| c.text).collect()
+            }
+            None => {
+                run.unverified += 1;
+                // Was it the lane that went away?
+                let status = call("neural status", control.neural_status())?;
+                if status.state != NeuralState::Ready {
+                    return Err(format!(
+                        "the neural lane stopped during the run: {}",
+                        status.state.describe()
+                    ));
+                }
+                draft.clone()
+            }
+        };
+        run.draft.outcomes.push(outcome(item, &draft));
+        run.verified.outcomes.push(outcome(item, &verified));
+    }
+    run.after = call("neural status", control.neural_status())?;
+    Ok(run)
+}
+
+impl HostedAccuracy {
+    pub fn render(&mut self) -> String {
+        let mut out = String::new();
+        let n = self.verified.items();
+        let (mut fixed, mut broken) = (0, 0);
+        for (draft, verified) in self.draft.outcomes.iter().zip(&self.verified.outcomes) {
+            match (draft.correct(), verified.correct()) {
+                (false, true) => fixed += 1,
+                (true, false) => broken += 1,
+                _ => {}
+            }
+        }
+        let _ = writeln!(
+            out,
+            "\nthrough the host, against the keystroke's own answer:"
+        );
+        let _ = writeln!(
+            out,
+            "  dictionary draft top-1   {:.1}% ({}/{n})",
+            self.draft.top1_percent(),
+            self.draft.top1()
+        );
+        let _ = writeln!(
+            out,
+            "  after the update top-1   {:.1}% ({}/{n}); {fixed} fixed, {broken} broken, \
+             sign test p = {:.4}",
+            self.verified.top1_percent(),
+            self.verified.top1(),
+            sign_test(fixed, broken)
+        );
+        let changed = self.after.changed.saturating_sub(self.before.changed);
+        let _ = writeln!(
+            out,
+            "  updates                  {} arrived ({changed} changed the first candidate), \
+             {} did not, {} readings refused as too long",
+            self.times.len(),
+            self.unverified,
+            self.refused
+        );
+        let (p50, p95, max) = self.times.summary();
+        let _ = writeln!(
+            out,
+            "  reading set to update    p50 {}, p95 {}, max {} (whole sentences, nothing \
+             cached; this machine)",
+            format_ns(p50),
+            format_ns(p95),
+            format_ns(max)
+        );
+        let _ = writeln!(
+            out,
+            "  inference processes      {} started, {} failed",
+            self.after.starts, self.after.faults
+        );
+        out
+    }
+}
+
+// ----- typing ------------------------------------------------------------------
+
+/// What `typing` runs.
+#[derive(Debug, Clone)]
+pub struct TypingOptions {
+    /// Sentences typed without hurry (each key waits for its result).
+    pub items: usize,
+    /// Sentences typed against the clock, per pace and load.
+    pub paced_items: usize,
+    /// Time between keys in the paced runs.
+    pub key_interval: Duration,
+    /// Busy threads to run beside the paced runs, one run per entry.
+    pub loads: Vec<usize>,
+    /// How many times to start the host for the start-up times.
+    pub starts: usize,
+}
+
+/// Threads that do nothing useful as fast as they can: the other programs
+/// of a busy machine.
+struct Load {
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Load {
+    fn start(threads: usize) -> Load {
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = (0..threads)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        for _ in 0..50_000 {
+                            x = std::hint::black_box(
+                                x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
+                            );
+                        }
+                    }
+                })
+            })
+            .collect();
+        Load { stop, threads }
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Totals of one typed pass.
+#[derive(Default)]
+struct Typed {
+    sentences: usize,
+    keys: usize,
+    /// Round trips of the keys: the keystroke path.
+    sync: Samples,
+    /// Keys that changed the kana, i.e. that the lane was asked about.
+    asked: usize,
+    /// Key to verified result, for the results that arrived while their
+    /// reading was still the current one; by kana so far, and together.
+    verified: Vec<Samples>,
+    verified_all: Samples,
+    /// Sentences whose last reading was verified, and how long after the
+    /// last key.
+    finals: Samples,
+    correct_draft: usize,
+    correct_shown: usize,
+    /// Unhurried pass only: sentences whose result is the one the whole
+    /// reading gets when it is set at once.
+    same_as_at_once: usize,
+    compared: usize,
+}
+
+/// The part of the reading the host's lane verifies; see the host's
+/// `lane_part`.
+fn lane_part(composition: &Composition) -> &str {
+    if composition.pending.is_empty() {
+        return &composition.reading;
+    }
+    composition
+        .reading
+        .strip_suffix(composition.pending.as_str())
+        .unwrap_or(&composition.reading)
+}
+
+/// Types one sentence. With a `pace`, keys are sent on that clock whatever
+/// has arrived; without, each key waits for its verified result (or for
+/// `patience` to run out). Returns the dictionary's draft for the last
+/// kana and the text on screen at the end.
+fn type_sentence(
+    client: &Client,
+    keys: &str,
+    pace: Option<Duration>,
+    patience: Duration,
+    typed: &mut Typed,
+) -> Result<(String, String), String> {
+    call("cancel", client.cancel())?;
+    typed.sentences += 1;
+    let began = Instant::now();
+    let mut lane_reading = String::new();
+    // The revision an update is expected for, when its key was sent, and
+    // the kana at that point.
+    let mut waiting: Option<(u32, Instant, usize)> = None;
+    let mut shown = String::new();
+    let mut draft = String::new();
+    let mut key_bytes = [0u8; 4];
+    let take =
+        |waiting: &mut Option<(u32, Instant, usize)>, shown: &mut String, typed: &mut Typed| {
+            if let Some((revision, sent, kana)) = *waiting
+                && let Some(update) = client.take_update()
+                && update.revision == revision
+            {
+                let elapsed = sent.elapsed();
+                typed.verified[bucket_of(kana)].add(elapsed);
+                typed.verified_all.add(elapsed);
+                *shown = first(&update.candidates);
+                *waiting = None;
+                return Some(elapsed);
+            }
+            None
+        };
+    for (index, key) in keys.chars().enumerate() {
+        match pace {
+            Some(pace) => {
+                let due = began + pace * index as u32;
+                while Instant::now() < due {
+                    take(&mut waiting, &mut shown, typed);
+                    std::thread::sleep(POLL);
+                }
+            }
+            None => {
+                let deadline = Instant::now() + patience;
+                while waiting.is_some() && Instant::now() < deadline {
+                    if take(&mut waiting, &mut shown, typed).is_none() {
+                        std::thread::sleep(POLL);
+                    }
+                }
+            }
+        }
+        let sent = Instant::now();
+        let composition = client.input(key.encode_utf8(&mut key_bytes), Want::BEST);
+        typed.sync.add(sent.elapsed());
+        typed.keys += 1;
+        let composition = call("input", composition)?;
+        shown = first(&composition.candidates);
+        let part = lane_part(&composition);
+        if part != lane_reading {
+            lane_reading.clear();
+            lane_reading.push_str(part);
+            draft.clone_from(&shown);
+            waiting = (!part.is_empty()).then(|| {
+                typed.asked += 1;
+                (composition.revision, sent, part.chars().count())
+            });
+        } else if let Some((revision, _, _)) = &mut waiting {
+            // A key that is not a kana yet: the result will be pushed for
+            // the revision as it is now.
+            *revision = composition.revision;
+        }
+    }
+    // The last reading gets the time the others would have had, and more.
+    let deadline = Instant::now() + patience;
+    while waiting.is_some() && Instant::now() < deadline {
+        if let Some(elapsed) = take(&mut waiting, &mut shown, typed) {
+            typed.finals.add(elapsed);
+        } else {
+            std::thread::sleep(POLL);
+        }
+    }
+    Ok((draft, shown))
+}
+
+fn print_times(title: &str, by_length: &mut [Samples], all: &mut Samples) {
+    println!("\n{title}");
+    println!(
+        "  {:<11} {:>8} {:>11} {:>11} {:>11}",
+        "kana so far", "results", "p50", "p95", "max"
+    );
+    for (index, samples) in by_length.iter_mut().enumerate() {
+        if samples.len() == 0 {
+            continue;
+        }
+        let (p50, p95, max) = samples.summary();
+        println!(
+            "  {:<11} {:>8} {:>11} {:>11} {:>11}",
+            BUCKETS[index].1,
+            samples.len(),
+            format_ns(p50),
+            format_ns(p95),
+            format_ns(max)
+        );
+    }
+    let (p50, p95, max) = all.summary();
+    println!(
+        "  {:<11} {:>8} {:>11} {:>11} {:>11}",
+        "all",
+        all.len(),
+        format_ns(p50),
+        format_ns(p95),
+        format_ns(max)
+    );
+}
+
+fn print_sync(label: &str, samples: &mut Samples) {
+    samples.sort();
+    println!(
+        "  {label:<34} {:>7} {:>10} {:>10} {:>10} {:>10}",
+        samples.len(),
+        format_ns(samples.percentile(50.0)),
+        format_ns(samples.percentile(95.0)),
+        format_ns(samples.percentile(99.0)),
+        format_ns(samples.percentile(100.0)),
+    );
+}
+
+/// What the lane's counters say happened between two looks at them.
+fn print_counters(before: &NeuralStatus, after: &NeuralStatus) {
+    let d = |a: u32, b: u32| b.saturating_sub(a);
+    println!(
+        "  the lane: {} verified, {} abandoned for a newer reading, {} out of time; {} \
+         inference processes failed; now {}",
+        d(before.verified, after.verified),
+        d(before.abandoned, after.abandoned),
+        d(before.timeouts, after.timeouts),
+        d(before.faults, after.faults),
+        after.state.describe()
+    );
+}
+
+/// Runs the typing measurements and prints the report.
+pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Result<(), String> {
+    let dict = Dictionary::open(&launch.dict).map_err(|e| format!("{}: {e}", launch.dict))?;
+    println!("tsubame typing benchmark, through the engine host");
+    println!("machine     {}", machine::describe());
+    println!(
+        "build       tsubame {} {}",
+        env!("CARGO_PKG_VERSION"),
+        machine::build_profile()
+    );
+    println!(
+        "dictionary  {:.1} MiB, {} entries",
+        dict.byte_len() as f64 / (1024.0 * 1024.0),
+        dict.num_entries()
+    );
+    drop(dict);
+
+    // Start-up, several times: the first start also pays for whatever of
+    // the files is not in the system's cache.
+    println!("\nstart-up (launching the host; it starts the inference process by itself)");
+    println!(
+        "  {:<5} {:>12} {:>12} {:>12}   {:>10} {:>10} {:>10}",
+        "start", "accepting", "dictionary", "model ready", "(hashing", "loading", "one pass)"
+    );
+    let mut running = None;
+    for start in 1..=options.starts.max(1) {
+        drop(running.take());
+        let host = Running::start(launch)?;
+        let (lane_ready, status) = host.lane.clone().ok_or("the lane is needed")?;
+        println!(
+            "  {start:<5} {:>12} {:>12} {:>12}   {:>10} {:>10} {:>10}",
+            format_ns(host.listening.as_nanos() as u64),
+            format_ns(host.ready.as_nanos() as u64),
+            format_ns(lane_ready.as_nanos() as u64),
+            format!("{} ms", status.hash_millis),
+            format!("{} ms", status.load_millis),
+            format!("{:.1} ms", f64::from(status.warm_micros) / 1000.0),
+        );
+        running = Some(host);
+    }
+    let running = running.expect("started at least once");
+    let (_, at_start) = running.lane.clone().expect("checked above");
+    println!(
+        "  (dictionary: until keys are converted; model ready: until conversions are also \
+         verified)"
+    );
+    print_lane(&at_start);
+
+    let control = running.connect()?;
+    let status = || call("neural status", control.neural_status());
+    println!("\nmemory when ready, nothing typed yet");
+    print_memory("engine host", running.host_pid());
+    print_memory("inference process", at_start.worker_pid);
+
+    let table = Arc::new(RomajiTable::default_table());
+    let keys_of = |item: &Item| kana_to_romaji(&table, &item.reading);
+    let budget = Duration::from_millis(u64::from(at_start.budget_millis));
+    // How long a result is waited for: a little longer than the host lets
+    // a verification run, or, without a limit, as long as it takes.
+    let patience = if budget.is_zero() {
+        PATIENCE
+    } else {
+        budget + Duration::from_millis(250)
+    };
+
+    // The keystroke path with the lane idle: a connection that does not
+    // ask for updates is not verified for.
+    let unhurried = &items[..options.items.min(items.len())];
+    let plain = running.connect()?;
+    let mut idle = Typed {
+        verified: vec![Samples::default(); BUCKETS.len()],
+        ..Typed::default()
+    };
+    for item in unhurried {
+        type_sentence(&plain, &keys_of(item), None, Duration::ZERO, &mut idle)?;
+    }
+    drop(plain);
+
+    // Unhurried: every key waits for its verified result.
+    let client = running.listening_client(1)?;
+    let at_once = running.listening_client(1)?;
+    let before = status()?;
+    let mut pass = Typed {
+        verified: vec![Samples::default(); BUCKETS.len()],
+        ..Typed::default()
+    };
+    for item in unhurried {
+        let (draft, shown) = type_sentence(&client, &keys_of(item), None, patience, &mut pass)?;
+        pass.correct_draft += usize::from(item.expected.contains(&draft));
+        pass.correct_shown += usize::from(item.expected.contains(&shown));
+        // The same reading, set at once on another connection.
+        call("cancel", at_once.cancel())?;
+        if let Ok(composition) = at_once.set_reading(&item.reading, Want::BEST)
+            && let Some(update) =
+                await_update(&at_once, composition.revision, Instant::now() + patience)
+        {
+            pass.compared += 1;
+            pass.same_as_at_once += usize::from(first(&update.candidates) == shown);
+        }
+    }
+    let after = status()?;
+    println!(
+        "\nunhurried: {} sentences, {} keys; each key waits for its verified result (at most \
+         {})",
+        pass.sentences,
+        pass.keys,
+        format_ns(patience.as_nanos() as u64)
+    );
+    println!(
+        "  keys that changed the kana: {}; verified results that arrived: {} ({:.1}%)",
+        pass.asked,
+        pass.verified_all.len(),
+        percent(pass.verified_all.len(), pass.asked)
+    );
+    print_counters(&before, &after);
+    print_times(
+        "key to verified result, through the host (key -> host -> inference process -> host -> update)",
+        &mut pass.verified,
+        &mut pass.verified_all,
+    );
+    println!(
+        "\n  sentence right at the end: dictionary draft {:.1}%, as shown after the updates \
+         {:.1}% ({} sentences)",
+        percent(pass.correct_draft, pass.sentences),
+        percent(pass.correct_shown, pass.sentences),
+        pass.sentences
+    );
+    println!(
+        "  typed key by key, {} of {} sentences end as they do when the reading is set at once",
+        pass.same_as_at_once, pass.compared
+    );
+    drop(at_once);
+
+    // Against the clock, with and without other programs wanting the
+    // processors.
+    let paced = &items[..options.paced_items.min(items.len())];
+    let plain = running.connect()?;
+    let mut rows: Vec<(String, Typed, Typed)> = Vec::new();
+    for &load in &options.loads {
+        let busy = Load::start(load);
+        // The same keys at the same pace on a connection that is not
+        // verified for: what the load alone does to the keystroke path.
+        let mut idle = Typed {
+            verified: vec![Samples::default(); BUCKETS.len()],
+            ..Typed::default()
+        };
+        for item in paced {
+            type_sentence(
+                &plain,
+                &keys_of(item),
+                Some(options.key_interval),
+                Duration::ZERO,
+                &mut idle,
+            )?;
+        }
+        let before = status()?;
+        let mut pass = Typed {
+            verified: vec![Samples::default(); BUCKETS.len()],
+            ..Typed::default()
+        };
+        for item in paced {
+            let (draft, shown) = type_sentence(
+                &client,
+                &keys_of(item),
+                Some(options.key_interval),
+                patience,
+                &mut pass,
+            )?;
+            pass.correct_draft += usize::from(item.expected.contains(&draft));
+            pass.correct_shown += usize::from(item.expected.contains(&shown));
+        }
+        drop(busy);
+        let after = status()?;
+        let label = match load {
+            0 => "nothing else running".to_string(),
+            n => format!("{n} busy threads beside it"),
+        };
+        println!(
+            "\npaced: {} sentences, one key every {} ms, {label}",
+            pass.sentences,
+            options.key_interval.as_millis()
+        );
+        println!(
+            "  keys that changed the kana: {}; verified while still current: {} ({:.1}%)",
+            pass.asked,
+            pass.verified_all.len(),
+            percent(pass.verified_all.len(), pass.asked)
+        );
+        print_counters(&before, &after);
+        let (p50, p95, max) = pass.verified_all.summary();
+        println!(
+            "  key to verified result: p50 {}, p95 {}, max {}",
+            format_ns(p50),
+            format_ns(p95),
+            format_ns(max)
+        );
+        let (p50, p95, max) = pass.finals.summary();
+        println!(
+            "  last key of a sentence to its verified result: {} of {} sentences; p50 {}, p95 \
+             {}, max {}",
+            pass.finals.len(),
+            pass.sentences,
+            format_ns(p50),
+            format_ns(p95),
+            format_ns(max)
+        );
+        println!(
+            "  sentence right at the end: dictionary draft {:.1}%, as shown {:.1}%",
+            percent(pass.correct_draft, pass.sentences),
+            percent(pass.correct_shown, pass.sentences)
+        );
+        rows.push((label, idle, pass));
+    }
+
+    println!("\nthe keystroke path (one key through the host, best candidate back)");
+    println!(
+        "  {:<34} {:>7} {:>10} {:>10} {:>10} {:>10}",
+        "", "keys", "p50", "p95", "p99", "max"
+    );
+    drop(plain);
+    print_sync("unhurried, lane idle", &mut idle.sync);
+    print_sync("unhurried, lane verifying", &mut pass.sync);
+    for (label, idle, pass) in &mut rows {
+        println!("  paced, {label}");
+        print_sync("    lane idle", &mut idle.sync);
+        print_sync("    lane verifying", &mut pass.sync);
+    }
+    println!("  (lane idle: the same keys on a connection that does not ask for updates)");
+
+    let end = status()?;
+    println!("\nover the whole run");
+    println!(
+        "  longest verification             {:.1} ms{}",
+        f64::from(end.longest_micros) / 1000.0,
+        match end.budget_millis {
+            0 => String::new(),
+            millis => format!(" (the limit is {millis} ms)"),
+        }
+    );
+    println!(
+        "  stopping for a newer reading     at most {:.1} ms",
+        f64::from(end.cancel_micros) / 1000.0
+    );
+    println!(
+        "  inference processes              {} started, {} failed",
+        end.starts, end.faults
+    );
+    println!("memory at the end");
+    print_memory("engine host", running.host_pid());
+    print_memory("inference process", end.worker_pid);
+    Ok(())
+}
+
+// ----- learning ------------------------------------------------------------------
+
+/// One way to run the simulated users through the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Arm {
+    name: &'static str,
+    lane: bool,
+    learn: bool,
+    ignore_taught: bool,
+}
+
+const ARMS: [Arm; 5] = [
+    Arm {
+        name: "dictionary alone",
+        lane: false,
+        learn: false,
+        ignore_taught: false,
+    },
+    Arm {
+        name: "learning",
+        lane: false,
+        learn: true,
+        ignore_taught: false,
+    },
+    Arm {
+        name: "verification",
+        lane: true,
+        learn: false,
+        ignore_taught: false,
+    },
+    Arm {
+        name: "verification + learning",
+        lane: true,
+        learn: true,
+        ignore_taught: false,
+    },
+    Arm {
+        name: "the same without the guard",
+        lane: true,
+        learn: true,
+        ignore_taught: true,
+    },
+];
+
+struct ArmRun {
+    run: learning::Run,
+    /// Items whose update changed the first candidate.
+    changed: usize,
+    /// Items for which no update arrived.
+    unverified: usize,
+}
+
+/// Plays every user through their sentences on a host of the arm's own:
+/// convert, wait for the verified conversion if the lane is on, score what
+/// is then on screen, commit the user's own text.
+fn simulate(
+    launch: &Launch,
+    items: &[Item],
+    users: &[Vec<usize>],
+    arm: Arm,
+) -> Result<ArmRun, String> {
+    let running = Running::start(&Launch {
+        lane: arm.lane,
+        user_data: true,
+        ignore_taught: arm.ignore_taught,
+        seen_at_once: true,
+        // Every verification runs to its end: the question is what the
+        // model does to what was learned, not how fast this machine is.
+        budget_ms: Some(0),
+        ..launch.clone()
+    })?;
+    let mut out = ArmRun {
+        run: learning::Run {
+            outcomes: vec![
+                learning::Outcome {
+                    correct: false,
+                    output: String::new()
+                };
+                items.len()
+            ],
+            recognized: 0,
+            taught: 0,
+            lessons: 0,
+            commit_seconds: 0.0,
+        },
+        changed: 0,
+        unverified: 0,
+    };
+    let control = running.connect()?;
+    call("learning switch", control.set_learning(arm.learn))?;
+    for user in users {
+        // Each user starts with nothing learned, on a connection of their
+        // own.
+        call("clear learning", control.clear_learning())?;
+        let client = if arm.lane {
+            running.listening_client(1)?
+        } else {
+            running.connect()?
+        };
+        for &index in user {
+            let item = &items[index];
+            call("left context", client.set_left_context(&item.context))?;
+            let composition = match client.set_reading(&item.reading, Want::BEST) {
+                Ok(composition) => composition,
+                Err(ClientError::Host(ErrorCode::LimitExceeded)) => continue,
+                Err(e) => return Err(format!("set reading: {e}")),
+            };
+            let draft = first(&composition.candidates);
+            let output = if arm.lane {
+                match await_update(&client, composition.revision, Instant::now() + PATIENCE) {
+                    Some(update) => {
+                        let verified = first(&update.candidates);
+                        out.changed += usize::from(verified != draft);
+                        verified
+                    }
+                    None => {
+                        out.unverified += 1;
+                        draft
+                    }
+                }
+            } else {
+                draft
+            };
+            let correct = item.expected.contains(&output);
+            // As in the in-process benchmark: a right conversion is
+            // accepted, a wrong one corrected to what the user meant.
+            let committed = if correct {
+                output.clone()
+            } else {
+                item.expected[item.expected.len() - 1].clone()
+            };
+            out.run.outcomes[index] = learning::Outcome { correct, output };
+            let started = Instant::now();
+            call("commit", client.commit(&committed))?;
+            out.run.commit_seconds += started.elapsed().as_secs_f64();
+        }
+        out.run.lessons += call("user data", control.user_data())?.lessons as usize;
+    }
+    if arm.lane {
+        let status = call("neural status", control.neural_status())?;
+        if status.faults > 0 || status.state != NeuralState::Ready {
+            return Err(format!(
+                "{}: the inference process failed {} times; the lane is {}",
+                arm.name,
+                status.faults,
+                status.state.describe()
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The learning benchmark through the host, with and without the lane.
+pub struct HostedLearning {
+    arms: Vec<(Arm, ArmRun)>,
+    users: Vec<Vec<usize>>,
+    /// Items on which the host's dictionary-lane arms differ from the same
+    /// arms run in this process.
+    differs_plain: usize,
+    differs_learning: usize,
+}
+
+/// Runs every arm, `jobs` hosts at a time.
+pub fn learning(
+    launch: &Launch,
+    dict: &Arc<Dictionary>,
+    items: &[Item],
+    as_one_user: bool,
+    jobs: usize,
+) -> Result<HostedLearning, String> {
+    let users = learning::users(items, as_one_user);
+    let mut results: Vec<Option<Result<ArmRun, String>>> = ARMS.iter().map(|_| None).collect();
+    // The arms without the lane take seconds; the others take as long as
+    // the model does, and run `jobs` at a time.
+    let mut waiting: Vec<(Arm, &mut Option<Result<ArmRun, String>>)> = Vec::new();
+    for (arm, slot) in ARMS.into_iter().zip(results.iter_mut()) {
+        if arm.lane {
+            waiting.push((arm, slot));
+        } else {
+            *slot = Some(simulate(launch, items, &users, arm));
+        }
+    }
+    for chunk in waiting.chunks_mut(jobs.max(1)) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(arm, _)| {
+                    let (arm, users) = (*arm, &users);
+                    scope.spawn(move || simulate(launch, items, users, arm))
+                })
+                .collect();
+            for ((_, slot), handle) in chunk.iter_mut().zip(handles) {
+                **slot = Some(
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err("a benchmark thread failed".to_string())),
+                );
+            }
+        });
+    }
+    let mut arms = Vec::new();
+    for (arm, result) in ARMS.into_iter().zip(results) {
+        arms.push((arm, result.expect("every arm was run")?));
+    }
+
+    // The two arms without the lane are what `bench learning` measures in
+    // this process: the host must give the same answers.
+    let differs = |learn: bool, hosted: &learning::Run| {
+        let arm = learning::Arm { learn, class: true };
+        let local = learning::simulate(dict, items, &users, arm, LearningParams::default());
+        local
+            .outcomes
+            .iter()
+            .zip(&hosted.outcomes)
+            .filter(|(a, b)| a.output != b.output)
+            .count()
+    };
+    Ok(HostedLearning {
+        differs_plain: differs(false, &arms[0].1.run),
+        differs_learning: differs(true, &arms[1].1.run),
+        arms,
+        users,
+    })
+}
+
+impl HostedLearning {
+    fn run(&self, name: &str) -> &learning::Run {
+        &self
+            .arms
+            .iter()
+            .find(|(arm, _)| arm.name == name)
+            .expect("a name from ARMS")
+            .1
+            .run
+    }
+
+    /// Net items the product arm (verification + learning) gains over
+    /// verification alone, in points of top-1 accuracy.
+    pub fn learning_gain_points(&self) -> f64 {
+        let n = self.run("verification").outcomes.len().max(1);
+        let (fixed, broken) = learning::paired(
+            self.run("verification"),
+            self.run("verification + learning"),
+            |_| true,
+        );
+        100.0 * (fixed as f64 - broken as f64) / n as f64
+    }
+
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let n = self.arms[0].1.run.outcomes.len();
+        let _ = writeln!(
+            out,
+            "items {n}, simulated users {} (largest {} sentences)",
+            self.users.len(),
+            self.users.iter().map(Vec::len).max().unwrap_or(0)
+        );
+        let _ = writeln!(
+            out,
+            "\n{:<30}{:>20}  {:>9} {:>11}",
+            "", "top-1", "changed", "unverified"
+        );
+        for (arm, result) in &self.arms {
+            let correct = result.run.correct();
+            let (changed, unverified) = if arm.lane {
+                (result.changed.to_string(), result.unverified.to_string())
+            } else {
+                ("-".to_string(), "-".to_string())
+            };
+            let _ = writeln!(
+                out,
+                "{:<30}{:>20}  {changed:>9} {unverified:>11}",
+                arm.name,
+                format!("{:.1}% ({correct}/{n})", percent(correct, n)),
+            );
+        }
+        let _ = writeln!(
+            out,
+            "(changed: sentences whose verified conversion was not the dictionary's first \
+             candidate)"
+        );
+
+        let _ = writeln!(
+            out,
+            "\n{:<52} {:>6} {:>6} {:>8}  sign test",
+            "item by item", "fixed", "broken", "points"
+        );
+        let mut compare = |label: &str, from: &str, to: &str| {
+            let (fixed, broken) = learning::paired(self.run(from), self.run(to), |_| true);
+            let _ = writeln!(
+                out,
+                "{label:<52} {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
+                100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64,
+                sign_test(fixed, broken)
+            );
+        };
+        compare(
+            "learning, without verification",
+            "dictionary alone",
+            "learning",
+        );
+        compare(
+            "verification, without learning",
+            "dictionary alone",
+            "verification",
+        );
+        compare(
+            "learning added to verification",
+            "verification",
+            "verification + learning",
+        );
+        compare(
+            "verification added to learning",
+            "learning",
+            "verification + learning",
+        );
+        compare(
+            "the guard (with it, against without it)",
+            "the same without the guard",
+            "verification + learning",
+        );
+
+        let _ = writeln!(
+            out,
+            "\nthe host's answers against this process's, lane off: {} of {n} differ without \
+             learning, {} with",
+            self.differs_plain, self.differs_learning
+        );
+        let product = self.run("verification + learning");
+        let _ = writeln!(
+            out,
+            "remembered at the end (verification + learning): {} (reading, spelling) pairs over \
+             all users",
+            product.lessons
+        );
+        let _ = writeln!(
+            out,
+            "mean time per commit through the host: {:.0} µs (this machine)",
+            1e6 * product.commit_seconds / n.max(1) as f64
+        );
+        out
+    }
+}
