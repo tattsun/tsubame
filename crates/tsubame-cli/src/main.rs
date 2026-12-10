@@ -57,6 +57,7 @@ USAGE:
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
+    tsubame bench suggest --data <FILE> [OPTIONS]
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
@@ -154,6 +155,18 @@ bench context: what remembering the class of the last committed word does.
     and the second converted, with and without the remembered class.
         --data <FILE>     Evaluation items
 
+bench suggest: how often the suggestions offer what the user goes on to type.
+    Each author's sentences in order: their phrases are typed kana by kana
+    and the suggestions checked, then the author's text is committed, which
+    puts it into the input history. The system dictionary alone, and every
+    source, on the same phrases.
+        --data <FILE>     A file written by `bench derive` (dev set only)
+        --as-one-user     Treat all items as one user's, in file order
+        --count <N>       Suggestions shown at a time [default: 5]
+        --fail-under <P>  Exit with an error if fewer than P percent of the
+                          phrases are offered whole, with every source, before
+                          their last kana
+
 bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
         --rounds <N>      Passes over the readings [default: 20]
@@ -243,6 +256,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),
+        (Some("bench"), Some("suggest")) => bench_suggest(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
         (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
         (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
@@ -855,6 +869,54 @@ fn bench_context(raw: &[String]) -> Result<(), String> {
         bench::learning::split_sentences(&dict, &items).render()
     );
     Ok(())
+}
+
+fn bench_suggest(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            flag("as-one-user"),
+            value("count", None),
+            value("fail-under", None),
+        ],
+    )?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench suggest` needs --data <file written by `bench derive`>".to_string());
+    };
+    let floor = match args.get("fail-under") {
+        None => None,
+        Some(text) => Some(
+            text.parse::<f64>()
+                .ok()
+                .filter(|floor| floor.is_finite())
+                .ok_or_else(|| format!("`--fail-under` expects a percentage, got `{text}`"))?,
+        ),
+    };
+    let count = args.number("count", 5)?;
+    if count == 0 {
+        return Err("`--count` must be at least 1".to_string());
+    }
+    let items = bench::load_items(data)?;
+    if items.iter().all(|item| item.cluster.is_empty()) && !args.flag("as-one-user") {
+        return Err(format!(
+            "{data} does not say who wrote each item; use --as-one-user to treat it as one user's"
+        ));
+    }
+    let (_, dict) = open_dict(&args)?;
+    dict.prepare_predictions();
+    let report = bench::suggest::run(&dict, &items, count, args.flag("as-one-user"));
+    println!("tsubame suggestion benchmark: {data}");
+    print!("{}", report.render());
+    match floor {
+        Some(floor) if report.ever_percent() < floor => Err(format!(
+            "{:.1}% of the phrases are offered before their last kana, below the required \
+             {floor:.1}%",
+            report.ever_percent()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn bench_derive(raw: &[String]) -> Result<(), String> {

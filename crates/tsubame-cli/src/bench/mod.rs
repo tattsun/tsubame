@@ -12,6 +12,7 @@ pub mod machine;
 pub mod neural;
 pub mod simmodel;
 pub mod stats;
+pub mod suggest;
 pub mod typing;
 
 use crate::json;

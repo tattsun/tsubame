@@ -394,7 +394,10 @@ mod tests {
             assert!(k.contains(&kana), "{kana} after k");
         }
         assert!(!k.contains(&'さ'));
-        assert!(k.windows(2).all(|pair| pair[0] < pair[1]), "sorted, once each");
+        assert!(
+            k.windows(2).all(|pair| pair[0] < pair[1]),
+            "sorted, once each"
+        );
         let ky = table.next_kana("ky");
         assert!(ky.contains(&'き') && !ky.contains(&'か'));
         assert!(table.next_kana("q!").is_empty());
