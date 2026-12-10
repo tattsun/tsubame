@@ -51,10 +51,13 @@ pub const FAR: u64 = 10;
 
 /// What one forward pass costs at model speed 1, in milliseconds: a fixed
 /// part and a part per token that the key-value cache does not already hold.
-/// See `docs/live-conversion.md` for where the numbers come from.
-pub const REFERENCE_PASS_MS: f64 = 9.5;
+/// Fitted to the 3,913 calls of the typing benchmark on a GitHub-hosted
+/// runner (AMD EPYC 7763, 4 logical cores, no GPU; other runners have been
+/// up to 1.6 times faster). `bench typing --neural` prints the same fit for
+/// the machine it runs on.
+pub const REFERENCE_PASS_MS: f64 = 11.8;
 /// See [`REFERENCE_PASS_MS`].
-pub const REFERENCE_TOKEN_MS: f64 = 0.43;
+pub const REFERENCE_TOKEN_MS: f64 = 0.98;
 
 /// How the simulated typist spaces their keys.
 #[derive(Debug, Clone, Copy, PartialEq)]

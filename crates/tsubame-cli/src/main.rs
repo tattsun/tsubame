@@ -150,7 +150,7 @@ bench typing: type the sentences key by key and measure what a typist would see
                           [default: 1 with a model, none without]
         --model-pass-ms <MS>, --model-token-ms <MS>
                           The reference cost: per forward pass and per token
-                          evaluated [default: 9.5 and 0.43]
+                          evaluated [default: 11.8 and 0.98]
         --oracle          A stand-in model that knows the references
         --score-cache <FILE>  Keep the model's answers in FILE between runs
         --trace <LIST>    Print every display of these sentences (numbered from 0)
@@ -902,7 +902,6 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
     let timings = !args.flag("no-timings");
     if timings {
         bench::typing::timings(
-            &dict,
             &mut verifier,
             items,
             &options,

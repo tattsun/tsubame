@@ -199,7 +199,7 @@ fn the_display_policies_are_simulated_without_a_model() {
     ]));
     for expected in [
         "a stand-in model that knows the reference",
-        "model cost  x1 = 9.5 ms per forward pass + 0.43 ms per token evaluated",
+        "model cost  x1 = 11.8 ms per forward pass + 0.98 ms per token evaluated",
         "60 ms per key, model cost x1\n",
         "60 ms per key, model cost x10\n",
         "60 ms per key, no model",
