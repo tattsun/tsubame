@@ -413,10 +413,40 @@ looks at the table. That also means **no measurement says anything about
 the postal candidates themselves**; they have their tests, and an AI model
 read the lists for a few codes.
 
-**Speed.** The keystroke path and the best candidate do not go through the
-stage. A list of ten candidates costs about 5 µs more at the median when the
-stage has nothing to add, and about 17 µs more when it does; the tables are
-in the [README](../README.md#latency-of-a-candidate-list-with-special-conversions).
+**With the neural lane in the engine host.** The lane moved into the engine
+host on `main` while this stage was in review, and the two were merged. The
+numbers of the CI run after that, against the run on `main` at the commit
+that put the lane into the host: the dictionary lane has the same four
+numbers again; the neural lane has 173 of 200 on AJIMEE-Bench on both sides
+and 1,244 against 1,243 of 2,167 on KNB dev, in one process and through the
+host alike (no first candidate differs between the two ways on either set;
+the neural jobs of the two runs were on the same processor models). In the
+learning simulation through the host, verification with learning has 1,271
+against 1,270. Results with a word admitted from the model are 1 against 7
+and 5 against 16, as before the merge. The item-by-item comparison on one
+development machine was repeated against that `main`: with the dictionary
+lane no first candidate differs and the same readings have an accepted
+output among the first ten; with the neural lane one KNB item became right
+(`3斤` where the model had settled for `3銀`), none became wrong, and six
+outputs that were wrong before are wrong with another text.
+
+The 25 readings of `crates/tsubame-cli/benchdata/special-readings.json`
+(number forms, eras, sums, symbols, 顔文字, a postal code, dates, the time,
+three sentences with numbers) give the same list of candidates in one
+process and through the host, which CI now fails on if it is ever not so.
+An accepted output is among the first ten for all 25 and at the top for 10
+(7 before the model has spoken). That says the lists are the same and that
+the candidates exist; 25 readings chosen by the author of the stage say
+nothing about how often the right one is first.
+
+**Speed.** The engine host reads the whole dictionary to verify it when it
+starts, so the two tables of this stage are hashed and checked on every
+start, and they stay in its memory: 63 to 64 MiB resident in that CI run,
+where `main` had 60 to 61. The keystroke path and the best candidate do not
+go through the stage. A list of ten candidates costs about 5 µs more at the
+median when the stage has nothing to add, and about 17 µs more when it does;
+the tables are in the
+[README](../README.md#latency-of-a-candidate-list-with-special-conversions).
 
 ## Weak points of this design
 
