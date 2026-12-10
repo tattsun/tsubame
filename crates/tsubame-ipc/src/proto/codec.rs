@@ -14,15 +14,16 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EnterMode,
-    EntryList, ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveSettings, LiveStatus,
-    MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE,
-    MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES,
-    MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES,
-    MAX_READING_BYTES, MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES,
-    MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus,
-    Phrase, PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting, Status,
-    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
+    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveStatus, MAX_CANDIDATES,
+    MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
+    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES,
+    MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_RECONVERT_BYTES,
+    MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS,
+    MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_TEXT_BYTES, MAX_VERSION_BYTES,
+    NeuralState, NeuralStatus, Phrase, PhraseList, PieceState, Reconversion, Reply, Request,
+    Segment, Setting, SettingValue, Status, TextList, Update, UpdateSource, UserDataStatus,
+    UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -48,9 +49,9 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
-// Protocol 5.
-const T_LIVE_SETTINGS: u8 = 0x27;
-const T_SET_LIVE_SETTINGS: u8 = 0x28;
+// Protocol 6. (0x28 was a request of this protocol before it was
+// released, and is free.)
+const T_LIVE_STATUS: u8 = 0x27;
 const T_EDIT: u8 = 0x29;
 const T_DECIDE: u8 = 0x2a;
 const T_CONVERTING: u8 = 0x2b;
@@ -58,6 +59,9 @@ const T_CONVERTING: u8 = 0x2b;
 // other additions take; the reply is the request's type with the high bit
 // set, as for HELLO and STATUS.
 const T_RECONVERT: u8 = 0x30;
+// Protocol 5: the user's settings, in a block of their own.
+const T_GET_SETTING: u8 = 0x40;
+const T_SET_SETTING: u8 = 0x41;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -73,12 +77,14 @@ const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
-// Protocol 5.
-const T_LIVE_SETTINGS_REPLY: u8 = 0x99;
+// Protocol 6.
+const T_LIVE_STATUS_REPLY: u8 = 0x99;
 const T_DISPLAY: u8 = 0x9a;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
 const T_RECONVERSION: u8 = 0xb0;
+// Protocol 5.
+const T_SETTING: u8 = 0xc0;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.
@@ -107,6 +113,7 @@ const E_DELETE: u8 = 3;
 const E_CARET: u8 = 4;
 const E_SET_READING: u8 = 5;
 const E_FLUSH: u8 = 6;
+const FLAG_USER_SET: u8 = 0x01;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -283,12 +290,6 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn live_settings(&mut self, settings: &LiveSettings) -> Result<(), EncodeError> {
-        self.u8(if settings.enabled { FLAG_ENABLED } else { 0 });
-        self.u8(enter_to_wire(settings.enter));
-        self.label("policy", &settings.policy, MAX_POLICY_BYTES)
-    }
-
     fn entry(&mut self, entry: &UserEntry) -> Result<(), EncodeError> {
         if !entry.is_valid() {
             return Err(EncodeError::InvalidValue("entry"));
@@ -415,10 +416,7 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.u32(*start);
             Ok(())
         }),
-        Request::LiveSettings => framed(out, T_LIVE_SETTINGS, seq, |_| Ok(())),
-        Request::SetLiveSettings(settings) => {
-            framed(out, T_SET_LIVE_SETTINGS, seq, |w| w.live_settings(settings))
-        }
+        Request::LiveStatus => framed(out, T_LIVE_STATUS, seq, |_| Ok(())),
         Request::Edit(edit) => framed(out, T_EDIT, seq, |w| match edit {
             Edit::Insert(keys) => {
                 if keys.is_empty() || keys.chars().any(char::is_control) {
@@ -459,6 +457,13 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         Request::Converting { on } => framed(out, T_CONVERTING, seq, |w| {
             w.u8(u8::from(*on));
             Ok(())
+        }),
+        Request::GetSetting { name } => framed(out, T_GET_SETTING, seq, |w| {
+            w.label("name", name, MAX_SETTING_NAME_BYTES)
+        }),
+        Request::SetSetting { name, value } => framed(out, T_SET_SETTING, seq, |w| {
+            w.label("name", name, MAX_SETTING_NAME_BYTES)?;
+            w.string("value", value, MAX_SETTING_VALUE_BYTES)
         }),
     }
 }
@@ -602,8 +607,9 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
             w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
         }),
-        Reply::LiveSettings(status) => framed(out, T_LIVE_SETTINGS_REPLY, seq, |w| {
-            w.live_settings(&status.settings)?;
+        Reply::LiveStatus(status) => framed(out, T_LIVE_STATUS_REPLY, seq, |w| {
+            w.u8(if status.enabled { FLAG_ENABLED } else { 0 });
+            w.label("policy", &status.policy, MAX_POLICY_BYTES)?;
             w.u32(status.patience_millis);
             w.u32(status.pause_millis);
             w.u16(status.answers);
@@ -659,6 +665,11 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             }
             Ok(())
         }),
+        Reply::Setting(setting) => framed(out, T_SETTING, seq, |w| {
+            w.u32(setting.generation);
+            w.u8(if setting.user_set { FLAG_USER_SET } else { 0 });
+            w.string("value", &setting.value, MAX_SETTING_VALUE_BYTES)
+        }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
             Ok(())
@@ -678,23 +689,6 @@ fn display_is_consistent(display: &Display) -> bool {
         covered += usize::from(piece.chars);
     }
     covered == chars && usize::from(display.caret) <= chars
-}
-
-fn enter_to_wire(mode: EnterMode) -> u8 {
-    match mode {
-        EnterMode::Shown => 0,
-        EnterMode::Convert => 1,
-        EnterMode::Twice => 2,
-    }
-}
-
-fn enter_from_wire(value: u8) -> Result<EnterMode, DecodeError> {
-    match value {
-        0 => Ok(EnterMode::Shown),
-        1 => Ok(EnterMode::Convert),
-        2 => Ok(EnterMode::Twice),
-        _ => Err(DecodeError::InvalidValue),
-    }
 }
 
 fn piece_state_to_wire(state: PieceState) -> u8 {
@@ -992,15 +986,6 @@ impl<'a> Reader<'a> {
         Ok(fixed)
     }
 
-    fn live_settings(&mut self) -> Result<LiveSettings, DecodeError> {
-        let enabled = self.flags(FLAG_ENABLED)? & FLAG_ENABLED != 0;
-        Ok(LiveSettings {
-            enabled,
-            enter: enter_from_wire(self.u8()?)?,
-            policy: self.label(MAX_POLICY_BYTES)?,
-        })
-    }
-
     /// `count:u16 (reading:string text:string)*`, at most [`MAX_PHRASES`].
     fn phrases(&mut self) -> Result<Vec<Phrase>, DecodeError> {
         let count = usize::from(self.u16()?);
@@ -1133,8 +1118,7 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             word: r.string(MAX_ENTRY_FIELD_BYTES)?,
         },
         T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
-        T_LIVE_SETTINGS => Request::LiveSettings,
-        T_SET_LIVE_SETTINGS => Request::SetLiveSettings(r.live_settings()?),
+        T_LIVE_STATUS => Request::LiveStatus,
         T_EDIT => Request::Edit(match r.u8()? {
             E_INSERT => {
                 let keys = r.string(MAX_KEYS_BYTES)?;
@@ -1173,6 +1157,13 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             }
             Request::Reconvert { text, start, end }
         }
+        T_GET_SETTING => Request::GetSetting {
+            name: r.label(MAX_SETTING_NAME_BYTES)?,
+        },
+        T_SET_SETTING => Request::SetSetting {
+            name: r.label(MAX_SETTING_NAME_BYTES)?,
+            value: r.string(MAX_SETTING_VALUE_BYTES)?,
+        },
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -1315,8 +1306,9 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
-        T_LIVE_SETTINGS_REPLY => Reply::LiveSettings(LiveStatus {
-            settings: r.live_settings()?,
+        T_LIVE_STATUS_REPLY => Reply::LiveStatus(LiveStatus {
+            enabled: r.flags(FLAG_ENABLED)? & FLAG_ENABLED != 0,
+            policy: r.label(MAX_POLICY_BYTES)?,
             patience_millis: r.u32()?,
             pause_millis: r.u32()?,
             answers: r.u16()?,
@@ -1377,6 +1369,15 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 return Err(DecodeError::InvalidValue);
             }
             Reply::Reconversion(reconversion)
+        }
+        T_SETTING => {
+            let generation = r.u32()?;
+            let flags = r.flags(FLAG_USER_SET)?;
+            Reply::Setting(SettingValue {
+                generation,
+                user_set: flags & FLAG_USER_SET != 0,
+                value: r.string(MAX_SETTING_VALUE_BYTES)?,
+            })
         }
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
@@ -1515,6 +1516,17 @@ mod tests {
             },
             Request::UserData,
             Request::NeuralStatus,
+            Request::GetSetting {
+                name: "keys.preset".to_string(),
+            },
+            Request::SetSetting {
+                name: "keys.table".to_string(),
+                value: "Composition\tCtrl k\tCommit\n".repeat(100),
+            },
+            Request::SetSetting {
+                name: "keys.preset".to_string(),
+                value: String::new(),
+            },
             Request::SetLearning { on: true },
             Request::SetLearning { on: false },
             Request::ClearLearning,
@@ -1526,13 +1538,7 @@ mod tests {
             },
             Request::ListEntries { start: 0 },
             Request::ListEntries { start: u32::MAX },
-            Request::LiveSettings,
-            Request::SetLiveSettings(LiveSettings::default()),
-            Request::SetLiveSettings(LiveSettings {
-                enabled: true,
-                enter: EnterMode::Twice,
-                policy: "calm,pause=500,window=off".to_string(),
-            }),
+            Request::LiveStatus,
             Request::Edit(Edit::Insert("ka".to_string())),
             Request::Edit(Edit::Backspace),
             Request::Edit(Edit::Delete),
@@ -1674,6 +1680,12 @@ mod tests {
             }),
             Reply::UserData(UserDataStatus::default()),
             Reply::NeuralStatus(NeuralStatus::default()),
+            Reply::Setting(SettingValue::default()),
+            Reply::Setting(SettingValue {
+                generation: 7,
+                user_set: true,
+                value: "x".repeat(MAX_SETTING_VALUE_BYTES),
+            }),
             Reply::NeuralStatus(NeuralStatus {
                 state: NeuralState::Ready,
                 restrictions: 0x1f,
@@ -1696,13 +1708,10 @@ mod tests {
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
             }),
-            Reply::LiveSettings(LiveStatus::default()),
-            Reply::LiveSettings(LiveStatus {
-                settings: LiveSettings {
-                    enabled: true,
-                    enter: EnterMode::Convert,
-                    policy: "eager".to_string(),
-                },
+            Reply::LiveStatus(LiveStatus::default()),
+            Reply::LiveStatus(LiveStatus {
+                enabled: true,
+                policy: "calm,pause=500,window=off".to_string(),
                 patience_millis: 210,
                 pause_millis: 350,
                 answers: 64,
@@ -1939,6 +1948,51 @@ mod tests {
     }
 
     #[test]
+    fn invalid_content_of_protocol_5_is_rejected() {
+        let with = |message_type: u8, fields: &[&[u8]], extra: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(extra);
+            for field in fields {
+                body.extend_from_slice(&(field.len() as u16).to_le_bytes());
+                body.extend_from_slice(field);
+            }
+            body
+        };
+        assert!(decode_request(&with(T_GET_SETTING, &[b"keys.preset"], &[])).is_ok());
+        // A name is printable ASCII and short.
+        for name in [&b"keys\tpreset"[..], "設定".as_bytes(), &[b'a'; 65][..]] {
+            assert!(decode_request(&with(T_GET_SETTING, &[name], &[])).is_err());
+            assert!(decode_request(&with(T_SET_SETTING, &[name, b"x"], &[])).is_err());
+        }
+        // A value has its limit, and is UTF-8.
+        let long = vec![b'x'; MAX_SETTING_VALUE_BYTES + 1];
+        assert_eq!(
+            decode_request(&with(T_SET_SETTING, &[b"keys.table", &long], &[])),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_request(&with(T_SET_SETTING, &[b"keys.table", &[0xff]], &[])),
+            Err(DecodeError::InvalidUtf8)
+        );
+        // The reply's flags have one bit.
+        assert!(decode_reply(&with(T_SETTING, &[b"x"], &[1, 0, 0, 0, 1])).is_ok());
+        assert_eq!(
+            decode_reply(&with(T_SETTING, &[b"x"], &[1, 0, 0, 0, 2])),
+            Err(DecodeError::InvalidValue)
+        );
+        // And the encoder refuses what the decoder would.
+        let mut out = Vec::new();
+        let request = Request::GetSetting {
+            name: "keys\npreset".to_string(),
+        };
+        assert_eq!(
+            encode_request(1, &request, &mut out),
+            Err(EncodeError::InvalidValue("name"))
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn invalid_content_of_protocol_2_is_rejected() {
         let header = |message_type: u8| vec![message_type, 1, 0, 0, 0];
         let with = |message_type: u8, rest: &[u8]| {
@@ -2064,15 +2118,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_content_of_protocol_5_is_rejected() {
+    fn invalid_content_of_protocol_6_is_rejected() {
         let with = |message_type: u8, rest: &[u8]| {
             let mut body = vec![message_type, 1, 0, 0, 0];
             body.extend_from_slice(rest);
             body
         };
         // Unknown edit operations; keys that are empty or control
-        // characters; a decision without a text; booleans and Enter modes
-        // out of range; a policy that is not printable ASCII.
+        // characters; a decision without a text; a boolean out of range.
         for body in [
             with(T_EDIT, &[0]),
             with(T_EDIT, &[7]),
@@ -2080,14 +2133,23 @@ mod tests {
             with(T_EDIT, &[E_INSERT, 1, 0, b'\n']),
             with(T_DECIDE, &[1, 0, 3, 0, 0]),
             with(T_CONVERTING, &[2]),
-            with(T_SET_LIVE_SETTINGS, &[1, 3, 0, 0]),
-            with(T_SET_LIVE_SETTINGS, &[2, 0, 0, 0]),
-            with(T_SET_LIVE_SETTINGS, &[1, 0, 1, 0, b'\t']),
         ] {
             assert_eq!(
                 decode_request(&body),
                 Err(DecodeError::InvalidValue),
                 "{body:?}"
+            );
+        }
+        // A live status with an unknown flag, or a policy that is not
+        // printable ASCII.
+        let numbers = [0u8; 12];
+        for head in [&[2u8, 0, 0][..], &[1, 1, 0, b'\t']] {
+            let mut rest = head.to_vec();
+            rest.extend_from_slice(&numbers);
+            assert_eq!(
+                decode_reply(&with(T_LIVE_STATUS_REPLY, &rest)),
+                Err(DecodeError::InvalidValue),
+                "{rest:?}"
             );
         }
         assert_eq!(
@@ -2103,13 +2165,14 @@ mod tests {
                     text: None,
                 }],
             },
-            Request::SetLiveSettings(LiveSettings {
-                policy: "ていねい".to_string(),
-                ..LiveSettings::default()
-            }),
         ] {
             assert!(encode_request(1, &bad, &mut out).is_err(), "{bad:?}");
         }
+        let bad = Reply::LiveStatus(LiveStatus {
+            policy: "ていねい".to_string(),
+            ..LiveStatus::default()
+        });
+        assert!(encode_reply(1, &bad, &mut out).is_err());
         assert!(out.is_empty());
 
         // A display whose pieces do not cover its reading, or have no

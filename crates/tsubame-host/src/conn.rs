@@ -38,16 +38,17 @@ use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
     ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES,
     MAX_READING_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase,
-    PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting, Status, TextList,
-    Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status,
+    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::Connection;
 use tsubame_neural::Verified;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
-use crate::live::Composing;
+use crate::live::{Chosen, Composing};
 use crate::neural::{LiveOrder, NeuralRequest};
+use crate::settings::Refused;
 use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
 
@@ -103,7 +104,7 @@ struct State {
     generation: u64,
     /// What the neural lane found for the current generation.
     verified: Option<VerifiedResult>,
-    /// The live conversion of the current composition (protocol 5): from
+    /// The live conversion of the current composition (protocol 6): from
     /// its first [`Request::Edit`] until it ends.
     live: Option<Composing>,
     /// The kana after the caret, in a composition edited with
@@ -897,7 +898,7 @@ impl State {
             return Outcome::error(code);
         }
         if self.live.is_none() {
-            let config = shared.live.config_for_new_composition();
+            let config = shared.live.config_for_new_composition(&live_chosen(shared));
             self.live = Some(Composing::new(config, self.verification(shared)));
         }
         let core = self.core.as_mut().expect("the core was just created");
@@ -1565,11 +1566,11 @@ impl State {
                 let revision = self.clear_composition(conn);
                 Outcome::reply(Reply::Ack { revision })
             }
-            Request::LiveSettings => match shared.engine_state() {
+            Request::LiveStatus => match shared.engine_state() {
                 // The settings are read with the user's data.
                 EngineState::Warming => Outcome::error(ErrorCode::NotReady),
                 _ => {
-                    let mut status = shared.live.status();
+                    let mut status = shared.live.status(&live_chosen(shared));
                     // Without a model nothing waits for one.
                     if !shared
                         .neural
@@ -1578,26 +1579,56 @@ impl State {
                     {
                         status.patience_millis = 0;
                     }
-                    Outcome::reply(Reply::LiveSettings(status))
+                    Outcome::reply(Reply::LiveStatus(status))
                 }
             },
-            Request::SetLiveSettings(settings) => {
-                if shared.engine_state() == EngineState::Warming {
-                    return Outcome::error(ErrorCode::NotReady);
-                }
-                if shared.live.set(settings).is_err() {
-                    return Outcome::error(ErrorCode::InvalidSetting);
-                }
-                if let Some(store) = shared.store() {
-                    store.save_soon();
-                }
-                Outcome::reply(Reply::Ack {
-                    revision: self.revision,
-                })
-            }
             Request::Edit(edit) => self.edit(shared, conn, edit),
             Request::Decide { fixed } => self.take_in_hand(shared, conn, Some(&fixed), None),
             Request::Converting { on } => self.take_in_hand(shared, conn, None, Some(on)),
+            Request::GetSetting { name } => {
+                let (value, user_set, generation) = match store(shared) {
+                    Ok(store) => match store.settings.get(&name) {
+                        Some(found) => found,
+                        None => return Outcome::error(ErrorCode::Unsupported),
+                    },
+                    Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
+                    // A host that keeps no user data (an elevated one, for
+                    // one) has the defaults, and they never change.
+                    Err(_) => match tsubame_ipc::settings::spec(&name) {
+                        Some(spec) => (spec.default.to_string(), false, 0),
+                        None => return Outcome::error(ErrorCode::Unsupported),
+                    },
+                };
+                Outcome::reply(Reply::Setting(SettingValue {
+                    generation,
+                    user_set,
+                    value,
+                }))
+            }
+            Request::SetSetting { name, value } => {
+                let store = match store(shared) {
+                    Ok(store) => store,
+                    Err(code) => return Outcome::error(code),
+                };
+                // A display policy is taken only if the core can read it.
+                if name == tsubame_ipc::settings::LIVE_POLICY
+                    && !value.trim().is_empty()
+                    && crate::live::parse_policy(value.trim()).is_none()
+                {
+                    return Outcome::error(ErrorCode::InvalidSetting);
+                }
+                match store.settings.set(&name, &value) {
+                    Ok(()) => {
+                        // On disk now rather than at the next turn.
+                        store.save_soon();
+                        Outcome::reply(Reply::Ack {
+                            revision: self.revision,
+                        })
+                    }
+                    Err(Refused::Unknown) => Outcome::error(ErrorCode::Unsupported),
+                    Err(Refused::Invalid(_)) => Outcome::error(ErrorCode::InvalidSetting),
+                }
+            }
         }
     }
 }
@@ -1608,6 +1639,13 @@ fn same(a: &Display, b: &Display) -> bool {
 }
 
 /// The user's data, or the error that says the host keeps none.
+/// What the user's settings say about live conversion; the defaults (off)
+/// for a host without user data.
+fn live_chosen(shared: &Shared) -> Chosen {
+    let store = store(shared).ok();
+    Chosen::of(store.as_ref().map(|store| &store.settings))
+}
+
 fn store(shared: &Shared) -> Result<Arc<Store>, ErrorCode> {
     match &*lock(&shared.engine) {
         Engine::Ready {

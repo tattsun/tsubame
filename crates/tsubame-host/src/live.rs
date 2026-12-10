@@ -3,13 +3,13 @@
 //!
 //! The display policy itself is the core's [`Live`]: one per composition,
 //! kept in the connection's state and fed by its requests
-//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 5), by
+//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 6), by
 //! the neural lane's results and by the timer here. What this module adds:
 //!
-//! * **The settings** ([`LiveSettings`]): host-wide, read when a
-//!   composition starts, kept in the user's data directory as
-//!   [`LIVE_FILE`] when the host keeps user data (in memory only when it
-//!   does not).
+//! * **The settings** (`Chosen`): the user's settings `live`,
+//!   `live.preset` and `live.policy` (`tsubame_ipc::settings`), read from
+//!   the user's data when a composition starts. A host that keeps no user
+//!   data has the defaults: live conversion off.
 //! * **The timer.** The policy asks to be woken ("show the held word if no
 //!   key comes within 350 ms"); one thread, `tsubame-live`, wakes the
 //!   compositions that asked, and pushes their display to the frontend when
@@ -27,16 +27,12 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use tsubame_core::live::{Config, Live, Tuner};
-use tsubame_ipc::proto::{Display, EnterMode, LiveSettings, LiveStatus, MAX_POLICY_BYTES};
+use tsubame_ipc::proto::{Display, LiveStatus, MAX_POLICY_BYTES};
+use tsubame_ipc::settings::{self, LIVE, LIVE_POLICY, LIVE_PRESET};
 
 use crate::conn::Conn;
+use crate::settings::Settings;
 use crate::{Shared, lock};
-
-/// The file the settings are kept in, in the user's data directory.
-pub const LIVE_FILE: &str = "live-conversion.txt";
-
-/// Largest settings file read; anything longer is not ours.
-const MAX_FILE_BYTES: usize = 4096;
 
 /// How many verifications a composition may have outstanding before the
 /// oldest is forgotten (it was replaced in the lane's queue).
@@ -45,19 +41,43 @@ const MAX_OUTSTANDING: usize = 8;
 /// An order older than this is taken to have been dropped by the lane.
 const FORGET_ORDER_AFTER: Duration = Duration::from_secs(2);
 
-/// The settings as the host holds them.
-struct Settings {
-    current: LiveSettings,
-    /// `current.policy`, parsed.
-    config: Config,
-    /// Counts changes, for the saving thread.
-    revision: u64,
+/// What the user's settings say about live conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    /// The setting `live`.
+    pub(crate) enabled: bool,
+    /// The display policy: `live.policy` if it is set and parses, else
+    /// `live.preset`.
+    pub(crate) policy: String,
+}
+
+impl Chosen {
+    /// From the user's settings; `None`: the defaults (a host without user
+    /// data).
+    pub(crate) fn of(settings: Option<&Settings>) -> Chosen {
+        let get = |name: &str| match settings.and_then(|settings| settings.get(name)) {
+            Some((value, _, _)) => value,
+            None => settings::spec(name)
+                .map_or("", |spec| spec.default)
+                .to_string(),
+        };
+        let policy = get(LIVE_POLICY);
+        Chosen {
+            enabled: get(LIVE) == "on",
+            policy: if !policy.is_empty() && parse_policy(&policy).is_some() {
+                policy
+            } else {
+                get(LIVE_PRESET)
+            },
+        }
+    }
 }
 
 /// What every connection's live conversion shares. See the
 /// [module](self).
 pub(crate) struct LiveHub {
-    settings: Mutex<Settings>,
+    /// The policy last parsed, and what it parsed to.
+    parsed: Mutex<Option<(String, Config)>>,
     tuner: Mutex<Tuner>,
     timer: Mutex<Timer>,
     wake: Condvar,
@@ -72,18 +92,10 @@ struct Timer {
     next: u64,
 }
 
-/// Why new settings were refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BadPolicy;
-
 impl LiveHub {
     pub(crate) fn new() -> LiveHub {
         LiveHub {
-            settings: Mutex::new(Settings {
-                current: LiveSettings::default(),
-                config: Config::default(),
-                revision: 0,
-            }),
+            parsed: Mutex::new(None),
             tuner: Mutex::new(Tuner::new()),
             timer: Mutex::new(Timer::default()),
             wake: Condvar::new(),
@@ -101,15 +113,15 @@ impl LiveHub {
         self.epoch + at
     }
 
-    /// The settings, and the time constants a composition that starts now
-    /// would get.
-    pub(crate) fn status(&self) -> LiveStatus {
-        let settings = lock(&self.settings).current.clone();
+    /// What a composition that starts now with the user's settings
+    /// `chosen` would get.
+    pub(crate) fn status(&self, chosen: &Chosen) -> LiveStatus {
         let tuning = lock(&self.tuner).tuning();
-        let config = self.config_for_new_composition();
+        let config = self.config_for_new_composition(chosen);
         let millis = |time: Duration| u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
         LiveStatus {
-            settings,
+            enabled: chosen.enabled,
+            policy: chosen.policy.clone(),
             patience_millis: config
                 .as_ref()
                 .and_then(|config| config.patience)
@@ -120,53 +132,25 @@ impl LiveHub {
         }
     }
 
-    #[cfg(test)]
-    fn settings(&self) -> LiveSettings {
-        lock(&self.settings).current.clone()
-    }
-
-    /// The configuration a composition that starts now gets, or `None` if
-    /// live conversion is off.
-    pub(crate) fn config_for_new_composition(&self) -> Option<Config> {
+    /// The configuration a composition that starts now with the user's
+    /// settings `chosen` gets, or `None` if live conversion is off.
+    pub(crate) fn config_for_new_composition(&self, chosen: &Chosen) -> Option<Config> {
+        if !chosen.enabled {
+            return None;
+        }
         let base = {
-            let settings = lock(&self.settings);
-            if !settings.current.enabled {
-                return None;
+            let mut parsed = lock(&self.parsed);
+            match &*parsed {
+                Some((text, config)) if *text == chosen.policy => config.clone(),
+                _ => {
+                    // `Chosen` holds a policy that parses, or a preset.
+                    let config = parse_policy(&chosen.policy).unwrap_or_default();
+                    *parsed = Some((chosen.policy.clone(), config.clone()));
+                    config
+                }
             }
-            settings.config.clone()
         };
         Some(lock(&self.tuner).tuned(&base))
-    }
-
-    /// Replaces the settings. Refused if the policy does not parse.
-    pub(crate) fn set(&self, new: LiveSettings) -> Result<(), BadPolicy> {
-        let config = parse_policy(&new.policy).ok_or(BadPolicy)?;
-        let mut settings = lock(&self.settings);
-        if settings.current != new {
-            settings.current = new;
-            settings.config = config;
-            settings.revision += 1;
-        }
-        Ok(())
-    }
-
-    /// Takes the settings from the file's contents, as far as they make
-    /// sense: a line that does not is passed over and its setting keeps its
-    /// default. Does not count as a change to save.
-    pub(crate) fn load(&self, text: &str) {
-        let loaded = decode(text);
-        let config = parse_policy(&loaded.policy).unwrap_or_default();
-        let mut settings = lock(&self.settings);
-        settings.current = loaded;
-        settings.config = config;
-    }
-
-    /// What the file should hold, and the revision of that: `None` for the
-    /// defaults, which need no file.
-    pub(crate) fn file(&self) -> (u64, Option<String>) {
-        let settings = lock(&self.settings);
-        let text = (settings.current != LiveSettings::default()).then(|| encode(&settings.current));
-        (settings.revision, text)
     }
 
     /// Two keys of a composition came `gap` apart.
@@ -246,58 +230,6 @@ pub(crate) fn parse_policy(policy: &str) -> Option<Config> {
     Config::parse(policy).ok()
 }
 
-/// The settings file: `key=value` lines, `#` comments.
-pub(crate) fn encode(settings: &LiveSettings) -> String {
-    format!(
-        "# Live conversion. Change it with `tsubame live`; docs/live-conversion.md explains it.\n\
-         enabled={}\nenter={}\npolicy={}\n",
-        if settings.enabled { "on" } else { "off" },
-        settings.enter.name(),
-        settings.policy,
-    )
-}
-
-/// Reads the settings file. What is missing or does not make sense keeps
-/// its default.
-pub(crate) fn decode(text: &str) -> LiveSettings {
-    let mut settings = LiveSettings::default();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim() {
-            "enabled" => match value {
-                "on" => settings.enabled = true,
-                "off" => settings.enabled = false,
-                _ => {}
-            },
-            "enter" => {
-                if let Some(mode) = EnterMode::from_name(value) {
-                    settings.enter = mode;
-                }
-            }
-            "policy" if parse_policy(value).is_some() => settings.policy = value.to_string(),
-            _ => {}
-        }
-    }
-    settings
-}
-
-/// Reads the settings from the user's data directory into `hub`. A file
-/// that cannot be read leaves the defaults.
-pub(crate) fn load_from(hub: &LiveHub, dir: &tsubame_ipc::store::PrivateDir) {
-    if let Ok(Some(bytes)) = dir.read(LIVE_FILE, MAX_FILE_BYTES)
-        && let Ok(text) = std::str::from_utf8(&bytes)
-    {
-        hub.load(text);
-    }
-}
-
 /// The live conversion of one composition, as a connection keeps it.
 pub(crate) struct Composing {
     /// The policy; `None` if live conversion was off when the composition
@@ -365,55 +297,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_settings_file_survives_a_round_trip() {
-        for settings in [
-            LiveSettings::default(),
-            LiveSettings {
-                enabled: true,
-                enter: EnterMode::Twice,
-                policy: "calm,pause=500".to_string(),
-            },
-        ] {
-            assert_eq!(decode(&encode(&settings)), settings);
-        }
-    }
-
-    #[test]
-    fn a_damaged_settings_file_keeps_the_defaults_where_it_is_damaged() {
-        let settings = decode("enabled=on\nenter=sometimes\npolicy=steady,speed=9\nnonsense\n");
-        assert!(settings.enabled);
-        assert_eq!(settings.enter, EnterMode::Shown);
-        assert_eq!(settings.policy, "steady");
-        assert_eq!(decode(""), LiveSettings::default());
-    }
-
-    #[test]
-    fn settings_are_checked_before_they_are_taken() {
+    fn without_user_data_live_conversion_is_off() {
+        let chosen = Chosen::of(None);
+        assert_eq!(
+            chosen,
+            Chosen {
+                enabled: false,
+                policy: "steady".to_string(),
+            }
+        );
         let hub = LiveHub::new();
-        assert_eq!(hub.config_for_new_composition(), None);
-        let (revision, file) = hub.file();
-        assert!(file.is_none());
-        let bad = LiveSettings {
-            enabled: true,
-            policy: "fast".to_string(),
-            ..LiveSettings::default()
-        };
-        assert_eq!(hub.set(bad), Err(BadPolicy));
-        assert_eq!(hub.settings(), LiveSettings::default());
-        let good = LiveSettings {
+        assert_eq!(hub.config_for_new_composition(&chosen), None);
+        let on = Chosen {
             enabled: true,
             policy: "eager".to_string(),
-            ..LiveSettings::default()
         };
-        hub.set(good.clone()).unwrap();
-        assert_eq!(hub.settings(), good);
-        assert_eq!(hub.config_for_new_composition(), Some(Config::eager()));
-        let (after, file) = hub.file();
-        assert!(after > revision);
-        assert_eq!(decode(&file.unwrap()), good);
-        // The same again is not a change.
-        hub.set(good).unwrap();
-        assert_eq!(hub.file().0, after);
+        assert_eq!(hub.config_for_new_composition(&on), Some(Config::eager()));
+        // Parsed once, and again when the policy changes.
+        assert_eq!(hub.config_for_new_composition(&on), Some(Config::eager()));
+        let calm = Chosen {
+            enabled: true,
+            policy: "calm".to_string(),
+        };
+        assert_eq!(hub.config_for_new_composition(&calm), Some(Config::calm()));
+        let status = hub.status(&calm);
+        assert!(status.enabled);
+        assert_eq!(status.policy, "calm");
     }
 
     #[test]

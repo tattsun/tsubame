@@ -30,8 +30,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Composition, Display, Edit, EngineState, EnterMode, LiveSettings, NeuralState, NeuralStatus,
-    PieceState, Setting, Update, UpdateSource, Want,
+    Composition, Display, Edit, EngineState, NeuralState, NeuralStatus, PieceState, Setting,
+    Update, UpdateSource, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
@@ -1440,18 +1440,18 @@ fn pushed_display(client: &Client, wanted: impl Fn(&Display) -> bool) -> Display
 
 fn a_live_composition_shows_what_the_model_read() {
     let fixture = Fixture::new();
-    let _host = host_with_lane(&fixture, lane(&fixture, "normal"));
+    // Live conversion is a setting of the user's: a host with user data.
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
     // A live frontend does not ask for late updates: the policy orders
     // verifications.
     let client = fixture.client();
     wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
     client
-        .set_live_settings(&LiveSettings {
-            enabled: true,
-            enter: EnterMode::Shown,
-            policy: "steady,burst=off,pause=300,patience=5000".to_string(),
-        })
+        .set_setting("live.policy", "steady,burst=off,pause=300,patience=5000")
         .unwrap();
+    // What is committed below must not change what the dictionary says.
+    client.set_learning(false).unwrap();
 
     // ねこ is the word at the caret: kana while typing. When the user
     // pauses it converts, and it waits for the model, which reads ネコ.
@@ -1472,7 +1472,7 @@ fn a_live_composition_shows_what_the_model_read() {
     std::thread::sleep(Duration::from_millis(200));
     let verified = status(&client).verified;
     // The answer was measured for the timing of the next composition.
-    assert!(client.live_settings().unwrap().answers >= 1);
+    assert!(client.live_status().unwrap().answers >= 1);
     // A commit of what was shown: the model's reading, nothing to correct.
     client.commit("ネコ").unwrap();
 

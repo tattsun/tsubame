@@ -1,10 +1,11 @@
-# The user's data: user dictionary and learning
+# The user's data: user dictionary, learning and settings
 
 tsubame keeps two things for a user: the words they added themselves (the
 *user dictionary*) and what their commits have taught the converter (the
 *learning data*, see [learning.md](learning.md)). Both are the user's
-typing. This document says where they are, who can read them, how to delete
-them, and what happens when a file is damaged.
+typing. Next to them it keeps the user's *settings* ([Settings](#settings)),
+which are not. This document says where they are, who can read them, how
+to delete them, and what happens when a file is damaged.
 
 In short:
 
@@ -43,7 +44,8 @@ The directory holds:
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
-| `live-conversion.txt` | The live conversion setting (below), as `key=value` lines. Present only while it differs from the defaults. Nothing typed. |
+| `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
+| `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 
 There is no cache, no history of sentences and no copy anywhere else.
@@ -100,8 +102,10 @@ tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
 ## Live conversion
 
 Whether text converts while it is typed, and how
-([live-conversion.md](live-conversion.md)), is a setting of the user, kept
-by the host for every application:
+([live-conversion.md](live-conversion.md)), is four of the user's
+[settings](#settings) (`live`, `live.preset`, `live.policy`,
+`live.enter`), kept by the host for every application. `tsubame live` is a
+shorter way to change them, and says what the host does with them:
 
 ```sh
 tsubame live status             # on or off, the policy, and what the host measured
@@ -112,18 +116,10 @@ tsubame live policy calm,pause=500   # a preset with settings changed
 tsubame live off
 ```
 
-| Name in the file | Values | Default | Meaning |
-| --- | --- | --- | --- |
-| `enabled` | `on`, `off` | `off` | Live conversion on. Off, text converts on Space as before |
-| `enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of the text is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter |
-| `policy` | a preset, optionally with settings | `steady` | The display policy, in the form of [live-conversion.md](live-conversion.md#settings-and-presets) |
-
-A change applies from the next composition. Frontends use the same setting
-through the protocol (`LIVE_SETTINGS`, `SET_LIVE_SETTINGS`). A file the
-host cannot read, or a line it does not understand, leaves that setting at
-its default. What the host measures to adapt the policy (how long the
-model takes to answer, the gaps between keys) is kept in memory only and
-is lost when the host stops; it contains no text.
+`tsubame settings set live on` and the others do the same. A change applies
+from the next composition. What the host measures to adapt the policy (how
+long the model takes to answer, the gaps between keys) is kept in memory
+only and is lost when the host stops; it contains no text.
 
 ## Secure input
 
@@ -209,6 +205,61 @@ dictionary.
 
 Both cases are tested with truncated files and with garbage, through the
 running host.
+
+## Settings
+
+The settings are kept by the host with the rest of the user's data, read
+by the text service over the protocol (`GET_SETTING`, version 5 of
+[the protocol](ipc-protocol.md)) and changed with the command-line tool.
+There is no settings window yet; one is planned, and will change the same
+settings the same way.
+
+| Name | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
+| `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `live` | `off`, `on` | `off` | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
+| `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
+| `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
+| `live.enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of a live conversion is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter. |
+
+```sh
+tsubame settings                      # every setting, its value and what it takes
+tsubame settings set keys.preset atok
+tsubame settings reset keys.preset
+tsubame keys show                     # the key table in use, preset and the user's lines together
+tsubame keys import keymap.txt        # a keymap exported from Google Japanese Input, over the preset
+tsubame keys import keymap.txt --complete   # ... that says everything: over no preset
+tsubame keys import keymap.txt --dry-run    # only report what the file does
+tsubame keys export                   # the user's own lines
+tsubame keys reset                    # back to Microsoft IME's keys
+```
+
+`keys import` lists the lines it leaves out and why (a command tsubame does
+not have, such as reconversion; a stage it does not have, such as
+`Suggestion`), and warns when the result has no key that switches Japanese
+input on or none that commits. A change reaches applications that are
+open when they next get the focus.
+
+The values are checked where they arrive (the host refuses a value the
+setting does not take, a table that is too long, and control characters)
+and again where they are used: the text service reads a key table with
+bounds of its own, and a line it cannot use is skipped, never the table.
+The table is untrusted input to the text service, which runs inside every
+application; nothing in it can make a key press slower or fail.
+
+The files can be edited with the host stopped. A line of `settings.tsv`
+that is not a setting with a value it takes is skipped, and a `keys.tsv`
+that is too long, not UTF-8 or has control characters in it is not used:
+the setting has its default, and the host's log says which file (not what
+is in it). A `live.policy` written there that does not parse is kept but
+not used: live conversion runs `live.preset`. Changes are written by the same thread, at the same moments, as
+the rest of the user's data ([Saving](#saving)).
+
+A host that keeps no user data (the elevated one on Windows, a host started
+with `--no-user-data`) has every setting at its default and refuses to
+change them: elevated applications get Microsoft IME's keys whatever the
+user chose.
 
 ## The user dictionary
 

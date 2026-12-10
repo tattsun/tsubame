@@ -1190,7 +1190,7 @@ engine concludes. Three checks:
 
 The host runs one `Live` per composition, next to the `Session` it reads, so
 that every frontend shows the same thing (the macOS frontend will not be
-Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-5);
+Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-6);
 in short:
 
 * **One owner of the reading.** With `EDIT` the host keeps the whole reading
@@ -1217,15 +1217,16 @@ in short:
 * **Adapting.** The host measures the time from each order to its answer
   and the gaps between the keys of a composition, for all connections, and
   gives every new composition the policy adapted to them (`adapt`).
-  `tsubame live status` and `LIVE_SETTINGS` show the values in use.
+  `tsubame live status` and `LIVE_STATUS` show the values in use.
 * **Space and candidates.** `CONVERTING` says the candidate list opened or
   closed (`Live::set_selecting`); `PHRASES` without fixed phrases splits the
   reading as it is displayed (`Session::phrases_spelled`), so that opening
   the list does not change what is on screen; `DECIDE` passes the phrases
   the user chose (`Live::decide`).
-* **Enter.** The setting `enter` says what the frontend does while part of
-  the text is still kana: commit what is shown (the default), convert and
-  commit, or convert and commit on a second Enter. Converting is `FLUSH`.
+* **Enter.** The setting `live.enter` says what the frontend does while
+  part of the text is still kana: commit what is shown (the default),
+  convert and commit, or convert and commit on a second Enter. Converting
+  is `FLUSH`.
 * **Commit.** Committing exactly what was shown, with words still in kana
   that the policy would have converted, teaches the learner nothing
   ([learning.md](learning.md#with-the-neural-lane)).
@@ -1235,9 +1236,14 @@ in short:
   pushed for it, and its commit is learned from as a reconversion. The
   host test `a_reconversion_is_not_live_and_nothing_rewrites_it` checks
   this; it holds because only `EDIT` starts a live composition.
-* **The setting** is the user's, off by default: `tsubame live on`,
-  `tsubame live preset calm`, `tsubame live enter twice`, `tsubame live
-  policy calm,pause=500` ([user-data.md](user-data.md#live-conversion)). Off,
+* **The settings** are the user's, kept with the others
+  ([user-data.md](user-data.md#settings)): `live` (off by default),
+  `live.preset`, `live.policy` (a policy in full, used instead of the
+  preset while it is set) and `live.enter`. `tsubame live on`, `tsubame
+  live preset calm`, `tsubame live enter twice` and `tsubame live policy
+  calm,pause=500` change them ([user-data.md](user-data.md#live-conversion)),
+  as `tsubame settings set` does. The host reads them when a composition
+  starts; a host without user data has them at their defaults. Off,
   nothing changes for anybody: the frontends keep converting on Space with
   the requests they used before, and the tests of that path are unchanged.
 * **The keystroke path.** The policy runs on the key's own request, before

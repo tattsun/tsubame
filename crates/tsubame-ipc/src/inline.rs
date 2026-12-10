@@ -56,19 +56,19 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
-    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, Status,
-    TextList, Update, UserDataStatus, Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
+    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting,
+    SettingValue, Status, TextList, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
-/// 4: reconversion; version 5: live conversion) are answered with
-/// [`ErrorCode::Unsupported`] and the connection stays usable;
-/// [`InlineClient::protocol_version`] says which it is. Version 3 added
-/// nothing a frontend sends.
-const MAX_VERSION: u16 = 5;
+/// 4: reconversion; version 5: the user's settings; version 6: live
+/// conversion) are answered with [`ErrorCode::Unsupported`] and the
+/// connection stays usable; [`InlineClient::protocol_version`] says which
+/// it is. Version 3 added nothing a frontend sends.
+const MAX_VERSION: u16 = 6;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -366,6 +366,19 @@ impl InlineClient {
         }
     }
 
+    /// A setting of the user's (protocol 5; [`crate::settings`] lists
+    /// them). A frontend reads the ones it needs when it connects and when
+    /// [`SettingValue::generation`] says they may have changed.
+    pub fn setting(&mut self, name: &str) -> Result<SettingValue, ClientError> {
+        let request = Request::GetSetting {
+            name: name.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Setting(setting) => Ok(setting),
+            _ => Err(self.protocol_error("unexpected reply to a setting request")),
+        }
+    }
+
     /// Changes how long the calls made from now on wait for their reply.
     /// [`Link`] shortens it for a connection to a host that has just failed
     /// to answer in time.
@@ -402,7 +415,7 @@ impl InlineClient {
     }
 
     /// Like [`InlineClient::poll_update`], for the displays of a live
-    /// conversion (protocol 5): the newest one pushed for the composition
+    /// conversion (protocol 6): the newest one pushed for the composition
     /// as the frontend last saw it.
     pub fn poll_display(&mut self) -> Option<Display> {
         self.pump();
@@ -415,23 +428,14 @@ impl InlineClient {
         }
     }
 
-    /// The live conversion settings, and what the host has made of them
-    /// (protocol 5).
-    pub fn live_settings(&mut self) -> Result<LiveStatus, ClientError> {
-        match self.call(&Request::LiveSettings)? {
-            Reply::LiveSettings(status) => Ok(status),
-            _ => Err(self.protocol_error("unexpected reply to a live settings request")),
-        }
-    }
-
-    /// Changes the composition at the caret (protocol 5). The reply says
+    /// Changes the composition at the caret (protocol 6). The reply says
     /// what to show.
     pub fn edit(&mut self, edit: Edit) -> Result<Display, ClientError> {
         self.display(&Request::Edit(edit))
     }
 
     /// Tells the host how the user decided the start of the composition is
-    /// written (protocol 5).
+    /// written (protocol 6).
     pub fn decide(&mut self, fixed: &[FixedPhrase]) -> Result<Display, ClientError> {
         self.display(&Request::Decide {
             fixed: fixed.to_vec(),
@@ -439,7 +443,7 @@ impl InlineClient {
     }
 
     /// Tells the host whether the candidate list of a live conversion is
-    /// open (protocol 5).
+    /// open (protocol 6).
     pub fn converting(&mut self, on: bool) -> Result<Display, ClientError> {
         self.display(&Request::Converting { on })
     }
@@ -590,12 +594,13 @@ impl InlineClient {
                 Reply::Phrases(list) => self.revision = Some(list.revision),
                 Reply::Texts(list) => self.revision = Some(list.revision),
                 Reply::Display(display) => self.revision = Some(display.revision),
-                Reply::LiveSettings(_) => {}
+                Reply::LiveStatus(_) => {}
                 Reply::Reconversion(reconversion) => self.revision = Some(reconversion.revision),
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
                 | Reply::Error(_)
                 | Reply::UserData(_) => {}
+                Reply::Setting(_) => {}
                 // The user dictionary and the state of the neural lane are
                 // not a frontend's business: this client asks for none of
                 // them, and the call that receives one refuses it as

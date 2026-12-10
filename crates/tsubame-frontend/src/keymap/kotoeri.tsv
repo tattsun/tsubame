@@ -1,0 +1,111 @@
+# Key bindings: Kotoeri (the input method of macOS).
+#
+# Google Japanese Input's Kotoeri keymap, translated line by line: Mozc's
+# src/data/keymap/kotoeri.tsv at commit
+# 2b9916deb8204f121a91e6ddad7bf88f0567d706 (Copyright 2010-2018 Google
+# Inc., 3-clause BSD license; see THIRD_PARTY_NOTICES). The format is the
+# same (see src/keymap/mod.rs).
+#
+# Left out: the lines with Option (a Mac's key; Windows has none) and those
+# whose command tsubame does not have: Tab (PredictAndConvert), F2
+# (ConvertWithoutHistory), Backspace with nothing typed (Revert),
+# Shift+Space with nothing typed (InsertAlternateSpace: the key reaches the
+# application, which types a half-width space), F1 and F3 (ReportBug).
+status	key	command
+Composition	Backspace	Backspace
+Composition	Ctrl ;	DisplayAsHalfWidth
+Composition	Ctrl :	DisplayAsHalfAlphanumeric
+Composition	Ctrl '	DisplayAsHalfAlphanumeric
+Composition	Ctrl a	MoveCursorToBeginning
+Composition	Ctrl b	MoveCursorLeft
+Composition	Ctrl d	Delete
+Composition	Ctrl e	MoveCursorToEnd
+Composition	Ctrl f	MoveCursorRight
+Composition	Ctrl g	Cancel
+Composition	Ctrl h	Backspace
+Composition	Ctrl j	DisplayAsHiragana
+Composition	Ctrl k	DisplayAsFullKatakana
+Composition	Ctrl l	DisplayAsFullAlphanumeric
+Composition	Ctrl Left	MoveCursorToBeginning
+Composition	Ctrl m	Commit
+Composition	Ctrl Right	MoveCursorToEnd
+Composition	Delete	Delete
+Composition	Eisu	ToggleAlphanumericMode
+Composition	End	MoveCursorToEnd
+Composition	Enter	Commit
+Composition	ESC	Cancel
+Composition	F10	DisplayAsHalfAlphanumeric
+Composition	F6	DisplayAsHiragana
+Composition	F7	DisplayAsFullKatakana
+Composition	F8	DisplayAsHalfWidth
+Composition	F9	DisplayAsFullAlphanumeric
+Composition	Hankaku/Zenkaku	IMEOff
+Composition	Home	MoveCursorToBeginning
+Composition	Kanji	IMEOff
+Composition	Left	MoveCursorLeft
+Composition	OFF	IMEOff
+Composition	ON	IMEOn
+Composition	Right	MoveCursorRight
+Composition	Space	Convert
+Conversion	Backspace	Cancel
+Conversion	Ctrl ;	DisplayAsHalfWidth
+Conversion	Ctrl :	DisplayAsHalfAlphanumeric
+Conversion	Ctrl '	DisplayAsHalfAlphanumeric
+Conversion	Ctrl a	SegmentFocusFirst
+Conversion	Ctrl b	SegmentFocusLeft
+Conversion	Ctrl d	SegmentFocusRight
+Conversion	Ctrl e	ConvertPrev
+Conversion	Ctrl f	SegmentFocusRight
+Conversion	Ctrl h	Cancel
+Conversion	Ctrl i	SegmentWidthShrink
+Conversion	Ctrl j	DisplayAsHiragana
+Conversion	Ctrl k	DisplayAsFullKatakana
+Conversion	Ctrl l	DisplayAsFullAlphanumeric
+Conversion	Ctrl Left	SegmentFocusFirst
+Conversion	Ctrl m	Commit
+Conversion	Ctrl n	ConvertNext
+Conversion	Ctrl o	SegmentWidthExpand
+Conversion	Ctrl p	ConvertPrev
+Conversion	Ctrl q	SegmentWidthShrink
+Conversion	Ctrl Right	SegmentFocusLast
+Conversion	Ctrl s	SegmentFocusLeft
+Conversion	Ctrl w	SegmentWidthExpand
+Conversion	Ctrl x	ConvertNext
+Conversion	Down	ConvertNext
+Conversion	End	SegmentFocusLast
+Conversion	Enter	Commit
+Conversion	ESC	Cancel
+Conversion	F10	DisplayAsHalfAlphanumeric
+Conversion	F6	DisplayAsHiragana
+Conversion	F7	DisplayAsFullKatakana
+Conversion	F8	DisplayAsHalfWidth
+Conversion	F9	DisplayAsFullAlphanumeric
+Conversion	Hankaku/Zenkaku	IMEOff
+Conversion	Home	SegmentFocusFirst
+Conversion	Kanji	IMEOff
+Conversion	Left	SegmentFocusLeft
+Conversion	OFF	IMEOff
+Conversion	ON	IMEOn
+Conversion	PageDown	ConvertNextPage
+Conversion	PageUp	ConvertPrevPage
+Conversion	Right	SegmentFocusRight
+Conversion	Shift Down	ConvertNextPage
+Conversion	Shift Left	SegmentWidthShrink
+Conversion	Shift Right	SegmentWidthExpand
+Conversion	Shift Space	ConvertPrev
+Conversion	Shift Tab	ConvertPrev
+Conversion	Shift Up	ConvertPrevPage
+Conversion	Space	ConvertNext
+Conversion	Up	ConvertPrev
+DirectInput	Ctrl Shift r	Reconvert
+DirectInput	Hankaku/Zenkaku	IMEOn
+DirectInput	Kanji	IMEOn
+DirectInput	ON	IMEOn
+Precomposition	Ctrl Backspace	Undo
+Precomposition	Ctrl Shift r	Reconvert
+Precomposition	Eisu	ToggleAlphanumericMode
+Precomposition	Hankaku/Zenkaku	IMEOff
+Precomposition	Kanji	IMEOff
+Precomposition	OFF	IMEOff
+Precomposition	ON	IMEOn
+Precomposition	Space	InsertSpace

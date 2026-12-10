@@ -7,7 +7,9 @@
 mod common;
 
 use common::{Call, Rig};
-use tsubame_frontend::{Key, KeyEvent, Phase, Policy, Surrounding};
+use std::sync::Arc;
+
+use tsubame_frontend::{Key, KeyEvent, Phase, Policy, Preset, Surrounding};
 
 /// A rig whose document holds `text`, with `start..end` selected.
 fn rig_with(text: &str, start: usize, end: usize) -> Rig {
@@ -243,18 +245,56 @@ fn in_direct_input_convert_switches_on_and_reconverts_only_a_selection() {
 }
 
 #[test]
-fn the_reconvert_action_works_in_either_mode() {
+fn ctrl_with_the_ime_on_key_reconverts() {
+    let ctrl = |key: Key| KeyEvent {
+        ctrl: true,
+        ..KeyEvent::plain(key)
+    };
+    // Microsoft's template: Ctrl+ImeOn is reconversion.
+    let mut rig = rig_with("猫が食べる", 0, 1);
+    let out = rig.press(ctrl(Key::ModeOn));
+    assert!(out.eaten);
+    assert_eq!(rig.preedit(), "[猫]");
+    // Ctrl with ImeOff is ImeOff, as before.
+    let out = rig.press(ctrl(Key::ModeOff));
+    assert!(out.eaten && out.mode_changed);
+    assert!(!rig.machine.is_open());
+    // A table without a line for Ctrl+ImeOn: the key alone, Japanese
+    // input on.
+    let mut rig = rig_with("猫が食べる", 0, 1);
+    rig.machine.set_keymap(Preset::Atok.keymap());
+    rig.key(Key::ModeOff);
+    let out = rig.press(ctrl(Key::ModeOn));
+    assert!(out.eaten && out.mode_changed);
+    assert!(rig.machine.is_open());
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+}
+
+#[test]
+fn the_reconvert_command_works_in_either_mode() {
+    // A key of its own for the command, as Kotoeri's table has it.
     let mut rig = Rig::new();
+    let (keys, problems) = Preset::MsIme.keymap().overlaid(
+        "DirectInput\tCtrl Shift r\tReconvert\n\
+         Precomposition\tCtrl Shift r\tReconvert\n",
+    );
+    assert_eq!(problems, []);
+    rig.machine.set_keymap(Arc::new(keys));
+    let reconvert = KeyEvent {
+        ctrl: true,
+        ..KeyEvent::shifted(Key::Char('R'))
+    };
     rig.key(Key::ToggleMode);
     rig.document = "猫が食べる".to_string();
-    let out = rig.key(Key::Reconvert);
+    // From direct input, at a caret: on, and the phrase there.
+    let out = rig.press(reconvert);
     assert!(out.eaten && out.mode_changed);
     assert_eq!(rig.preedit(), "[食べる]");
     // In a composition it does nothing.
     rig.key(Key::Escape);
     rig.key(Key::Escape);
     let before = rig.preedit();
-    let out = rig.key(Key::Reconvert);
+    let out = rig.press(reconvert);
     assert!(out.eaten && !out.changed);
     assert_eq!(rig.preedit(), before);
 }
