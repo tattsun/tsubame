@@ -390,13 +390,13 @@ const COMPARED_MOST: usize = 4096;
 /// composition made over text of the document only where it changes
 /// ([`write_changes`]). Returns the range that covers the composition now.
 fn set_text(ec: u32, doc: &Doc, text: &[u16]) -> Result<ITfRange, HRESULT> {
-    let range = range_of(&doc.composition)?;
     if doc.in_place {
-        write_changes(ec, &range, text)?;
-        // What changed may have been written through a range of its own:
-        // the composition says what it covers now.
+        write_changes(ec, &doc.composition, text)?;
+        // What changed was written through ranges of its own: the
+        // composition says what it covers now.
         return range_of(&doc.composition);
     }
+    let range = range_of(&doc.composition)?;
     // SAFETY: `text` is valid for its length (for an empty slice the
     // pointer is dangling but aligned, and is not read); `ec` is the
     // running session's cookie.
@@ -406,20 +406,27 @@ fn set_text(ec: u32, doc: &Doc, text: &[u16]) -> Result<ITfRange, HRESULT> {
     Ok(range)
 }
 
-/// Makes `range` hold `text` by writing only the part that differs from
-/// what it holds now ([`diff::changed`]). Nothing is written if the two are
-/// the same.
+/// Makes the composition hold `text` by writing only what differs from
+/// what it holds now, and where possible each character over the
+/// characters it stands for ([`diff::pieces`]). Nothing is written if the
+/// two are the same.
 ///
 /// Writing text over itself is not nothing: the application gives text
-/// that is written a format of its own choosing. In a rich edit control
-/// it is the format of the first character replaced, so a reconverted
+/// that is written a format of its own choosing. A rich edit control gives
+/// it the format of the first character replaced, so a reconverted
 /// selection that was written whole lost its formatting even when the
-/// user changed nothing. What is not written keeps it.
+/// user changed nothing. What is not written keeps it; a character
+/// written over the one it stands for takes that one's format, so a text
+/// shown as its reading and put back has its formatting back. Neither the
+/// framework nor that control offers a way to write formatting itself
+/// (`GetFormattedText` answers `E_NOTIMPL` there, and `InsertEmbedded` is
+/// for embedded objects).
 ///
-/// Where the part cannot be found exactly (the text cannot be read or is
-/// too long to compare, or the application moves the range other than
-/// asked), the whole text is written, as for any other composition.
-fn write_changes(ec: u32, range: &ITfRange, text: &[u16]) -> Result<(), HRESULT> {
+/// Where a part cannot be found exactly (the text cannot be read or is too
+/// long to compare, or the application moves a range other than asked),
+/// the whole text is written, as for any other composition.
+fn write_changes(ec: u32, composition: &ITfComposition, text: &[u16]) -> Result<(), HRESULT> {
+    let range = range_of(composition)?;
     let mut old = vec![0u16; COMPARED_MOST + 1];
     let mut got = 0u32;
     // SAFETY: `ec` is the running session's cookie; the buffer is valid
@@ -427,16 +434,27 @@ fn write_changes(ec: u32, range: &ITfRange, text: &[u16]) -> Result<(), HRESULT>
     let read = unsafe { range.GetText(ec, 0, old.as_mut_ptr(), old.len() as u32, &mut got) };
     if read >= 0 && got as usize <= COMPARED_MOST {
         old.truncate(got as usize);
-        let Some(change) = diff::changed(&old, text) else {
-            return Ok(());
-        };
-        if let Ok(part) = exact_part(ec, range, &old, change.start, change.old_end) {
-            let new = &text[change.start..change.new_end];
+        let mut written = true;
+        // From the end to the start: each part is found just before it is
+        // written, where the parts after it, already written, have not
+        // moved it.
+        for piece in diff::pieces(&old, text) {
+            let Ok(part) = exact_part(ec, &range, &old, piece.old.start, piece.old.end) else {
+                written = false;
+                break;
+            };
+            let new = &text[piece.new];
             // SAFETY: `new` is valid for its length; `ec` is the running
             // session's cookie.
-            return unsafe { check(part.SetText(ec, 0, new.as_ptr(), new.len() as i32)) };
+            unsafe {
+                check(part.SetText(ec, 0, new.as_ptr(), new.len() as i32))?;
+            }
+        }
+        if written {
+            return Ok(());
         }
     }
+    let range = range_of(composition)?;
     // SAFETY: `text` is valid for its length; `ec` is the running
     // session's cookie.
     unsafe { check(range.SetText(ec, 0, text.as_ptr(), text.len() as i32)) }
