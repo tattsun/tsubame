@@ -787,10 +787,10 @@ typist is not something a simulation knows.
 
 ## The neural lane's heuristics
 
-The neural lane came with three rules that had not been measured. Each was
-made switchable (`VerifyOptions::rollback`, `::settled_kana`, `::carry`;
+The neural lane came with three rules that had not been measured. Each can
+now be switched (`VerifyOptions::rollback`, `::settled_kana`, `::carry`;
 `--no-rollback`, `--settled-kana`, `--no-carry` on the command line) and
-switched off in turn. Both sets of 60 sentences, 120 ms per key, model cost
+was switched off in turn. Both sets of 60 sentences, 120 ms per key, model cost
 ×1 (the workflow prints ×4 as well); "whole" is the same lane given each
 sentence at once, "same" the sentences where typing ended with that text,
 "passes" the forward passes per kana typed.
