@@ -955,8 +955,9 @@ the model was ready after 0.95 to 1.3 s (hash 455 to 630 ms), on the
 Windows runners after 0.5 to 0.7 s.
 
 **Memory.** Engine host 60 to 61 MiB resident with the full dictionary
-mapped (it was the same before the lane, and is 63 to 64 MiB since postal
-codes are in the default dictionary: one later run); inference process 108 to 109 MiB
+mapped (it was the same before the lane; 63 to 64 MiB in one later run with
+postal codes in the dictionary, and the index for reverse lookup has been
+added since); inference process 108 to 109 MiB
 when ready, 114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
 
 **Key to verified result**, 60 AJIMEE-Bench sentences typed key by key,

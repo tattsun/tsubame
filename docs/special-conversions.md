@@ -268,7 +268,12 @@ is no data on which special candidate a person wanted.
   ([learning.md](learning.md)); `undo` takes it back. What is learned is that
   spelling of that number: choosing `２０２６年` does not teach `２０２７年`.
   Numbers of more than eight digits are not learned, so that telephone and
-  card numbers do not end up in the learning file.
+  card numbers do not end up in the learning file. The learned word is a
+  number to what follows it: after `百` was chosen for `100`, `100えん` is
+  `百円`, with the counter that followed the digits. (At first it was a
+  word of no particular class and the same reading came out as `百園`. No
+  benchmark has a user who chooses a number form, so none showed it; it was
+  found by trying reconversion on such text.)
 * **A symbol, a 顔文字 or an emoji that was chosen is remembered as a
   preference for that reading**: from then on it comes directly after the
   first candidate, the most often chosen first. It is not learned as a word,
@@ -277,6 +282,13 @@ is no data on which special candidate a person wanted.
   tomorrow, and an address would be written into the learning file.
 * With learning off, or in a private session, nothing of the above is
   recorded.
+* **Text that is converted again** ([reconversion.md](reconversion.md)) is
+  read back and split into phrases as without this stage, and the lists of
+  its phrases have the stage's candidates like any list: `100円` selected
+  and converted again offers `１００円` and `百円`. Choosing one teaches what
+  reconversion teaches, the stretch that changed, so here the number form
+  and not the counter. A symbol or an emoji in the text is read back as
+  itself; only symbols that can be typed (`→`) have a list.
 
 ## The neural lane
 
@@ -333,7 +345,8 @@ out and `--no-postal` the second. `scripts/fetch-data.sh` downloads the
 postal file with everything else (`--no-postal` skips it), `dict build` finds
 it next to Mozc's data (`--postal <FILE>` names another), and the CI
 benchmarks and the Windows package are built with it. With both tables the
-default dictionary is 59.2 MiB; it was 56.4 MiB before this stage existed.
+default dictionary is 62.5 MiB, 2.8 MiB of it this stage's (the index for
+reverse lookup, which came later, is 3.3 MiB of it).
 `tsubame dict info` shows what a file contains. Licences and notices are in
 [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (sections 1 and 7).
 
@@ -365,7 +378,7 @@ What a user or a packager should know about this data:
   place a user can see how old the addresses are. How a newer dictionary
   reaches an installed tsubame is not designed; it is the same question as
   for the main dictionary and the neural model.
-* *Size.* 2.5 MiB of 59.2 MiB.
+* *Size.* 2.5 MiB of 62.5 MiB.
 
 ## What was measured
 
@@ -468,6 +481,12 @@ change it knows where it is thin.
   them; both are held by tests, not by the types.
 * **Postal codes age.** The dictionary carries one month's edition and
   nothing replaces it (see [Data](#data)).
+* **One choice of a number form goes a long way.** Whoever chooses `百` for
+  `100` once gets `百円` and `百人` from then on, until they choose the digits
+  again. That is what "learned as a word" means, and whether people want it
+  was not asked of anybody. The class of that word was wrong until a late
+  check by hand, which is a sign of how little of the learning of special
+  candidates is covered by anything but the tests written with it.
 * **The name.** "Rewriting" here means adding candidates to a list, after
   Mozc's word for it, while [live-conversion.md](live-conversion.md) uses
   "rewrite" for a change of what is displayed while typing.
