@@ -312,6 +312,46 @@ them works, and `tsubame dict build --no-special` leaves the first one out.
   the dictionary (`postal_edition` in `tsubame dict info`).
 * *Size.* 2.5 MiB on a 56.6 MiB dictionary.
 
+## What was measured
+
+Numbers are from CI runs on GitHub-hosted runners: the run of the pull
+request that added the stage, and the run on `main` just before it. An AI
+model also compared the two versions item by item on a development machine;
+what that showed is stated in words, without that machine's numbers.
+
+**Accuracy of the first candidate cannot change** by rule 1, and did not:
+with the dictionary lane, 108 of 200 on AJIMEE-Bench and 1,007 of 2,167 on
+the KNB dev set before and after, the same items right and wrong. The share
+of items with an accepted output among the first ten candidates did not
+change either (171 and 1,654). That second number is the one the stage could
+have hurt, by pushing ordinary candidates down: an earlier version of rule 4,
+which gave number forms to sentences, lost a net three KNB items from the
+first ten, and that is why sentences get none.
+
+**What each set can tell.** The KNB set types numbers as digits (`3にん`):
+232 of the 2,167 dev sentences have digits in the reading, so it says
+whether the stage leaves sentences with numbers alone, and it cannot say
+whether a spelled number gets its digits. AJIMEE-Bench spells numbers out
+(`さんびゃく`; no reading has a digit) and expects digits in 16 of its 200
+items, so it is the set on which digits matter; but the stage does not
+change the first candidate, so the dictionary lane's score there cannot
+improve from it. Those items are won by the neural lane, which now gets its
+digits from the core's search. Neither set has dates, symbols, emoji or
+postal codes: for those there is no measurement of whether the right
+candidate is offered at the right place, only the rules and their tests.
+
+**With the neural lane**: 173 of 200 on AJIMEE-Bench before and after, and
+1,243 and 1,244 of 2,167 on KNB dev (the two CI runs were on different
+processors, which alone moves a sentence or two). In the item-by-item
+comparison on one machine, no item became wrong on either set and one KNB
+item became right. Words admitted from the model went from 7 to 1 results on
+AJIMEE-Bench and from 16 to 5 on KNB dev, the difference being numerals.
+
+**Speed.** The keystroke path and the best candidate do not go through the
+stage. A list of ten candidates costs about 5 µs more at the median when the
+stage has nothing to add, and about 17 µs more when it does; the tables are
+in the [README](../README.md#latency-of-a-candidate-list-with-special-conversions).
+
 ## What is left out
 
 | Not done | Why |

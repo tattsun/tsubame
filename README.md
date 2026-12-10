@@ -405,15 +405,22 @@ How to read this:
   ranking, not of coverage. Of the 924 KNB sentences still wrong, 25 have no
   path, and 825 are ones where the model itself would not write the
   reference, and 74 are ones where it would but the loop kept a draft it
-  objected to by less than the margin.
+  objected to by less than the margin. (Since the core's prefix search
+  writes the numbers a reading spells, the stand-in reaches 99.1% on KNB
+  dev, 19 sentences without a path, in the CI run of the pull request that
+  added [special conversions](docs/special-conversions.md).)
 * **Near-ties are left alone** (see [The neural lane](#the-neural-lane)). With
   every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
   and 121 broken in an earlier CI run of the same pull request: the same
   accuracy within noise, but two and a half times as many drafts that were
   right and became wrong.
-* Admitting words the dictionary lacks is used in 16 of the 2,167 KNB results
-  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). It does not move the
-  KNB number measurably.
+* Admitting words the dictionary lacks was used in 16 of the 2,167 KNB results
+  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). Numerals no longer
+  need it (see [The neural lane](#the-neural-lane)): in the CI run of the pull
+  request that moved them into the core's search it was used in 5 and 1, with
+  the same 173 of 200 on AJIMEE-Bench and 1,244 against 1,243 of 2,167 on KNB
+  dev (the two runs were on different processors, and one sentence is within
+  what that alone changes).
 * CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
   53% on KNB dev.
 
@@ -588,6 +595,44 @@ on one development machine did not show a difference (it was within that
 machine's noise of about 3%; an AI ran this, on an old processor that is
 not representative). It is recorded here as an open question, not as a
 result.
+
+### Latency of a candidate list with special conversions
+
+The stage that adds number forms, dates, symbols and the rest
+([`docs/special-conversions.md`](docs/special-conversions.md)) runs only
+when a list of candidates is asked for, which is when the user presses
+Space, not while typing. The best candidate and the keystroke path do not go
+through it: in the CI run of the pull request that added it they measured
+52.4 µs and 4.5 µs at p95 for readings of up to 30 kana (the benchmark
+reported `INTEL(R) XEON(R) PLATINUM 8573C | 4 logical cores | linux x86_64 |
+avx512`), against 52.8 µs and 4.7 µs in the run on `main` just before it, on
+another processor model (`AMD EPYC 9V74`), so the two agree only as far as
+two different machines can.
+
+What the stage itself costs is measured within one run: `bench latency`
+asks for the same ten candidates with the stage and without it, turn by
+turn. From that run, for the 200 AJIMEE-Bench readings (sentences, to which
+the stage adds nothing: this is its cost when it has nothing to say):
+
+| 10 candidates, reading already typed | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| The search alone | 37.0 µs | 117.3 µs | 201.5 µs |
+| With the stage | 42.3 µs | 120.8 µs | 161.8 µs |
+
+And for twenty readings that the stage does add to (`100えん`, `きょう`,
+`やじるし`, `ねこ`, `2026ねん12がつ10にち`, a calculation, ...):
+
+| | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| 10 candidates, the search alone | 12.9 µs | 233.4 µs | 257.1 µs |
+| 10 candidates, with the stage | 29.4 µs | 254.5 µs | 289.1 µs |
+| Commit of a candidate the stage added | 17.8 µs | 203.6 µs | 217.7 µs |
+
+The p95 of these twenty is set by the readings with typed digits and
+punctuation, for which the search alone enumerates many paths; the stage
+adds about 5 µs to a list at the median when it has nothing to add and
+about 17 µs when it does. This is one run on a shared runner; the
+`accuracy + latency benchmarks` job of any CI run has current numbers.
 
 ### Latency through the engine host
 
