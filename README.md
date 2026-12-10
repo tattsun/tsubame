@@ -281,7 +281,8 @@ background shows nothing; its output appears when redirected, for example
   how the neural lane's results arrive (below). Version 3 adds one request,
   the state of that lane; version 4 reconversion of text in the document;
   version 5 the user's settings, kept by the host
-  ([user-data.md](docs/user-data.md#settings)).
+  ([user-data.md](docs/user-data.md#settings)); version 6 suggestions while
+  typing ([suggestions.md](docs/suggestions.md)).
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer

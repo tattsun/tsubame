@@ -3,7 +3,7 @@
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
 //! with fallbacks for a host that only has version 1, reconversion from
-//! version 4 and suggestions from version 5) the state machine uses. Every
+//! version 4 and suggestions from version 6) the state machine uses. Every
 //! call is expected to return quickly whether or not
 //! the host is there: [`HostEngine`] makes them with the thread-free client
 //! of `tsubame-ipc`, whose calls have short deadlines and which never waits

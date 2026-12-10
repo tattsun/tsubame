@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 6: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
