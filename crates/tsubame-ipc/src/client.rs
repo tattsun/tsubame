@@ -1,0 +1,1028 @@
+//! The frontend's side of the protocol.
+//!
+//! Two layers:
+//!
+//! * [`Client`] is one connection to the host and one composition context.
+//!   Every call has a deadline. A background thread reads from the host, so a
+//!   dead host is noticed at once (a call in flight fails immediately rather
+//!   than at its deadline) and pushed [`Update`]s are received while the
+//!   frontend is idle.
+//! * [`Supervisor`] owns a `Client` and replaces it when it fails:
+//!   reconnecting, and starting the host program if none is running, on a
+//!   background thread with back-off. While there is no usable connection its
+//!   calls fail immediately, and the frontend lets keys through unconverted.
+//!
+//! The intended use in a frontend is: create one [`Supervisor`] per input
+//! context, call [`Supervisor::with`] for each keystroke, and treat any error
+//! as "no conversion right now". Nothing in the keystroke path waits longer
+//! than [`ClientOptions::call_timeout`].
+//!
+//! # Pushed updates and stale ones
+//!
+//! The host may send better candidates for a reading a little after it
+//! answered the keystroke that produced it. Each state of the reading has a
+//! *revision* number, carried by every reply and every update. The client
+//! keeps the revision of the last reply and discards an update for any other
+//! revision, including one that arrives while a call that changes the reading
+//! is in flight. What [`Client::take_update`] returns is therefore always for
+//! the composition the frontend is displaying.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle, ThreadId};
+use std::time::{Duration, Instant};
+
+use crate::proto::codec::{EncodeError, decode_reply, encode_request};
+use crate::proto::frame::FrameBuffer;
+use crate::proto::{
+    CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    PUSH_SEQ, Reply, Request, Setting, Status, Update, Want,
+};
+use crate::transport::{Connection, Endpoint, TransportError};
+
+/// A callback invoked from the client's reader thread. It must return
+/// quickly and must not call back into the client: post a message to the
+/// frontend's own thread and return.
+pub type Callback = Arc<dyn Fn() + Send + Sync>;
+
+/// Settings of a [`Client`].
+#[derive(Clone)]
+pub struct ClientOptions {
+    /// Longest a call waits for the host's reply. When it expires the
+    /// connection is closed, because the host's state is no longer known.
+    pub call_timeout: Duration,
+    /// Longest connecting and the handshake may take.
+    pub connect_timeout: Duration,
+    /// Called when an update arrives that [`Client::take_update`] would
+    /// return.
+    pub on_update: Option<Callback>,
+    /// Called once when the connection ends for any reason.
+    pub on_disconnect: Option<Callback>,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        ClientOptions {
+            call_timeout: Duration::from_millis(250),
+            connect_timeout: Duration::from_millis(500),
+            on_update: None,
+            on_disconnect: None,
+        }
+    }
+}
+
+impl fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientOptions")
+            .field("call_timeout", &self.call_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("on_update", &self.on_update.is_some())
+            .field("on_disconnect", &self.on_disconnect.is_some())
+            .finish()
+    }
+}
+
+/// Why a call to the host failed. Carries no typed text.
+#[derive(Debug)]
+pub enum ClientError {
+    /// No trustworthy host could be reached.
+    Connect(TransportError),
+    /// The host did not answer in time. The connection has been closed.
+    TimedOut,
+    /// The connection is gone: the host exited or crashed, or an earlier
+    /// failure closed it.
+    Disconnected,
+    /// The host answered with an error.
+    Host(ErrorCode),
+    /// The host sent something the protocol does not allow. The connection
+    /// has been closed.
+    Protocol(&'static str),
+    /// The request could not be sent because it breaks a protocol limit (an
+    /// over-long string, for example). The connection is unaffected.
+    InvalidRequest(EncodeError),
+}
+
+impl ClientError {
+    /// Whether the connection is unusable after this error.
+    pub fn is_fatal(&self) -> bool {
+        match self {
+            ClientError::Connect(_)
+            | ClientError::TimedOut
+            | ClientError::Disconnected
+            | ClientError::Protocol(_) => true,
+            ClientError::Host(code) => code.is_fatal(),
+            ClientError::InvalidRequest(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientError::Connect(e) => write!(f, "cannot connect to the engine host: {e}"),
+            ClientError::TimedOut => f.write_str("the engine host did not answer in time"),
+            ClientError::Disconnected => f.write_str("the connection to the engine host is gone"),
+            ClientError::Host(code) => write!(f, "{code}"),
+            ClientError::Protocol(why) => write!(f, "protocol error: {why}"),
+            ClientError::InvalidRequest(e) => write!(f, "invalid request: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ClientError::Connect(e) => Some(e),
+            ClientError::InvalidRequest(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// How a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Death {
+    Disconnected,
+    TimedOut,
+    Protocol(&'static str),
+}
+
+impl Death {
+    fn error(self) -> ClientError {
+        match self {
+            // A later call on a connection that timed out earlier reports
+            // that the connection is gone, not a new timeout.
+            Death::Disconnected | Death::TimedOut => ClientError::Disconnected,
+            Death::Protocol(why) => ClientError::Protocol(why),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// Sequence number of the call waiting for a reply.
+    waiting: Option<u32>,
+    reply: Option<Reply>,
+    dead: Option<Death>,
+    /// Revision of the composition as of the last reply; `None` while a call
+    /// that changes the reading is in flight, or before the first reply.
+    revision: Option<u32>,
+    /// The newest update for `revision` that has not been taken.
+    update: Option<Update>,
+    stale_updates: u64,
+    engine: Option<EngineState>,
+}
+
+struct Shared {
+    connection: Connection,
+    state: Mutex<State>,
+    wake: Condvar,
+    on_update: Option<Callback>,
+    on_disconnect: Option<Callback>,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // A panic while the lock was held can only have come from a callback;
+        // the state itself is still consistent.
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Marks the connection dead (the first cause wins), closes it and wakes
+    /// a waiting call.
+    fn die(&self, death: Death) {
+        let first = {
+            let mut state = self.state();
+            let first = state.dead.is_none();
+            if first {
+                state.dead = Some(death);
+                state.update = None;
+            }
+            first
+        };
+        self.connection.shutdown();
+        self.wake.notify_all();
+        if first && let Some(callback) = &self.on_disconnect {
+            callback();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Calls {
+    next_seq: u32,
+    frame: Vec<u8>,
+}
+
+/// One connection to the engine host: one composition context.
+///
+/// Calls may be made from any thread; they are serialised.
+pub struct Client {
+    shared: Arc<Shared>,
+    calls: Mutex<Calls>,
+    call_timeout: Duration,
+    version: u16,
+    reader: Option<JoinHandle<()>>,
+    reader_thread: ThreadId,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("version", &self.version)
+            .field("connected", &self.is_connected())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// Connects to the host at `endpoint`, checks that it is this user's
+    /// host, and negotiates the protocol version.
+    pub fn connect(endpoint: &Endpoint, options: ClientOptions) -> Result<Client, ClientError> {
+        let started = Instant::now();
+        let connection =
+            Connection::connect(endpoint, options.connect_timeout).map_err(ClientError::Connect)?;
+        let shared = Arc::new(Shared {
+            connection,
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+            on_update: options.on_update,
+            on_disconnect: options.on_disconnect,
+        });
+        let reader = {
+            let shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("tsubame-ipc-reader".to_string())
+                .spawn(move || read_loop(&shared))
+        };
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(e) => {
+                shared.connection.shutdown();
+                return Err(ClientError::Connect(TransportError::Io(e)));
+            }
+        };
+        let mut client = Client {
+            shared,
+            calls: Mutex::new(Calls {
+                next_seq: 1,
+                frame: Vec::new(),
+            }),
+            call_timeout: options.call_timeout,
+            version: 0,
+            reader_thread: reader.thread().id(),
+            reader: Some(reader),
+        };
+
+        let hello = Request::Hello {
+            min_version: MIN_PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
+        };
+        let budget = options
+            .connect_timeout
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(1));
+        match client.call_with_timeout(&hello, budget)? {
+            Reply::HelloAck { version, state }
+                if (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version) =>
+            {
+                client.version = version;
+                client.shared.state().engine = Some(state);
+                Ok(client)
+            }
+            Reply::HelloAck { .. } => {
+                Err(client.protocol_error("the host chose a version that was not offered"))
+            }
+            _ => Err(client.protocol_error("unexpected reply to the handshake")),
+        }
+    }
+
+    /// The protocol version negotiated with the host.
+    pub fn protocol_version(&self) -> u16 {
+        self.version
+    }
+
+    /// Process id of the host, where the platform reports it. For
+    /// diagnostics; nothing is decided from it.
+    pub fn host_pid(&self) -> Option<u32> {
+        self.shared.connection.peer().pid
+    }
+
+    /// Whether the connection is still usable.
+    pub fn is_connected(&self) -> bool {
+        self.shared.state().dead.is_none()
+    }
+
+    /// The host's engine state as of the handshake or the last
+    /// [`Client::status`] call.
+    pub fn engine_state(&self) -> EngineState {
+        self.shared.state().engine.unwrap_or(EngineState::Warming)
+    }
+
+    /// Feeds typed keys through the host's romaji composer.
+    pub fn input(&self, keys: &str, want: Want) -> Result<Composition, ClientError> {
+        self.composition(&Request::Input {
+            keys: keys.to_string(),
+            want,
+        })
+    }
+
+    /// Deletes the last pending key or kana.
+    pub fn backspace(&self, want: Want) -> Result<Composition, ClientError> {
+        self.composition(&Request::Backspace { want })
+    }
+
+    /// Replaces the reading, bypassing the romaji composer.
+    pub fn set_reading(&self, reading: &str, want: Want) -> Result<Composition, ClientError> {
+        self.composition(&Request::SetReading {
+            reading: reading.to_string(),
+            want,
+        })
+    }
+
+    /// Asks for candidates for the current reading; with a non-empty
+    /// `prefix`, only those whose text starts with it.
+    pub fn candidates(&self, want: Want, prefix: &str) -> Result<CandidateList, ClientError> {
+        let request = Request::Candidates {
+            want,
+            prefix: prefix.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Candidates(list) => Ok(list),
+            _ => Err(self.protocol_error("unexpected reply to a candidates request")),
+        }
+    }
+
+    /// Tells the host that `text` was committed, ending the composition.
+    pub fn commit(&self, text: &str) -> Result<(), ClientError> {
+        self.ack(&Request::Commit {
+            text: text.to_string(),
+        })
+    }
+
+    /// Abandons the composition.
+    pub fn cancel(&self) -> Result<(), ClientError> {
+        self.ack(&Request::Cancel)
+    }
+
+    /// Sets the text before the cursor.
+    pub fn set_left_context(&self, text: &str) -> Result<(), ClientError> {
+        self.ack(&Request::SetLeftContext {
+            text: text.to_string(),
+        })
+    }
+
+    /// Changes a setting of this connection.
+    pub fn configure(&self, setting: Setting) -> Result<(), ClientError> {
+        self.ack(&Request::Configure(setting))
+    }
+
+    /// Asks the host for its state.
+    pub fn status(&self) -> Result<Status, ClientError> {
+        match self.call(&Request::Status)? {
+            Reply::Status(status) => {
+                self.shared.state().engine = Some(status.state);
+                Ok(status)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a status request")),
+        }
+    }
+
+    /// The newest pushed update for the composition as the frontend last saw
+    /// it, if one arrived. Updates for earlier revisions have already been
+    /// discarded.
+    pub fn take_update(&self) -> Option<Update> {
+        let mut state = self.shared.state();
+        match &state.update {
+            Some(update) if Some(update.revision) == state.revision => state.update.take(),
+            _ => {
+                state.update = None;
+                None
+            }
+        }
+    }
+
+    /// Number of pushed updates discarded because the composition had moved
+    /// on by the time they arrived.
+    pub fn stale_updates(&self) -> u64 {
+        self.shared.state().stale_updates
+    }
+
+    /// Closes the connection. Calls in flight fail with
+    /// [`ClientError::Disconnected`].
+    pub fn close(&self) {
+        self.shared.die(Death::Disconnected);
+    }
+
+    fn composition(&self, request: &Request) -> Result<Composition, ClientError> {
+        match self.call(request)? {
+            Reply::Composition(composition) => Ok(composition),
+            _ => Err(self.protocol_error("unexpected reply to an input request")),
+        }
+    }
+
+    fn ack(&self, request: &Request) -> Result<(), ClientError> {
+        match self.call(request)? {
+            Reply::Ack { .. } => Ok(()),
+            _ => Err(self.protocol_error("unexpected reply")),
+        }
+    }
+
+    fn protocol_error(&self, why: &'static str) -> ClientError {
+        self.shared.die(Death::Protocol(why));
+        ClientError::Protocol(why)
+    }
+
+    fn call(&self, request: &Request) -> Result<Reply, ClientError> {
+        self.call_with_timeout(request, self.call_timeout)
+    }
+
+    fn call_with_timeout(
+        &self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<Reply, ClientError> {
+        let deadline = Instant::now() + timeout;
+        let mut calls = self
+            .calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let seq = calls.next_seq;
+        calls.next_seq = match seq.wrapping_add(1) {
+            PUSH_SEQ => 1,
+            next => next,
+        };
+        calls.frame.clear();
+        encode_request(seq, request, &mut calls.frame).map_err(ClientError::InvalidRequest)?;
+
+        let previous_revision = {
+            let mut state = self.shared.state();
+            if let Some(death) = state.dead {
+                return Err(death.error());
+            }
+            state.waiting = Some(seq);
+            state.reply = None;
+            let previous = state.revision;
+            if request.changes_reading() {
+                // From here until the reply, no pushed update can be for the
+                // composition the frontend is about to display.
+                state.revision = None;
+                state.update = None;
+            }
+            previous
+        };
+
+        if let Err(e) = self.shared.connection.write_all(&calls.frame, timeout) {
+            let death = if e.kind() == std::io::ErrorKind::TimedOut {
+                Death::TimedOut
+            } else {
+                Death::Disconnected
+            };
+            self.shared.die(death);
+            return Err(match death {
+                Death::TimedOut => ClientError::TimedOut,
+                _ => ClientError::Disconnected,
+            });
+        }
+
+        let mut state = self.shared.state();
+        let reply = loop {
+            if let Some(reply) = state.reply.take() {
+                break reply;
+            }
+            if let Some(death) = state.dead {
+                return Err(death.error());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                drop(state);
+                self.shared.die(Death::TimedOut);
+                return Err(ClientError::TimedOut);
+            }
+            state = self
+                .shared
+                .wake
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        };
+        match reply {
+            Reply::Error(code) => {
+                if state.revision.is_none() {
+                    // A refused request leaves the composition as it was.
+                    state.revision = previous_revision;
+                }
+                drop(state);
+                if code.is_fatal() {
+                    // The host is about to close the connection; do not let
+                    // another call race with that.
+                    self.shared.die(Death::Disconnected);
+                }
+                Err(ClientError::Host(code))
+            }
+            reply => Ok(reply),
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.shared.die(Death::Disconnected);
+        if let Some(reader) = self.reader.take() {
+            // The reader ends as soon as the connection is shut down. If the
+            // client is dropped from one of its own callbacks, which run on
+            // the reader thread, joining would wait for itself.
+            if thread::current().id() != self.reader_thread {
+                let _ = reader.join();
+            }
+        }
+    }
+}
+
+/// Body of the reader thread: decodes everything the host sends.
+fn read_loop(shared: &Shared) {
+    let mut frames = FrameBuffer::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    let death = 'outer: loop {
+        match shared.connection.read(&mut chunk, None) {
+            Ok(0) | Err(_) => break Death::Disconnected,
+            Ok(n) => frames.extend(&chunk[..n]),
+        }
+        loop {
+            let body = match frames.next_frame() {
+                Ok(Some(body)) => body,
+                Ok(None) => break,
+                Err(_) => break 'outer Death::Protocol("the host sent a malformed frame"),
+            };
+            let Ok((seq, reply)) = decode_reply(body) else {
+                break 'outer Death::Protocol("the host sent a message that does not decode");
+            };
+            if let Err(why) = deliver(shared, seq, reply) {
+                break 'outer Death::Protocol(why);
+            }
+        }
+    };
+    shared.die(death);
+}
+
+fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> {
+    if seq == PUSH_SEQ {
+        let Reply::Update(update) = reply else {
+            return Err("the host pushed something that is not an update");
+        };
+        let fresh = {
+            let mut state = shared.state();
+            if Some(update.revision) == state.revision {
+                state.update = Some(update);
+                true
+            } else {
+                state.stale_updates += 1;
+                false
+            }
+        };
+        if fresh && let Some(callback) = &shared.on_update {
+            callback();
+        }
+        return Ok(());
+    }
+
+    let mut state = shared.state();
+    if state.waiting != Some(seq) {
+        return Err("the host answered a request that was not asked");
+    }
+    state.waiting = None;
+    match &reply {
+        Reply::Composition(composition) => state.revision = Some(composition.revision),
+        Reply::Candidates(list) => state.revision = Some(list.revision),
+        Reply::Ack { revision } => state.revision = Some(*revision),
+        Reply::Update(_) => return Err("the host sent an update as a reply"),
+        Reply::HelloAck { .. } | Reply::Status(_) | Reply::Error(_) => {}
+    }
+    state.reply = Some(reply);
+    drop(state);
+    shared.wake.notify_all();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Supervisor
+// ---------------------------------------------------------------------------
+
+/// Settings of a [`Supervisor`].
+#[derive(Debug, Clone)]
+pub struct SupervisorOptions {
+    /// Where the host listens.
+    pub endpoint: Endpoint,
+    /// Options for each connection.
+    pub client: ClientOptions,
+    /// The host program to start when none is running. `None` means never
+    /// start one (something else, such as a login item, is responsible).
+    ///
+    /// The path must not be writable by anyone less privileged than this
+    /// process: whatever is there will run as this user.
+    pub host_program: Option<PathBuf>,
+    /// Arguments for the host program besides the endpoint (for example
+    /// `--dict <file>`).
+    pub host_args: Vec<OsString>,
+    /// Settings applied to every new connection, in order.
+    pub settings: Vec<Setting>,
+    /// Shortest pause between attempts to connect.
+    pub retry_min: Duration,
+    /// Longest pause between attempts to connect.
+    pub retry_max: Duration,
+}
+
+impl SupervisorOptions {
+    /// Options for `endpoint` that only connect, never start a host.
+    pub fn new(endpoint: Endpoint) -> Self {
+        SupervisorOptions {
+            endpoint,
+            client: ClientOptions::default(),
+            host_program: None,
+            host_args: Vec::new(),
+            settings: Vec::new(),
+            retry_min: Duration::from_millis(50),
+            retry_max: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What a [`Supervisor`] currently has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    /// No connection yet, or reconnecting after a failure.
+    Connecting,
+    /// Connected to a host.
+    Connected,
+    /// The endpoint cannot be used at all (it failed the trust checks, or
+    /// this process is not allowed to use a host). Retried only slowly.
+    Blocked,
+}
+
+#[derive(Debug)]
+struct Link {
+    client: Option<Arc<Client>>,
+    state: LinkState,
+    /// Incremented for every new connection.
+    generation: u64,
+    stop: bool,
+    /// Set by a failed call or the disconnect callback to wake the thread.
+    kick: bool,
+    last_error: Option<&'static str>,
+}
+
+struct SupervisorShared {
+    link: Mutex<Link>,
+    wake: Condvar,
+}
+
+impl SupervisorShared {
+    fn link(&self) -> MutexGuard<'_, Link> {
+        self.link
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn kick(&self) {
+        self.link().kick = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Keeps a frontend connected to the host without ever making it wait.
+///
+/// The supervisor connects on a background thread. While there is no usable
+/// connection, [`Supervisor::with`] fails immediately with
+/// [`ClientError::Disconnected`]; the frontend then inserts what was typed
+/// unconverted. When a connection fails it is dropped and replaced, and if
+/// [`SupervisorOptions::host_program`] is set and no host is running, one is
+/// started (with a growing pause between attempts if it keeps dying).
+///
+/// A new connection is a new composition context: the host kept nothing from
+/// the old one. [`Supervisor::generation`] changes whenever that happens, so
+/// a frontend can discard its own composition state to match.
+pub struct Supervisor {
+    shared: Arc<SupervisorShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Supervisor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Supervisor")
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Supervisor {
+    /// Starts connecting in the background and returns at once.
+    pub fn start(options: SupervisorOptions) -> std::io::Result<Supervisor> {
+        let shared = Arc::new(SupervisorShared {
+            link: Mutex::new(Link {
+                client: None,
+                state: LinkState::Connecting,
+                generation: 0,
+                stop: false,
+                kick: false,
+                last_error: None,
+            }),
+            wake: Condvar::new(),
+        });
+        let thread = {
+            let shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("tsubame-ipc-supervisor".to_string())
+                .spawn(move || supervise(&shared, options))?
+        };
+        Ok(Supervisor {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// Runs `call` on the current connection.
+    ///
+    /// Fails immediately with [`ClientError::Disconnected`] if there is none.
+    /// If `call` fails in a way that ends the connection, the connection is
+    /// dropped and a new one is set up in the background.
+    pub fn with<R>(
+        &self,
+        call: impl FnOnce(&Client) -> Result<R, ClientError>,
+    ) -> Result<R, ClientError> {
+        let client = self.shared.link().client.clone();
+        let Some(client) = client else {
+            return Err(ClientError::Disconnected);
+        };
+        let result = call(&client);
+        if matches!(&result, Err(e) if e.is_fatal()) || !client.is_connected() {
+            let mut link = self.shared.link();
+            if link
+                .client
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &client))
+            {
+                link.client = None;
+                link.state = LinkState::Connecting;
+            }
+            link.kick = true;
+            drop(link);
+            self.shared.wake.notify_all();
+        }
+        result
+    }
+
+    /// What the supervisor currently has.
+    pub fn state(&self) -> LinkState {
+        let link = self.shared.link();
+        match &link.client {
+            Some(client) if !client.is_connected() => LinkState::Connecting,
+            _ => link.state,
+        }
+    }
+
+    /// A number that changes every time a new connection replaces an old one.
+    pub fn generation(&self) -> u64 {
+        self.shared.link().generation
+    }
+
+    /// Why the last attempt to connect failed, if it did. A fixed
+    /// description; never contains user data.
+    pub fn last_error(&self) -> Option<&'static str> {
+        self.shared.link().last_error
+    }
+
+    /// Waits until a connection exists, up to `timeout`. For start-up code
+    /// and tests; the keystroke path should not wait.
+    pub fn wait_connected(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut link = self.shared.link();
+        loop {
+            if link.client.as_ref().is_some_and(|c| c.is_connected()) {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            link = self
+                .shared
+                .wake
+                .wait_timeout(link, remaining.min(Duration::from_millis(20)))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        let client = {
+            let mut link = self.shared.link();
+            link.stop = true;
+            link.client.take()
+        };
+        self.shared.wake.notify_all();
+        drop(client);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// How long a connection must have lasted for the host that served it to
+/// count as healthy again.
+const HEALTHY_AFTER: Duration = Duration::from_secs(30);
+/// Longest pause between two attempts to start the host.
+const SPAWN_PAUSE_MAX: Duration = Duration::from_secs(60);
+/// How long a host that was just started is given to begin listening.
+const SPAWN_GRACE: Duration = Duration::from_secs(3);
+
+fn describe(error: &ClientError) -> &'static str {
+    match error {
+        ClientError::Connect(TransportError::NotRunning) => "no engine host is running",
+        ClientError::Connect(TransportError::Untrusted(why)) => why,
+        ClientError::Connect(TransportError::Forbidden(why)) => why,
+        ClientError::Connect(TransportError::TimedOut) => "the engine host is busy",
+        ClientError::Connect(_) => "connecting to the engine host failed",
+        ClientError::TimedOut => "the engine host did not answer the handshake",
+        ClientError::Disconnected => "the engine host closed the connection",
+        ClientError::Host(ErrorCode::VersionUnsupported) => {
+            "the engine host speaks an incompatible protocol version"
+        }
+        ClientError::Host(_) => "the engine host refused the connection",
+        ClientError::Protocol(why) => why,
+        ClientError::InvalidRequest(_) => "a configured setting is not valid",
+    }
+}
+
+fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
+    let mut children: Vec<Child> = Vec::new();
+    let mut pause = options.retry_min;
+    let mut spawn_pause = Duration::ZERO;
+    let mut last_spawn: Option<Instant> = None;
+    let mut connected_at: Option<Instant> = None;
+
+    loop {
+        // Wait while the current connection is alive.
+        {
+            let mut link = shared.link();
+            loop {
+                if link.stop {
+                    return;
+                }
+                link.kick = false;
+                match &link.client {
+                    Some(client) if client.is_connected() => {}
+                    _ => break,
+                }
+                link = shared
+                    .wake
+                    .wait_timeout(link, Duration::from_secs(1))
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
+            let dead = link.client.take();
+            if link.state == LinkState::Connected {
+                link.state = LinkState::Connecting;
+            }
+            drop(link);
+            // Dropped outside the lock: dropping a client joins its reader
+            // thread, which may be waiting for this lock in a callback.
+            drop(dead);
+        }
+        if connected_at
+            .take()
+            .is_some_and(|at| at.elapsed() >= HEALTHY_AFTER)
+        {
+            spawn_pause = Duration::ZERO;
+            pause = options.retry_min;
+        }
+        children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+
+        let mut client_options = options.client.clone();
+        let user_callback = client_options.on_disconnect.take();
+        let kicker = Arc::downgrade(shared);
+        client_options.on_disconnect = Some(Arc::new(move || {
+            if let Some(shared) = kicker.upgrade() {
+                shared.kick();
+            }
+            if let Some(callback) = &user_callback {
+                callback();
+            }
+        }));
+
+        let attempt = Client::connect(&options.endpoint, client_options).and_then(|client| {
+            for setting in &options.settings {
+                client.configure(setting.clone())?;
+            }
+            Ok(client)
+        });
+        let mut wait = pause;
+        match attempt {
+            Ok(client) => {
+                let mut link = shared.link();
+                if link.stop {
+                    return;
+                }
+                link.client = Some(Arc::new(client));
+                link.state = LinkState::Connected;
+                link.generation += 1;
+                link.last_error = None;
+                drop(link);
+                shared.wake.notify_all();
+                connected_at = Some(Instant::now());
+                pause = options.retry_min;
+                continue;
+            }
+            Err(error) => {
+                let blocked = matches!(
+                    &error,
+                    ClientError::Connect(
+                        TransportError::Untrusted(_) | TransportError::Forbidden(_)
+                    )
+                );
+                {
+                    let mut link = shared.link();
+                    link.last_error = Some(describe(&error));
+                    link.state = if blocked {
+                        LinkState::Blocked
+                    } else {
+                        LinkState::Connecting
+                    };
+                }
+                if blocked {
+                    // Somebody else's endpoint, or a process that must not
+                    // use a host: never start one, and look again rarely.
+                    wait = options.retry_max;
+                } else if matches!(&error, ClientError::Connect(TransportError::NotRunning))
+                    && let Some(program) = &options.host_program
+                {
+                    let starting = last_spawn.is_some_and(|at| at.elapsed() < SPAWN_GRACE);
+                    let allowed = last_spawn.is_none_or(|at| at.elapsed() >= spawn_pause);
+                    if !starting && allowed {
+                        if let Ok(child) = spawn_host(program, &options) {
+                            children.push(child);
+                        }
+                        last_spawn = Some(Instant::now());
+                        spawn_pause =
+                            (spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
+                    }
+                    // A host that is starting is polled quickly so that the
+                    // frontend is connected as soon as it listens.
+                    wait = options.retry_min;
+                } else {
+                    pause = (pause * 2).min(options.retry_max);
+                }
+            }
+        }
+
+        let mut link = shared.link();
+        let deadline = Instant::now() + wait;
+        loop {
+            if link.stop {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            link = shared
+                .wake
+                .wait_timeout(link, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+/// Starts the host program detached from this process's terminal and
+/// standard streams.
+fn spawn_host(program: &PathBuf, options: &SupervisorOptions) -> std::io::Result<Child> {
+    let mut command = Command::new(program);
+    command
+        .args(options.endpoint.host_args())
+        .args(&options.host_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: a Ctrl-C aimed at the frontend's terminal
+        // does not take the host down with it.
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: the host is a console program; do not flash a
+        // console window when a GUI application starts it.
+        command.creation_flags(0x0800_0000);
+    }
+    command.spawn()
+}

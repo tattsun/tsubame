@@ -1,0 +1,472 @@
+//! The tsubame engine host.
+//!
+//! A per-user process that owns the dictionary and converts for every
+//! frontend of that user: on Windows, the text-service DLL loaded into each
+//! application; on macOS, the input method application. Frontends reach it
+//! through `tsubame-ipc`; see that crate for the protocol and the rules about
+//! who may connect.
+//!
+//! What the host guarantees:
+//!
+//! * **Warm before the first keystroke.** [`Host::start`] opens the endpoint
+//!   at once and then, on a background thread, maps the dictionary and runs
+//!   the core's full `verify` pass over it. Until that has passed, conversion
+//!   requests are refused with `NotReady`; if it fails they are refused with
+//!   `EngineUnavailable` for as long as the host runs. The host therefore
+//!   never converts with a dictionary that has not been verified, which is
+//!   the condition under which the core promises that lookups cannot panic.
+//!   Verifying reads the whole file, so it doubles as the warm-up.
+//! * **Contained failures.** A request that panics anyway ends its own
+//!   connection and nothing else.
+//! * **Isolation.** Connections share nothing but the read-only dictionary.
+//! * **Silence.** The host logs [`event::Event`]s, which cannot hold typed or
+//!   converted text.
+//!
+//! The asynchronous lane plugs in through [`late::LateSource`].
+
+#![forbid(unsafe_code)]
+
+mod conn;
+pub mod event;
+pub mod late;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use tsubame_core::{Dictionary, Request, RomajiTable, Session};
+use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
+
+use conn::Conn;
+use event::{Event, EventSink};
+use late::{LateLane, LateSource};
+
+/// Locks a mutex whose data stays consistent even if a holder panicked.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// How long the host waits for a peer before giving up on it.
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// For a new connection to complete its handshake.
+    pub handshake: Duration,
+    /// For a frame, once its first byte has arrived, to arrive completely.
+    pub frame: Duration,
+    /// For the frontend to take a reply.
+    pub reply: Duration,
+    /// For the frontend to take a pushed update. Short, because updates are
+    /// written by a thread that all connections share.
+    pub push: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            handshake: Duration::from_secs(2),
+            frame: Duration::from_secs(2),
+            reply: Duration::from_secs(2),
+            push: Duration::from_millis(250),
+        }
+    }
+}
+
+/// Settings of a [`Host`].
+#[derive(Clone)]
+pub struct HostOptions {
+    /// Where to listen.
+    pub endpoint: Endpoint,
+    /// The compiled dictionary to serve.
+    pub dictionary: PathBuf,
+    /// Most connections served at once; further clients are disconnected.
+    pub max_connections: usize,
+    /// The source of late updates, if any.
+    pub late_source: Option<Arc<dyn LateSource>>,
+    /// Limits on slow peers.
+    pub timeouts: Timeouts,
+    /// Where events go. `None` discards them.
+    pub events: Option<EventSink>,
+}
+
+impl HostOptions {
+    /// Options with the defaults: up to 256 connections, no late updates,
+    /// events discarded.
+    pub fn new(endpoint: Endpoint, dictionary: impl Into<PathBuf>) -> Self {
+        HostOptions {
+            endpoint,
+            dictionary: dictionary.into(),
+            max_connections: 256,
+            late_source: None,
+            timeouts: Timeouts::default(),
+            events: None,
+        }
+    }
+}
+
+impl fmt::Debug for HostOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostOptions")
+            .field("endpoint", &self.endpoint)
+            .field("max_connections", &self.max_connections)
+            .field("late_source", &self.late_source.is_some())
+            .field("timeouts", &self.timeouts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why the host could not start.
+#[derive(Debug)]
+pub enum HostError {
+    /// The endpoint could not be opened: another host is running, something
+    /// untrusted is in its place, or the system refused.
+    Endpoint(TransportError),
+    /// A thread could not be started.
+    Thread(std::io::Error),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HostError::Endpoint(e) => write!(f, "cannot open the endpoint: {e}"),
+            HostError::Thread(e) => write!(f, "cannot start a thread: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            HostError::Endpoint(e) => Some(e),
+            HostError::Thread(e) => Some(e),
+        }
+    }
+}
+
+pub(crate) enum Engine {
+    Warming,
+    Ready(Arc<Dictionary>),
+    Failed,
+}
+
+/// Counters for diagnostics and tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Connections accepted since start.
+    pub accepted: u64,
+    /// Clients turned away by the identity check.
+    pub rejected: u64,
+    /// Connections open now.
+    pub open: usize,
+}
+
+/// State shared by all threads of a host.
+pub(crate) struct Shared {
+    pub(crate) engine: Mutex<Engine>,
+    engine_changed: Condvar,
+    connections: Mutex<HashMap<u64, Arc<Conn>>>,
+    pub(crate) late: Option<LateLane>,
+    pub(crate) timeouts: Timeouts,
+    pub(crate) default_table: Arc<RomajiTable>,
+    max_connections: usize,
+    events: Option<EventSink>,
+    stopping: AtomicBool,
+    accepted: AtomicU64,
+    rejected: AtomicU64,
+}
+
+impl Shared {
+    pub(crate) fn emit(&self, event: &Event) {
+        if let Some(sink) = &self.events {
+            sink(event);
+        }
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn connection_count(&self) -> usize {
+        lock(&self.connections).len()
+    }
+
+    pub(crate) fn remove_connection(&self, id: u64) {
+        lock(&self.connections).remove(&id);
+    }
+
+    pub(crate) fn count_rejected(&self) {
+        self.rejected.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A running engine host.
+pub struct Host {
+    shared: Arc<Shared>,
+    closer: ListenerCloser,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Host")
+            .field("state", &self.state())
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stack size of the host's threads. Handling a request does not recurse.
+const THREAD_STACK: usize = 512 * 1024;
+
+fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, HostError> {
+    thread::Builder::new()
+        .name(name.to_string())
+        .stack_size(THREAD_STACK)
+        .spawn(body)
+        .map_err(HostError::Thread)
+}
+
+impl Host {
+    /// Opens the endpoint and starts serving. Returns as soon as the
+    /// endpoint is open; the dictionary is warmed up in the background (see
+    /// [`Host::wait_until_warm`]).
+    ///
+    /// Fails if another host already serves the endpoint or if something
+    /// that fails the ownership checks is in its place.
+    pub fn start(options: HostOptions) -> Result<Host, HostError> {
+        let listener = Listener::bind(&options.endpoint).map_err(HostError::Endpoint)?;
+        let closer = listener.closer();
+        let shared = Arc::new(Shared {
+            engine: Mutex::new(Engine::Warming),
+            engine_changed: Condvar::new(),
+            connections: Mutex::new(HashMap::new()),
+            late: options.late_source.map(LateLane::new),
+            timeouts: options.timeouts,
+            default_table: Arc::new(RomajiTable::default_table()),
+            max_connections: options.max_connections,
+            events: options.events,
+            stopping: AtomicBool::new(false),
+            accepted: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
+        });
+        shared.emit(&Event::Listening);
+
+        let mut host = Host {
+            shared: Arc::clone(&shared),
+            closer,
+            threads: Vec::new(),
+        };
+        let dictionary = options.dictionary;
+        let warm = {
+            let shared = Arc::clone(&shared);
+            spawn("tsubame-warm-up", move || warm_up(&shared, &dictionary))
+        };
+        let late = {
+            let shared = Arc::clone(&shared);
+            spawn("tsubame-late", move || late::run(&shared))
+        };
+        let accept = {
+            let shared = Arc::clone(&shared);
+            spawn("tsubame-accept", move || accept_loop(&shared, &listener))
+        };
+        for thread in [warm, late, accept] {
+            match thread {
+                Ok(thread) => host.threads.push(thread),
+                Err(e) => {
+                    // Dropping `host` stops whatever did start.
+                    return Err(e);
+                }
+            }
+        }
+        Ok(host)
+    }
+
+    /// Whether the host can convert.
+    pub fn state(&self) -> EngineState {
+        self.shared.engine_state()
+    }
+
+    /// Waits until the dictionary has been verified or has failed, at most
+    /// `timeout`, and returns the state reached.
+    pub fn wait_until_warm(&self, timeout: Duration) -> EngineState {
+        let deadline = Instant::now() + timeout;
+        let mut engine = lock(&self.shared.engine);
+        while matches!(*engine, Engine::Warming) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            engine = self
+                .shared
+                .engine_changed
+                .wait_timeout(engine, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        drop(engine);
+        self.state()
+    }
+
+    /// Counters for diagnostics and tests.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            accepted: self.shared.accepted.load(Ordering::Relaxed),
+            rejected: self.shared.rejected.load(Ordering::Relaxed),
+            open: self.shared.connection_count(),
+        }
+    }
+
+    /// Blocks the calling thread for as long as the host runs.
+    pub fn run(mut self) {
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+
+    /// Stops accepting, closes every connection and waits for the host's
+    /// threads.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        self.closer.close();
+        if let Some(lane) = &self.shared.late {
+            lane.stop();
+        }
+        let connections: Vec<Arc<Conn>> =
+            lock(&self.shared.connections).values().cloned().collect();
+        for conn in connections {
+            conn.close();
+        }
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+        // Connection threads end on their own once their connection is
+        // closed; give them a moment so that the caller sees a quiet host.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.shared.connection_count() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Opens and verifies the dictionary, then runs one conversion so that the
+/// first real one finds the code and data it needs already in memory.
+fn warm_up(shared: &Shared, path: &std::path::Path) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let started = Instant::now();
+        let dictionary = Dictionary::open(path)?;
+        let open = started.elapsed();
+        let started = Instant::now();
+        dictionary.verify()?;
+        let verify = started.elapsed();
+        let dictionary = Arc::new(dictionary);
+        let mut session = Session::new(Arc::clone(&dictionary));
+        std::hint::black_box(session.convert(&Request::new("にほんご").n_best(2)));
+        Ok::<_, tsubame_core::DictError>((dictionary, open, verify))
+    }));
+    let (engine, event) = match result {
+        Ok(Ok((dictionary, open, verify))) => {
+            let event = Event::DictionaryReady {
+                entries: dictionary.num_entries(),
+                open_micros: open.as_micros().min(u128::from(u64::MAX)) as u64,
+                verify_millis: verify.as_millis().min(u128::from(u64::MAX)) as u64,
+            };
+            (Engine::Ready(dictionary), event)
+        }
+        Ok(Err(e)) => (
+            Engine::Failed,
+            Event::DictionaryFailed {
+                error: e.to_string(),
+            },
+        ),
+        // `open` checks the header and `verify` everything else without
+        // panicking, as far as its tests go; a file that proves otherwise
+        // is treated like any other invalid dictionary.
+        Err(_) => (
+            Engine::Failed,
+            Event::DictionaryFailed {
+                error: "the dictionary could not be checked".to_string(),
+            },
+        ),
+    };
+    *lock(&shared.engine) = engine;
+    shared.engine_changed.notify_all();
+    shared.emit(&event);
+}
+
+fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
+    let mut next_id = 1u64;
+    loop {
+        let connection = match listener.accept() {
+            Ok(connection) => connection,
+            Err(TransportError::Closed) => return,
+            Err(TransportError::PeerRejected(reason)) => {
+                shared.count_rejected();
+                shared.emit(&Event::PeerRejected { reason });
+                continue;
+            }
+            Err(e) => {
+                if shared.is_stopping() {
+                    return;
+                }
+                let kind = match e {
+                    TransportError::Io(e) => e.kind(),
+                    _ => std::io::ErrorKind::Other,
+                };
+                shared.emit(&Event::AcceptFailed { kind });
+                // Typically out of descriptors or handles: do not spin.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        if shared.is_stopping() {
+            connection.shutdown();
+            return;
+        }
+
+        let id = next_id;
+        let conn = {
+            let mut connections = lock(&shared.connections);
+            if connections.len() >= shared.max_connections {
+                drop(connections);
+                connection.shutdown();
+                shared.emit(&Event::ConnectionLimit);
+                continue;
+            }
+            let conn = Arc::new(Conn::new(id, connection, Arc::clone(&shared.default_table)));
+            connections.insert(id, Arc::clone(&conn));
+            conn
+        };
+        next_id += 1;
+        shared.accepted.fetch_add(1, Ordering::Relaxed);
+
+        let spawned = {
+            let shared = Arc::clone(shared);
+            let conn = Arc::clone(&conn);
+            spawn("tsubame-connection", move || conn::serve(&shared, &conn))
+        };
+        if spawned.is_err() {
+            conn.close();
+            shared.remove_connection(id);
+            shared.emit(&Event::AcceptFailed {
+                kind: std::io::ErrorKind::OutOfMemory,
+            });
+        }
+    }
+}

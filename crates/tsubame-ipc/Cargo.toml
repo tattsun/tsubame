@@ -1,0 +1,34 @@
+[package]
+name = "tsubame-ipc"
+description = "IPC between tsubame frontends and the engine host: wire protocol, same-user local transport, client library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+# No dependency on tsubame-core: a frontend that links this crate (on Windows,
+# a DLL loaded into every application) carries the protocol and the transport,
+# not the conversion engine.
+
+[target.'cfg(unix)'.dependencies]
+# Peer credentials of a Unix socket, the effective user id, and the advisory
+# lock that makes the host single-instance. std exposes none of these.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Microsoft's own raw bindings: named pipes, security descriptors, tokens.
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

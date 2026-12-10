@@ -1,0 +1,641 @@
+//! One connection: reading frames, handling requests, writing replies.
+//!
+//! Each connection has its own thread, its own composition state and its own
+//! settings. Nothing a frontend sends can reach the state of another
+//! connection; the only things connections share are the read-only
+//! dictionary and the late-update thread.
+//!
+//! The limits a peer cannot get around:
+//!
+//! * a frame larger than the protocol allows is refused from its length
+//!   prefix alone, before its body is read;
+//! * a peer that connects and says nothing, or starts a frame and does not
+//!   finish it, is disconnected after a fixed time;
+//! * a peer that does not read what the host writes is disconnected after a
+//!   fixed time;
+//! * the reading of a composition, and everything derived from it, is
+//!   bounded, so the memory held per connection is bounded;
+//! * a panic while handling a request ends that connection only.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tsubame_core::{Composer, RomajiTable, Session};
+use tsubame_ipc::proto::codec::{
+    DecodeError, LIST_OVERHEAD, composition_overhead, decode_request, encode_reply, fit_candidates,
+};
+use tsubame_ipc::proto::frame::FrameBuffer;
+use tsubame_ipc::proto::{
+    Candidate, CandidateList, Composition, EngineState, ErrorCode, MAX_CONTEXT_BYTES,
+    MAX_READING_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, Reply, Request, Segment, Setting,
+    Status, Want,
+};
+use tsubame_ipc::transport::Connection;
+
+use crate::event::{CloseReason, Event};
+use crate::late::JobSpec;
+use crate::{Engine, Shared, lock};
+
+/// Converts a candidate from the core's type to the protocol's.
+pub(crate) fn to_wire(candidate: tsubame_core::Candidate, segments: bool) -> Candidate {
+    Candidate {
+        text: candidate.text,
+        cost: candidate.cost,
+        segments: if segments {
+            candidate
+                .segments
+                .into_iter()
+                .map(|s| Segment {
+                    reading: s.reading,
+                    surface: s.surface,
+                    known: s.known,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The romaji composer and the conversion session of one connection.
+struct Core {
+    composer: Composer,
+    session: Session,
+}
+
+/// Everything the host keeps for one connection.
+struct State {
+    /// Negotiated protocol version; `None` until the handshake.
+    version: Option<u16>,
+    /// Created on the first request that needs the dictionary.
+    core: Option<Core>,
+    table: Arc<RomajiTable>,
+    /// The part of the reading that was set directly rather than typed.
+    base: String,
+    left_context: String,
+    revision: u32,
+    /// What the frontend wants in pushed updates; none by default.
+    late: Want,
+}
+
+/// A connection as the rest of the host sees it.
+pub(crate) struct Conn {
+    pub id: u64,
+    connection: Connection,
+    /// Serialises frames written by the connection's own thread (replies)
+    /// and by the late-update thread (pushes).
+    writer: Mutex<()>,
+    state: Mutex<State>,
+    /// Copy of `State::revision` readable without the lock.
+    revision: AtomicU32,
+    closed: AtomicBool,
+}
+
+impl Conn {
+    pub(crate) fn new(id: u64, connection: Connection, table: Arc<RomajiTable>) -> Self {
+        Conn {
+            id,
+            connection,
+            writer: Mutex::new(()),
+            state: Mutex::new(State {
+                version: None,
+                core: None,
+                table,
+                base: String::new(),
+                left_context: String::new(),
+                revision: 0,
+                late: Want::NONE,
+            }),
+            revision: AtomicU32::new(0),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn peer_pid(&self) -> Option<u32> {
+        self.connection.peer().pid
+    }
+
+    /// Ends the connection and wakes its thread.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.connection.shutdown();
+    }
+
+    /// Whether work done for `revision` can no longer be used.
+    pub(crate) fn is_stale(&self, revision: u32) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.revision.load(Ordering::SeqCst) != revision
+    }
+
+    /// Encodes and writes one frame. Returns false, and closes the
+    /// connection, if that fails.
+    pub(crate) fn send(&self, seq: u32, reply: &Reply, timeout: Duration) -> bool {
+        let mut frame = Vec::new();
+        if encode_reply(seq, reply, &mut frame).is_err() {
+            self.close();
+            return false;
+        }
+        let _guard = lock(&self.writer);
+        if self.connection.write_all(&frame, timeout).is_err() {
+            self.close();
+            return false;
+        }
+        true
+    }
+
+    /// The late-update thread's re-search of this connection's reading.
+    pub(crate) fn search(
+        &self,
+        revision: u32,
+        prefix: &str,
+        n: usize,
+    ) -> Option<Vec<tsubame_core::Candidate>> {
+        // A poisoned lock means a request panicked; the connection is being
+        // closed and its state must not be touched.
+        let mut state = self.state.lock().ok()?;
+        if self.closed.load(Ordering::SeqCst) || state.revision != revision {
+            return None;
+        }
+        let core = state.core.as_mut()?;
+        Some(core.session.candidates_with_prefix(prefix, n))
+    }
+}
+
+/// What handling one request produced.
+struct Outcome {
+    reply: Reply,
+    /// A job for the late-update thread, if the request started a new
+    /// revision that the frontend wants updates for.
+    late: Option<LateRequest>,
+}
+
+struct LateRequest {
+    revision: u32,
+    reading: String,
+    left_context: String,
+    draft: Vec<tsubame_core::Candidate>,
+    want: Want,
+}
+
+impl Outcome {
+    fn reply(reply: Reply) -> Self {
+        Outcome { reply, late: None }
+    }
+
+    fn error(code: ErrorCode) -> Self {
+        Outcome::reply(Reply::Error(code))
+    }
+}
+
+/// Keeps the end of `text`, at most `max` bytes, cut at a character
+/// boundary.
+fn tail(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+impl State {
+    fn bump(&mut self, conn: &Conn) -> u32 {
+        self.revision = self.revision.wrapping_add(1);
+        conn.revision.store(self.revision, Ordering::SeqCst);
+        self.revision
+    }
+
+    fn set_left_context(&mut self, text: &str) {
+        self.left_context = tail(text, MAX_CONTEXT_BYTES).to_string();
+        if let Some(core) = &mut self.core {
+            core.session.set_left_context(&self.left_context);
+        }
+    }
+
+    /// Ends the composition: nothing typed, nothing to convert.
+    fn clear_composition(&mut self, conn: &Conn) -> u32 {
+        self.base.clear();
+        if let Some(core) = &mut self.core {
+            core.composer.clear();
+            core.session.set_reading("");
+        }
+        self.bump(conn)
+    }
+
+    /// The core, created on first use; an error code if the engine cannot
+    /// convert (yet).
+    fn core(&mut self, shared: &Shared) -> Result<&mut Core, ErrorCode> {
+        if self.core.is_none() {
+            let dictionary = match &*lock(&shared.engine) {
+                Engine::Ready(dictionary) => Arc::clone(dictionary),
+                Engine::Warming => return Err(ErrorCode::NotReady),
+                Engine::Failed => return Err(ErrorCode::EngineUnavailable),
+            };
+            let mut session = Session::new(dictionary);
+            session.set_left_context(&self.left_context);
+            self.core = Some(Core {
+                composer: Composer::with_table(Arc::clone(&self.table)),
+                session,
+            });
+        }
+        Ok(self.core.as_mut().expect("the core was just created"))
+    }
+
+    /// Converts the current reading, starts a new revision and builds the
+    /// reply for a request that changed the reading.
+    fn composition(&mut self, shared: &Shared, conn: &Conn, want: Want) -> Outcome {
+        let base = &self.base;
+        let core = self.core.as_mut().expect("callers have created the core");
+        let reading = format!("{base}{}", core.composer.reading());
+        let kana = format!("{base}{}", core.composer.kana());
+        let pending = core.composer.pending().to_string();
+
+        core.session.set_reading(&reading);
+        let draft = if want.candidates == 0 || reading.is_empty() {
+            Vec::new()
+        } else {
+            core.session.candidates(usize::from(want.candidates))
+        };
+        let revision = self.bump(conn);
+
+        let late =
+            (self.late.candidates > 0 && shared.late.is_some() && !reading.is_empty()).then(|| {
+                LateRequest {
+                    revision,
+                    reading: reading.clone(),
+                    left_context: self.left_context.clone(),
+                    draft: draft.clone(),
+                    want: self.late,
+                }
+            });
+        let mut composition = Composition {
+            revision,
+            kana,
+            pending,
+            reading,
+            candidates: draft
+                .into_iter()
+                .map(|c| to_wire(c, want.segments))
+                .collect(),
+            truncated: false,
+        };
+        let overhead = composition_overhead(&composition);
+        composition.truncated = fit_candidates(&mut composition.candidates, overhead);
+        Outcome {
+            reply: Reply::Composition(composition),
+            late,
+        }
+    }
+
+    fn handle(&mut self, shared: &Shared, conn: &Conn, request: Request) -> Outcome {
+        let version = match (&request, self.version) {
+            (
+                Request::Hello {
+                    min_version,
+                    max_version,
+                },
+                None,
+            ) => {
+                let version = (*max_version).min(PROTOCOL_VERSION);
+                if version < (*min_version).max(MIN_PROTOCOL_VERSION) {
+                    return Outcome::error(ErrorCode::VersionUnsupported);
+                }
+                self.version = Some(version);
+                return Outcome::reply(Reply::HelloAck {
+                    version,
+                    state: shared.engine_state(),
+                });
+            }
+            // A second handshake, or anything before the first.
+            (Request::Hello { .. }, Some(_)) | (_, None) => {
+                return Outcome::error(ErrorCode::HandshakeRequired);
+            }
+            (_, Some(version)) => version,
+        };
+
+        match request {
+            Request::Hello { .. } => unreachable!("handled above"),
+            Request::Status => {
+                let dictionary_entries = match &*lock(&shared.engine) {
+                    Engine::Ready(dictionary) => dictionary.num_entries(),
+                    _ => 0,
+                };
+                Outcome::reply(Reply::Status(Status {
+                    state: shared.engine_state(),
+                    protocol_version: version,
+                    host_version: env!("CARGO_PKG_VERSION").to_string(),
+                    dictionary_entries,
+                    connections: shared.connection_count().min(usize::from(u16::MAX)) as u16,
+                    late_updates_available: shared.late.is_some(),
+                }))
+            }
+            Request::Input { keys, want } => {
+                let base_len = self.base.len();
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                let before = core.composer.clone();
+                core.composer.push_str(&keys);
+                let reading = base_len + core.composer.reading().len();
+                let preedit = base_len + core.composer.kana().len() + core.composer.pending().len();
+                if reading.max(preedit) > MAX_READING_BYTES {
+                    core.composer = before;
+                    return Outcome::error(ErrorCode::LimitExceeded);
+                }
+                self.composition(shared, conn, want)
+            }
+            Request::Backspace { want } => {
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                if !core.composer.backspace() {
+                    self.base.pop();
+                }
+                self.composition(shared, conn, want)
+            }
+            Request::SetReading { reading, want } => {
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                core.composer.clear();
+                self.base = reading;
+                self.composition(shared, conn, want)
+            }
+            Request::Candidates { want, prefix } => {
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                let found = if want.candidates == 0 {
+                    Vec::new()
+                } else {
+                    core.session
+                        .candidates_with_prefix(&prefix, usize::from(want.candidates))
+                };
+                let mut candidates: Vec<Candidate> = found
+                    .into_iter()
+                    .map(|c| to_wire(c, want.segments))
+                    .collect();
+                let truncated = fit_candidates(&mut candidates, LIST_OVERHEAD);
+                Outcome::reply(Reply::Candidates(CandidateList {
+                    revision: self.revision,
+                    candidates,
+                    truncated,
+                }))
+            }
+            Request::Commit { text } => {
+                let context = format!("{}{text}", self.left_context);
+                self.set_left_context(&context);
+                let revision = self.clear_composition(conn);
+                Outcome::reply(Reply::Ack { revision })
+            }
+            Request::Cancel => {
+                let revision = self.clear_composition(conn);
+                Outcome::reply(Reply::Ack { revision })
+            }
+            Request::SetLeftContext { text } => {
+                self.set_left_context(&text);
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::Configure(Setting::LateUpdates(want)) => {
+                self.late = want;
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::Configure(Setting::RomajiTable(text)) => {
+                let table = if text.is_empty() {
+                    Arc::clone(&shared.default_table)
+                } else {
+                    match RomajiTable::from_tsv(&text) {
+                        Ok(table) => Arc::new(table),
+                        Err(_) => return Outcome::error(ErrorCode::InvalidSetting),
+                    }
+                };
+                self.table = Arc::clone(&table);
+                if let Some(core) = &mut self.core {
+                    core.composer = Composer::with_table(table);
+                }
+                let revision = self.clear_composition(conn);
+                Outcome::reply(Reply::Ack { revision })
+            }
+        }
+    }
+}
+
+/// What to do after one frame.
+enum Next {
+    Continue,
+    Close(CloseReason),
+}
+
+fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
+    let (seq, request) = match decode_request(body) {
+        Ok(decoded) => decoded,
+        // Unknown but well-formed: say so and carry on, so that a newer
+        // frontend can probe for features.
+        Err(DecodeError::UnknownType { seq, .. } | DecodeError::UnknownSetting { seq }) => {
+            return if conn.send(
+                seq,
+                &Reply::Error(ErrorCode::Unsupported),
+                shared.timeouts.reply,
+            ) {
+                Next::Continue
+            } else {
+                Next::Close(CloseReason::WriteFailed)
+            };
+        }
+        Err(_) => {
+            // The sequence number of a message that does not decode is not
+            // trustworthy either; the reply uses zero.
+            conn.send(
+                0,
+                &Reply::Error(ErrorCode::InvalidMessage),
+                shared.timeouts.reply,
+            );
+            return Next::Close(CloseReason::Malformed);
+        }
+    };
+
+    // The state lock is released before anything is written, so a frontend
+    // that reads slowly never holds up the late-update thread's searches.
+    let outcome = {
+        let Ok(mut state) = conn.state.lock() else {
+            return Next::Close(CloseReason::Panicked);
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| state.handle(shared, conn, request)));
+        if outcome.is_err() {
+            // Marked before the lock is released, so that the late-update
+            // thread never searches a half-updated session.
+            conn.closed.store(true, Ordering::SeqCst);
+        }
+        outcome
+    };
+    let Ok(outcome) = outcome else {
+        // The composition state may be half-updated; drop the connection so
+        // that the frontend starts again with a clean one.
+        conn.send(
+            seq,
+            &Reply::Error(ErrorCode::Internal),
+            shared.timeouts.reply,
+        );
+        return Next::Close(CloseReason::Panicked);
+    };
+
+    if !conn.send(seq, &outcome.reply, shared.timeouts.reply) {
+        return Next::Close(CloseReason::WriteFailed);
+    }
+    if let Reply::Error(code) = outcome.reply
+        && code.is_fatal()
+    {
+        return Next::Close(CloseReason::Refused(code));
+    }
+    if let (Some(late), Some(lane)) = (outcome.late, &shared.late) {
+        lane.schedule(JobSpec {
+            conn: Arc::clone(conn),
+            revision: late.revision,
+            reading: late.reading,
+            left_context: late.left_context,
+            draft: late.draft,
+            want: late.want,
+        });
+    }
+    Next::Continue
+}
+
+/// Body of a connection's thread.
+pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
+    let reason = read_loop(shared, conn);
+    conn.close();
+    shared.remove_connection(conn.id);
+    shared.emit(&Event::ConnectionClosed {
+        id: conn.id,
+        reason,
+    });
+}
+
+fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
+    let mut frames = FrameBuffer::new();
+    let mut chunk = vec![0u8; 8 * 1024];
+    let opened = Instant::now();
+    let mut greeted = false;
+    let mut announced = false;
+    // When the frame currently being received must be complete.
+    let mut frame_deadline: Option<Instant> = None;
+
+    loop {
+        // An idle connection may wait for ever; one that owes a handshake or
+        // the rest of a frame may not.
+        let deadline = if greeted {
+            frame_deadline
+        } else {
+            Some(opened + shared.timeouts.handshake)
+        };
+        let timeout = match deadline {
+            None => None,
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return if greeted {
+                        CloseReason::Stalled
+                    } else {
+                        CloseReason::HandshakeTimeout
+                    };
+                }
+                Some(remaining)
+            }
+        };
+        let n = match conn.connection.read(&mut chunk, timeout) {
+            Ok(0) => {
+                return if shared.is_stopping() {
+                    CloseReason::Shutdown
+                } else {
+                    CloseReason::PeerClosed
+                };
+            }
+            Ok(n) => n,
+            Err(e) => {
+                return match e.kind() {
+                    std::io::ErrorKind::TimedOut if greeted => CloseReason::Stalled,
+                    std::io::ErrorKind::TimedOut => CloseReason::HandshakeTimeout,
+                    std::io::ErrorKind::PermissionDenied => {
+                        shared.count_rejected();
+                        CloseReason::PeerRejected("the client failed the identity check")
+                    }
+                    _ => CloseReason::ReadFailed,
+                };
+            }
+        };
+        if !announced {
+            // On Windows the frontend's identity is only confirmed by the
+            // first successful read, so the connection is announced here.
+            announced = true;
+            shared.emit(&Event::ConnectionOpened {
+                id: conn.id,
+                pid: conn.peer_pid(),
+            });
+        }
+        frames.extend(&chunk[..n]);
+        let mut completed_a_frame = false;
+        loop {
+            let body = match frames.next_frame() {
+                Ok(Some(body)) => body,
+                Ok(None) => break,
+                Err(_) => {
+                    conn.send(
+                        0,
+                        &Reply::Error(ErrorCode::InvalidMessage),
+                        shared.timeouts.reply,
+                    );
+                    return CloseReason::Malformed;
+                }
+            };
+            completed_a_frame = true;
+            match handle_frame(shared, conn, body) {
+                Next::Continue => greeted = true,
+                Next::Close(reason) => return reason,
+            }
+        }
+        if !frames.has_partial_frame() {
+            frame_deadline = None;
+        } else if completed_a_frame || frame_deadline.is_none() {
+            // The clock for a frame starts when its first bytes arrive and
+            // is not extended by later ones, so trickling bytes does not
+            // help.
+            frame_deadline = Some(Instant::now() + shared.timeouts.frame);
+        }
+    }
+}
+
+impl Shared {
+    pub(crate) fn engine_state(&self) -> EngineState {
+        match &*lock(&self.engine) {
+            Engine::Warming => EngineState::Warming,
+            Engine::Ready(_) => EngineState::Ready,
+            Engine::Failed => EngineState::Failed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_keeps_the_end_at_a_character_boundary() {
+        assert_eq!(tail("abc", 10), "abc");
+        assert_eq!(tail("abcdef", 3), "def");
+        // Each kana is three bytes; a cut inside one moves forward.
+        assert_eq!(tail("あいう", 4), "う");
+        assert_eq!(tail("あいう", 6), "いう");
+        assert_eq!(tail("あいう", 0), "");
+    }
+}

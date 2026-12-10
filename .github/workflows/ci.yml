@@ -40,6 +40,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+        env:
+          # Enables the access-control tests that need a second user.
+          TSUBAME_TEST_SUDO: "1"
       - name: Docs
         run: cargo doc --workspace --no-deps --locked
         env:
@@ -67,6 +70,10 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: Tests
         run: cargo test --workspace --locked
+        env:
+          # Enables the access-control tests that need a second user (macOS;
+          # the Windows ones need no switch).
+          TSUBAME_TEST_SUDO: "1"
 
   benchmarks:
     name: accuracy + latency benchmarks

@@ -1,0 +1,247 @@
+//! `tsubame-host`: the engine host process.
+//!
+//! Started once per user and login session, by a login item or by the first
+//! frontend that finds none running. It serves until it is killed; it keeps
+//! no state that would need saving.
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tsubame_host::event::Event;
+use tsubame_host::late::StubLateSource;
+use tsubame_host::{Host, HostError, HostOptions};
+use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::transport::{Endpoint, TransportError};
+
+const USAGE: &str = "\
+tsubame-host: the tsubame engine host
+
+USAGE:
+    tsubame-host [serve] [OPTIONS]
+    tsubame-host status [ENDPOINT OPTIONS]
+
+serve: listen for frontends of the current user and convert for them
+    -d, --dict <FILE>           Compiled dictionary
+                                [default: $TSUBAME_DICT or data/tsubame.dic]
+        --max-connections <N>   Frontends served at once [default: 256]
+        --stub-late-updates <MS>
+                                Development aid: push the second-best candidate
+                                MS milliseconds after each keystroke, standing
+                                in for the neural lane
+    -q, --quiet                 Do not log to standard error
+
+status: ask the running host for its state
+    Exit status 0 if a host is running and ready, 1 otherwise.
+
+ENDPOINT OPTIONS (serve and status):
+        --instance <NAME>       Use a separate endpoint (tests, development)
+        --runtime-dir <DIR>     Unix: directory for the socket directory
+
+EXIT STATUS of serve:
+    1  the host could not start
+    2  wrong usage
+    3  another host is already running for this user and session
+    4  the endpoint exists but is not this user's (see the message)
+";
+
+const EXIT_FAILURE: u8 = 1;
+const EXIT_USAGE: u8 = 2;
+const EXIT_ALREADY_RUNNING: u8 = 3;
+const EXIT_UNTRUSTED: u8 = 4;
+
+#[derive(Debug, Default)]
+struct Args {
+    command: Option<String>,
+    dict: Option<String>,
+    instance: Option<String>,
+    runtime_dir: Option<String>,
+    max_connections: Option<usize>,
+    stub_late_updates: Option<u64>,
+    quiet: bool,
+    help: bool,
+    version: bool,
+}
+
+fn parse(raw: &[String]) -> Result<Args, String> {
+    let mut args = Args::default();
+    let mut iter = raw.iter();
+    while let Some(arg) = iter.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = |name: &str| -> Result<String, String> {
+            match &inline {
+                Some(value) => Ok(value.clone()),
+                None => iter
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| format!("option `{name}` needs a value")),
+            }
+        };
+        let number = |name: &str, text: String| -> Result<u64, String> {
+            text.parse()
+                .map_err(|_| format!("`{name}` expects a number, got `{text}`"))
+        };
+        match name {
+            "-d" | "--dict" => args.dict = Some(value(name)?),
+            "--instance" => args.instance = Some(value(name)?),
+            "--runtime-dir" => args.runtime_dir = Some(value(name)?),
+            "--max-connections" => {
+                args.max_connections = Some(number(name, value(name)?)? as usize);
+            }
+            "--stub-late-updates" => {
+                args.stub_late_updates = Some(number(name, value(name)?)?);
+            }
+            "-q" | "--quiet" => args.quiet = true,
+            "-h" | "--help" | "help" => args.help = true,
+            "-V" | "--version" => args.version = true,
+            command if !command.starts_with('-') && args.command.is_none() => {
+                args.command = Some(command.to_string());
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    Ok(args)
+}
+
+fn endpoint(args: &Args) -> Result<Endpoint, String> {
+    let mut endpoint = Endpoint::new();
+    if let Some(instance) = &args.instance {
+        endpoint = endpoint
+            .with_instance(instance)
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(dir) = &args.runtime_dir {
+        endpoint = endpoint.with_base_dir(dir);
+    }
+    Ok(endpoint)
+}
+
+fn main() -> ExitCode {
+    // A panic message can quote the data that caused it. Report where, never
+    // what.
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(location) = info.location() {
+            eprintln!(
+                "tsubame-host: internal error at {}:{}",
+                location.file(),
+                location.line()
+            );
+        } else {
+            eprintln!("tsubame-host: internal error");
+        }
+    }));
+
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse(&raw) {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("error: {message}; run `tsubame-host --help` for usage");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    if args.help {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.version {
+        println!("tsubame-host {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let endpoint = match endpoint(&args) {
+        Ok(endpoint) => endpoint,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    match args.command.as_deref() {
+        None | Some("serve") => serve(&args, endpoint),
+        Some("status") => status(&endpoint),
+        Some(other) => {
+            eprintln!("error: unknown command `{other}`; run `tsubame-host --help` for usage");
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
+    let dictionary = args
+        .dict
+        .clone()
+        .or_else(|| std::env::var("TSUBAME_DICT").ok())
+        .unwrap_or_else(|| "data/tsubame.dic".to_string());
+    let mut options = HostOptions::new(endpoint, dictionary);
+    if let Some(max) = args.max_connections {
+        options.max_connections = max;
+    }
+    if let Some(millis) = args.stub_late_updates {
+        options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(millis))));
+    }
+    if !args.quiet {
+        options.events = Some(Arc::new(|event: &Event| eprintln!("tsubame-host: {event}")));
+    }
+    match Host::start(options) {
+        Ok(host) => {
+            host.run();
+            ExitCode::SUCCESS
+        }
+        Err(HostError::Endpoint(TransportError::AlreadyRunning)) => {
+            eprintln!("tsubame-host: already running for this user and session");
+            ExitCode::from(EXIT_ALREADY_RUNNING)
+        }
+        Err(HostError::Endpoint(
+            e @ (TransportError::Untrusted(_) | TransportError::Forbidden(_)),
+        )) => {
+            eprintln!("tsubame-host: refusing to start: {e}");
+            ExitCode::from(EXIT_UNTRUSTED)
+        }
+        Err(e) => {
+            eprintln!("tsubame-host: {e}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn status(endpoint: &Endpoint) -> ExitCode {
+    let status = Client::connect(endpoint, ClientOptions::default()).and_then(|c| c.status());
+    match status {
+        Ok(status) => {
+            let state = match status.state {
+                EngineState::Warming => "warming up",
+                EngineState::Ready => "ready",
+                EngineState::Failed => "no usable dictionary",
+            };
+            println!("tsubame-host {}: {state}", status.host_version);
+            println!("  protocol version    {}", status.protocol_version);
+            println!("  dictionary entries  {}", status.dictionary_entries);
+            println!("  connections         {}", status.connections);
+            println!(
+                "  late updates        {}",
+                if status.late_updates_available {
+                    "available"
+                } else {
+                    "none"
+                }
+            );
+            if status.state == EngineState::Ready {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(ClientError::Connect(TransportError::NotRunning)) => {
+            println!("tsubame-host is not running");
+            ExitCode::from(EXIT_FAILURE)
+        }
+        Err(e) => {
+            eprintln!("tsubame-host: {e}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
