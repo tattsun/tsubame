@@ -3,10 +3,12 @@
 #
 #   * Mozc's open-source dictionary (the default dictionary source)
 #   * AJIMEE-Bench (the accuracy benchmark)
+#   * the KNB corpus (source of the larger evaluation set)
 #
-# Every file is fetched at a pinned upstream commit and checked against a
-# SHA-256 recorded here, so a build is reproducible and a changed or tampered
-# download fails loudly. Files that are already present and intact are kept.
+# Every file is fetched at a pinned upstream commit, or as a versioned release
+# archive, and checked against a SHA-256 recorded here, so a build is
+# reproducible and a changed or tampered download fails loudly. Files that are
+# already present and intact are kept.
 #
 # Usage: scripts/fetch-data.sh [DEST_DIR]        (default: data)
 #
@@ -71,6 +73,26 @@ fetch "$MOZC_BASE/$mozc_dict/dictionary09.txt"             "$dest/mozc/dictionar
 fetch "$AJIMEE_BASE/README.md"                             "$dest/ajimee/README.md"                  4ca749b3bbd907cca9de26fadcc3e2bfbb6f247d310ac9a2c6acc72fa636d79b
 fetch "$AJIMEE_BASE/JWTD_v2/v1/evaluation_items.json"      "$dest/ajimee/evaluation_items.json"      e9eb668fd6aa14b1e26436f429b5550108af0a1dfd443b8cea0bcb3ab3028fca
 
+# --- KNB corpus (evaluation set) ---------------------------------------------
+# Kyoto University and NTT Blog Corpus 1.0, BSD-3-Clause. Not in a version
+# control system: the release is one archive whose name carries its date, so
+# the checksum is what pins it. `tsubame bench derive` turns the extracted
+# corpus1 directory into the dev and held-out evaluation sets.
+KNBC_RELEASE=KNBC_v1.0_090925_utf8
+KNBC_SHA256=2df066f321f57413dc94404a60273b84a85c67b55fc5d2c8a34926074c1b83a4
+fetch "https://nlp.ist.i.kyoto-u.ac.jp/kuntt/$KNBC_RELEASE.tar.bz2" "$dest/knbc/$KNBC_RELEASE.tar.bz2" "$KNBC_SHA256"
+# Extract only what is used, and only from the archive just verified. The
+# marker records which archive the directory came from.
+if [ "$(cat "$dest/knbc/$KNBC_RELEASE/.extracted" 2>/dev/null)" = "$KNBC_SHA256" ]; then
+  echo "ok       $dest/knbc/$KNBC_RELEASE/"
+else
+  echo "extracting $dest/knbc/$KNBC_RELEASE/"
+  rm -rf "$dest/knbc/$KNBC_RELEASE"
+  tar -xjf "$dest/knbc/$KNBC_RELEASE.tar.bz2" -C "$dest/knbc" \
+    "$KNBC_RELEASE/README.txt" "$KNBC_RELEASE/corpus1"
+  echo "$KNBC_SHA256" > "$dest/knbc/$KNBC_RELEASE/.extracted"
+fi
+
 cat <<NEXT
 
 Data is in $dest/. Build the dictionary with:
@@ -78,4 +100,9 @@ Data is in $dest/. Build the dictionary with:
   cargo run --release -p tsubame-cli -- dict build \\
       --mozc $dest/mozc --output $dest/tsubame.dic \\
       --note mozc_commit=$MOZC_COMMIT
+
+and the evaluation set with:
+
+  cargo run --release -p tsubame-cli -- bench derive \\
+      --knbc $dest/knbc/$KNBC_RELEASE/corpus1 --output $dest/eval
 NEXT
