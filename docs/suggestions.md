@@ -315,65 +315,87 @@ are shared machines, so expect noise.
 
 | Keystroke, p50 / p95 | main | this change, no suggestions | this change, 5 suggestions |
 |---|---|---|---|
-| Linux, in-process, no user data | 1.9 / 4.5 µs | 2.5 / 5.9 µs | 3.5 / 7.7 µs |
-| Linux, in-process, with user data | 2.1 / 5.0 µs | 2.8 / 6.4 µs | 4.2 / 8.4 µs |
-| Linux, through the host | 31.4 / 41.1 µs | 37.4 / 47.5 µs | 40.1 / 50.3 µs |
-| Windows, through the host (fixture dictionary) | 59.7 / 79.7 µs | 36.6 / 46.7 µs | 39.8 / 51.0 µs |
+| Linux, in-process, no user data | 2.9 / 6.9 µs | 2.5 / 6.1 µs | 3.5 / 7.9 µs |
+| Linux, in-process, with user data | 3.1 / 7.3 µs | 3.0 / 7.0 µs | 4.3 / 8.8 µs |
+| Linux, through the host | 49.0 / 64.5 µs | 37.3 / 47.2 µs | 39.1 / 48.8 µs |
+| Windows, through the host (fixture dictionary) | 60.7 / 81.9 µs | 56.0 / 76.1 µs | 63.9 / 83.7 µs |
 
-The runs: main at the merge of reconversion (CI run 48628281247, Linux on
-an AMD EPYC 9V45, Windows on an AMD family 25 model 1); this change at
-its merge of that main (CI run 48632655450, Linux on an AMD EPYC 9V74,
-Windows on an AMD family 25 model 17). **The "main" column ran on other
-processors** and cannot be compared with the other two: the Windows
-numbers are lower with this change only because its runner was faster.
-The two right-hand columns come from the same run, and through the host
-from two connections timed in the same rounds.
+The runs: main at commit 3c16024 (CI run 48658468260, Linux on an AMD
+EPYC 7763, Windows on an AMD family 25 model 1); this change at commit
+1eb2378, its merge of that main (CI run 48659558466, Linux on an AMD EPYC
+9V74, Windows on an AMD family 25 model 1). **On Linux the "main" column
+ran on another processor** and cannot be compared with the other two:
+the numbers are lower with this change only because its runner was
+faster. On Windows both runs had the same kind of processor. The two
+right-hand columns come from the same run, and through the host from two
+connections timed in the same rounds.
 
 What suggestions cost per keystroke, from those two columns:
 
-* in-process, 1.0 µs at p50 and 1.8 µs at p95 with no user data, 1.4 and
-  2.0 µs with a user dictionary and a history;
-* through the host, 2.8 µs at both on Linux and 3.2 and 4.3 µs on
+* in-process, 1.0 µs at p50 and 1.8 µs at p95 with no user data, 1.3 and
+  1.8 µs with a user dictionary and a history;
+* through the host, 1.8 and 1.6 µs on Linux and 7.9 and 7.6 µs on
   Windows. Suggestions came with 74% of the Linux keystrokes and 97% of
   the Windows ones.
 
 The sync lane's goal is a p95 under 2 ms for readings of up to 30 kana
-([README](../README.md#latency)): the cost is about 0.2% of it.
+([README](../README.md#latency)): the cost is at most 0.4% of it.
 
 Whether a keystroke *without* suggestions got slower cannot be read from
-CI, whose runs land on different processors. On one machine outside CI,
-builds of main and of this change were run alternately: keystrokes
-without suggestions took the same time in-process. Through the host that
-machine varied by 15% from run to run, which hides any difference smaller
-than that. These checks were run by the AI model that wrote this
-document.
+the Linux runs, which landed on different processors. The Windows runs
+had the same kind of processor, and keystrokes without suggestions were
+not slower through the host there: 56.0 / 76.1 µs against main's 60.7 /
+81.9 µs, a difference within a shared runner's noise. On one machine
+outside CI, builds of main and of this change were run alternately:
+keystrokes without suggestions took the same time in-process. Through
+the host that machine varied by 15% from run to run, which hides any
+difference smaller than that. These checks were run by the AI model that
+wrote this document.
 
 **Starting the host.** The host builds the index of the search by
 beginning of reading while it starts, before it says it is ready, so that
 no keystroke waits for it. That makes the host ready later; `tsubame
 bench latency` prints how long the index takes on the machine it runs on
 (in CI, in the run's summary). It happens once each time the host
-starts.
+starts. In CI run 48659558466 it took 16.6 ms on Linux. On Windows, with
+the full dictionary (the probe's runs, 48658468303 for main and
+48659558464 for this change), the host converted its first keys 14 to
+22 ms later after its launch than main's did (204 and 212 ms against
+190 ms), and used 3.5 MiB more memory when ready (71.6 against
+68.1 MiB).
 
 **Inside the Windows text service.** The list is drawn at most keys,
 where main draws a window only for the candidate list. The probe measures
-inside the DLL while it types (CI runs 48628281496 for main and
-48632655046 for this change, the same kind of runner). Each run types
-three times:
+inside the DLL while it types. Each run types three times. Two pairs of
+runs were compared, each pair on the same kind of runner (AMD family 25
+model 1): an earlier one (CI runs 48628281496 for main and 48632655046
+for this change, before the key tables) and the latest one (48658468303
+for main at 3c16024 and 48659558464 for this change at 1eb2378):
 
 | Per consumed key, mean | first | second | third |
 |---|---|---|---|
-| main | 1,446 µs | 1,053 µs | 1,297 µs |
-| this change | 1,544 µs | 837 µs | 1,195 µs |
+| main, earlier | 1,446 µs | 1,053 µs | 1,297 µs |
+| this change, earlier | 1,544 µs | 837 µs | 1,195 µs |
+| main, latest | 1,532 µs | 1,009 µs | 1,339 µs |
+| this change, latest | 2,012 µs | 1,205 µs | 1,566 µs |
 
-The difference is within what the three repetitions vary by. The list
-window was drawn about 300 times per repetition, where main drew about
-30. A drawing whose contents and position have not changed is skipped:
-about 30% of them. There are also about 150 more edit sessions per
-repetition, which place the list under the composition. An earlier
-version, which drew the list again at every key, was 0.5 to 0.8 ms
-slower per key on the same runner. No person has typed with it to say
-whether this can be felt.
+In the earlier pair the difference was within what the three repetitions
+vary by. In the latest pair this change was slower in every repetition,
+by 0.2 to 0.5 ms per key (15% to 30%). The median key was in the same
+bucket of the probe's histogram in both pairs (at most 1.6 ms in the first
+two repetitions, at most 3.2 ms in the third), so the difference is in
+the slower keys. What this change adds per repetition:
+
+* about 270 drawings of the list window (about 300 windows drawn where
+  main drew about 30). A drawing whose contents and position have not
+  changed is skipped;
+* about 160 edit sessions, which place the list under the composition
+  (about 760 where main had about 600);
+* 20 keys, for the probe's own checks of the list.
+
+An earlier version, which drew the list again at every key, was 0.5 to
+0.8 ms slower per key on the same runner. No person has typed with it to
+say whether any of this can be felt.
 
 ### Quality: is what the user wants in the list?
 
@@ -396,27 +418,28 @@ whole before their last kana.
 
 The held-out half was not used, and is not used by CI for this.
 
-Result: 14,297 phrases from 2,167 sentences. 25 sentences were skipped
-because the dictionaries cannot spell them. Five suggestions were shown.
+Result (CI run 48659558466): 14,294 phrases from 2,167 sentences. 25
+sentences were skipped because the dictionaries cannot spell them. Five
+suggestions were shown.
 
 | Kana typed | Phrases longer than that | System dictionary alone: whole phrase / a beginning | Every source: whole phrase / a beginning |
 |---|---|---|---|
-| 1 | 14,297 | 0.0% / 0.0% | 9.4% / 15.1% |
-| 2 | 13,259 | 11.3% / 43.6% | 18.5% / 48.4% |
-| 3 | 10,830 | 12.9% / 44.4% | 19.0% / 49.2% |
-| 4 | 7,368 | 6.1% / 28.4% | 11.5% / 32.3% |
-| 5 | 4,754 | 4.3% / 23.6% | 8.4% / 27.0% |
+| 1 | 14,294 | 0.0% / 0.0% | 9.3% / 15.0% |
+| 2 | 13,297 | 11.2% / 43.4% | 18.4% / 48.2% |
+| 3 | 10,854 | 12.9% / 44.3% | 18.9% / 49.0% |
+| 4 | 7,403 | 6.1% / 28.2% | 11.4% / 32.1% |
+| 5 | 4,793 | 4.3% / 23.4% | 8.3% / 26.8% |
 
 * **Offered whole before the last kana:** 15.9% of phrases with the
-  system dictionary alone, 24.3% with every source.
+  system dictionary alone, 24.2% with every source.
 * **Kana a user would not have typed**, by taking the whole phrase the
-  first time it was offered: 5.1% and 10.3% of all phrase kana.
+  first time it was offered: 5.1% and 10.2% of all phrase kana.
 * **Where the phrase first came from**, with every source: the history in
-  47.3% of cases, the system dictionary in 52.7%. The simulated users
+  47.1% of cases, the system dictionary in 52.9%. The simulated users
   have no user dictionary.
 * **By how much the user had typed before** (whole phrase offered before
   its last kana, every source): 21.4% with 0–9 earlier sentences, 23.4%
-  with 10–49, 24.7% with 50–199, 31.3% with 200 or more. The system
+  with 10–49, 24.7% with 50–199, 30.7% with 200 or more. The system
   dictionary alone stays between 15% and 17%.
 
 What this measure cannot tell:
@@ -486,7 +509,7 @@ Verified:
   * that the settings survive a restart;
   * that a reconversion is recorded only where the user changed it, and
     that nothing of the rest reaches the history file;
-  * that a frontend of protocol version 4 is refused the suggestion
+  * that a frontend of protocol version 5 is refused the suggestion
     requests and keeps its connection.
 * **Frontend state machine** (`crates/tsubame-frontend/tests/suggestions.rs`).
   Tests check every key in the table above against a fake engine.
