@@ -185,7 +185,10 @@ def main(arguments):
     if failed:
         print(f"error: {failed} problem(s) in {checked} file(s)")
         return 1
-    print(f"ok: {checked} file(s) import only what Windows itself has")
+    if forbid_only:
+        print(f"ok: {checked} file(s) import no C or C++ runtime DLL")
+    else:
+        print(f"ok: {checked} file(s) import only what Windows itself has")
     return 0
 
 

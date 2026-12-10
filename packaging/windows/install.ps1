@@ -105,13 +105,15 @@ $checks = @(
     (Test-Load '64' @((Join-Path $Source 'x64\tsubame_tsf.dll'), (Join-Path $Source 'tsubame-host.exe'))),
     (Test-Load '32' @((Join-Path $Source 'x86\tsubame_tsf.dll')))
 )
+# Smart App Control's state, whatever the outcome: in evaluation mode it lets
+# tsubame load today and may stop doing so later.
+& $Checker -Policy | ForEach-Object { Write-Host "  $_" }
 if (@($checks | Where-Object { $_ -ne 0 -and $_ -ne 1 }).Count) {
     # Not a reason to stop: regsvr32 will load the DLLs below, and a failure
     # there is explained as well.
     Write-Host '  (the check could not be made completely; going on)'
 }
 if ($checks -contains 1) {
-    & $Checker -Policy | ForEach-Object { Write-Host "  $_" }
     Write-Host 'Nothing was installed and nothing on this machine was changed.'
     Write-Host 'See "If the installation fails" in docs\windows-testing.md.'
     Fail 'Windows cannot load tsubame on this machine (the reasons are above).'

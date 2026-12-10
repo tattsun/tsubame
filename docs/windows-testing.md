@@ -83,8 +83,9 @@ The build is **not signed**. Code signing is a later decision.
    ```
 
    It first checks that this Windows can load tsubame's DLLs and start its
-   host, and changes nothing if it cannot (see
-   [If the installation fails](#if-the-installation-fails)). Then it copies
+   host, prints the state of Smart App Control, and changes nothing if the
+   check fails (see [If the installation fails](#if-the-installation-fails)).
+   Then it copies
    the files to `C:\Program Files\tsubame`, registers the text
    service for 64-bit and 32-bit programs, and makes the engine host
    (`tsubame-host.exe`, a background program without a window) start when you
