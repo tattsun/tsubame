@@ -268,7 +268,7 @@ against each other:
 
 Measured through the host on the dev set (`tsubame bench learning
 --through-host`: every author's sentences in order, each converted,
-verified, scored and then committed as the author wrote it; the CI run of
+verified, scored and then committed as the author wrote it; a CI run of
 the pull request that put the lane into the host):
 
 | | Top-1 | Against | Fixed | Broken | Net |
@@ -276,9 +276,9 @@ the pull request that put the lane into the host):
 | Dictionary alone | 46.3% (1004) | | | | |
 | Learning | 49.6% (1075) | dictionary alone | 105 | 34 | +3.3 points |
 | Verification | 57.4% (1243) | dictionary alone | 285 | 46 | +11.0 points |
-| Verification and learning | 58.4% (1266) | verification | 81 | 58 | +1.1 points |
-| Verification and learning | | learning | 237 | 46 | +8.8 points |
-| The same, without the second rule | 58.6% (1270) | with it | 54 | 50 | +0.2 points |
+| Verification and learning | 58.6% (1270) | verification | 82 | 55 | +1.2 points |
+| Verification and learning | | learning | 240 | 45 | +9.0 points |
+| The same, without the second rule | 58.6% (1270) | with it | 50 | 50 | 0.0 points |
 
 (The first row is 46.3% and not the 46.5% of the tables above because
 through the host every sentence is converted with the previous commit
@@ -290,14 +290,14 @@ What this says, and does not:
 
 * Verification does not undo learning. Together they are better than
   either alone.
-* Learning adds little to verification: +1.1 points, 81 sentences fixed
-  and 58 broken, which a sign test does not tell from chance (p = 0.06).
-  The model corrects most of what a lesson would have corrected, and
+* Learning adds little to verification: +1.2 points, 82 sentences fixed
+  and 55 broken (sign test p = 0.03). The model corrects most of what a
+  lesson would have corrected, and
   where it would have been right, a lesson without context can make it
   wrong: "last correction wins" (below) now also overrides a model that
   reads the context.
 * The second rule is not supported by this measurement: with it 50
-  sentences are fixed and 54 broken (p = 0.77). The simulated user's
+  sentences are fixed and 50 broken. The simulated user's
   choices are the reference text, so a user who insists on a spelling the
   model disagrees with does not exist in it; the rule is for that user.
   The honest summary is that it costs nothing measurable and that its
@@ -305,6 +305,17 @@ What this says, and does not:
 * The third rule was tested for what it does, not for what it gains: the
   simulation commits right after the verified conversion arrives, and
   counts it as seen.
+* The rows with verification and learning are from one run. This
+  measurement found a fault in the third rule: the host recorded a
+  verified conversion as told to the frontend only after it had written
+  the update, so a commit that arrived in between (the simulation's commit,
+  when the host's thread was slow to come back) was not compared with it.
+  Two runs on the same processor before that was fixed gave 1266 and 1269
+  for verification and learning, and 1270 and 1271 without the second
+  rule; the rows without learning or without verification were the same
+  in every run. The host now records it before writing, and a test commits
+  the moment each update arrives. Whether the figures now repeat exactly
+  from run to run is what the next runs show; the pull request records it.
 
 ## Limits, and what is wrong with this design
 
