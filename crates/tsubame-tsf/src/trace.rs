@@ -77,9 +77,31 @@ pub enum Counter {
     WindowShown,
     /// The application could not say where the text is.
     NoLayout,
+    /// A key arrived before it was known what may be done where the focus
+    /// is, and the application would not let the document be read at once:
+    /// the key passed as direct input.
+    KeysBeforePolicy,
+    /// A conversion on screen was replaced by a better one the host pushed.
+    UpdatesApplied,
+    /// A commit was taken back on the host because the user took it back.
+    CommitsUndone,
+    /// Japanese or direct input was switched (by a key, the mode button,
+    /// the system or an application).
+    ModeSwitches,
+    /// The mode button was clicked.
+    ModeClicks,
+    /// A timer tick looked for a pushed update.
+    Ticks,
+    /// A phrase of a conversion was made shorter or longer.
+    Resizes,
+    /// The last commit was made a composition again (Ctrl+Backspace).
+    Retractions,
+    /// It was asked for, and its text was not in front of the cursor any
+    /// more, or the application would not have it: the text stayed.
+    RetractionsFailed,
 }
 
-const COUNTERS: usize = Counter::NoLayout as usize + 1;
+const COUNTERS: usize = Counter::RetractionsFailed as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -104,6 +126,15 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "policy_normal",
     "window_shown",
     "no_layout",
+    "keys_before_policy",
+    "updates_applied",
+    "commits_undone",
+    "mode_switches",
+    "mode_clicks",
+    "ticks",
+    "resizes",
+    "retractions",
+    "retractions_failed",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -127,10 +158,35 @@ pub enum Timer {
     Edit,
     /// Reacting to a change of focus.
     Focus,
+    /// The state machine's part of a consumed key press: deciding what the
+    /// key does, including every request to the engine host it makes.
+    Machine,
+    /// Showing or moving the candidate window, including creating it and
+    /// measuring its text the first time.
+    Window,
+    /// Drawing the mode icon.
+    Icon,
+    /// Preparing the candidate window while nothing waits for it.
+    Warm,
+    /// The part of showing the candidate window that measures its text.
+    WindowMeasure,
+    /// The part of showing the candidate window that puts it on screen.
+    WindowPlace,
 }
 
-const TIMERS: usize = Timer::Focus as usize + 1;
-const TIMER_NAMES: [&str; TIMERS] = ["key_test", "key_down", "edit", "focus"];
+const TIMERS: usize = Timer::WindowPlace as usize + 1;
+const TIMER_NAMES: [&str; TIMERS] = [
+    "key_test",
+    "key_down",
+    "edit",
+    "focus",
+    "machine",
+    "window",
+    "icon",
+    "warm",
+    "window_measure",
+    "window_place",
+];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket
 /// has none.
@@ -171,6 +227,8 @@ static ENGINE: AtomicU8 = AtomicU8::new(0);
 static OPEN: AtomicU8 = AtomicU8::new(0);
 static PHASE: AtomicU8 = AtomicU8::new(0);
 static POLICY: AtomicU8 = AtomicU8::new(0);
+static INDICATOR: AtomicU8 = AtomicU8::new(0);
+static STALLS: AtomicU64 = AtomicU64::new(0);
 
 /// The state of the text service that last handled an event in this
 /// process.
@@ -186,6 +244,11 @@ pub struct Gauges {
     pub phase: Phase,
     /// What may be done where the focus is.
     pub policy: Policy,
+    /// Whether the mode button is registered with the system.
+    pub indicator: bool,
+    /// How often the engine host did not answer in time on this
+    /// connection's link.
+    pub stalls: u64,
 }
 
 /// Records the current state.
@@ -210,6 +273,8 @@ pub fn gauges(now: Gauges) {
     OPEN.store(1 + u8::from(now.open), Ordering::Relaxed);
     PHASE.store(phase, Ordering::Relaxed);
     POLICY.store(policy, Ordering::Relaxed);
+    INDICATOR.store(1 + u8::from(now.indicator), Ordering::Relaxed);
+    STALLS.store(now.stalls, Ordering::Relaxed);
 }
 
 fn pick(value: &AtomicU8, names: &[&'static str]) -> &'static str {
@@ -254,6 +319,12 @@ pub fn report() -> String {
         "policy={}",
         pick(&POLICY, &["unknown", "normal", "private", "disabled"])
     );
+    let _ = writeln!(
+        out,
+        "indicator={}",
+        pick(&INDICATOR, &["unknown", "absent", "registered"])
+    );
+    let _ = writeln!(out, "host_stalls={}", STALLS.load(Ordering::Relaxed));
     for (name, value) in COUNTER_NAMES.iter().zip(&COUNTS) {
         let _ = writeln!(out, "count.{name}={}", value.load(Ordering::Relaxed));
     }

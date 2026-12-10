@@ -12,16 +12,26 @@
 //!
 //! # Categories
 //!
-//! tsubame registers as a keyboard text service that provides display
-//! attributes and can be loaded without COM being initialized (some
-//! applications never initialize it). It deliberately does **not** claim
-//! the following, and Windows therefore does not load it there:
+//! tsubame registers as a keyboard text service that
+//!
+//! * provides display attributes;
+//! * can be loaded without COM being initialized (some applications never
+//!   initialize it);
+//! * keeps its input mode in the framework's compartments (*input mode
+//!   compartment*), so that the system and applications can read and set
+//!   Japanese or direct input the standard way;
+//! * shows its mode in the taskbar's input indicator (*system tray
+//!   support*; the icon comes from `modebar`).
+//!
+//! It does **not** claim the following yet, and Windows therefore does not
+//! load it there:
 //!
 //! * *secure mode*: the sign-in screen and other secure desktops. An input
 //!   method that misbehaves there can lock the user out;
 //! * *immersive support*: applications in an AppContainer sandbox (the
-//!   Start menu's search box, Store applications). The DLL could not reach
-//!   the engine host from there; see `docs/windows-frontend.md`;
+//!   Start menu's search box, Store applications). The DLL cannot reach
+//!   the engine host from there until the host accepts such clients, which
+//!   is planned; see `docs/windows-frontend.md`;
 //! * *UI-less mode*: applications that want to draw the candidate list
 //!   themselves (full-screen games). tsubame only has its own window yet.
 //!
@@ -37,7 +47,8 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 };
 
 use crate::com::{
@@ -50,10 +61,12 @@ use crate::guids::{
 use crate::host::module_path;
 
 /// What the text service is registered as.
-const CATEGORIES: [GUID; 3] = [
+const CATEGORIES: [GUID; 5] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 ];
 
 fn class_key() -> String {

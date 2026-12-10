@@ -3,8 +3,8 @@
 This is for someone who wants to try a CI build of the Windows frontend on a
 real Windows 11 machine. Until somebody does, **no person has typed through
 tsubame on Windows**: the build was made and tested by automation on a GitHub
-runner (two edit controls in a test program), and the code was written by an
-AI model that could not run Windows. Real applications are untested. Expect
+runner (edit controls in a test program), and the code was written by an AI
+model that could not run Windows. Real applications are untested. Expect
 problems and please report them.
 
 ## Before you start
@@ -44,7 +44,9 @@ The build is **not signed**. Code signing is a later decision.
 * **Antivirus.** An unsigned program nobody has seen before, which is loaded
   into other programs and reads the keyboard, is what antivirus heuristics
   look for. A warning from Microsoft Defender or another product is possible.
-  tsubame makes no network connections and writes no files.
+  tsubame makes no network connections. The only files it writes are your
+  user dictionary and what it learned from your corrections, in
+  `%LOCALAPPDATA%\tsubame` (see [Your own words](#your-own-words)).
 * **Applications that only load signed code.** Some programs refuse unsigned
   DLLs on their own. In those, tsubame will not appear or will not work.
 
@@ -73,59 +75,198 @@ The build is **not signed**. Code signing is a later decision.
    the script; only use it if that is the account you will test with.)
 5. Sign out and in again, or at least restart the programs you want to test
    in. Programs that were already running may not see a new keyboard.
-6. Select tsubame with **Win+Space**. It starts in Japanese input in every
-   program, and nothing on screen shows the mode yet: if plain letters come
-   out, press 半角/全角 (or Alt+\`) once.
+6. Select tsubame with **Win+Space**. The taskbar's input indicator shows
+   **A** (direct input) or **あ** (Japanese input) next to the clock. A
+   program you have not typed Japanese in starts with A, as with the input
+   methods you know: press 半角/全角 (or Alt+\`), or click the A.
 
 ## What to try
 
-Keys in this milestone:
+Keys in this milestone. "Typing" is while kana are being typed (dotted
+underline), "converting" after Space (solid underline, the focused phrase
+bold).
 
-| Key | While typing | While converting |
-|---|---|---|
-| letters, digits, punctuation | romaji → kana | commits the conversion and starts typing again (digits 1–9 pick a candidate when the list is open) |
-| Space, 変換 | convert | next candidate; the second press opens the list |
-| Enter | commit as kana | commit |
-| Esc | discard | back to kana |
-| Backspace | delete one | back to kana |
-| ↑ ↓, PageUp, PageDown | | move in the candidate list |
-| ← →, Home, End | | move between segments |
-| F6, F7, 無変換 | hiragana, katakana | hiragana, katakana |
-| 半角/全角, or Alt+\` | switch between Japanese and direct input | |
+| Key | Nothing being typed | Typing | Converting |
+|---|---|---|---|
+| small letters | start typing | romaji → kana | commit the conversion and start typing again |
+| digits | start typing | the digit, shown full-width (`１`) | 1–9 pick from the list when it is open; otherwise as letters do |
+| symbols (`?` `!` `(` …) | start typing | the full-width symbol (`？`); `-` `,` `.` `[` `]` `/` `~` give `ー` `、` `。` `「` `」` `・` `〜` | as letters do |
+| a capital letter (Shift) | start a Latin word | start a Latin word: from here on keys are typed as they are (`Windows11`), until the text is committed or the cursor moves; after two capitals or more (`PC`) a small letter is kana again | as letters do |
+| Space | a full-width space (Shift+Space: an ordinary one) | convert | next candidate (Shift+Space: previous); the second press opens the list |
+| 変換 | | convert | next candidate |
+| Tab, Shift+Tab | | | next, previous candidate |
+| ↑ ↓, PageUp, PageDown | | | move in the candidate list, a page at a time |
+| ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
+| Delete | | delete what is behind the cursor | |
+| Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
+| Enter (Ctrl+M) | | commit what is shown | commit what is shown |
+| Esc | | discard | close the list; again: back to kana; again: discard |
+| Backspace (Ctrl+H) | | delete what is in front of the cursor | back to kana |
+| Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
+| F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
+| F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
+| 無変換 | | katakana, then half-width katakana, then hiragana | the same, for the focused phrase |
+| 半角/全角, Alt+\` | switch between Japanese and direct input | | |
+| 変換, in direct input | switch Japanese input on | | |
+| Ctrl+Z, or Backspace over all of it, right after a commit | the application undoes or deletes it, and tsubame unlearns what the commit taught | | |
 
-There is no mode indicator in the taskbar yet: you find out which mode you
-are in by typing.
+Please try, and note what happens in each. The first group is new in this
+milestone; nobody has seen any of it on a real machine.
 
-Please try, and note what happens in each:
+**The mode**
 
-1. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence. Esc and
-   Backspace in the middle. Moving between segments with ← →.
-2. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
-   bar, a rich editor (webmail, a document editor).
-3. **Windows Terminal** and the classic console window (`conhost`).
-4. **A password field** (a web login form, the Windows credential prompt):
-   typing must go in as plain letters, with no composition.
-5. **A private/InPrivate browser window**: should work normally.
-6. **An elevated program** (an administrator PowerShell, Registry Editor's
-   Find box). The first key may go in unconverted while a separate host for
-   elevated programs starts.
-7. **Office**, an Electron application (VS Code, Slack), a chat program.
-8. **The candidate window**: is it next to the text? On a second monitor
-   with a different scaling? In a program that is not DPI-aware (it will look
-   blurry there; is it in the right place)?
-9. **A game or a full-screen program**: can you still type? (The candidate
-   window may not show; that is a known gap.)
-10. **The Start menu's search box and a Store app**: these are sandboxed, and
-    tsubame is not offered there in this milestone. What does Windows do
+1. **The indicator.** Is there an あ / A next to the clock when tsubame is
+   selected? Is it readable on a light and a dark taskbar, and at 150%
+   scaling? Does a click switch the mode? Does the list of input methods
+   (Win+Space) show tsubame with some icon? (It has none of its own yet.)
+2. **The mode keys.** 半角/全角 on a Japanese keyboard; Alt+\` on any
+   keyboard (does the window's menu bar light up afterwards? it must not);
+   変換 from direct input. In Notepad, a browser, a terminal.
+3. **The starting mode.** A newly started program should show A. Switch one
+   window to あ, go to another program and come back: is the mode what you
+   left? What does a second window of the same program do? Does anything
+   switch it back by itself? Tell us if "starts with A" is what you want.
+4. **A field that asks for letters** (a web form's email or number field, a
+   password manager's field): some applications switch the input method off
+   for these. Does the indicator follow?
+
+**Typing**
+
+5. **Symbols and digits.** `?`, `!`, `(`, `)`, `"`, `1` in Japanese input:
+   full-width (`？！（）”１`). Convert `2024nen`: the digits should come out
+   half-width (`2024年`), with the full-width form further down the list. Do
+   `1,000` and `3.14` come out the way you want? (Today: `１、０００` and
+   `３。１４`; say what Microsoft IME gives you.)
+6. **A Latin word in a sentence.** `Windows` with a capital W, in the middle
+   of Japanese text: it should stay `Windows`, and convert with the rest
+   (`Windows11wotukau` Space). `PCwokau` should give `PCを買う`. Is this what
+   Microsoft IME and Google Japanese Input do for you? Where it differs,
+   which do you want?
+7. **The cursor inside what you type.** Type `nekosakana`, press ← three
+   times, type `ga`: ねこがさかな, and the cursor should be visible where
+   you type. Delete, Backspace, Home, End. Does every program show the
+   cursor in the right place?
+8. **Taking a commit back.** Convert something, press Enter, then
+   Ctrl+Backspace at once: the conversion should be back, with the phrases
+   and choices it had. Choose something else, Enter. In which programs does
+   it work? (It needs the program to let tsubame read its text; Notepad and
+   browsers should, old-style text boxes do not, and there the key does
+   nothing.)
+9. **A slow or busy program**: type fast into something that is busy (a
+   large document, a web page that is loading). Does anything arrive out of
+   order, or twice?
+10. **A read-only field**: nothing should be composed, and shortcuts should
+    work as in direct input.
+
+**Converting**
+
+11. **Phrases.** `kyouhaharedesu` Space: two phrases. → and ← move between
+   them; Space on each shows its own candidates. Shift+← makes the first one
+   shorter (今日 | は | …) and Shift+→ longer again. Enter commits all of it.
+12. **F6 to F10, 無変換**, while typing and on one phrase of a conversion.
+   Does F10 open the program's menu instead? (It must not while something is
+   being typed.)
+13. **Esc, three times** from an open candidate list: list closes, back to
+   kana, gone.
+14. **The space bar with nothing typed**: a full-width space. Shift+Space: an
+   ordinary one. Tell us if you want the ordinary one by default.
+15. **Learning.** Convert something, pick the second or third candidate,
+   commit. Type it again: your choice should come first, in every program.
+   Then commit a wrong choice and press Ctrl+Z at once (or delete it with
+   Backspace): the next time, the old first candidate should be back.
+   `tools\tsubame.exe learning status` shows how much was learned.
+
+**Places**
+
+16. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
+17. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
+    bar, a rich editor (webmail, a document editor).
+18. **Windows Terminal** and the classic console window (`conhost`).
+19. **A password field** (a web login form, the Windows credential prompt):
+    typing must go in as plain letters, with no composition.
+20. **A private/InPrivate browser window**: should work normally, and
+    nothing you choose there should be learned (check with `learning
+    status` before and after).
+21. **The first key in a new place**: click into a text field (or Alt+Tab to
+    another program) and type at once, in Japanese input. The first letter
+    must not come out as a plain letter. This was a defect; if you see it,
+    say in which program.
+22. **An elevated program** (an administrator PowerShell, Registry Editor's
+    Find box). The first key may go in unconverted while a separate host for
+    elevated programs starts. Nothing is learned there, and your user
+    dictionary is not used.
+23. **Office**, an Electron application (VS Code, Slack), a chat program.
+24. **The candidate window**: is it next to the text? On a second monitor
+    with a different scaling? In a program that is not DPI-aware (it will look
+    blurry there; is it in the right place)?
+25. **A game or a full-screen program**: can you still type? (The candidate
+    window may not show; that is a known gap.)
+26. **The Start menu's search box and a Store app**: these are sandboxed, and
+    tsubame is not offered there yet (it will be). What does Windows do
     instead: fall back to its own Japanese input, or something worse?
-11. **Killing the host**: with a composition on screen, end
+
+**When things go wrong**
+
+27. **Killing the host**: with a composition on screen, end
     `tsubame-host.exe` in Task Manager and keep typing. Nothing should freeze;
     what you typed should not be lost; conversion should come back within a
     few seconds.
-12. **Switching away** with Win+Space in the middle of a composition, clicking
+28. **A host that hangs** (if you want to go that far: suspend
+    `tsubame-host.exe` with Process Explorer or Resource Monitor, then type).
+    One key may take a tenth of a second; after that keys must go through as
+    plain letters without delay, and conversion must come back within about
+    a minute of resuming the host (sooner if it was suspended only briefly).
+29. **Switching away** with Win+Space in the middle of a composition, clicking
     elsewhere in the middle of a composition, Alt+Tab while the candidate
-    window is open.
-13. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
+    window is open. What was on screen should stay where it was typed.
+30. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
+
+Not in the build yet, so not worth reporting: the conversion appearing while
+you type (live conversion), katakana or full-width letters as modes of their
+own, a menu on the mode indicator, clicking in the candidate window, settings
+of any kind.
+
+## Your own words
+
+**Bringing your dictionary over from Google Japanese Input.** In its
+Dictionary Tool choose *Tools → Export*, which writes a text file. Then, in
+an ordinary (not elevated) PowerShell, with tsubame installed:
+
+```powershell
+cd "$env:ProgramFiles\tsubame\tools"
+.\tsubame.exe userdict import "$env:USERPROFILE\Documents\exported.txt" --dry-run   # what is in the file; changes nothing
+.\tsubame.exe userdict import "$env:USERPROFILE\Documents\exported.txt"
+.\tsubame.exe userdict list                                                        # everything, in the same format
+```
+
+The words work from the next key on, in every program, without a restart.
+`import` says how many entries it added, which lines it could not read, and
+what it did with parts of speech it does not know (they become nouns).
+Importing the same file twice changes nothing. A file exported by Microsoft's
+input method in the same tab-separated form is read too. The details are in
+[`user-data.md`](user-data.md).
+
+Why not elevated: an elevated PowerShell talks to the separate host that
+serves elevated programs, and that one keeps no user data.
+
+**Where it is kept, and deleting it.** `%LOCALAPPDATA%\tsubame`, readable by
+your account only:
+
+| File | |
+|---|---|
+| `user-dictionary.tsv` | your words, as text |
+| `learning.tsv` | which conversions you corrected (reading and spelling, with a weight); not what you wrote |
+| `learning.off` | present while learning is switched off |
+
+* `tsubame.exe learning off` / `on`: stop and resume learning (off also stops
+  using what was learned). `tsubame.exe learning clear`: forget what was
+  learned, in memory and on disk.
+* To delete everything: end `tsubame-host.exe` in Task Manager and delete
+  the directory. tsubame starts again without it.
+* `uninstall.ps1` does **not** delete this directory.
+
+Nothing typed into a password field reaches the host, and nothing chosen in
+a private browser window is learned or kept.
 
 ## Diagnostics
 
@@ -135,17 +276,27 @@ contain any: they are states, counts and timings.
 * `powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"`
   prints the state of the installation: Windows version, the installed files
   and their hashes, registration, your keyboard list, whether the host runs
-  and what it answers. No elevation needed. Read the output before posting
-  it: it contains the language tags of your language list.
+  and what it answers, and how large your user dictionary and the learning
+  data are (sizes and numbers of entries, never the entries). No elevation
+  needed, and run it without: an elevated PowerShell sees the host of
+  elevated programs. Read the output before posting it: it contains the
+  language tags of your language list.
 * Debug output from inside applications: in an elevated PowerShell run
   `diagnose.ps1 -Trace On`, restart the program you are looking at, and watch
   with a debug-output viewer such as Sysinternals DebugView (Capture → Capture
   Win32). The lines start with `tsubame:` and consist of a fixed message and a
   number (an error code, usually). `-Trace Off` switches it off again.
-* `C:\Program Files\tsubame\tools\tsubame-tsf-probe.exe run` repeats the test
-  that CI runs, on your machine: it opens a small window, types into it by
-  itself for about a minute (do not touch the keyboard meanwhile), and prints
-  what worked. Its output is safe to post.
+* `C:\Program Files\tsubame\tools\tsubame-tsf-probe.exe run --host
+  "C:\Program Files\tsubame\tsubame-host.exe"` repeats the test that CI
+  runs, on your machine: it opens a small window, types into it by itself
+  for a few minutes (do not touch the keyboard or the mouse meanwhile), and
+  prints what worked. Its output is safe to post: the only text in it is the
+  probe's own test words, as code points. It restarts the host several times.
+  So that its typing teaches your tsubame nothing, it switches learning off
+  while it runs and puts it back at the end, and it removes the two made-up
+  words it adds to your user dictionary. If you interrupt it, check with
+  `tsubame.exe learning status` (and `learning on`) and `tsubame.exe
+  userdict list`.
 
 When reporting a problem, the most useful things are: the application and its
 version, what you pressed, what you expected, what happened, and the output of
@@ -200,4 +351,6 @@ are running keep the DLL loaded until they are restarted; files they hold are
 deleted at the next restart of Windows. Other accounts that had added the
 keyboard keep a dead entry in their keyboard list, which Windows ignores; it
 can be removed in Settings. If `-AddToLanguageList` had to add Japanese as a
-language, the language stays, with Microsoft's input method.
+language, the language stays, with Microsoft's input method. Your user
+dictionary and learning data in `%LOCALAPPDATA%\tsubame` stay too; delete
+that directory if you want them gone.

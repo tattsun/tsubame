@@ -18,6 +18,13 @@
 //! The only text it handles is its own test input, which it prints as code
 //! points.
 //!
+//! Run as an ordinary program it talks to the user's own engine host. It
+//! switches learning off while it types and back to what it was at the
+//! end, and removes the two made-up words it imports into the user
+//! dictionary; the one lesson of the learning test is taken back by the
+//! test itself. If the probe is interrupted, `tsubame learning on` and
+//! `tsubame userdict list` show and repair what it left behind.
+//!
 //! ```text
 //! tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>]
 //!                       [--integrity medium]
@@ -44,12 +51,21 @@ fn main() {
 mod probe {
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
+    use std::cell::Cell;
+    use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use tsubame_ipc::client::{Client, ClientOptions};
+    use tsubame_ipc::proto::UserDataStatus;
+    use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
-        GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfInputProcessorProfileMgr, Interface,
-        LPARAM, RECT, WPARAM, create_instance, same_guid, wide,
+        ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
+        ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
+        ITfInputProcessorProfileMgr, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
+        IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, WPARAM, create_instance, new_object,
+        object_add_ref, object_data, object_query_interface, object_release, same_guid,
+        variant_as_i32, variant_i32, wide,
     };
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
@@ -57,9 +73,10 @@ mod probe {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLOR_WINDOW, ClientToScreen,
-        CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, PatBlt, ReleaseDC, SRCCOPY, SelectObject, UpdateWindow, WHITENESS,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_WINDOW,
+        ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDC, GetDIBits, GetObjectW, PatBlt, ReleaseDC, SRCCOPY, SelectObject,
+        UpdateWindow, WHITENESS,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -77,33 +94,58 @@ mod probe {
         GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
         WaitForSingleObject,
     };
+    use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+        MapVirtualKeyW, SendInput, SetFocus,
     };
     use windows_sys::Win32::UI::TextServices::{
-        CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE,
+        CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
+        GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+        GUID_LBI_INPUTMODE, GUID_TFCAT_TIP_KEYBOARD, TF_CONVERSIONMODE_NATIVE, TF_ES_ASYNCDONTCARE,
+        TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
         TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
-        TF_PROFILETYPE_INPUTPROCESSOR,
+        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW,
-        RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW,
-        ShowWindow, TranslateMessage, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
-        WS_VISIBLE,
+        BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
+        DispatchMessageW, DrawIconEx, FindWindowExW, FindWindowW, GUITHREADINFO, GetClientRect,
+        GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsWindowVisible, MSG, PM_REMOVE,
+        PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos,
+        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WNDCLASSEXW,
+        WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     // Virtual-key codes the tests press.
     const VK_BACK: u16 = 0x08;
     const VK_RETURN: u16 = 0x0D;
     const VK_SHIFT: u16 = 0x10;
+    const VK_CONTROL: u16 = 0x11;
     const VK_MENU: u16 = 0x12;
     const VK_KANJI: u16 = 0x19;
     const VK_ESCAPE: u16 = 0x1B;
+    const VK_CONVERT: u16 = 0x1C;
     const VK_SPACE: u16 = 0x20;
+    const VK_END: u16 = 0x23;
+    const VK_HOME: u16 = 0x24;
+    const VK_LEFT: u16 = 0x25;
+    const VK_RIGHT: u16 = 0x27;
     const VK_DOWN: u16 = 0x28;
+    const VK_DELETE: u16 = 0x2E;
+    const VK_F6: u16 = 0x75;
+    const VK_F7: u16 = 0x76;
+    const VK_F8: u16 = 0x77;
+    const VK_F9: u16 = 0x78;
+    const VK_F10: u16 = 0x79;
+    /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
+    /// the key that switches Japanese input on and off.
+    /// The key of `/` and `?`, on the American and the Japanese layout.
+    const VK_OEM_2: u16 = 0xBF;
+    const VK_OEM_3: u16 = 0xC0;
+    const EM_GETSEL: u32 = 0x00B0;
+    const EM_SETREADONLY: u32 = 0x00CF;
 
     // Edit control styles and messages that are not in the bindings used.
     const ES_MULTILINE: u32 = 0x0004;
@@ -114,6 +156,15 @@ mod probe {
     const SES_USECTF: isize = 0x0001_0000;
     /// The input scope of a password field.
     const IS_PASSWORD: i32 = 31;
+    /// The input scope of a field whose text must not be kept (a private
+    /// browser window).
+    const IS_PRIVATE: i32 = 61;
+    /// `GUITHREADINFO` flags: a menu is being walked with the keyboard.
+    const GUI_INMENUMODE: u32 = 0x4;
+    const GUI_SYSTEMMENUMODE: u32 = 0x8;
+    /// How long after a key the stub host of the pushed-update test
+    /// publishes its second answer.
+    const STUB_UPDATE_DELAY_MS: u32 = 400;
 
     /// How long a key gets to take effect before the next one is pressed.
     const KEY_PAUSE: Duration = Duration::from_millis(40);
@@ -171,6 +222,14 @@ mod probe {
     }
 
     fn key_event(vk: u16, up: bool) {
+        // The arrow keys and their neighbours are "extended" keys on a
+        // real keyboard; without the flag they are the number pad's, which
+        // Shift treats differently.
+        let extended = if (0x21..=0x28).contains(&vk) || vk == VK_DELETE {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            0
+        };
         // SAFETY: the structure is fully initialized and its size passed.
         unsafe {
             let input = INPUT {
@@ -179,7 +238,7 @@ mod probe {
                     ki: KEYBDINPUT {
                         wVk: vk,
                         wScan: MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16,
-                        dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                        dwFlags: extended | if up { KEYEVENTF_KEYUP } else { 0 },
                         time: 0,
                         dwExtraInfo: 0,
                     },
@@ -195,6 +254,33 @@ mod probe {
         pump(Duration::from_millis(10));
         key_event(vk, true);
         pump(KEY_PAUSE);
+    }
+
+    /// Presses a key while a modifier is held.
+    fn chord(modifier: u16, vk: u16) {
+        key_event(modifier, false);
+        pump(Duration::from_millis(10));
+        key_event(vk, false);
+        pump(Duration::from_millis(10));
+        key_event(vk, true);
+        pump(Duration::from_millis(10));
+        key_event(modifier, true);
+        pump(KEY_PAUSE);
+    }
+
+    /// Whether this thread is walking a menu with the keyboard: what a
+    /// window falls into when Alt is released and nothing took the key
+    /// pressed with it.
+    fn in_menu_mode() -> bool {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the structure is initialized with its size.
+        unsafe {
+            GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0
+                && info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE) != 0
+        }
     }
 
     /// Types lower-case letters and digits.
@@ -260,10 +346,380 @@ mod probe {
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
 
+    /// The probe's own access to the Text Services Framework of its
+    /// thread: the same thread manager the controls and the text service
+    /// use, reached the way an application reaches it.
+    struct Framework {
+        manager: ITfThreadMgr,
+        client: u32,
+    }
+
+    /// An edit session of the probe's own, which does `work` while it has
+    /// the document locked.
+    struct Busy {
+        work: fn() -> u64,
+        result: Cell<Option<u64>>,
+    }
+
+    impl ComClass for Busy {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Busy>,
+                AddRef: object_add_ref::<Busy>,
+                Release: object_release::<Busy>,
+            },
+            DoEditSession: busy_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn busy_session(this: *mut c_void, _ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let busy = unsafe { object_data::<Busy>(this) };
+        busy.result.set(Some((busy.work)()));
+        0
+    }
+
+    /// Types `neko` and Enter, and says how many edit sessions the text
+    /// service was given meanwhile.
+    fn type_while_locked() -> u64 {
+        let before = counter("edit_sessions");
+        type_text("neko");
+        press(VK_RETURN);
+        counter("edit_sessions") - before
+    }
+
+    impl Framework {
+        fn open() -> Result<Framework, String> {
+            type GetThreadMgr = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+            // The thread manager the controls already use, if msctf.dll
+            // hands it out; else what creating one gives (the framework
+            // keeps one per thread).
+            // SAFETY: the names are NUL-terminated; the function has the
+            // signature documented in msctf.h (one out-pointer), and the
+            // pointer it returns comes with a reference for us.
+            let existing = unsafe {
+                let module = GetModuleHandleW(wide("msctf.dll").as_ptr());
+                if module.is_null() {
+                    None
+                } else {
+                    GetProcAddress(module, c"TF_GetThreadMgr".as_ptr().cast()).and_then(
+                        |function| {
+                            let function: GetThreadMgr = core::mem::transmute(function);
+                            let mut raw = null_mut();
+                            if function(&mut raw) < 0 {
+                                None
+                            } else {
+                                ITfThreadMgr::from_raw(raw)
+                            }
+                        },
+                    )
+                }
+            };
+            let manager = match existing {
+                Some(manager) => manager,
+                None => create_instance(&CLSID_TF_ThreadMgr)
+                    .map_err(|hr| format!("no thread manager: {}", hex(hr)))?,
+            };
+            let mut client = 0;
+            // SAFETY: the out-pointer is valid.
+            let hr = unsafe { manager.Activate(&mut client) };
+            if hr < 0 {
+                return Err(format!(
+                    "the thread manager gave no client identifier: {}",
+                    hex(hr)
+                ));
+            }
+            Ok(Framework { manager, client })
+        }
+
+        fn compartment(&self, id: &GUID) -> Option<ITfCompartment> {
+            let manager = self.manager.cast::<ITfCompartmentMgr>().ok()?;
+            let mut raw = null_mut();
+            // SAFETY: the identifier and out-pointer are valid; the
+            // compartment comes with a reference for us.
+            unsafe {
+                if manager.GetCompartment(id, &mut raw) < 0 {
+                    return None;
+                }
+                ITfCompartment::from_raw(raw)
+            }
+        }
+
+        /// The number in a compartment of the thread; `None` if nobody has
+        /// set it.
+        fn number(&self, id: &GUID) -> Option<i32> {
+            let compartment = self.compartment(id)?;
+            let mut value = VARIANT::default();
+            // SAFETY: the VARIANT is initialized and cleared after use.
+            unsafe {
+                let hr = compartment.GetValue(&mut value);
+                let number = variant_as_i32(&value);
+                VariantClear(&mut value);
+                if hr == 0 { number } else { None }
+            }
+        }
+
+        fn set_number(&self, id: &GUID, number: i32) -> bool {
+            let Some(compartment) = self.compartment(id) else {
+                return false;
+            };
+            let value = variant_i32(number);
+            // SAFETY: the VARIANT holds a plain integer and outlives the
+            // call.
+            unsafe { compartment.SetValue(self.client, &value) >= 0 }
+        }
+
+        /// The document that has the focus on this thread, as the
+        /// framework knows it.
+        fn focused_document(&self) -> Option<ITfContext> {
+            let mut raw = null_mut();
+            // SAFETY: the out-pointers are valid; what they receive comes
+            // with a reference for us.
+            unsafe {
+                if self.manager.GetFocus(&mut raw) < 0 {
+                    return None;
+                }
+                let documents = ITfDocumentMgr::from_raw(raw)?;
+                let mut raw = null_mut();
+                if documents.GetTop(&mut raw) < 0 {
+                    return None;
+                }
+                ITfContext::from_raw(raw)
+            }
+        }
+
+        /// Runs `work` inside an edit session of the probe's own on
+        /// `context`: while it runs the document is locked, as it is in an
+        /// application that is busy with it. `write` asks for the lock
+        /// that excludes everybody. Returns what `work` returns, or `None`
+        /// if the session was not granted in time.
+        fn while_locked(
+            &self,
+            context: &ITfContext,
+            write: bool,
+            work: fn() -> u64,
+        ) -> Option<u64> {
+            let session = new_object(Busy {
+                work,
+                result: Cell::new(None),
+            });
+            let mut granted = -1;
+            let flags = TF_ES_ASYNCDONTCARE | if write { TF_ES_READWRITE } else { TF_ES_READ };
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below (our reference is released after
+            // them); `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(self.client, session, flags, &mut granted);
+                if hr < 0 || granted < 0 {
+                    object_release::<Busy>(session);
+                    return None;
+                }
+                // Granted at once, or when the application gets to it.
+                let busy = object_data::<Busy>(session);
+                wait_for(Duration::from_secs(5), || busy.result.get().is_some());
+                let result = busy.result.get();
+                object_release::<Busy>(session);
+                result
+            }
+        }
+
+        /// The item of the thread's language bar that shows the input
+        /// mode: the one the taskbar's input indicator draws.
+        fn mode_button(&self) -> Result<ITfLangBarItemButton, String> {
+            type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+            let bar = match self.manager.cast::<ITfLangBarItemMgr>() {
+                Ok(bar) => bar,
+                // SAFETY: as in `open`.
+                Err(_) => unsafe {
+                    let module = GetModuleHandleW(wide("msctf.dll").as_ptr());
+                    let function = (!module.is_null())
+                        .then(|| GetProcAddress(module, c"TF_CreateLangBarItemMgr".as_ptr().cast()))
+                        .flatten()
+                        .ok_or("no language bar item manager")?;
+                    let function: Create = core::mem::transmute(function);
+                    let mut raw = null_mut();
+                    if function(&mut raw) < 0 {
+                        return Err("no language bar item manager".into());
+                    }
+                    ITfLangBarItemMgr::from_raw(raw).ok_or("no language bar item manager")?
+                },
+            };
+            let mut raw = null_mut();
+            // SAFETY: the identifier and out-pointer are valid; the item
+            // comes with a reference for us.
+            let item = unsafe {
+                let hr = bar.GetItem(&GUID_LBI_INPUTMODE, &mut raw);
+                if hr != 0 {
+                    return Err(format!(
+                        "the language bar has no input mode item: {}",
+                        hex(hr)
+                    ));
+                }
+                IUnknown::from_raw(raw).ok_or("the language bar has no input mode item")?
+            };
+            item.cast::<ITfLangBarItemButton>()
+                .map_err(|hr| format!("the input mode item is not a button: {}", hex(hr)))
+        }
+    }
+
+    impl Drop for Framework {
+        fn drop(&mut self) {
+            // SAFETY: balances the `Activate` in `open`.
+            unsafe {
+                self.manager.Deactivate();
+            }
+        }
+    }
+
+    /// The pixels of an icon.
+    struct Picture {
+        size: i32,
+        /// Pixels that are not fully transparent.
+        drawn: usize,
+        pixels: Vec<u8>,
+    }
+
+    fn icon_picture(icon: HICON) -> Option<Picture> {
+        // SAFETY: plain GDI calls; the buffer has the size the header
+        // announces; the two bitmaps `GetIconInfo` creates are deleted.
+        unsafe {
+            let mut info = ICONINFO::default();
+            if GetIconInfo(icon, &mut info) == 0 {
+                return None;
+            }
+            let mut bitmap = BITMAP::default();
+            let read = GetObjectW(
+                info.hbmColor,
+                size_of::<BITMAP>() as i32,
+                (&raw mut bitmap).cast(),
+            );
+            let (width, height) = (bitmap.bmWidth, bitmap.bmHeight);
+            let mut lines = 0;
+            let mut pixels = Vec::new();
+            if read != 0 && width > 0 && height > 0 {
+                pixels = vec![0u8; width as usize * height as usize * 4];
+                let mut header = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let screen = GetDC(null_mut());
+                lines = GetDIBits(
+                    screen,
+                    info.hbmColor,
+                    0,
+                    height as u32,
+                    pixels.as_mut_ptr().cast(),
+                    &mut header,
+                    DIB_RGB_COLORS,
+                );
+                ReleaseDC(null_mut(), screen);
+            }
+            DeleteObject(info.hbmColor);
+            DeleteObject(info.hbmMask);
+            if lines == 0 {
+                return None;
+            }
+            let drawn = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[3] != 0)
+                .count();
+            Some(Picture {
+                size: width,
+                drawn,
+                pixels,
+            })
+        }
+    }
+
+    /// What the host of this process's kind keeps for the user, asked over
+    /// a connection of the probe's own.
+    fn user_data() -> Option<UserDataStatus> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        client.user_data().ok()
+    }
+
+    /// Switches learning on or off in the host of this process's kind.
+    fn set_learning(on: bool) -> bool {
+        Client::connect(&Endpoint::new(), ClientOptions::default())
+            .and_then(|client| client.set_learning(on))
+            .is_ok()
+    }
+
+    /// The command-line tool of the package: next to the probe, or one
+    /// directory up (the 32-bit probe has a directory of its own).
+    fn command_line_tool() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let directory = exe.parent()?;
+        [Some(directory), directory.parent()]
+            .into_iter()
+            .flatten()
+            .map(|directory| directory.join("tsubame.exe"))
+            .find(|tool| tool.is_file())
+    }
+
+    /// The visible top-level window of class `class` whose title starts
+    /// with `title`.
+    fn find_window(class: &str, title: &str) -> Option<HWND> {
+        let class = wide(class);
+        let mut window: HWND = null_mut();
+        loop {
+            // SAFETY: the class name is NUL-terminated; `window` is null
+            // or a window the previous call returned.
+            window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
+            if window.is_null() {
+                return None;
+            }
+            // SAFETY: a window handle; a stale one makes the call fail.
+            if unsafe { IsWindowVisible(window) } != 0 && text_of(window).starts_with(title) {
+                return Some(window);
+            }
+        }
+    }
+
+    /// Where Microsoft Edge is installed, if it is.
+    fn edge() -> Option<PathBuf> {
+        ["ProgramFiles(x86)", "ProgramFiles"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|root| PathBuf::from(root).join("Microsoft\\Edge\\Application\\msedge.exe"))
+            .find(|path| path.is_file())
+    }
+
+    fn kill_host() -> bool {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "tsubame-host.exe"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     struct Probe {
         frame: HWND,
         host: Option<PathBuf>,
         screenshot: Option<PathBuf>,
+        framework: Option<Framework>,
+        /// The mode icons the text service handed out, kept to be drawn
+        /// into the screenshot.
+        icons: Vec<HICON>,
+        /// Whether learning was on when the probe started, if the host
+        /// keeps data for the user. The probe switches it off while it
+        /// types, so that its test input teaches the user's host nothing,
+        /// and puts it back at the end.
+        learning_was: Option<bool>,
         failures: Vec<String>,
         notes: Vec<String>,
     }
@@ -302,6 +758,62 @@ mod probe {
             pump(Duration::from_millis(150));
         }
 
+        /// Gives `control` the keyboard and returns at once: the next key
+        /// is pressed before the text service has been told anything
+        /// about the control that it did not ask for itself.
+        fn focus_now(&self, control: HWND) {
+            // SAFETY: the window is ours.
+            unsafe {
+                SetFocus(control);
+            }
+        }
+
+        fn mode(&self) -> String {
+            diagnostic("mode").unwrap_or_default()
+        }
+
+        /// Waits for the text service to be in the mode `wanted`.
+        fn mode_becomes(&self, wanted: &str) -> bool {
+            wait_for(Duration::from_secs(2), || self.mode() == wanted)
+        }
+
+        fn phase(&self) -> String {
+            diagnostic("phase").unwrap_or_default()
+        }
+
+        /// What the compartments of this thread say the mode is; `None`
+        /// while nobody has set them.
+        fn compartment_mode(&self) -> Option<&'static str> {
+            let framework = self.framework.as_ref()?;
+            let open = framework.number(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
+            let native = framework
+                .number(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
+                .is_none_or(|mode| mode as u32 & TF_CONVERSIONMODE_NATIVE != 0);
+            Some(if open != 0 && native {
+                "japanese"
+            } else {
+                "direct"
+            })
+        }
+
+        fn set_open(&self, open: bool) -> bool {
+            self.framework.as_ref().is_some_and(|framework| {
+                framework.set_number(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, i32::from(open))
+            })
+        }
+
+        /// Puts the text service into Japanese input if an earlier test
+        /// left it elsewhere, so that one failure is not reported as many.
+        fn japanese(&self) {
+            if self.mode() != "japanese" {
+                self.set_open(true);
+                if !self.mode_becomes("japanese") {
+                    press(VK_KANJI);
+                    self.mode_becomes("japanese");
+                }
+            }
+        }
+
         fn check(&mut self, name: &str, ok: bool, detail: String) {
             if ok {
                 println!("probe: ok      {name}: {detail}");
@@ -338,6 +850,8 @@ mod probe {
 
         /// Empties the control, ending whatever is being composed first.
         fn clear(&self, control: HWND) {
+            // Three: the candidate list, the conversion, the kana.
+            press(VK_ESCAPE);
             press(VK_ESCAPE);
             press(VK_ESCAPE);
             // SAFETY: an empty NUL-terminated string.
@@ -379,6 +893,7 @@ mod probe {
         /// The typing tests that every kind of control must pass.
         fn typing(&mut self, kind: &str, control: HWND) {
             self.focus(control);
+            self.japanese();
             let policy = diagnostic("policy").unwrap_or_default();
             self.check(
                 &format!("{kind}/policy"),
@@ -421,6 +936,7 @@ mod probe {
 
         fn candidates(&mut self, kind: &str, control: HWND) {
             self.focus(control);
+            self.japanese();
             self.clear(control);
             type_text("neko");
             press(VK_SPACE);
@@ -469,6 +985,7 @@ mod probe {
                 ),
             );
             if let Some(path) = self.screenshot.clone() {
+                self.paint_icons();
                 let path = path.with_file_name(format!(
                     "{}-{kind}.bmp",
                     path.file_stem().and_then(|s| s.to_str()).unwrap_or("probe")
@@ -502,26 +1019,1036 @@ mod probe {
             );
         }
 
+        /// What the mode is when tsubame has just been selected, and
+        /// switching it on the way an application or the system does.
+        fn starting_mode(&mut self) {
+            let mode = self.mode();
+            let said = self.compartment_mode();
+            self.check(
+                "mode/start",
+                mode == said.unwrap_or("direct"),
+                format!(
+                    "a newly selected tsubame is in `{mode}` input; the thread's compartments \
+                     say {}",
+                    said.unwrap_or("nothing, which means direct input")
+                ),
+            );
+            let before = counter("mode_switches");
+            let written = self.set_open(true);
+            let on = self.mode_becomes("japanese");
+            self.check(
+                "mode/compartment-on",
+                written && on,
+                format!(
+                    "writing 1 to the open/close compartment: written={written}, the text \
+                     service is in `{}` input after {} switch(es)",
+                    self.mode(),
+                    counter("mode_switches") - before
+                ),
+            );
+            self.japanese();
+        }
+
+        /// The mode button: the thing the taskbar's input indicator shows.
+        fn indicator(&mut self) {
+            let state = diagnostic("indicator").unwrap_or_default();
+            self.check(
+                "indicator/registered",
+                state == "registered",
+                format!("the text service says its mode button is `{state}`"),
+            );
+            let button = match self.framework.as_ref().map(Framework::mode_button) {
+                Some(Ok(button)) => button,
+                Some(Err(reason)) => {
+                    self.check("indicator/item", false, reason);
+                    return;
+                }
+                None => {
+                    self.check("indicator/item", false, "no thread manager".into());
+                    return;
+                }
+            };
+            let mut info = TF_LANGBARITEMINFO::default();
+            // SAFETY: the out-pointer is valid.
+            let hr = unsafe { button.GetInfo(&mut info) };
+            self.check(
+                "indicator/item",
+                hr >= 0
+                    && same_guid(&info.guidItem, &GUID_LBI_INPUTMODE)
+                    && same_guid(&info.clsidService, &CLSID_TSUBAME),
+                format!(
+                    "the language bar of this thread has an input mode item, and it is \
+                     tsubame's ({}, style {:#x})",
+                    hex(hr),
+                    info.dwStyle
+                ),
+            );
+            self.japanese();
+            let japanese = self.icon_of(&button);
+            let clicks = counter("mode_clicks");
+            let area = RECT::default();
+            // SAFETY: the rectangle outlives the call.
+            let hr = unsafe { button.OnClick(TF_LBI_CLK_LEFT, POINT::default(), &area) };
+            let off = self.mode_becomes("direct");
+            let direct = self.icon_of(&button);
+            // SAFETY: as above.
+            unsafe {
+                button.OnClick(TF_LBI_CLK_LEFT, POINT::default(), &area);
+            }
+            let on = self.mode_becomes("japanese");
+            let clicked = counter("mode_clicks") - clicks;
+            self.check(
+                "indicator/click",
+                hr >= 0 && off && on && clicked == 2,
+                format!(
+                    "a click switches to direct input: {off}, another one back: {on} ({}, \
+                     {clicked} click(s) counted)",
+                    hex(hr)
+                ),
+            );
+            match (japanese, direct) {
+                (Some(japanese), Some(direct)) => self.check(
+                    "indicator/icons",
+                    japanese.drawn > 0 && direct.drawn > 0 && japanese.pixels != direct.pixels,
+                    format!(
+                        "{0}x{0} and {1}x{1} pixels; {2} and {3} of them drawn; the two \
+                         pictures differ: {4}",
+                        japanese.size,
+                        direct.size,
+                        japanese.drawn,
+                        direct.drawn,
+                        japanese.pixels != direct.pixels
+                    ),
+                ),
+                (japanese, direct) => self.check(
+                    "indicator/icons",
+                    false,
+                    format!(
+                        "icon for Japanese input: {}, for direct input: {}",
+                        japanese.is_some(),
+                        direct.is_some()
+                    ),
+                ),
+            }
+        }
+
+        fn icon_of(&mut self, button: &ITfLangBarItemButton) -> Option<Picture> {
+            let mut icon: HICON = null_mut();
+            // SAFETY: the out-pointer is valid; the icon is ours to destroy.
+            let hr = unsafe { button.GetIcon(&mut icon) };
+            if hr < 0 || icon.is_null() {
+                return None;
+            }
+            self.icons.push(icon);
+            icon_picture(icon)
+        }
+
+        /// Draws the mode icons on a dark strip at the bottom of the probe
+        /// window (they are white, as the taskbar wants them), large and
+        /// in their own size, so that they are in the screenshot.
+        fn paint_icons(&self) {
+            if self.icons.is_empty() {
+                return;
+            }
+            // SAFETY: plain GDI calls on our own window with icons we own.
+            unsafe {
+                let dc = GetDC(self.frame);
+                PatBlt(dc, 10, 222, 560, 48, BLACKNESS);
+                for (index, icon) in self.icons.iter().take(2).enumerate() {
+                    let index = index as i32;
+                    DrawIconEx(
+                        dc,
+                        330 + index * 44,
+                        230,
+                        *icon,
+                        32,
+                        32,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                    DrawIconEx(
+                        dc,
+                        440 + index * 28,
+                        238,
+                        *icon,
+                        0,
+                        0,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                }
+                ReleaseDC(self.frame, dc);
+            }
+        }
+
+        /// One press of a key that switches the mode: the mode is `to`
+        /// afterwards, the switch happened exactly once, and the
+        /// compartment says the same.
+        fn switch(&mut self, name: &str, to: &str, press_it: impl FnOnce()) -> bool {
+            let before = counter("mode_switches");
+            press_it();
+            let arrived = self.mode_becomes(to);
+            pump(Duration::from_millis(100));
+            let switches = counter("mode_switches") - before;
+            let said = self.compartment_mode();
+            let menu = in_menu_mode();
+            let ok = arrived && self.mode() == to && switches == 1 && said == Some(to) && !menu;
+            self.check(
+                name,
+                ok,
+                format!(
+                    "the text service is in `{}` input after {switches} switch(es); the \
+                     compartments say {}; the window is left in menu mode: {menu}",
+                    self.mode(),
+                    said.unwrap_or("nothing")
+                ),
+            );
+            if menu {
+                press(VK_ESCAPE);
+            }
+            ok
+        }
+
         fn modes(&mut self, kind: &str, control: HWND) {
             self.focus(control);
+            self.japanese();
             self.clear(control);
-            press(VK_KANJI);
-            pump(Duration::from_millis(100));
-            let mode = diagnostic("mode").unwrap_or_default();
+            self.switch(&format!("{kind}/hankaku-zenkaku-off"), "direct", || {
+                press(VK_KANJI);
+            });
             type_text("neko");
-            let direct = self.expect_text(&format!("{kind}/direct-input"), control, "neko");
-            if !direct {
-                self.note(
-                    &format!("{kind}/direct-input"),
-                    format!("mode was `{mode}`"),
-                );
-            }
-            press(VK_KANJI);
-            pump(Duration::from_millis(100));
+            self.expect_text(&format!("{kind}/direct-input"), control, "neko");
+            self.switch(&format!("{kind}/hankaku-zenkaku-on"), "japanese", || {
+                press(VK_KANJI);
+            });
             self.clear(control);
             type_text("neko");
             press(VK_RETURN);
             self.expect_text(&format!("{kind}/japanese-again"), control, "ねこ");
+        }
+
+        /// The other ways to switch the mode.
+        fn mode_keys(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            // Alt+` is what a keyboard without the Japanese keys has.
+            self.switch(&format!("{kind}/alt-grave-off"), "direct", || {
+                chord(VK_MENU, VK_OEM_3);
+            });
+            type_text("neko");
+            self.expect_text(&format!("{kind}/alt-grave-direct"), control, "neko");
+            self.switch(&format!("{kind}/alt-grave-on"), "japanese", || {
+                chord(VK_MENU, VK_OEM_3);
+            });
+            // The conversion key switches Japanese input on.
+            self.switch(&format!("{kind}/henkan-prepare"), "direct", || {
+                press(VK_KANJI);
+            });
+            self.switch(&format!("{kind}/henkan-on"), "japanese", || {
+                press(VK_CONVERT);
+            });
+            // An application (or the system's own switch) writes the
+            // compartment; the text service follows.
+            let written = self.set_open(false);
+            let off = self.mode_becomes("direct");
+            self.clear(control);
+            type_text("neko");
+            let direct = wait_for(TEXT_TIMEOUT, || text_of(control) == "neko");
+            let back = self.set_open(true) && self.mode_becomes("japanese");
+            self.check(
+                &format!("{kind}/compartment-off-and-on"),
+                written && off && direct && back,
+                format!(
+                    "0 written: {written}, direct input: {off}, typed as letters: {direct}, \
+                     Japanese input again after 1 is written: {back}"
+                ),
+            );
+            self.japanese();
+        }
+
+        /// The everyday keys of a Japanese input method.
+        fn keys(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            for (name, key, expected) in [
+                ("f7-katakana", VK_F7, "ネコ"),
+                ("f8-half-width-katakana", VK_F8, "ﾈｺ"),
+                ("f9-full-width-letters", VK_F9, "ｎｅｋｏ"),
+                ("f10-letters", VK_F10, "neko"),
+            ] {
+                self.clear(control);
+                type_text("neko");
+                press(key);
+                let menu = in_menu_mode();
+                if menu {
+                    // F10 opens the menu of a window that lets it through.
+                    self.check(
+                        &format!("{kind}/{name}-menu"),
+                        false,
+                        "the key reached the window and opened its menu".into(),
+                    );
+                    press(VK_ESCAPE);
+                }
+                press(VK_RETURN);
+                self.expect_text(&format!("{kind}/{name}"), control, expected);
+            }
+            self.clear(control);
+            type_text("neko");
+            press(VK_F7);
+            press(VK_F6);
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/f6-hiragana"), control, "ねこ");
+
+            // Escape goes back one step at a time: the list, the
+            // conversion, the kana.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let class = wide(CANDIDATE_WINDOW_CLASS);
+            let listed = wait_for(Duration::from_secs(3), || {
+                // SAFETY: the class name is NUL-terminated.
+                unsafe {
+                    let window = FindWindowW(class.as_ptr(), null());
+                    !window.is_null() && IsWindowVisible(window) != 0
+                }
+            });
+            press(VK_ESCAPE);
+            let closed = wait_for(Duration::from_secs(2), || {
+                // SAFETY: as above.
+                unsafe {
+                    let window = FindWindowW(class.as_ptr(), null());
+                    window.is_null() || IsWindowVisible(window) == 0
+                }
+            });
+            let first = self.phase();
+            press(VK_ESCAPE);
+            let second = self.phase();
+            self.check(
+                &format!("{kind}/escape-levels"),
+                listed && closed && first == "converting" && second == "composing",
+                format!(
+                    "the list was open: {listed}; after one Escape it is closed: {closed} and \
+                     the text service is `{first}`; after another it is `{second}`"
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/escape-to-kana"), control, "にほんご");
+
+            // With nothing being composed, the space bar types the
+            // full-width space.
+            self.clear(control);
+            press(VK_SPACE);
+            self.expect_text(&format!("{kind}/full-width-space"), control, "\u{3000}");
+
+            // A digit picks from the open list.
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            type_text("2");
+            press(VK_RETURN);
+            let picked = wait_for(TEXT_TIMEOUT, || !text_of(control).is_empty());
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/digit-picks"),
+                picked && !got.contains('2') && self.phase() == "idle",
+                format!("the control has {}", code_points(&got)),
+            );
+
+            // Shift+Left makes the phrase shorter, Shift+Right longer. What
+            // the words become is the dictionary's business; that the keys
+            // arrive and nothing is lost is checked here.
+            self.clear(control);
+            let before = counter("resizes");
+            type_text("kyouhaharedesu");
+            press(VK_SPACE);
+            chord(VK_SHIFT, VK_LEFT);
+            let shorter = counter("resizes") - before;
+            chord(VK_SHIFT, VK_RIGHT);
+            let both = counter("resizes") - before;
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/resize-phrase"),
+                committed && shorter == 1 && both == 2,
+                format!(
+                    "resized {shorter} time(s) after Shift+Left and {both} after Shift+Right; \
+                     the control has {}",
+                    code_points(&got)
+                ),
+            );
+        }
+
+        /// Character widths, a Latin word, the cursor inside the
+        /// composition, and taking a commit back.
+        fn editing(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+
+            // Symbols and digits are full-width in Japanese input.
+            self.clear(control);
+            type_text("neko");
+            chord(VK_SHIFT, VK_OEM_2);
+            chord(VK_SHIFT, u16::from(b'1'));
+            type_text("12");
+            press(VK_RETURN);
+            self.expect_text(
+                &format!("{kind}/full-width-symbols-and-digits"),
+                control,
+                "ねこ？！１２",
+            );
+
+            // A capital letter starts a Latin word, digits included.
+            self.clear(control);
+            type_text("neko");
+            chord(VK_SHIFT, u16::from(b'W'));
+            type_text("indows11");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/latin-word"), control, "ねこWindows11");
+
+            // After two capitals a small letter is kana again.
+            self.clear(control);
+            chord(VK_SHIFT, u16::from(b'P'));
+            chord(VK_SHIFT, u16::from(b'C'));
+            type_text("wo");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/latin-abbreviation"), control, "PCを");
+
+            // The cursor moves inside the composition; keys are typed
+            // where it is.
+            self.clear(control);
+            type_text("nekosakana");
+            press(VK_LEFT);
+            press(VK_LEFT);
+            press(VK_LEFT);
+            let (mut from, mut to) = (0u32, 0u32);
+            // SAFETY: both pointers are valid for the call, which writes
+            // one number to each.
+            unsafe {
+                SendMessageW(
+                    control,
+                    EM_GETSEL,
+                    &raw mut from as WPARAM,
+                    &raw mut to as LPARAM,
+                );
+            }
+            self.note(
+                &format!("{kind}/cursor-inside"),
+                format!(
+                    "with the cursor moved three kana back in a composition of five, the \
+                     control reports its selection as {from}..{to}"
+                ),
+            );
+            type_text("ga");
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/cursor-inside"), control, "ねこがさかな");
+
+            // Delete and Backspace on either side of it.
+            self.clear(control);
+            type_text("nekogasakana");
+            press(VK_HOME);
+            press(VK_DELETE);
+            press(VK_DELETE);
+            press(VK_END);
+            press(VK_BACK);
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/delete-inside"), control, "がさか");
+
+            // Ctrl+Backspace right after a commit makes it a conversion
+            // again. That needs the committed text from the document; a
+            // control that keeps it from the text service keeps the text.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            let taken = counter("retractions");
+            let failed = counter("retractions_failed");
+            chord(VK_CONTROL, VK_BACK);
+            let taken = counter("retractions") - taken;
+            let failed = counter("retractions_failed") - failed;
+            let phase = self.phase();
+            // Out of the conversion, and commit the kana instead.
+            press(VK_ESCAPE);
+            press(VK_RETURN);
+            let expected = if taken == 1 {
+                "にほんご"
+            } else {
+                "日本語"
+            };
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == expected && self.phase() == "idle"
+            });
+            let got = text_of(control);
+            let consistent = if taken == 1 {
+                failed == 0 && phase == "converting"
+            } else {
+                taken == 0 && failed == 1 && phase == "idle"
+            };
+            self.check(
+                &format!("{kind}/take-commit-back"),
+                committed && settled && consistent,
+                format!(
+                    "taken back: {taken}, could not be: {failed}; the text service was \
+                     `{phase}` afterwards; after Escape and Enter the control has {}",
+                    code_points(&got)
+                ),
+            );
+            if kind == "richedit" {
+                self.check(
+                    &format!("{kind}/take-commit-back-works"),
+                    taken == 1,
+                    "a control that gives the text service its text lets it take a \
+                     commit back"
+                        .into(),
+                );
+            }
+
+            // The same when the text has changed since the commit: the
+            // text stays, and nothing is composed.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            // SAFETY: a NUL-terminated string.
+            unsafe {
+                SetWindowTextW(control, wide("x").as_ptr());
+            }
+            pump(KEY_PAUSE);
+            let failed = counter("retractions_failed");
+            chord(VK_CONTROL, VK_BACK);
+            let failed = counter("retractions_failed") - failed;
+            let phase = self.phase();
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/take-back-changed-text"),
+                committed && failed == 1 && phase == "idle" && got == "x",
+                format!(
+                    "could not be taken back: {failed}; the text service is `{phase}`; the \
+                     control has {}",
+                    code_points(&got)
+                ),
+            );
+        }
+
+        /// An application that is busy with its document when the keys
+        /// arrive: the text service is not let in until it is done. The
+        /// probe is that application here: it holds the document's lock
+        /// (an edit session of its own) while it types.
+        fn busy_document(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            for (name, write) in [("read", false), ("write", true)] {
+                self.clear(control);
+                let context = self
+                    .framework
+                    .as_ref()
+                    .and_then(Framework::focused_document);
+                let Some(context) = context else {
+                    self.note(
+                        &format!("{kind}/busy-document"),
+                        "the framework would not say which document has the focus".into(),
+                    );
+                    return;
+                };
+                let refused = counter("edits_refused");
+                let failures = counter("edit_failures");
+                let sessions = counter("edit_sessions");
+                let during = self.framework.as_ref().and_then(|framework| {
+                    framework.while_locked(&context, write, type_while_locked)
+                });
+                let Some(during) = during else {
+                    self.note(
+                        &format!("{kind}/busy-document-{name}-lock"),
+                        "the control did not grant the probe a lock of its own".into(),
+                    );
+                    continue;
+                };
+                // Everything typed under the lock arrives, in order, and
+                // nothing was given up on. A control that implements the
+                // framework itself makes the text service wait until the
+                // lock is gone; the compatibility layer was seen to let
+                // it in under a write lock, which is its business.
+                let arrived = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "ねこ" && self.phase() == "idle"
+                });
+                let got = text_of(control);
+                let after = counter("edit_sessions") - sessions;
+                let refused = counter("edits_refused") - refused;
+                let failures = counter("edit_failures") - failures;
+                self.check(
+                    &format!("{kind}/busy-document-{name}-lock"),
+                    arrived
+                        && (during == 0 || kind != "richedit")
+                        && after >= 1
+                        && refused == 0
+                        && failures == 0,
+                    format!(
+                        "edit sessions while the document was locked: {during}, afterwards: \
+                         {after}; refused: {refused}; failed: {failures}; the control has {}",
+                        code_points(&got)
+                    ),
+                );
+            }
+        }
+
+        /// A control that takes no text (read-only): nothing is composed
+        /// there and no key is taken from it.
+        fn read_only(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            // SAFETY: a message with plain numbers to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETREADONLY, 1, 0);
+            }
+            // The focus leaves and returns, as it does when a field
+            // becomes read-only in an application: the text service looks
+            // at a place when the focus arrives there.
+            let other = self.control("EDIT", 0, 2);
+            self.focus(other);
+            self.focus(control);
+            let eaten = counter("keys_eaten");
+            type_text("neko");
+            press(VK_SPACE);
+            let eaten = counter("keys_eaten") - eaten;
+            let policy = diagnostic("policy").unwrap_or_default();
+            let phase = self.phase();
+            let got = text_of(control);
+            self.check(
+                "read-only/nothing-composed",
+                eaten == 0 && phase == "idle" && got.is_empty(),
+                format!(
+                    "keys taken: {eaten}; the text service saw the control as `{policy}` and \
+                     is `{phase}`; the control has {}",
+                    code_points(&got)
+                ),
+            );
+            // SAFETY: as above; the other window is ours.
+            unsafe {
+                SendMessageW(control, EM_SETREADONLY, 0, 0);
+                DestroyWindow(other);
+            }
+            self.focus(control);
+        }
+
+        /// A program from somebody else: Microsoft Edge with one text box
+        /// on a page. The DLL is loaded into the browser, where the probe
+        /// cannot ask it anything; what arrives in the text box is all
+        /// there is to see (the page puts it into the window's title).
+        /// A machine without the browser, or one where its window does
+        /// not come up, is noted; once the page takes plain letters, the
+        /// conversion must arrive.
+        fn browser(&mut self) {
+            const NAME: &str = "browser/edge";
+            let Some(edge) = edge() else {
+                self.note(NAME, "Microsoft Edge is not installed here".into());
+                return;
+            };
+            if let Err(error) = select_tsubame_for(TF_IPPMF_FORSESSION) {
+                self.note(
+                    NAME,
+                    format!("tsubame could not be selected for the session: {error}"),
+                );
+                return;
+            }
+            let profile =
+                std::env::temp_dir().join(format!("tsubame-probe-edge-{}", std::process::id()));
+            let page = "data:text/html,<title>ready</title><textarea autofocus \
+                        oninput=document.title=this.value></textarea>";
+            let started = std::process::Command::new(&edge)
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .args([
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-sync",
+                    "--disable-extensions",
+                    "--disable-background-networking",
+                    "--disable-component-update",
+                    "--window-position=40,440",
+                    "--window-size=520,280",
+                ])
+                .arg(format!("--app={page}"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            let Ok(mut child) = started else {
+                self.note(NAME, "Microsoft Edge could not be started".into());
+                let _ = select_tsubame();
+                return;
+            };
+            let mut window = None;
+            wait_for(Duration::from_secs(30), || {
+                window = find_window("Chrome_WidgetWin_1", "ready");
+                window.is_some()
+            });
+            match window {
+                None => self.note(NAME, "its window did not appear within 30 s".into()),
+                Some(window) => {
+                    let foreground = take_foreground(window);
+                    pump(Duration::from_millis(500));
+                    // Direct input first: the page works and the keys
+                    // arrive.
+                    type_text("ab");
+                    let direct =
+                        wait_for(Duration::from_secs(5), || text_of(window).starts_with("ab"));
+                    let first = text_of(window);
+                    // Japanese input on, a word, converted and committed.
+                    press(VK_KANJI);
+                    type_text("nihongo");
+                    press(VK_SPACE);
+                    press(VK_RETURN);
+                    let converted = wait_for(Duration::from_secs(5), || {
+                        text_of(window).starts_with("ab日本語")
+                    });
+                    let second = text_of(window);
+                    // The title has the browser's name after the page's.
+                    let shown = |title: &str| {
+                        let text: String = title.chars().take(12).collect();
+                        code_points(&text)
+                    };
+                    // SAFETY: a message with no pointers to a window of
+                    // another program.
+                    unsafe {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                    let outcome = format!(
+                        "in the foreground: {foreground}; plain letters arrived: {direct} (title \
+                         starts {}); after 半角/全角, `nihongo`, Space, Enter the page has \
+                         日本語: {converted} (title starts {})",
+                        shown(&first),
+                        shown(&second)
+                    );
+                    if direct {
+                        self.check(NAME, converted, outcome);
+                    } else {
+                        // The page never had the keyboard: nothing was
+                        // learned about the text service.
+                        self.note(NAME, outcome);
+                    }
+                }
+            }
+            pump(Duration::from_millis(500));
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &child.id().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&profile);
+            // Back to this process alone, and to its window.
+            if let Err(error) = select_tsubame() {
+                self.note(
+                    NAME,
+                    format!("tsubame could not be selected again: {error}"),
+                );
+            }
+            take_foreground(self.frame);
+        }
+
+        /// The focus goes elsewhere in the middle of a composition: what
+        /// was on screen stays in the control it was typed into, and the
+        /// first key in the other control is not lost to direct input.
+        fn focus_changes(&mut self, first: HWND, second: HWND) {
+            self.focus(second);
+            self.japanese();
+            self.clear(second);
+            self.focus(first);
+            self.clear(first);
+            type_text("neko");
+            let unsure = counter("keys_before_policy");
+            self.focus_now(second);
+            type_text("inu");
+            press(VK_RETURN);
+            self.expect_text("focus/kana-stay-behind", first, "ねこ");
+            self.expect_text("focus/first-key-after", second, "いぬ");
+            self.note(
+                "focus/first-key-after",
+                format!(
+                    "keys that arrived before the application let the text service look at \
+                     the field: {}",
+                    counter("keys_before_policy") - unsure
+                ),
+            );
+
+            self.clear(second);
+            self.focus(first);
+            self.clear(first);
+            type_text("nihongo");
+            press(VK_SPACE);
+            self.focus_now(second);
+            type_text("neko");
+            press(VK_RETURN);
+            self.expect_text("focus/conversion-stays-behind", first, "日本語");
+            self.expect_text("focus/typing-goes-on", second, "ねこ");
+            let phase = self.phase();
+            self.check(
+                "focus/idle-afterwards",
+                phase == "idle",
+                format!("the text service is `{phase}`"),
+            );
+        }
+
+        /// Choosing another candidate than the first teaches the host;
+        /// taking the commit back at once with Ctrl+Z takes the lesson
+        /// back.
+        fn learning(&mut self, control: HWND) {
+            if self.learning_was.is_none() {
+                self.note(
+                    "learning/undo",
+                    "skipped: this host keeps nothing for the user (an elevated program's \
+                     host does not)"
+                        .into(),
+                );
+                return;
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let on = set_learning(true);
+            let before = user_data().map_or(u32::MAX, |status| status.lessons);
+            type_text("sakana");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            let learned = user_data().map_or(0, |status| status.lessons);
+            self.check(
+                "learning/choice-teaches",
+                on && committed && learned > before,
+                format!(
+                    "learning switched on: {on}; lessons before the second candidate was \
+                     committed: {before}, after: {learned}"
+                ),
+            );
+            let undone = counter("commits_undone");
+            chord(VK_CONTROL, u16::from(b'Z'));
+            pump(Duration::from_millis(300));
+            let after = user_data().map_or(u32::MAX, |status| status.lessons);
+            let undone = counter("commits_undone") - undone;
+            self.check(
+                "learning/undo",
+                undone == 1 && after == before,
+                format!(
+                    "Ctrl+Z right after the commit: {undone} commit(s) taken back, lessons \
+                     now: {after}"
+                ),
+            );
+            set_learning(false);
+        }
+
+        /// The user's own words: a file as Google Japanese Input exports
+        /// it is imported with the command-line tool of the package, a
+        /// word from it is typed, and the words are removed again.
+        fn user_dictionary(&mut self, control: HWND) {
+            let name = "user-dictionary/import";
+            let Some(before) = user_data().filter(|status| status.available) else {
+                self.note(name, "skipped: this host keeps nothing for the user".into());
+                return;
+            };
+            let Some(tool) = command_line_tool() else {
+                self.note(name, "skipped: tsubame.exe is not next to the probe".into());
+                return;
+            };
+            // Reading, word, part of speech, comment, separated by tabs: the
+            // format of the export. The words are made up, so that no
+            // dictionary has them.
+            const READING: &str = "つばめてすと";
+            const WORDS: [&str; 2] = ["燕試験語", "ツバメ試験"];
+            let file =
+                std::env::temp_dir().join(format!("tsubame-probe-{}.txt", std::process::id()));
+            let export = format!(
+                "# made by tsubame-tsf-probe\n{READING}\t{}\t名詞\tprobe\n{READING}\t{}\t名詞\t\n",
+                WORDS[0], WORDS[1]
+            );
+            if std::fs::write(&file, export).is_err() {
+                self.check(name, false, "could not write the file to import".into());
+                return;
+            }
+            let run = |arguments: &[&std::ffi::OsStr]| {
+                std::process::Command::new(&tool)
+                    .args(arguments)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            let entries = || user_data().map_or(u32::MAX, |status| status.entries);
+            let dry = run(&[
+                "userdict".as_ref(),
+                "import".as_ref(),
+                file.as_os_str(),
+                "--dry-run".as_ref(),
+            ]);
+            let untouched = entries() == before.entries;
+            let imported = run(&["userdict".as_ref(), "import".as_ref(), file.as_os_str()]);
+            let now = entries();
+            let _ = std::fs::remove_file(&file);
+            self.check(
+                name,
+                dry && untouched && imported && now == before.entries + 2,
+                format!(
+                    "--dry-run succeeded: {dry} and changed nothing: {untouched}; the import \
+                     succeeded: {imported}; entries before: {}, after: {now}",
+                    before.entries
+                ),
+            );
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("tsubametesuto");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let typed = wait_for(TEXT_TIMEOUT, || WORDS.contains(&text_of(control).as_str()));
+            let got = text_of(control);
+            self.check(
+                "user-dictionary/typed",
+                typed,
+                format!(
+                    "the imported word is the first candidate for its reading: the control \
+                     has {}",
+                    code_points(&got)
+                ),
+            );
+            let removed = WORDS.iter().all(|word| {
+                run(&[
+                    "userdict".as_ref(),
+                    "remove".as_ref(),
+                    READING.as_ref(),
+                    word.as_ref(),
+                ])
+            });
+            let after = entries();
+            self.check(
+                "user-dictionary/remove",
+                removed && after == before.entries,
+                format!("removed: {removed}; entries now: {after}"),
+            );
+        }
+
+        /// The host pushes a better answer after the first one. It may
+        /// replace the first candidate while the user has not touched the
+        /// conversion, and must not afterwards.
+        fn updates(&mut self, kind: &str, control: HWND) {
+            let Some(host) = self.host.clone() else {
+                self.note(
+                    &format!("{kind}/updates"),
+                    "skipped: no --host given".into(),
+                );
+                return;
+            };
+            // The installed host has no source of second answers yet; one
+            // is started here with the stand-in the host has for tests,
+            // which answers again after a delay with the conversion that
+            // starts like the second-best candidate.
+            let killed = kill_host();
+            pump(Duration::from_millis(300));
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+                "--quiet".into(),
+                "--stub-late-updates".into(),
+                STUB_UPDATE_DELAY_MS.to_string().into(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let spawned = spawn_host(&host, &arguments).is_ok();
+            let up = wait_for(Duration::from_secs(60), || {
+                pump(Duration::from_millis(250));
+                self.host_status() == Some(true)
+            });
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let ready = up && self.wait_for_engine(Duration::from_secs(60));
+            self.check(
+                &format!("{kind}/updates-host"),
+                killed && spawned && ready,
+                format!(
+                    "the old host was stopped: {killed}; one that pushes updates was started: \
+                     {spawned}, is ready: {up}, and the text service uses it: {ready}"
+                ),
+            );
+            if ready {
+                // Untouched: the update replaces what Space showed.
+                let (applied, ticks) = (counter("updates_applied"), counter("ticks"));
+                type_text("nihongo");
+                press(VK_SPACE);
+                let arrived = wait_for(Duration::from_secs(3), || {
+                    counter("updates_applied") > applied
+                });
+                press(VK_RETURN);
+                let committed = wait_for(TEXT_TIMEOUT, || {
+                    !text_of(control).is_empty() && self.phase() == "idle"
+                });
+                let got = text_of(control);
+                self.check(
+                    &format!("{kind}/update-applied"),
+                    arrived && committed && got != "日本語",
+                    format!(
+                        "an update was applied to the untouched conversion: {arrived} (the \
+                         timer looked {} time(s)); the control has {}",
+                        counter("ticks") - ticks,
+                        code_points(&got)
+                    ),
+                );
+
+                // Touched before the update arrives: the choice stands.
+                self.clear(control);
+                let applied = counter("updates_applied");
+                type_text("nihongo");
+                press(VK_SPACE);
+                press(VK_DOWN);
+                pump(Duration::from_millis(u64::from(STUB_UPDATE_DELAY_MS) + 800));
+                let kept = counter("updates_applied") == applied;
+                press(VK_RETURN);
+                let committed = wait_for(TEXT_TIMEOUT, || {
+                    !text_of(control).is_empty() && self.phase() == "idle"
+                });
+                let got = text_of(control);
+                self.check(
+                    &format!("{kind}/update-leaves-a-choice-alone"),
+                    kept && committed,
+                    format!(
+                        "no update was applied after the selection moved: {kept}; the \
+                         control has {}",
+                        code_points(&got)
+                    ),
+                );
+            }
+            // Back to a host as the text service starts it. The text
+            // service notices that its host is gone when it next needs it:
+            // a key is typed for that, and thrown away afterwards.
+            self.clear(control);
+            kill_host();
+            pump(Duration::from_millis(300));
+            type_text("a");
+            let until = Instant::now() + Duration::from_secs(60);
+            let mut back = false;
+            while Instant::now() < until {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(250));
+                if self.host_status() == Some(true) && self.engine_ready() {
+                    back = true;
+                    break;
+                }
+            }
+            self.clear(control);
+            self.check(
+                &format!("{kind}/updates-host-replaced"),
+                back,
+                format!("the text service started an ordinary host again: {back}"),
+            );
         }
 
         /// A composition must survive the host being killed under it.
@@ -534,14 +2061,10 @@ mod probe {
                 return;
             }
             self.focus(control);
+            self.japanese();
             self.clear(control);
             type_text("ne");
-            let killed = std::process::Command::new("taskkill")
-                .args(["/F", "/IM", "tsubame-host.exe"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
+            let killed = kill_host();
             pump(Duration::from_millis(300));
             // The host is gone: this key cannot be converted now. It must
             // neither be lost nor hang the application.
@@ -590,6 +2113,59 @@ mod probe {
             // SAFETY: the window is ours.
             unsafe {
                 DestroyWindow(password);
+            }
+
+            // A field whose text must not be kept, as a private browser
+            // window's: Japanese input works, and nothing is learned.
+            let private = self.control("EDIT", 0, 2);
+            match set_input_scope(private, IS_PRIVATE) {
+                Ok(()) => {
+                    self.focus(private);
+                    self.japanese();
+                    let policy = diagnostic("policy").unwrap_or_default();
+                    if self.learning_was.is_some() {
+                        set_learning(true);
+                    }
+                    let before = user_data().filter(|status| status.available);
+                    // The second candidate: a choice an ordinary field
+                    // would learn from.
+                    type_text("sakana");
+                    press(VK_SPACE);
+                    press(VK_SPACE);
+                    press(VK_RETURN);
+                    let converted = wait_for(TEXT_TIMEOUT, || {
+                        let text = text_of(private);
+                        !text.is_empty() && !text.is_ascii() && self.phase() == "idle"
+                    });
+                    let got = text_of(private);
+                    let after = user_data().filter(|status| status.available);
+                    if self.learning_was.is_some() {
+                        set_learning(false);
+                    }
+                    let kept = match (&before, &after) {
+                        (Some(before), Some(after)) => after.lessons == before.lessons,
+                        _ => true,
+                    };
+                    self.check(
+                        "private-scope/converts-and-keeps-nothing",
+                        policy == "private" && converted && kept,
+                        format!(
+                            "policy `{policy}`, the control has {}; lessons before: {}, after: {}",
+                            code_points(&got),
+                            before
+                                .map_or("not kept by this host".into(), |s| s.lessons.to_string()),
+                            after.map_or("not kept by this host".into(), |s| s.lessons.to_string()),
+                        ),
+                    );
+                }
+                Err(reason) => self.note(
+                    "private-scope/converts-and-keeps-nothing",
+                    format!("skipped: {reason}"),
+                ),
+            }
+            // SAFETY: the window is ours.
+            unsafe {
+                DestroyWindow(private);
             }
 
             // A field that only says "password" through its input scope,
@@ -930,6 +2506,13 @@ mod probe {
 
     /// Selects tsubame as the input method of this process.
     fn select_tsubame() -> Result<(), String> {
+        select_tsubame_for(TF_IPPMF_FORPROCESS)
+    }
+
+    /// Selects tsubame as the input method of this process
+    /// (`TF_IPPMF_FORPROCESS`) or of every program of the session
+    /// (`TF_IPPMF_FORSESSION`).
+    fn select_tsubame_for(scope: u32) -> Result<(), String> {
         let profiles: ITfInputProcessorProfileMgr =
             create_instance(&CLSID_TF_InputProcessorProfiles)
                 .map_err(|hr| format!("no profile manager: {}", hex(hr)))?;
@@ -941,9 +2524,7 @@ mod probe {
                 &CLSID_TSUBAME,
                 &PROFILE_TSUBAME,
                 null_mut(),
-                TF_IPPMF_FORPROCESS
-                    | TF_IPPMF_ENABLEPROFILE
-                    | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+                scope | TF_IPPMF_ENABLEPROFILE | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
             )
         };
         if hr < 0 {
@@ -1023,7 +2604,7 @@ mod probe {
                 80,
                 80,
                 600,
-                280,
+                340,
                 null_mut(),
                 null_mut(),
                 null_mut(),
@@ -1038,6 +2619,9 @@ mod probe {
             frame,
             host,
             screenshot,
+            framework: None,
+            icons: Vec::new(),
+            learning_was: None,
             failures: Vec::new(),
             notes: Vec::new(),
         };
@@ -1104,25 +2688,68 @@ mod probe {
         if !ready {
             return finish(probe);
         }
-        let mode = diagnostic("mode").unwrap_or_default();
-        probe.check(
-            "setup/mode",
-            mode == "japanese",
-            format!("a newly selected tsubame is in `{mode}` input"),
-        );
+        match Framework::open() {
+            Ok(framework) => probe.framework = Some(framework),
+            Err(reason) => probe.check("setup/framework", false, reason),
+        }
+        // On a real machine the host is the user's own: what the probe
+        // types must not be learned as if they had typed it.
+        if let Some(status) = user_data().filter(|status| status.available) {
+            let off = set_learning(false);
+            probe.learning_was = Some(status.learning);
+            probe.check(
+                "setup/learning-off",
+                off,
+                format!(
+                    "learning was {}; switched off while the probe types: {off}",
+                    if status.learning { "on" } else { "off" }
+                ),
+            );
+        }
+        probe.starting_mode();
+        probe.indicator();
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.modes("richedit", rich);
+        probe.mode_keys("richedit", rich);
+        probe.keys("richedit", rich);
+        probe.editing("richedit", rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.modes("edit", plain);
+        probe.keys("edit", plain);
+        probe.editing("edit", plain);
+        probe.busy_document("richedit", rich);
+        probe.busy_document("edit", plain);
+        probe.read_only(rich);
+        probe.focus_changes(rich, plain);
+        probe.focus_changes(plain, rich);
+        probe.learning(rich);
+        probe.user_dictionary(rich);
         probe.secrets();
         probe.host_death("richedit", rich);
+        probe.updates("richedit", rich);
+        if expect_medium {
+            // Once is enough, and as an ordinary program.
+            probe.browser();
+        }
         finish(probe)
     }
 
     fn finish(mut probe: Probe) -> i32 {
+        if let Some(on) = probe.learning_was {
+            // The host may be starting: one of the tests replaces it.
+            let restored = wait_for(Duration::from_secs(20), || set_learning(on));
+            probe.check(
+                "cleanup/learning",
+                restored,
+                format!(
+                    "learning is {} again, as it was: {restored}",
+                    if on { "on" } else { "off" }
+                ),
+            );
+        }
         let report = diagnostics();
         if let Some(report) = &report {
             println!("probe: diagnostics of the text service in this process:");
@@ -1142,10 +2769,14 @@ mod probe {
                 probe.check(&format!("health/{name}"), false, format!("{bad}: {value}"));
             }
         }
-        // SAFETY: the window is ours.
+        // SAFETY: the window and the icons are ours.
         unsafe {
+            for icon in probe.icons.drain(..) {
+                DestroyIcon(icon);
+            }
             DestroyWindow(probe.frame);
         }
+        probe.framework = None;
         pump(Duration::from_millis(100));
         if probe.failures.is_empty() {
             println!("probe: all checks passed");

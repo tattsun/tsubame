@@ -31,6 +31,22 @@
 //!   of panicking.
 //! * **One thread.** The service belongs to the thread that created it; a
 //!   call from any other thread is refused before it touches anything.
+//!
+//! # Japanese or direct input
+//!
+//! The mode is not the service's own: it lives in two compartments of the
+//! thread, where the system, the application and other components read
+//! and set it. `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` says whether the
+//! input method is on; `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`
+//! says what it types when it is on. tsubame has two modes, hiragana and
+//! direct input, and maps them like this: Japanese input is on when the
+//! first compartment is non-zero *and* the second has the "native" bit (a
+//! compartment that was never set counts as having it). Whoever changes
+//! either compartment, tsubame follows; when tsubame switches (a key, the
+//! mode button), it writes them.
+//!
+//! **The service starts in the mode the compartments say**, and in direct
+//! input if they say nothing. See [`starting_mode`] for why.
 
 use core::ffi::c_void;
 use core::mem::offset_of;
@@ -38,16 +54,20 @@ use core::ptr;
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use tsubame_frontend::{HostEngine, Machine, Outcome, Phase, Policy};
+use tsubame_frontend::machine::Stats;
+use tsubame_frontend::{HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_KANJI;
 use windows_sys::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ,
-    TF_ES_READWRITE, TF_TMAE_SECUREMODE,
+    CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE,
+    TF_CONVERSIONMODE_ROMAN, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_MOD_ALT, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
@@ -58,14 +78,18 @@ use crate::com::{
     ITfCompartmentEventSinkVtbl, ITfCompartmentMgr, ITfCompositionSink, ITfCompositionSinkVtbl,
     ITfContext, ITfDisplayAttributeProvider, ITfDisplayAttributeProviderVtbl, ITfDocumentMgr,
     ITfEditSession, ITfEditSessionVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl, ITfKeystrokeMgr,
-    ITfSource, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextInputProcessorExVtbl,
-    ITfTextLayoutSink, ITfTextLayoutSinkVtbl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSinkVtbl, IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, S_OK, WPARAM,
-    create_instance, current_thread, new_object, object_add_ref, object_data,
+    ITfLangBarItemMgr, ITfSource, ITfTextInputProcessor, ITfTextInputProcessorEx,
+    ITfTextInputProcessorExVtbl, ITfTextLayoutSink, ITfTextLayoutSinkVtbl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl, IUnknown, IUnknownVtbl, Interface, LPARAM,
+    RECT, S_OK, WPARAM, create_instance, current_thread, new_object, object_add_ref, object_data,
     object_query_interface, object_release, same_guid, variant_as_i32, variant_i32,
 };
 use crate::edit::{self, Atoms, Doc, same_context};
-use crate::guids::{DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT};
+use crate::guids::{
+    DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE, PRESERVED_KANJI,
+};
+use crate::modebar::{self, ModeButton};
+use crate::ticker::Ticker;
 use crate::trace::{self, Counter, Gauges, Timer};
 use crate::window::CandidateWindow;
 use crate::{guard, host, keys};
@@ -73,9 +97,85 @@ use crate::{guard, host, keys};
 /// Most pieces of committed text that may wait for an edit session.
 const MAX_WAITING_COMMITS: usize = 64;
 
+/// A change to a document that waits for an edit session.
+#[derive(Debug)]
+enum Pending {
+    /// Final text, UTF-16.
+    Commit(Vec<u16>),
+    /// The text of the last commit, UTF-16, which is to become the
+    /// composition again (Ctrl+Backspace).
+    Retract(Vec<u16>),
+}
+
 /// How many edits in a row an application may refuse before tsubame stops
 /// composing in that place.
 const MAX_REFUSALS: u32 = 3;
+
+/// How often a conversion on screen looks for a better one pushed by the
+/// host.
+const POLL_INTERVAL_MS: u32 = 25;
+
+/// How long after activation the candidate window is prepared, if the
+/// application is idle then (a timer message is the last thing a message
+/// loop delivers).
+const WARM_UP_AFTER_MS: u32 = 200;
+
+/// How long after the conversion it keeps looking. A better answer that
+/// comes later than this would replace text the user has been reading for
+/// a while; it is dropped instead.
+const POLL_FOR: Duration = Duration::from_millis(1500);
+
+/// What the conversion-mode compartment holds for the one mode tsubame has
+/// besides direct input: hiragana, typed in romaji.
+const HIRAGANA: u32 =
+    TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
+
+/// The key left of `1` on a US keyboard.
+const VK_OEM_3: u32 = 0xC0;
+
+/// The keys that switch the mode however the application handles its
+/// keyboard: they are registered with the framework ("preserved"), which
+/// then reports them through `OnPreservedKey`, also when Alt is held.
+const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
+    (
+        PRESERVED_KANJI,
+        TF_PRESERVEDKEY {
+            uVKey: VK_KANJI as u32,
+            uModifiers: TF_MOD_IGNORE_ALL_MODIFIER,
+        },
+    ),
+    (
+        PRESERVED_ALT_GRAVE,
+        TF_PRESERVEDKEY {
+            uVKey: VK_OEM_3,
+            uModifiers: TF_MOD_ALT,
+        },
+    ),
+];
+
+/// Japanese (true) or direct input, from what the two mode compartments
+/// hold (`None`: never set).
+fn mode_of(open: Option<i32>, conversion: Option<i32>) -> Option<bool> {
+    let native = conversion.is_none_or(|mode| mode as u32 & TF_CONVERSIONMODE_NATIVE != 0);
+    open.map(|open| open != 0 && native)
+}
+
+/// The mode the service starts in on a thread.
+///
+/// It follows the compartments, and starts in **direct input** when they
+/// say nothing. The first milestone forced Japanese input on every
+/// activation because it had no way to show the mode; that also threw away
+/// what the user (or an application: a form field that asks for
+/// alphanumeric input) had set, every time the focus came to a new
+/// thread. The compartments are the system's record of what the user
+/// wants; Windows carries it from one application to the next for input
+/// methods that keep their mode there, and both Microsoft's and Google's
+/// Japanese input methods come up in direct input in an application
+/// nobody has typed Japanese in yet. Now that the mode is visible and can
+/// be switched with the standard keys, tsubame does the same.
+fn starting_mode(open: Option<i32>, conversion: Option<i32>) -> bool {
+    mode_of(open, conversion).unwrap_or(false)
+}
 
 // ---------------------------------------------------------------------------
 // The COM object of the class
@@ -361,9 +461,29 @@ struct State {
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
     keystrokes: Option<ITfKeystrokeMgr>,
-    /// The compartment that holds Japanese/direct input for this thread.
+    /// Whether the mode keys are registered with the framework.
+    preserved: bool,
+    /// The compartment that says whether the input method is on, for this
+    /// thread.
     mode: Option<ITfCompartment>,
     mode_sink: Option<(ITfSource, u32)>,
+    /// The compartment that says what the input method types when on.
+    conversion: Option<ITfCompartment>,
+    conversion_sink: Option<(ITfSource, u32)>,
+    /// The compartments are being written by us: their sinks stay quiet.
+    publishing: bool,
+    /// The mode button, and the language bar it was added to.
+    button: Option<ModeButton>,
+    language_bar: Option<ITfLangBarItemMgr>,
+    /// The timer that looks for pushed updates, and when it gives up.
+    ticker: Option<Ticker>,
+    /// Whether the candidate window has been prepared (or used) on this
+    /// thread; until then the timer's first tick does that.
+    warm: bool,
+    polling_until: Option<Instant>,
+    /// The last key press that went on to the application, so that it is
+    /// counted once however often the framework asks about it.
+    passed: Option<(WPARAM, LPARAM)>,
     /// The document that has the focus.
     focus: Option<ITfContext>,
     /// Whether the policy of `focus` has been established. Until it has,
@@ -372,8 +492,8 @@ struct State {
     layout_sink: Option<(ITfSource, u32)>,
     /// The composition that is open in a document, if any.
     doc: Option<Doc>,
-    /// Final text that waits for an edit session, with its document.
-    commits: Vec<(ITfContext, Vec<u16>)>,
+    /// What waits for an edit session, in order, each with its document.
+    commits: Vec<(ITfContext, Pending)>,
     window: Option<CandidateWindow>,
     /// Where the focused text last was.
     anchor: Option<RECT>,
@@ -474,24 +594,64 @@ fn register_atoms() -> Atoms {
     }
 }
 
-/// Japanese (true) or direct input as the compartment has it; `None` if it
-/// was never set.
-fn read_mode(compartment: &ITfCompartment) -> Option<bool> {
+/// A compartment of the thread.
+fn thread_compartment(thread_manager: &ITfThreadMgr, id: &GUID) -> Option<ITfCompartment> {
+    let manager = thread_manager.cast::<ITfCompartmentMgr>().ok()?;
+    let mut raw = ptr::null_mut();
+    // SAFETY: the identifier and out-pointer are valid; the compartment
+    // comes with a reference for us.
+    unsafe {
+        if manager.GetCompartment(id, &mut raw) < 0 {
+            return None;
+        }
+        ITfCompartment::from_raw(raw)
+    }
+}
+
+/// The number a compartment holds; `None` if it was never set (or holds
+/// something else).
+fn read_number(compartment: &ITfCompartment) -> Option<i32> {
     let mut value = VARIANT::default();
     // SAFETY: the VARIANT is initialized and cleared after use.
     unsafe {
         let hr = compartment.GetValue(&mut value);
-        let open = variant_as_i32(&value).map(|number| number != 0);
+        let number = variant_as_i32(&value);
         VariantClear(&mut value);
-        if hr == S_OK { open } else { None }
+        if hr == S_OK { number } else { None }
     }
 }
 
-fn write_mode(compartment: &ITfCompartment, client: u32, open: bool) {
-    let value = variant_i32(i32::from(open));
+fn write_number(compartment: &ITfCompartment, client: u32, number: i32) {
+    let value = variant_i32(number);
     // SAFETY: the VARIANT holds a plain integer and outlives the call.
     unsafe {
         compartment.SetValue(client, &value);
+    }
+}
+
+/// The thread's language bar item manager, where the mode button goes.
+fn language_bar(thread_manager: &ITfThreadMgr) -> Option<ITfLangBarItemMgr> {
+    type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+    if let Ok(manager) = thread_manager.cast::<ITfLangBarItemMgr>() {
+        return Some(manager);
+    }
+    // The framework's own way to get it, for a thread manager that does
+    // not answer for the interface; looked up by name like the category
+    // manager's.
+    // SAFETY: the names are NUL-terminated. The function, if present, has
+    // the signature documented in msctf.h (one out-pointer, HRESULT).
+    unsafe {
+        let module = GetModuleHandleW(crate::com::wide("msctf.dll").as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let function = GetProcAddress(module, c"TF_CreateLangBarItemMgr".as_ptr().cast())?;
+        let create: Create = core::mem::transmute(function);
+        let mut raw = ptr::null_mut();
+        if create(&mut raw) < 0 {
+            return None;
+        }
+        ITfLangBarItemMgr::from_raw(raw)
     }
 }
 
@@ -561,7 +721,40 @@ impl State {
             open: self.machine.is_open(),
             phase: self.machine.phase(),
             policy: self.machine.policy(),
+            indicator: self.button.is_some() && self.language_bar.is_some(),
+            stalls: self.engine.link().stalls(),
         });
+    }
+
+    /// Tells the state machine about a key press that goes on to the
+    /// application, once per press: this is how it notices that the user
+    /// takes back what was just committed.
+    fn key_passed(&mut self, event: &KeyEvent, wparam: WPARAM, lparam: LPARAM) {
+        // Bit 30 of the message's flags: the key was already down, so this
+        // is a repeat, which counts again. Otherwise the same message seen
+        // twice is the framework asking twice about one press.
+        let repeat = lparam & (1 << 30) != 0;
+        if !repeat && self.passed == Some((wparam, lparam)) {
+            return;
+        }
+        self.passed = Some((wparam, lparam));
+        let before = self.machine.stats();
+        self.machine.key_passed(event, &mut self.engine);
+        self.account(before);
+    }
+
+    /// Counts what the state machine has done since `before`.
+    fn account(&self, before: Stats) {
+        let now = self.machine.stats();
+        if now.commits_undone != before.commits_undone {
+            trace::count(Counter::CommitsUndone);
+        }
+        if now.resizes != before.resizes {
+            trace::count(Counter::Resizes);
+        }
+        if now.updates_applied != before.updates_applied {
+            trace::count(Counter::UpdatesApplied);
+        }
     }
 }
 
@@ -573,13 +766,23 @@ impl Core {
                 thread_manager: None,
                 client: 0,
                 secure: false,
-                machine: Machine::new(true),
+                machine: Machine::new(false),
                 engine: HostEngine::new(host::link_options()),
                 atoms: Atoms::default(),
                 thread_sink: None,
                 keystrokes: None,
+                preserved: false,
                 mode: None,
                 mode_sink: None,
+                conversion: None,
+                conversion_sink: None,
+                publishing: false,
+                button: None,
+                language_bar: None,
+                ticker: None,
+                warm: false,
+                polling_until: None,
+                passed: None,
                 focus: None,
                 policy_known: false,
                 layout_sink: None,
@@ -643,45 +846,89 @@ impl Core {
             (hr >= 0).then_some((source, cookie))
         });
 
-        // Japanese or direct input is kept in a compartment of the thread,
-        // where the system and other components can see and change it.
-        let mode = thread_manager
-            .cast::<ITfCompartmentMgr>()
-            .ok()
-            .and_then(|manager| {
-                let mut raw = ptr::null_mut();
-                // SAFETY: the identifier and out-pointer are valid; the
-                // compartment comes with a reference for us.
-                unsafe {
-                    if manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &mut raw) < 0 {
-                        return None;
-                    }
-                    ITfCompartment::from_raw(raw)
-                }
-            });
-        // Activation starts in Japanese input, whatever the compartment was
-        // left at (the system leaves it closed on a thread that began with
-        // a keyboard layout, and another input method leaves its own
-        // state). There is no mode indicator yet, so a text service that
-        // came up in direct input would look as if it did nothing.
-        if let Some(compartment) = &mode
-            && read_mode(compartment) != Some(true)
-        {
-            write_mode(compartment, client, true);
+        // The mode keys. Without them the keys still arrive through the
+        // key event sink in most applications; this makes the framework
+        // itself deliver them.
+        let mut preserved = true;
+        for (id, key) in &PRESERVED_KEYS {
+            let description = crate::com::wide("tsubame: Japanese input on/off");
+            // SAFETY: the pointers are valid for the call and the length
+            // is that of the description without its terminator.
+            let hr = unsafe {
+                keystrokes.PreserveKey(
+                    client,
+                    id,
+                    key,
+                    description.as_ptr(),
+                    description.len() as u32 - 1,
+                )
+            };
+            if hr < 0 {
+                preserved = false;
+                trace::note("a mode key could not be preserved", i64::from(hr));
+            }
         }
-        let open = true;
-        let mode_sink = mode
-            .as_ref()
-            .and_then(|compartment| compartment.cast::<ITfSource>().ok())
-            .and_then(|source| {
-                let sink = new_object(ModeSink(Rc::clone(self)));
-                let mut cookie = 0;
-                // SAFETY: as above, for an ITfCompartmentEventSink.
-                let hr =
-                    unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, sink, &mut cookie) };
-                release(sink);
-                (hr >= 0).then_some((source, cookie))
-            });
+
+        // Japanese or direct input is kept in compartments of the thread,
+        // where the system and other components can see and change it.
+        let mode = thread_compartment(&thread_manager, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+        let conversion = thread_compartment(
+            &thread_manager,
+            &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        );
+        let conversion_mode = conversion.as_ref().and_then(read_number);
+        let open = starting_mode(mode.as_ref().and_then(read_number), conversion_mode);
+        if let (Some(compartment), None) = (&conversion, conversion_mode) {
+            // Nobody has said what "on" types here: for tsubame, hiragana.
+            write_number(compartment, client, HIRAGANA as i32);
+        }
+        let watch = |compartment: &Option<ITfCompartment>| {
+            compartment
+                .as_ref()
+                .and_then(|compartment| compartment.cast::<ITfSource>().ok())
+                .and_then(|source| {
+                    let sink = new_object(ModeSink(Rc::clone(self)));
+                    let mut cookie = 0;
+                    // SAFETY: as above, for an ITfCompartmentEventSink.
+                    let hr = unsafe {
+                        source.AdviseSink(&ITfCompartmentEventSink::IID, sink, &mut cookie)
+                    };
+                    release(sink);
+                    (hr >= 0).then_some((source, cookie))
+                })
+        };
+        let mode_sink = watch(&mode);
+        let conversion_sink = watch(&conversion);
+
+        // The mode button, for the input indicator of the taskbar. It
+        // holds the service weakly: the system may keep the button longer
+        // than the service lives.
+        let weak = Rc::downgrade(self);
+        let button = ModeButton::create(
+            open,
+            Rc::new(move || {
+                if let Some(core) = weak.upgrade() {
+                    core.mode_clicked();
+                }
+            }),
+        );
+        let language_bar = language_bar(&thread_manager).filter(|bar| {
+            // SAFETY: the button is a live ITfLangBarItem; the language
+            // bar takes its own reference.
+            let hr = unsafe { bar.AddItem(button.as_raw()) };
+            if hr < 0 {
+                trace::note("the mode button was refused", i64::from(hr));
+            }
+            hr >= 0
+        });
+
+        // The timer that looks for pushed updates; it does not run yet.
+        let weak = Rc::downgrade(self);
+        let ticker = Ticker::create(Rc::new(move || {
+            if let Some(core) = weak.upgrade() {
+                core.tick();
+            }
+        }));
         let atoms = register_atoms();
 
         {
@@ -694,9 +941,26 @@ impl Core {
             state.machine = Machine::new(open);
             state.atoms = atoms;
             state.keystrokes = Some(keystrokes);
+            state.preserved = preserved;
             state.thread_sink = thread_sink;
             state.mode = mode;
             state.mode_sink = mode_sink;
+            state.conversion = conversion;
+            state.conversion_sink = conversion_sink;
+            state.publishing = false;
+            state.button = Some(button);
+            state.language_bar = language_bar;
+            // The first tick, when the application has nothing else to do,
+            // prepares the candidate window.
+            state.warm = state.window.is_some();
+            if !state.warm
+                && let Some(ticker) = &ticker
+            {
+                ticker.start(WARM_UP_AFTER_MS);
+            }
+            state.ticker = ticker;
+            state.polling_until = None;
+            state.passed = None;
             state.foreground = true;
         }
 
@@ -734,6 +998,14 @@ impl Core {
         let keystrokes = state.keystrokes.take();
         let mode = state.mode.take();
         let mode_sink = state.mode_sink.take();
+        let conversion = state.conversion.take();
+        let conversion_sink = state.conversion_sink.take();
+        let button = state.button.take();
+        let language_bar = state.language_bar.take();
+        let ticker = state.ticker.take();
+        state.polling_until = None;
+        state.passed = None;
+        state.preserved = false;
         let layout_sink = state.layout_sink.take();
         let focus = state.focus.take();
         let doc = state.doc.take();
@@ -741,7 +1013,7 @@ impl Core {
         let commits = core::mem::take(&mut state.commits);
         // A new engine: dropping the old one closes its connection.
         let engine = core::mem::replace(&mut state.engine, HostEngine::new(host::link_options()));
-        state.machine = Machine::new(true);
+        state.machine = Machine::new(false);
         state.policy_known = false;
         state.tested = None;
         state.anchor = None;
@@ -751,19 +1023,36 @@ impl Core {
         // SAFETY: the cookies and the client identifier are the ones the
         // sinks were installed with.
         unsafe {
-            for (source, cookie) in [thread_sink, mode_sink, layout_sink].into_iter().flatten() {
+            for (source, cookie) in [thread_sink, mode_sink, conversion_sink, layout_sink]
+                .into_iter()
+                .flatten()
+            {
                 source.UnadviseSink(cookie);
             }
             if let Some(keystrokes) = &keystrokes {
+                for (id, key) in &PRESERVED_KEYS {
+                    keystrokes.UnpreserveKey(id, key);
+                }
                 keystrokes.UnadviseKeyEventSink(client);
             }
+            if let (Some(bar), Some(button)) = (&language_bar, &button) {
+                bar.RemoveItem(button.as_raw());
+            }
         }
+        if let Some(button) = &button {
+            button.disconnect();
+        }
+        // The ticker's window is destroyed here, on its thread.
+        drop(ticker);
         drop((
             window,
             doc,
             commits,
             focus,
             mode,
+            conversion,
+            button,
+            language_bar,
             keystrokes,
             engine,
             thread_manager,
@@ -825,7 +1114,9 @@ impl Core {
                     // Leaving a composition behind: commit it where it is.
                     let out = state.machine.finish(&mut state.engine);
                     if let (Some(text), Some(home)) = (out.commit, &home) {
-                        state.commits.push((home.clone(), utf16(&text)));
+                        state
+                            .commits
+                            .push((home.clone(), Pending::Commit(utf16(&text))));
                     }
                     flush = home;
                 } else if state.doc.is_some() {
@@ -836,6 +1127,7 @@ impl Core {
                 state.anchor = None;
                 state.awaiting_layout = false;
                 state.tested = None;
+                state.passed = None;
                 state.refusals = 0;
                 if let Some(window) = &state.window {
                     window.hide();
@@ -863,7 +1155,7 @@ impl Core {
                 if moved {
                     self.watch_layout(context);
                 }
-                self.inspect(context);
+                self.inspect(context, false);
             }
             None => self.settle(None, Policy::Disabled),
         }
@@ -899,20 +1191,32 @@ impl Core {
         }
     }
 
-    /// Establishes what may be done in `context`.
-    fn inspect(self: &Rc<Self>, context: &ITfContext) {
+    /// Establishes what may be done in `context`. `at_key`: a key is
+    /// waiting for the answer.
+    fn inspect(self: &Rc<Self>, context: &ITfContext, at_key: bool) {
         let secure = match self.active() {
             Some(state) => state.secure,
             None => return,
         };
         if secure || edit::is_closed_to_input(context) {
             self.settle(Some(context), Policy::Disabled);
-        } else {
-            // Reading the input scopes needs a read lock on the document.
-            // If it is refused the policy stays unknown, which means
-            // disabled, and the next key asks again.
-            self.request(context, Purpose::Inspect);
+            return;
         }
+        // Reading the input scopes needs a read lock on the document.
+        if at_key {
+            // While it handles a key the framework allows a lock to be
+            // demanded at once, and the answer is there before the key is
+            // decided. An application that grants locks only later was
+            // asked when the focus arrived; if that has not come through
+            // yet, this key passes as direct input, and is counted.
+            if self.request_now(context, Purpose::Inspect) {
+                return;
+            }
+            trace::count(Counter::KeysBeforePolicy);
+        }
+        // If it is refused the policy stays unknown, which means disabled,
+        // and the next key asks again.
+        self.request(context, Purpose::Inspect);
     }
 
     /// Records the policy of the place that has the focus, if that is
@@ -960,10 +1264,23 @@ impl Core {
             // SAFETY: the framework passes null or a live context that it
             // keeps alive for the duration of the call.
             let context = unsafe { ITfContext::from_borrowed(context) };
-            self.focus_context(context);
+            self.focus_context(context.clone());
+            // The focus arrived with the key: the question was asked the
+            // patient way just now; ask at once if it is still open.
+            if let Some(context) = context
+                && self.undecided()
+            {
+                self.inspect(&context, true);
+            }
         } else if !known && let Some(focus) = focus {
-            self.inspect(&focus);
+            self.inspect(&focus, true);
         }
+    }
+
+    /// Whether the policy of the focused place is still unknown.
+    fn undecided(&self) -> bool {
+        self.active()
+            .is_some_and(|state| state.focus.is_some() && !state.policy_known)
     }
 
     /// `OnTestKeyDown`: would this key be consumed?
@@ -983,6 +1300,9 @@ impl Core {
             lparam,
             eaten,
         });
+        if !eaten {
+            state.key_passed(&event, wparam, lparam);
+        }
         drop(state);
         trace::time(Timer::KeyTest, started.elapsed());
         eaten
@@ -1022,13 +1342,127 @@ impl Core {
                 trace::count(Counter::KeysSwallowed);
                 return true;
             }
+            // (If the key was tested, the test has told the state machine
+            // that it passes; this does not count it twice.)
+            state.key_passed(&event, wparam, lparam);
             return false;
         }
+        let before = state.machine.stats();
         let out = state.machine.key_down(&event, &mut state.engine);
+        state.account(before);
         trace::count(Counter::KeysEaten);
+        trace::time(Timer::Machine, started.elapsed());
         self.apply(guard, out);
         trace::time(Timer::KeyDown, started.elapsed());
         true
+    }
+
+    /// `OnPreservedKey`: one of the mode keys registered with the
+    /// framework was pressed.
+    fn preserved_key(self: &Rc<Self>, context: *mut c_void, id: &GUID) -> bool {
+        if guard::poisoned() {
+            return false;
+        }
+        if !PRESERVED_KEYS.iter().any(|(known, _)| same_guid(known, id)) {
+            return false;
+        }
+        let event = KeyEvent::plain(Key::ToggleMode);
+        self.follow(context);
+        let Some(mut guard) = self.active() else {
+            return false;
+        };
+        let state = &mut *guard;
+        trace::count(Counter::Keys);
+        let out = if state.focus.is_some() && !state.policy_known {
+            // What may be done here is not known yet (the application has
+            // not let the document be read). Composing has to wait for
+            // that; switching the mode does not.
+            let open = !state.machine.is_open();
+            state.machine.set_open(open, &mut state.engine)
+        } else if state.machine.would_eat(&event) {
+            state.machine.key_down(&event, &mut state.engine)
+        } else {
+            // In a place where nothing may be composed the key is not
+            // ours.
+            return false;
+        };
+        trace::count(Counter::KeysEaten);
+        self.apply(guard, out);
+        true
+    }
+
+    /// The mode button was clicked: the other mode.
+    fn mode_clicked(self: &Rc<Self>) {
+        if guard::poisoned() {
+            return;
+        }
+        let Some(mut guard) = self.active() else {
+            return;
+        };
+        let state = &mut *guard;
+        trace::count(Counter::ModeClicks);
+        let open = !state.machine.is_open();
+        let out = state.machine.set_open(open, &mut state.engine);
+        self.apply(guard, out);
+    }
+
+    /// Prepares the candidate window, so that the first conversion does
+    /// not wait for it. Called from the timer, when the application's
+    /// message loop has nothing else to do.
+    fn warm_up(self: &Rc<Self>) {
+        let window = {
+            let Some(mut state) = self.active() else {
+                return;
+            };
+            if state.warm {
+                return;
+            }
+            state.warm = true;
+            state.window.take()
+        };
+        // Not while the state is borrowed: creating a window calls out.
+        let started = Instant::now();
+        let window = window.or_else(CandidateWindow::create);
+        if let Some(window) = &window {
+            window.warm();
+        }
+        modebar::warm();
+        trace::time(Timer::Warm, started.elapsed());
+        if let Some(mut state) = self.borrow()
+            && state.window.is_none()
+        {
+            state.window = window;
+        }
+    }
+
+    /// A tick of the timer: look for a better conversion.
+    fn tick(self: &Rc<Self>) {
+        if guard::poisoned() {
+            return;
+        }
+        self.warm_up();
+        // (Busy: the next tick will do.)
+        let Some(mut guard) = self.active() else {
+            return;
+        };
+        let state = &mut *guard;
+        trace::count(Counter::Ticks);
+        let expired = state
+            .polling_until
+            .is_none_or(|until| Instant::now() >= until);
+        if expired || !state.machine.wants_poll() {
+            state.polling_until = None;
+            if let Some(ticker) = &state.ticker {
+                ticker.stop();
+            }
+            return;
+        }
+        let before = state.machine.stats();
+        let out = state.machine.poll(&mut state.engine);
+        state.account(before);
+        if out.changed {
+            self.apply(guard, out);
+        }
     }
 
     /// A key was released. Never consumed.
@@ -1039,6 +1473,7 @@ impl Core {
         if let Some(mut guard) = self.active() {
             let state = &mut *guard;
             state.tested = None;
+            state.passed = None;
             state.machine.key_up(&mut state.engine);
             state.publish();
         }
@@ -1055,41 +1490,101 @@ impl Core {
             .map(|doc| doc.context.clone())
             .or_else(|| state.focus.clone());
         let mut edit = out.changed;
-        if let (Some(text), Some(home)) = (&out.commit, &home) {
-            if state.commits.len() >= MAX_WAITING_COMMITS {
-                state.commits.remove(0);
+        if let Some(text) = &out.retract {
+            match &home {
+                Some(home) => state
+                    .commits
+                    .push((home.clone(), Pending::Retract(utf16(text)))),
+                // No document to take the text out of: it stays committed.
+                None => {
+                    let _ = state.machine.composition_terminated(&mut state.engine);
+                }
             }
-            state.commits.push((home.clone(), utf16(text)));
+        }
+        if let (Some(text), Some(home)) = (&out.commit, &home) {
+            state
+                .commits
+                .push((home.clone(), Pending::Commit(utf16(text))));
             edit = true;
         }
+        if state.commits.len() > MAX_WAITING_COMMITS {
+            state.commits.remove(0);
+        }
+        let open = state.machine.is_open();
         let mode = if out.mode_changed {
-            state
-                .mode
-                .clone()
-                .map(|compartment| (compartment, state.client, state.machine.is_open()))
+            trace::count(Counter::ModeSwitches);
+            // The compartment sinks are called while the compartments are
+            // written; they must not take a half-written pair for news.
+            state.publishing = true;
+            Some((state.mode.clone(), state.conversion.clone(), state.client))
         } else {
             None
         };
+        // A conversion the host may still improve: look for that for a
+        // while. Whatever the key was, a conversion that is no longer
+        // waiting stops the timer at its next tick.
+        if state.machine.wants_poll() {
+            if state.polling_until.is_none()
+                && let Some(ticker) = &state.ticker
+            {
+                ticker.start(POLL_INTERVAL_MS);
+                state.polling_until = Some(Instant::now() + POLL_FOR);
+            }
+        } else if state.polling_until.take().is_some()
+            && let Some(ticker) = &state.ticker
+        {
+            ticker.stop();
+        }
         state.publish();
         drop(guard);
 
-        if let Some((compartment, client, open)) = mode {
-            // This calls our own compartment sink, which finds the state
-            // machine already in the new mode and does nothing.
-            write_mode(&compartment, client, open);
+        if let Some((mode, conversion, client)) = mode {
+            if open
+                && let Some(conversion) = &conversion
+                && mode_of(Some(1), read_number(conversion)) != Some(true)
+            {
+                // "On" must mean hiragana, or switching on would switch
+                // nothing.
+                write_number(conversion, client, HIRAGANA as i32);
+            }
+            if let Some(mode) = &mode {
+                write_number(mode, client, i32::from(open));
+            }
+            if let Some(mut state) = self.borrow() {
+                state.publishing = false;
+            }
         }
+        self.show_mode();
         if edit && let Some(home) = home {
             self.request(&home, Purpose::Sync);
         }
     }
 
-    /// The mode compartment changed: follow it, unless the change is our
-    /// own.
-    fn mode_changed(self: &Rc<Self>) {
-        let Some(compartment) = self.active().and_then(|state| state.mode.clone()) else {
-            return;
+    /// Makes the mode button show the mode the state machine is in.
+    fn show_mode(&self) {
+        // A reference of our own, and the state released: telling the
+        // button calls into the system, which may call back for the icon
+        // and beyond.
+        let (button, open) = match self.active() {
+            Some(state) => (state.button.clone(), state.machine.is_open()),
+            None => return,
         };
-        let Some(open) = read_mode(&compartment) else {
+        if let Some(button) = button {
+            button.set_open(open);
+        }
+    }
+
+    /// One of the mode compartments changed: follow it, unless the change
+    /// is our own.
+    fn mode_changed(self: &Rc<Self>) {
+        let (mode, conversion) = match self.active() {
+            Some(state) if !state.publishing => (state.mode.clone(), state.conversion.clone()),
+            _ => return,
+        };
+        let Some(open) = mode_of(
+            mode.as_ref().and_then(read_number),
+            conversion.as_ref().and_then(read_number),
+        ) else {
             return;
         };
         let Some(mut guard) = self.active() else {
@@ -1099,8 +1594,9 @@ impl Core {
         if state.machine.is_open() == open {
             return;
         }
+        trace::count(Counter::ModeSwitches);
         let mut out = state.machine.set_open(open, &mut state.engine);
-        // The compartment already has the new value.
+        // The compartments already have the new value.
         out.mode_changed = false;
         self.apply(guard, out);
     }
@@ -1134,6 +1630,28 @@ impl Core {
     /// runs inside this call if the application grants it at once, later
     /// otherwise. Returns whether it was granted or queued.
     fn request(self: &Rc<Self>, context: &ITfContext, purpose: Purpose) -> bool {
+        let flags = match purpose {
+            Purpose::Sync => TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+            Purpose::Inspect | Purpose::Place => TF_ES_ASYNCDONTCARE | TF_ES_READ,
+        };
+        let granted = self.request_with(context, purpose, flags);
+        if !granted {
+            trace::count(Counter::EditsRefused);
+            if purpose == Purpose::Sync {
+                self.refused(context);
+            }
+        }
+        granted
+    }
+
+    /// Asks for a read-only session that runs inside this call or not at
+    /// all. Returns whether it ran. Only while a key is being handled:
+    /// the framework refuses the demand at other times.
+    fn request_now(self: &Rc<Self>, context: &ITfContext, purpose: Purpose) -> bool {
+        self.request_with(context, purpose, TF_ES_SYNC | TF_ES_READ)
+    }
+
+    fn request_with(self: &Rc<Self>, context: &ITfContext, purpose: Purpose, flags: u32) -> bool {
         let client = match self.active() {
             Some(state) => state.client,
             None => return false,
@@ -1143,10 +1661,6 @@ impl Core {
             context: context.clone(),
             purpose,
         });
-        let flags = match purpose {
-            Purpose::Sync => TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
-            Purpose::Inspect | Purpose::Place => TF_ES_ASYNCDONTCARE | TF_ES_READ,
-        };
         let mut result = E_FAIL;
         // SAFETY: `session` is a live ITfEditSession; the framework takes
         // its own reference if it keeps the session for later. `result` is
@@ -1155,14 +1669,10 @@ impl Core {
         release(session);
         let granted = hr >= 0 && result >= 0;
         if !granted {
-            trace::count(Counter::EditsRefused);
             trace::note(
                 "an edit session was refused",
                 i64::from(if hr < 0 { hr } else { result }),
             );
-            if purpose == Purpose::Sync {
-                self.refused(context);
-            }
         }
         granted
     }
@@ -1265,8 +1775,27 @@ impl Core {
         }
     }
 
+    /// Starts a composition over `text`, the last commit, if it still
+    /// stands in front of the cursor of `context`, and records it. `None`
+    /// leaves the document as it was.
+    fn reopen(self: &Rc<Self>, ec: u32, context: &ITfContext, text: &[u16]) -> Option<Doc> {
+        let sink = new_object(CompositionSink(Rc::clone(self)));
+        // SAFETY: `sink` is a live ITfCompositionSink; the framework takes
+        // its own reference.
+        let started = unsafe { edit::start_composition_over(ec, context, text, sink) };
+        release(sink);
+        let doc = Doc {
+            context: context.clone(),
+            composition: started.ok()?,
+        };
+        trace::count(Counter::CompositionsStarted);
+        self.borrow()?.doc = Some(doc.clone());
+        Some(doc)
+    }
+
     /// Makes the document `context` show what the state machine says:
-    /// final text first, then the composition, then the candidate window.
+    /// what waits (final text, a commit to take back) first, then the
+    /// composition, then the candidate window.
     fn sync(self: &Rc<Self>, ec: u32, context: &ITfContext) {
         let (commits, mut doc, focused, preedit, atoms) = {
             let Some(mut guard) = self.active() else {
@@ -1292,7 +1821,38 @@ impl Core {
             (mine, doc, focused, preedit, state.atoms)
         };
 
-        for (_, text) in &commits {
+        // A commit that could not be taken back: its text is still in the
+        // document, so the next commit, which is that text again, is not
+        // inserted.
+        let mut kept = false;
+        // The same, and what was made of it is still being composed.
+        let mut stranded = false;
+        for (index, (_, pending)) in commits.iter().enumerate() {
+            let text = match pending {
+                Pending::Commit(_) if kept => {
+                    kept = false;
+                    continue;
+                }
+                Pending::Commit(text) => text,
+                Pending::Retract(text) => {
+                    let reopened = match doc {
+                        None => self.reopen(ec, context, text),
+                        Some(_) => None,
+                    };
+                    if reopened.is_some() {
+                        trace::count(Counter::Retractions);
+                        doc = reopened;
+                    } else {
+                        trace::count(Counter::RetractionsFailed);
+                        let later = commits.get(index + 1..).unwrap_or_default();
+                        kept = later
+                            .iter()
+                            .any(|(_, pending)| matches!(pending, Pending::Commit(_)));
+                        stranded = !kept;
+                    }
+                    continue;
+                }
+            };
             trace::count(Counter::Commits);
             // Final text replaces the composition it came from, if that is
             // still open; otherwise it goes in at the cursor.
@@ -1309,6 +1869,21 @@ impl Core {
                 trace::note("committed text could not be inserted", i64::from(hr));
             }
         }
+        let preedit = if stranded {
+            // The state machine shows the commit as a composition again,
+            // and the document still has it as text: the text stays, and
+            // the state machine is told that this is how it ended.
+            if let Some(mut guard) = self.borrow() {
+                let state = &mut *guard;
+                if state.machine.phase() != Phase::Idle {
+                    let _ = state.machine.composition_terminated(&mut state.engine);
+                }
+                state.publish();
+            }
+            None
+        } else {
+            preedit
+        };
 
         let mut failed = false;
         match (&preedit, focused) {
@@ -1377,6 +1952,7 @@ impl Core {
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
             // Taken out while it is used, so that nothing that happens
             // while the window is moved finds the state borrowed.
+            state.warm = true;
             (page, span, state.window.take(), state.anchor)
         };
 
@@ -1398,10 +1974,12 @@ impl Core {
                             .or_else(|| window_corner(context));
                     }
                 }
+                let started = Instant::now();
                 let window = window.or_else(CandidateWindow::create);
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     window.show(&page, anchor);
                 }
+                trace::time(Timer::Window, started.elapsed());
                 window
             }
             _ => {
@@ -1685,17 +2263,17 @@ unsafe extern "system" fn key_up(
 }
 
 unsafe extern "system" fn key_preserved(
-    _this: *mut c_void,
-    _context: *mut c_void,
-    _guid: *const GUID,
+    this: *mut c_void,
+    context: *mut c_void,
+    id: *const GUID,
     eaten: *mut BOOL,
 ) -> HRESULT {
-    // No keys are preserved.
-    if !eaten.is_null() {
-        // SAFETY: checked to be non-null; COM provides a valid pointer.
-        unsafe { *eaten = 0 };
+    // SAFETY: COM's contract; `id` is null or an identifier.
+    unsafe {
+        key_method(this, eaten, |core| {
+            !id.is_null() && core.preserved_key(context, &*id)
+        })
     }
-    S_OK
 }
 
 sink!(
@@ -1730,7 +2308,10 @@ unsafe extern "system" fn mode_changed(this: *mut c_void, id: *const GUID) -> HR
     // SAFETY: COM's contract for `this`; `id` is null or an identifier.
     unsafe {
         with_core::<ModeSink>(this, S_OK, |core, _| {
-            if !id.is_null() && same_guid(&*id, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
+            if !id.is_null()
+                && (same_guid(&*id, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
+                    || same_guid(&*id, &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION))
+            {
                 core.mode_changed();
             }
             S_OK
