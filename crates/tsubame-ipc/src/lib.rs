@@ -12,10 +12,15 @@
 //!   on Windows, Unix domain sockets on macOS and Linux) and the rules about
 //!   who may connect to whom. This is the only part with `unsafe` code, all
 //!   of it calls into the operating system. There is no network code.
-//! * [`client`]: what a frontend uses: calls with timeouts, prompt
-//!   detection of a dead host, delivery of pushed updates, and
-//!   [`client::Supervisor`], which reconnects and restarts the host in the
-//!   background so that a keystroke never waits for either.
+//! * [`client`]: what a frontend that owns its process uses: calls with
+//!   timeouts, prompt detection of a dead host, delivery of pushed updates,
+//!   and [`client::Supervisor`], which reconnects and restarts the host in
+//!   the background so that a keystroke never waits for either.
+//! * [`inline`]: the same for a frontend that lives inside somebody else's
+//!   process and must not own threads there (the Windows text service):
+//!   [`inline::InlineClient`] does each call on the calling thread, and
+//!   [`inline::Link`] reconnects when the caller gives it the chance,
+//!   spacing its attempts by the clock the caller passes in.
 //!
 //! The security model and its known gaps are in `docs/ipc-security.md`.
 
@@ -23,5 +28,6 @@
 #![deny(unsafe_code)]
 
 pub mod client;
+pub mod inline;
 pub mod proto;
 pub mod transport;

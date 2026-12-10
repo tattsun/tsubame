@@ -6,6 +6,7 @@ members = [
     "crates/tsubame-ipc",
     "crates/tsubame-host",
     "crates/tsubame-neural",
+    "crates/tsubame-frontend",
 ]
 # A workspace of its own: fuzzing tools stay out of this one's lockfile.
 exclude = ["fuzz"]

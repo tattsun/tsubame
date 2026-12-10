@@ -848,6 +848,45 @@ impl Connection {
         }
     }
 
+    /// Reads what has already arrived, without waiting. See
+    /// `Connection::try_read` in the parent module.
+    pub(super) fn try_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(Some(0));
+        }
+        if buf.is_empty() {
+            // A zero-length recv() returns 0, which would read as "closed".
+            return Ok(None);
+        }
+        loop {
+            // SAFETY: the descriptor is a live socket owned by `self.stream`;
+            // `buf` is writable for the length passed. MSG_DONTWAIT makes
+            // this one call non-blocking without changing the socket, so a
+            // blocking `read` on another thread is unaffected.
+            let n = unsafe {
+                libc::recv(
+                    self.stream.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if n >= 0 {
+                return Ok(Some(n as usize));
+            }
+            let e = io::Error::last_os_error();
+            return match e.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => Ok(None),
+                // The peer went away with data of ours unread: the end of
+                // the stream as far as the caller is concerned.
+                io::ErrorKind::ConnectionReset => Ok(Some(0)),
+                _ if self.closed.load(Ordering::SeqCst) => Ok(Some(0)),
+                _ => Err(e),
+            };
+        }
+    }
+
     /// Reads without waiting: for a connection whose peer is gone, where no
     /// timeout can be set any more and nothing further will arrive.
     fn read_what_is_left(&self, buf: &mut [u8]) -> io::Result<usize> {
