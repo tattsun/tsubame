@@ -12,9 +12,13 @@ small local language model, run through llama.cpp, verifies each draft and
 corrects it through constraints on the lattice. It also adds what makes an
 input method the user's own: a user dictionary (with import from Google
 Japanese Input and Mozc), learning from what the user commits, and editing
-a conversion phrase by phrase. There are no OS frontends
-yet, so tsubame cannot be installed as an input method today; what you can
-run is the command-line tool, the engine host and the benchmarks.
+a conversion phrase by phrase. The engine host runs the neural lane too:
+the model lives in a separate process with reduced rights, and its results
+are pushed to frontends that ask for them. A first Windows frontend exists
+as a test build ([`docs/windows-testing.md`](docs/windows-testing.md)); it
+has not been used by a person yet, and there is no macOS frontend. What you
+can run everywhere is the command-line tool, the engine host and the
+benchmarks.
 
 ## Goals
 
@@ -62,24 +66,30 @@ The two lanes meet in one call of the core,
 [`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs),
 which searches only the paths whose text starts with a given string. Every
 result of the async lane is tagged with the revision of the reading it was
-computed for, so a result that arrives after the next keystroke is dropped by
-comparing two numbers.
+computed for, so a result that arrives after the next keystroke is
+recognised by comparing two numbers.
+
+In the engine host the async lane is split in two once more: the loop and
+the lattice stay in the host, and the model answers its questions from a
+process of its own that is allowed nothing but computation
+([The neural lane in the host](#the-neural-lane-in-the-host)).
 
 ## What is in the repository
 
 | Path | Contents |
 | --- | --- |
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
-| `crates/tsubame-neural` | The neural lane: the verification loop, its worker thread, model pinning, and (behind the `llama` feature) inference through llama.cpp. [Its README](crates/tsubame-neural/README.md) covers the build. |
+| `crates/tsubame-neural` | The neural lane, Rust only: the verification loop, its worker thread, model pinning, and the messages by which the loop asks a model in another process. [Its README](crates/tsubame-neural/README.md). |
+| `crates/tsubame-infer` | The `tsubame-infer` binary: the inference process. llama.cpp is compiled into this program only (behind its `llama` feature); the engine host starts it with reduced rights and never links it. [Its README](crates/tsubame-infer/README.md) covers the build. |
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
-| `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process. |
+| `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; not yet used by a person, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
-| `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
+| `fuzz` | Fuzz targets for the IPC decoders and for the messages between the host and the inference process (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
@@ -141,11 +151,18 @@ cargo build --release -p tsubame-cli --features neural
 # 6. The model reads the draft and corrects it.
 target/release/tsubame convert --neural かれはしょうじょうをうったえた
 target/release/tsubame convert --neural --context 入賞して、 かれはしょうじょうをうけとった
+
+# 7. The same through the engine host: build the inference program and the host,
+#    start the host, and ask it what its neural lane is doing.
+cargo build --release -p tsubame-infer --features llama
+cargo build --release -p tsubame-host
+target/release/tsubame-host serve --dict data/tsubame.dic --model data/models/zenz-v3.2-small.gguf &
+target/release/tsubame-host status
 ```
 
 By default llama.cpp is compiled for the CPU of the machine that builds it.
 Set `TSUBAME_LLAMA_CPU=baseline` for a build that runs on any x86-64 machine;
-[the crate's README](crates/tsubame-neural/README.md) has the details.
+[`tsubame-infer`'s README](crates/tsubame-infer/README.md) has the details.
 
 ### Your own words
 
@@ -219,8 +236,9 @@ background shows nothing; its output appears when redirected, for example
   user dictionary, the learning switches and secure input. A version 1
   frontend keeps working. The host can also push *updates*, better candidates for a reading
   it has already answered, tagged with the revision of the reading they
-  belong to; a frontend drops an update if the user has typed on. That is the
-  seam the neural lane will use; today a stub source exercises it in tests.
+  belong to; a frontend drops an update if the user has typed on. That is
+  how the neural lane's results arrive (below). Version 3 adds one request,
+  the state of that lane.
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer
@@ -254,6 +272,48 @@ background shows nothing; its output appears when redirected, for example
   converted text, in any build. No network code.
 
 `tsubame-ipc` is the crate a frontend uses (`Client`, `Supervisor`).
+
+### The neural lane in the host
+
+The host verifies conversions with the model, for frontends that ask for
+updates, and stays what it was for those that do not.
+
+* **Two answers.** A key is answered by the dictionary, as before, in the
+  same time as before. The model then reads that draft, and the host pushes
+  one update for the reading: the verified conversion first. A frontend that
+  asks for candidates later gets the verified conversion first too, once
+  there is one, and the dictionary's draft until then. What a frontend does
+  with it is the frontend's decision; the Windows frontend uses it for a
+  conversion the user has not touched.
+* **The model is in another process.** `tsubame-infer` is started by the
+  host with a private pipe and the model file, already open, and nothing
+  else. It can compute and answer; it has no dictionary, no user data and
+  no way to open a file, and on macOS and Linux no way to reach the
+  network. (On Windows two of those have gaps, which
+  [`docs/ipc-security.md`](docs/ipc-security.md#the-inference-process)
+  spells out.) The verification loop and the lattice stay in the host, so
+  whatever that process answers, the result is a conversion the dictionary
+  could have produced.
+* **It may fail.** If the inference process crashes, hangs or is killed,
+  conversion goes on with the dictionary and the host starts another, with
+  growing pauses. Without a model file, with a file that is not the pinned
+  one, on a processor too old for the program or a machine too slow for the
+  model, the host converts with the dictionary alone and says which it is
+  (`tsubame-host status`); none of them is an error. The host never
+  downloads a model: `scripts/fetch-model.sh` and, in the Windows package,
+  `fetch-model.ps1` do, when a person runs them.
+* **It yields.** The inference threads run at lowered priority, on half the
+  processors and at most four; a verification gets 500 ms and is given up
+  when the reading changes. When verifications keep running out of time
+  (the machine is busy with something else) the lane rests.
+* **It forgets nothing the user taught.** The loop reads the same lattice
+  as the connection: the user's dictionary and what they taught are in it,
+  a word the user corrected away from is not brought back, and a correction
+  of a *verified* conversion is learned as one.
+* **Secure input.** Nothing typed in a place marked secure is given to the
+  inference process, and neither process logs anything typed.
+
+[Through the engine host](#through-the-engine-host) has the measurements.
 
 ## Benchmarks
 
@@ -873,16 +933,18 @@ Submitting a request never blocks: it replaces any request still waiting and
 sets a flag that llama.cpp polls between computation steps, so a pass that is
 no longer wanted stops early. Results are tagged with the request's revision.
 
-**Not in the caller's address space, later.** The loop talks to the model
-through a trait with two calls whose arguments and results are plain owned
-data naming everything the model needs (left context, reading, draft). No
-model handle, token or cache state crosses that line, so the model can move
-into a separate low-privilege process without changing the loop, and so can
-the whole lane: `VerifyRequest` and `Verified` are plain data too.
+**Not in the caller's address space.** The loop talks to the model through
+a trait with two calls whose arguments and results are plain owned data
+naming everything the model needs (left context, reading, draft). No model
+handle, token or cache state crosses that line. In the engine host the two
+calls travel over a pipe to the inference process (`RemoteScorer`), and the
+loop is the same code as in the command-line tool, where the model is in
+the caller's process.
 
 **Limits of this milestone.** One CPU instruction level per build, chosen at
-compile time (no run-time dispatch); no GPU backend is built (the model's
-process may only compute, see `docs/ipc-security.md`); worker threads are not lowered in priority; words are
+compile time (no run-time dispatch: a distributed build needs AVX2 and
+checks for it); no GPU backend is built (the model's
+process may only compute, see `docs/ipc-security.md`); words are
 admitted only for numerals and voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the policy for
 *when* to show a verified result (immediately, at a pause, at a clause
@@ -907,7 +969,7 @@ boundary) is left to the frontends.
   is asked for; no prebuilt binary is downloaded or linked. The source is
   fetched by `scripts/fetch-llama.sh`, limited to the paths that are compiled,
   and checked against a SHA-256 in
-  [`llama.cpp.lock`](crates/tsubame-neural/llama.cpp.lock); the build refuses
+  [`llama.cpp.lock`](crates/tsubame-infer/llama.cpp.lock); the build refuses
   a tree that was not verified, and never downloads. Of llama.cpp only the
   `llama` and `ggml` libraries are built: not its server, tools, HTTP client
   or `common` library.
@@ -920,19 +982,25 @@ boundary) is left to the frontends.
   cost is that moving to a newer llama.cpp means reading its header diff and
   adjusting the shim by hand.
 * `tsubame-core` contains no C or C++ and does not depend on the neural
-  crate. Without the feature the whole workspace is Rust.
+  crate. Without the feature the whole workspace is Rust. With it, the C++
+  is in one program, `tsubame-infer`; the engine host never links it, and
+  CI fails if the host's dependency tree contains that crate.
 * Model files are pinned by SHA-256 in
-  [`models.lock`](crates/tsubame-neural/models.lock). The engine hashes a
-  model through the same file handle the runtime then reads from, and refuses
+  [`models.lock`](crates/tsubame-neural/models.lock). The inference process
+  hashes a model through the same file handle the runtime then reads from
+  (the host opens the file and hands it over), and refuses
   to load a file whose hash is not the pinned one. The SHA-256 is a small
   module in this repository, tested against the standard vectors.
-* `unsafe` is confined to five places: the call that maps the dictionary
+* `unsafe` is confined to six places: the call that maps the dictionary
   file (all reads from the map are bounds-checked); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
   comment saying why it is sound; the Windows half of the private data
   directory (`tsubame-ipc/src/store/windows.rs`: owner and access-control
-  list); the module that calls the llama.cpp
-  shim (`tsubame-neural/src/llama.rs`; the rest of that crate denies
+  list); the code that starts the inference process and takes its rights
+  away (`tsubame-ipc/src/worker`: the restricted token and job object on
+  Windows, the sandbox profile on macOS, Landlock and seccomp on Linux);
+  the module that calls the llama.cpp
+  shim (`tsubame-infer/src/llama.rs`; the rest of that crate denies
   `unsafe`); and the Windows text service, which is `unsafe` where the
   Windows API requires it. The protocol, the clients, the host and the
   frontend state machine contain none. (The Windows access-control tests
@@ -946,7 +1014,8 @@ boundary) is left to the frontends.
 * The fuzzing runtime is a development tool with its own lockfile under
   `fuzz/`; it is not a dependency of any tsubame crate.
 * Nothing in tsubame performs network access, with or without the neural
-  lane. Data, llama.cpp and models are fetched by separate shell scripts,
+  lane. Data, llama.cpp and models are fetched by separate scripts (shell,
+  and one PowerShell script in the Windows package for the model),
   from pinned revisions, and verified against recorded SHA-256 checksums.
 * CI runs `cargo-deny` (licenses, advisories, duplicate versions, crate
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
@@ -970,9 +1039,11 @@ For the neural lane, two more scripts fetch:
 
 * **llama.cpp** ([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)),
   MIT, as source. It is linked into binaries built with the neural lane:
-  distribute its notices with such a binary.
+  distribute its notices with such a binary. The Windows test package
+  contains one (`tsubame-infer.exe`) and the notices with it.
 * **zenz-v3.2-small** by Miwa-Keita, CC BY-SA 4.0: the model weights, read as
-  data at run time. Never committed here and not part of any binary.
+  data at run time. Never committed here, not part of any binary, and not
+  in the Windows package or any other CI artifact.
 
 The dictionaries used by the tests are tiny and hand-written for this project.
 
@@ -986,7 +1057,8 @@ No code was taken from other input methods.
   llama.cpp, the verify → constrain → re-search loop, reuse of the model's
   cache between keystrokes, results tagged for the frontends to patch the
   displayed draft. Also: the user dictionary with import, learning from
-  commits, phrase editing, secure input in the protocol.
+  commits, phrase editing, secure input in the protocol; and the lane
+  inside the engine host, with the model in a process of its own.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but
@@ -994,8 +1066,8 @@ No code was taken from other input methods.
   (AppContainer) applications are laid out in
   [`docs/windows-frontend.md`](docs/windows-frontend.md) for a decision.
 * **Later:** conjugation of user dictionary verbs, learning that knows its
-  context, the neural lane inside the engine host, and training tsubame's
-  own model.
+  context, an AppContainer for the inference process on Windows, and
+  training tsubame's own model.
 
 The roadmap above was written from the engine outward.
 [`docs/parity.md`](docs/parity.md) looks from the other side: what somebody
