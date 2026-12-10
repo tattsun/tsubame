@@ -11,7 +11,7 @@
 //!   lattice allows.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::scorer::{
     Canceller, CompleteRequest, Completion, Disagreement, Score, ScoreError, ScoreRequest, Scorer,
@@ -58,17 +58,16 @@ impl OracleScorer {
     }
 
     fn wait(&self) -> Result<(), ScoreError> {
-        let step = Duration::from_millis(1);
-        let mut waited = Duration::ZERO;
+        // By the clock: a sleep of a millisecond can take several.
+        let deadline = Instant::now() + self.delay;
         loop {
             if self.canceller.is_cancelled() {
                 return Err(ScoreError::Cancelled);
             }
-            if waited >= self.delay {
+            if Instant::now() >= deadline {
                 return Ok(());
             }
-            std::thread::sleep(step);
-            waited += step;
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

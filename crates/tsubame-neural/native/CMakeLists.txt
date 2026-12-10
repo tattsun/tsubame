@@ -118,5 +118,8 @@ if (APPLE)
     endforeach()
 elseif (UNIX)
     string(APPEND tsubame_link "dylib=stdc++\ndylib=m\ndylib=pthread\ndylib=dl\n")
+elseif (WIN32)
+    # ggml's CPU backend reads the processor's name from the registry.
+    string(APPEND tsubame_link "dylib=advapi32\n")
 endif()
 file(WRITE "${CMAKE_BINARY_DIR}/tsubame-link.txt" "${tsubame_link}")
