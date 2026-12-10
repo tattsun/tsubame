@@ -883,7 +883,8 @@ cost of the two process boundaries was not isolated on one machine. A round
 trip through one of them costs tens of microseconds
 ([Latency through the engine host](#latency-through-the-engine-host)).
 Four threads are no faster than two on four cores. From the Windows package
-as installed (another `AMD EPYC`, ten sentences): p50 42.0 ms, p95 79.3 ms.
+as installed (two runs on another `AMD EPYC`, ten sentences): p50 42.0 to
+52.5 ms, p95 79.3 to 91.8 ms.
 
 **The keystroke path while the model works.** One key through the host and
 its best candidate back, on a connection that gets updates, against the
@@ -921,7 +922,8 @@ enforced by telling the inference process to stop, and under this load it
 took up to 166 ms to do so. (The lane's first version had a 17.5 s outlier
 while a build was running.) The other systems lower the priority less
 harshly: with four busy threads the macOS runner still verified every key
-of the smoke run, the Windows runner 34% (package) and 88% (smoke run).
+of the smoke run, the Windows runner 34 to 42% (package) and 88% (smoke
+run).
 
 **Accuracy through the host** is the accuracy in one process:
 

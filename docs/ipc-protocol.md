@@ -444,9 +444,10 @@ verification as soon as the kana change, and sends nothing for a reading
 that is no longer current. None of that is promised. What the protocol
 fixes is that an update names the revision it is for, and that the
 consumer decides by it. A result for a reading that has been overtaken is
-not worthless: the text before the point of change may still stand, and a
-display policy can use it. A later host may keep such results and hand
-them to a policy, or send them under a message of their own; a frontend
+not worthless: the text before the point of change may still stand, and
+the display policy ([live-conversion.md](live-conversion.md), not yet used
+by the host) can use it. A later host may keep such results and hand them
+to the policy, or send them under a message of their own; a frontend
 that follows the rule above is unaffected either way, because it drops
 what is not for its current revision. The inference process knows nothing
 of revisions at all: it answers questions about text, and the host
