@@ -267,7 +267,8 @@ menu's search box is where many people type the first Japanese of the day.
 ## 8. Environments on macOS
 
 tsubame has no macOS frontend. The engine host builds and its tests run on
-macOS in CI; that is all. This table records what a frontend would be
+macOS in CI (every night, not on pull requests, until work on the frontend
+starts); that is all. This table records what a frontend would be
 measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |

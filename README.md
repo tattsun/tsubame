@@ -619,7 +619,8 @@ than ten times the conversion it carries, and about fifty times below the
 2 ms goal.
 
 The transport differs by operating system, so CI also measures it on macOS
-and Windows runners. Those jobs use the 13-entry fixture dictionary, which
+(nightly, see [below](#dependencies-and-supply-chain)) and Windows runners.
+Those jobs use the 13-entry fixture dictionary, which
 makes the conversion negligible: the numbers are the cost of the IPC.
 
 | Runner (same CI run) | Transport | Empty round trip, p50 / p95 / p99 | One keystroke through the host, p50 / p95 / p99 | Connect and handshake, p50 |
@@ -998,6 +999,15 @@ frontends do not use it yet.
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
   requests from forks.
+* Pull requests and pushes to `main` are built and tested on Linux and
+  Windows. The macOS jobs (build and tests, the IPC measurement, the neural
+  lane's tests and smoke run) run every night and on demand instead, in
+  `.github/workflows/macos.yml`: hosted macOS runners were often not
+  available, and every pull request waited for jobs that never started.
+  There is no macOS frontend yet, but the transport and the data directory
+  have macOS-only code, so a change that breaks it is now seen the next
+  night, not on its pull request. macOS returns to pull-request CI when work
+  on the macOS frontend starts.
 
 ## Third-party data
 
