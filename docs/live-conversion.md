@@ -24,8 +24,9 @@ conversion yet.
 * **Recommended default, `steady`:** a word converts when the next word is
   begun (or the user pauses, or presses Enter), and it appears as the model
   read it. If the model has not answered 150 ms after the word could have
-  been shown, the dictionary's draft is shown instead and corrected when the
-  answer arrives. Text more than 12 kana behind the cursor no longer moves.
+  been shown (in the engine host: a wait adapted to how fast the model has
+  been answering), the dictionary's draft is shown instead and corrected
+  when the answer arrives. Text more than 12 kana behind the cursor no longer moves.
   What the user chose by hand is never changed by anything automatic.
 * Against showing both lanes as they come (`raw`), on 60 AJIMEE-Bench
   sentences at 120 ms per key with the model at the speed of a CI runner:
@@ -47,6 +48,19 @@ conversion yet.
   **waiting for the model instead of showing a draft first** (9.9 → 5.6),
   which only works while the model answers within the 150 ms a word waits for
   it.
+* **With mistakes and corrections** (a simulated typist who fixes typos
+  with Backspace or by moving the caret back, and picks candidates for
+  words shown wrong), `steady` makes about 10 rewrites per 100 kana instead
+  of 5.6. Nothing the typist chose is ever shown otherwise. Typed through
+  the engine host in real time, the numbers are of the same size
+  ([With edits and through the host](#with-edits-and-through-the-host)).
+* **Adapting** the waits to the measured model helps where the model is
+  slow (at ×4 its cost: 8.7 → 6.6 rewrites per 100 kana) and changes little
+  where it is fast. **Bursts** of keys (pasting, a key held down) are
+  converted once they are over. Nothing wrong is shown and the model does a
+  quarter of the work, but the burst stays kana until it ends.
+* **A key** through the host costs about 10 µs more with live conversion
+  on (57.5 against 47.2 µs at the median on a CI runner); off, nothing.
 * Freezing text early is not an option: the model changes its mind about a
   word when more of the sentence arrives, and it is usually right to.
   Freezing each verified word as soon as the next one follows leaves 13 of 60
@@ -561,7 +575,150 @@ Enter that the typist had not seen, instead of 19.
 
 ## With edits and through the host
 
-(The numbers are added from the CI runs of the pull request that brought these changes.)
+The tables above come from a typist who types every sentence right, at an
+even pace. This section adds three things, each measured on GitHub's shared
+CI runners in the run of the pull request that brought them:
+
+* a typist who makes and fixes mistakes;
+* the time constants adapted to the measured model and typist, and bursts
+  of keys;
+* the same typing sent through the engine host, in real time.
+
+As everywhere in this document, the typing is simulated or scripted, and an
+AI model wrote the simulation and read its results.
+
+**The editing typist** (`--typist editing`) types the same 60 AJIMEE-Bench
+sentences. Over the run it makes:
+
+* 54 typos that it notices and fixes at once with Backspace;
+* 23 typos that it notices later and fixes by moving the caret back,
+  deleting and retyping, then returning to the end;
+* about 20 candidate choices: where a word before the caret is shown wrong,
+  it decides the sentence's words up to there and goes on typing with them
+  kept (the policy's `decide`; `DECIDE` through the host).
+
+The measures follow the edits:
+
+* A frame the typist caused itself (a Backspace removing a converted word,
+  an edit in the middle) is not a rewrite.
+* Text after an edit in the middle is compared at its new position.
+* The run fails if anything the typist chose is ever shown otherwise, or
+  if converted text goes back to kana. Neither happened, in any run below.
+
+**Before and after.** 120 ms per key, model cost ×1 and ×4. "Before" is
+`steady` with this work's additions switched off (`adapt=off,burst=off`).
+
+| Model cost | Typist | Policy | Rewrites | on key | late | First shown | Final form | Kana waiting | Wrong |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | exact | before | 5.6 | 1.0 | 4.6 | 377 | 504 | 6.8% | 3.9% |
+|  |  | `steady` | 5.8 | 1.0 | 4.8 | 377 | 504 | 6.8% | 3.9% |
+|  | editing | before | 9.9 | 2.9 | 7.0 | 387 | 590 | 5.4% | 5.3% |
+|  |  | `steady` | 10.2 | 2.9 | 7.3 | 387 | 579 | 5.3% | 5.3% |
+|  |  | `eager` | 49.1 | 21.9 | 27.1 | 0 | 397 | 1.5% | 6.8% |
+|  |  | `calm` | 5.7 | 2.1 | 3.6 | 830 | 900 | 10.1% | 4.0% |
+| ×4 | exact | before | 8.7 | 1.8 | 6.9 | 450 | 590 | 8.3% | 4.2% |
+|  |  | `steady` | 6.6 | 1.3 | 5.3 | 482 | 610 | 8.7% | 4.2% |
+|  | editing | before | 14.1 | 3.7 | 10.4 | 490 | 692 | 6.4% | 5.6% |
+|  |  | `steady` | 10.8 | 2.9 | 7.9 | 517 | 710 | 6.7% | 5.5% |
+|  |  | `eager` | 47.1 | 23.8 | 23.3 | 0 | 489 | 1.8% | 7.9% |
+|  |  | `calm` | 6.5 | 1.9 | 4.6 | 757 | 950 | 10.1% | 4.4% |
+
+(Times are medians in ms; "Wrong" is the share of time on screen.)
+
+* **Mistakes and corrections nearly double the rewrites** of `steady`
+  before adapting: 5.6 → 9.9 at ×1 and 8.7 → 14.1 at ×4. Rewrites on the
+  key and between keys both increase (at ×1: 1.0 → 2.9 and 4.6 → 7.0).
+  The order of the presets does not change: `eager` 49 and `calm` 6.
+* **Adapting helps where the model is slow and costs little where it is
+  fast.** At ×4 the host measures the model's answers and sets the time a
+  word waits for it to 216–267 ms instead of 150. Rewrites fall from 8.7 to
+  6.6 (exact) and from 14.1 to 10.8 (editing), and words appear about 30 ms
+  later.
+  At ×1 the measured wait is 75 ms, half the configured 150 (the floor).
+  That gives 0.2–0.3 more rewrites per 100 kana with no gain in delay. The
+  floor of half the configured value is a guess; it could be the configured
+  value itself.
+  The pause did not move at this pace (2.5 × 120 ms is under the 350 ms it
+  never goes below).
+* **Without a model** (dictionary only, the CI's benchmark job), `steady`
+  makes 5.8 rewrites per 100 kana with the exact typist and 7.9 with the
+  editing typist (`eager` 28.9 and 30.8, `calm` 0.6 and 2.7).
+
+**Bursts.** Keys 5 ms apart (pasting, a key held down), with `adapt=off` so
+that only the burst rule differs:
+
+| Model cost | Burst rule | Rewrites | First shown | Kana waiting | Wrong | Model busy | Passes per kana |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | off | 0.6 | 82 | 29.8% | 3.8% | 128% | 0.44 |
+|  | on | 0.5 | 313 | 71.2% | 0.0% | 47% | 0.11 |
+| ×4 | off | 3.1 | 171 | 48.3% | 2.3% | 238% | 0.16 |
+|  | on | 2.6 | 350 | 71.2% | 0.0% | 190% | 0.11 |
+
+With the rule, a burst is converted once, when it is over:
+
+* nothing wrong is shown;
+* the model computes about a quarter as much;
+* the burst stays kana until it ends, so the first conversion appears
+  later (313 instead of 82 ms at ×1).
+
+At a human pace with occasional fast runs (`bursty`), the run measures
+both rules together. `steady` against `steady,adapt=off,burst=off`, in
+rewrites per 100 kana:
+
+* exact typist: 5.8 → 6.1 at ×1 and 8.1 → 5.8 at ×4;
+* editing typist: 10.4 → 10.7 at ×1 and 13.2 → 9.7 at ×4.
+
+That is the same pattern as at an even pace: the gain comes from adapting
+where the model is slow.
+
+**Through the host, in real time.** `bench typing --through-host --live`
+starts the engine host with its neural lane (the model in its own process),
+types the same actions into it as `EDIT`s, `DECIDE`s and a flush at Enter,
+with real waits, and measures the displays it gets with the same code as
+the simulation. The CI's neural job runs 6 of the sentences at 120 ms per
+key:
+
+| Typist | Policy | Rewrites | First shown | Final form | Kana waiting | Wrong |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| exact | before | 6.2 | 319 | 439 | 5.7% | 9.1% |
+|  | `steady` | 6.2 | 319 | 439 | 5.7% | 9.1% |
+| editing | before | 8.6 | 386 | 527 | 4.5% | 5.1% |
+|  | `steady` | 8.6 | 386 | 527 | 4.5% | 5.1% |
+
+* The host measured the model's answers and gave `steady` a wait of 94 ms
+  instead of 150. On these 6 sentences that changed nothing anyone would
+  see; 6 sentences are too few to tell more.
+* The numbers are of the same size as the simulation's (5.6–6.6 and
+  9.9–10.8 rewrites per 100 kana on 60 sentences). The two measure the
+  same thing in different ways, which is the point of running both. They
+  are not the same sentences, so the run is not a check of the simulation
+  number for number.
+* Nothing the typist chose was shown otherwise, and no converted text went
+  back to kana: the run fails otherwise.
+
+**The keystroke path.** A key of a live composition is one request, and
+the host runs the policy before it replies.
+
+The CI's benchmark job, `bench ipc` on Linux, times one key through the host
+from the request until its reply:
+
+| | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| an empty round trip | 33.6 µs | 50.2 µs | 96.1 µs |
+| a key, live conversion off | 47.2 µs | 62.5 µs | 72.9 µs |
+| a key, live conversion on (`steady`) | 57.5 µs | 88.5 µs | 161.1 µs |
+| the policy alone, in one process | 3.9 µs | 15.2 µs | 20.6 µs |
+
+* Live conversion on costs about 10 µs per key at the median and 26 µs at
+  the 95th percentile: the policy, and a reply that carries the display
+  instead of one candidate.
+* Off, it costs nothing: the requests are the ones from before.
+* Through the host in real time, with the model computing on the same
+  4-core runner, a key took 174 µs at the median with live conversion off
+  and 166–182 µs with it on (95th percentile 246 and 280–321 µs, 348 to 380
+  keys per row). The difference is within what the model's work on the
+  same cores moves.
+* All of this is well under the 2 ms goal for a key.
 
 ## How each setting was decided
 
