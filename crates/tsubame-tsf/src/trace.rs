@@ -99,9 +99,15 @@ pub enum Counter {
     /// It was asked for, and its text was not in front of the cursor any
     /// more, or the application would not have it: the text stayed.
     RetractionsFailed,
+    /// A display of a live composition pushed by the host was taken (a
+    /// pause converted, the model answered).
+    LiveDisplays,
+    /// A live composition went on as an ordinary one (a function key, the
+    /// host gone).
+    LeftLive,
 }
 
-const COUNTERS: usize = Counter::RetractionsFailed as usize + 1;
+const COUNTERS: usize = Counter::LeftLive as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -135,6 +141,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "resizes",
     "retractions",
     "retractions_failed",
+    "live_displays",
+    "left_live",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

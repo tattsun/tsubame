@@ -2,19 +2,20 @@
 //! talks to the engine host.
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
-//! with fallbacks for a host that only has version 1) the state machine
-//! uses. Every call is expected to return quickly whether or not
-//! the host is there: [`HostEngine`] makes them with the thread-free client
-//! of `tsubame-ipc`, whose calls have short deadlines and which never waits
-//! for a host that is absent.
+//! with fallbacks for a host that only has version 1; version 4 for live
+//! conversion, where the host has it) the state machine uses. Every call
+//! is expected to return quickly whether or not the host is there:
+//! [`HostEngine`] makes them with the thread-free client of `tsubame-ipc`,
+//! whose calls have short deadlines and which never waits for a host that
+//! is absent.
 
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, PhraseList, Setting, Update,
-    Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
+    PhraseList, Setting, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -89,6 +90,33 @@ pub trait Engine {
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
     fn poll_update(&mut self) -> Option<(u64, Update)>;
+
+    /// `LIVE_SETTINGS` (protocol 4): whether the user has live conversion
+    /// on, and how. An engine without it answers
+    /// [`EngineError::Unsupported`].
+    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// `EDIT` (protocol 4): changes the composition at the caret.
+    fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
+        let _ = edit;
+        Err(EngineError::Unsupported)
+    }
+
+    /// `CONVERTING` (protocol 4): the candidate list of a live composition
+    /// opened or closed.
+    fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
+        let _ = on;
+        Err(EngineError::Unsupported)
+    }
+
+    /// A pushed display for the live composition as the last reply
+    /// described it, with the connection it arrived on. Never waits, never
+    /// connects.
+    fn poll_display(&mut self) -> Option<(u64, Display)> {
+        None
+    }
 }
 
 /// The engine host, reached through a [`Link`].
@@ -244,5 +272,23 @@ impl Engine for HostEngine {
         let connection = self.link.generation();
         let update = self.link.client()?.poll_update()?;
         Some((connection, update))
+    }
+
+    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
+        self.call(|client| client.live_settings())
+    }
+
+    fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
+        self.call(|client| client.edit(edit))
+    }
+
+    fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
+        self.call(|client| client.converting(on))
+    }
+
+    fn poll_display(&mut self) -> Option<(u64, Display)> {
+        let connection = self.link.generation();
+        let display = self.link.client()?.poll_display()?;
+        Some((connection, display))
     }
 }

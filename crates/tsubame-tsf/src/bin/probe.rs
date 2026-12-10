@@ -57,7 +57,7 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use tsubame_ipc::client::{Client, ClientOptions};
-    use tsubame_ipc::proto::UserDataStatus;
+    use tsubame_ipc::proto::{EnterMode, LiveSettings, LiveStatus, UserDataStatus};
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -649,6 +649,20 @@ mod probe {
     fn user_data() -> Option<UserDataStatus> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
         client.user_data().ok()
+    }
+
+    /// The live conversion settings of the host of this process's kind.
+    fn live_status() -> Option<LiveStatus> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        client.live_settings().ok()
+    }
+
+    /// Replaces the live conversion settings of the host of this process's
+    /// kind.
+    fn set_live(settings: &LiveSettings) -> bool {
+        Client::connect(&Endpoint::new(), ClientOptions::default())
+            .and_then(|client| client.set_live_settings(settings))
+            .is_ok()
     }
 
     /// Switches learning on or off in the host of this process's kind.
@@ -2051,6 +2065,128 @@ mod probe {
             );
         }
 
+        /// Live conversion, switched on for the test and back to what it
+        /// was afterwards: what the host converts shows while typing, a
+        /// pause converts through the text service's timer, and a
+        /// candidate chosen by hand is not replaced by anything the host
+        /// does afterwards. The text service reads the setting when the
+        /// focus comes to a control: after each change the focus goes to
+        /// `other` and back, as when the user comes back from the terminal.
+        fn live(&mut self, kind: &str, control: HWND, other: HWND) {
+            let Some(was) = live_status().map(|status| status.settings) else {
+                self.check(
+                    &format!("{kind}/live-settings"),
+                    false,
+                    "the host did not say what its live conversion settings are".into(),
+                );
+                return;
+            };
+            self.focus(control);
+            self.japanese();
+            let live = |policy: &str, enter: EnterMode| LiveSettings {
+                enabled: true,
+                enter,
+                policy: policy.to_string(),
+            };
+
+            // Everything at once: the conversion is in the document before
+            // Enter.
+            let on = set_live(&live("eager,burst=off", EnterMode::Shown));
+            self.focus(other);
+            self.focus(control);
+            let left = counter("left_live");
+            self.clear(control);
+            type_text("nihongo");
+            let shown = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == "日本語" && self.phase() == "composing"
+            });
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-shown-while-typing"),
+                on && shown,
+                format!(
+                    "switched on: {on}; the composition shows {} before Enter",
+                    code_points(&got)
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/live-commit"), control, "日本語");
+            self.check(
+                &format!("{kind}/live-stayed-live"),
+                counter("left_live") == left,
+                format!(
+                    "compositions that went on as ordinary ones: {}",
+                    counter("left_live") - left
+                ),
+            );
+
+            // The word at the caret stays kana until a pause, which the
+            // host pushes and the timer picks up.
+            let steady = set_live(&live(
+                "steady,burst=off,adapt=off,pause=200",
+                EnterMode::Shown,
+            ));
+            self.focus(other);
+            self.focus(control);
+            let displays = counter("live_displays");
+            self.clear(control);
+            type_text("nihongo");
+            let kana = text_of(control);
+            let converted = wait_for(Duration::from_secs(3), || text_of(control) == "日本語");
+            self.check(
+                &format!("{kind}/live-pause"),
+                steady && converted && counter("live_displays") > displays,
+                format!(
+                    "{} right after the keys, {} after the pause; displays taken by the \
+                     timer: {}",
+                    code_points(&kana),
+                    code_points(&text_of(control)),
+                    counter("live_displays") - displays
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/live-pause-commit"), control, "日本語");
+
+            // A choice made by hand: the pause passes, the timer runs, and
+            // the choice stands until it is committed.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_DOWN);
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            pump(Duration::from_millis(1000));
+            let after = text_of(control);
+            let phase = self.phase();
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let kept = text_of(control);
+            self.check(
+                &format!("{kind}/live-choice-kept"),
+                chosen != "日本語"
+                    && after == chosen
+                    && phase == "converting"
+                    && committed
+                    && kept == chosen,
+                format!(
+                    "chosen {}, a second later {} ({phase}), committed {}",
+                    code_points(&chosen),
+                    code_points(&after),
+                    code_points(&kept)
+                ),
+            );
+
+            self.clear(control);
+            let restored = set_live(&was);
+            self.focus(other);
+            self.focus(control);
+            self.check(
+                &format!("{kind}/live-settings-restored"),
+                restored && live_status().is_some_and(|status| status.settings == was),
+                format!("live conversion back as it was (on: {})", was.enabled),
+            );
+        }
+
         /// A composition must survive the host being killed under it.
         fn host_death(&mut self, kind: &str, control: HWND) {
             if self.host.is_none() {
@@ -2728,6 +2864,7 @@ mod probe {
         probe.learning(rich);
         probe.user_dictionary(rich);
         probe.secrets();
+        probe.live("richedit", rich, plain);
         probe.host_death("richedit", rich);
         probe.updates("richedit", rich);
         if expect_medium {

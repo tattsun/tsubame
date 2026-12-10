@@ -122,7 +122,9 @@ const WARM_UP_AFTER_MS: u32 = 200;
 
 /// How long after the conversion it keeps looking. A better answer that
 /// comes later than this would replace text the user has been reading for
-/// a while; it is dropped instead.
+/// a while; it is dropped instead. In a live composition: after the last
+/// key or change (the longest pause the host adapts to is 1.2 s); what the
+/// host pushes later is shown with the next key.
 const POLL_FOR: Duration = Duration::from_millis(1500);
 
 /// What the conversion-mode compartment holds for the one mode tsubame has
@@ -754,6 +756,12 @@ impl State {
         }
         if now.updates_applied != before.updates_applied {
             trace::count(Counter::UpdatesApplied);
+        }
+        if now.displays != before.displays {
+            trace::count(Counter::LiveDisplays);
+        }
+        if now.left_live != before.left_live {
+            trace::count(Counter::LeftLive);
         }
     }
 }
@@ -1522,13 +1530,17 @@ impl Core {
         };
         // A conversion the host may still improve: look for that for a
         // while. Whatever the key was, a conversion that is no longer
-        // waiting stops the timer at its next tick.
+        // waiting stops the timer at its next tick. A live composition is
+        // looked at for a while after every key and every change: the host
+        // converts on a pause after the last key.
         if state.machine.wants_poll() {
-            if state.polling_until.is_none()
-                && let Some(ticker) = &state.ticker
-            {
-                ticker.start(POLL_INTERVAL_MS);
-                state.polling_until = Some(Instant::now() + POLL_FOR);
+            if let Some(ticker) = &state.ticker {
+                if state.polling_until.is_none() {
+                    ticker.start(POLL_INTERVAL_MS);
+                    state.polling_until = Some(Instant::now() + POLL_FOR);
+                } else if state.machine.is_live() {
+                    state.polling_until = Some(Instant::now() + POLL_FOR);
+                }
             }
         } else if state.polling_until.take().is_some()
             && let Some(ticker) = &state.ticker

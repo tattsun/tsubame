@@ -1,0 +1,477 @@
+//! Live conversion through the state machine, against a real host: the host
+//! says what to show, the machine shows it and sends the keys as edits.
+//!
+//! The other tests of this crate run with live conversion off (the
+//! default) and are unchanged by it: that is the proof that a user who has
+//! not switched it on types as before.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{Call, Change, Rig, insert};
+use tsubame_frontend::{Key, KeyEvent, Phase, Policy};
+use tsubame_ipc::proto::{Display, EnterMode};
+
+/// Converts everything at once, from the dictionary: what is shown after
+/// each key does not depend on timing. No bursts: the tests type faster
+/// than anyone.
+const EAGER: &str = "eager,burst=off";
+
+/// The default preset, with a pause no test waits for: the word at the
+/// caret stays kana until the user asks.
+const STEADY_NO_PAUSE: &str = "steady,burst=off,adapt=off,pause=60000";
+
+fn live(policy: &str, enter: EnterMode) -> Rig {
+    let mut rig = Rig::new();
+    rig.live_on(policy, enter);
+    rig
+}
+
+fn edits(keys: &str) -> Vec<Call> {
+    keys.chars().map(|c| insert(&c.to_string())).collect()
+}
+
+#[test]
+fn with_live_conversion_off_nothing_is_sent_as_an_edit() {
+    let mut rig = Rig::new();
+    rig.type_keys("nekoga");
+    rig.key(Key::Space);
+    assert_eq!(rig.preedit(), "[猫が]");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が");
+    let calls = rig.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, Call::Edit(_) | Call::Converting(_))),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&Call::Input("n".to_string())));
+    // The setting is asked for once per composition, and never while a
+    // key is pressed.
+    assert_eq!(rig.engine.live_asked, 2);
+    assert_eq!(rig.engine.live_asked_on_key, 0);
+}
+
+#[test]
+fn the_setting_is_never_asked_for_while_a_key_is_pressed() {
+    for on in [false, true] {
+        let mut rig = Rig::new();
+        if on {
+            rig.live_on(EAGER, EnterMode::Shown);
+        }
+        // Enter, typing on after Space, Escape, and Backspace to nothing.
+        rig.type_keys("nekoga");
+        rig.key(Key::Enter);
+        rig.type_keys("nihongo");
+        rig.key(Key::Space);
+        rig.type_keys("sakana");
+        rig.key(Key::Space);
+        rig.type_keys("wo");
+        rig.key(Key::Escape);
+        rig.type_keys("ne");
+        rig.key(Key::Backspace);
+        rig.key(Key::Backspace);
+        rig.type_keys("ne");
+        rig.key(Key::Enter);
+        assert_eq!(rig.engine.live_asked_on_key, 0, "live: {on}");
+        assert!(rig.engine.live_asked >= 3, "live: {on}");
+    }
+}
+
+#[test]
+fn typing_shows_what_the_host_converts() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakanawo");
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert_eq!(rig.preedit(), "猫|が|魚|を");
+    assert_eq!(rig.typing(), "猫が魚を^");
+    let mut expected = vec![Call::SetLeftContext(String::new()), Call::Cancel];
+    expected.extend(edits("nekogasakanawo"));
+    assert_eq!(rig.take_calls(), expected);
+
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚を");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.take_calls(), [Call::Commit("猫が魚を".to_string())]);
+}
+
+#[test]
+fn a_pause_converts_the_word_at_the_caret() {
+    let mut rig = live("steady,burst=off,adapt=off,pause=1000", EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    assert_eq!(rig.preedit(), "猫|がさかな");
+    assert!(rig.machine.wants_poll(), "the host will push the pause");
+    assert!(rig.poll_until_shown("猫が魚", Duration::from_secs(20)));
+    assert_eq!(rig.preedit(), "猫|が|魚");
+    assert!(rig.machine.stats().displays >= 1);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚");
+}
+
+#[test]
+fn a_pushed_display_for_another_reading_is_not_shown() {
+    let mut rig = live(STEADY_NO_PAUSE, EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    let shown = rig.preedit();
+    let stale = Display {
+        revision: rig.engine.revision.wrapping_sub(1),
+        reading: "ねこ".to_string(),
+        ..Display::default()
+    };
+    rig.engine.pushed_display = Some(stale);
+    let out = rig.machine.poll(&mut rig.engine);
+    assert!(!out.changed);
+    assert_eq!(rig.preedit(), shown);
+}
+
+#[test]
+fn enter_commits_what_is_shown_by_default() {
+    let mut rig = live(STEADY_NO_PAUSE, EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    assert_eq!(rig.preedit(), "猫|がさかな");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がさかな");
+    let calls = rig.take_calls();
+    assert_eq!(calls.last(), Some(&Call::Commit("猫がさかな".to_string())));
+    assert!(!calls.contains(&Call::Edit(Change::Flush)));
+}
+
+#[test]
+fn enter_can_convert_what_is_left_and_commit() {
+    let mut rig = live(STEADY_NO_PAUSE, EnterMode::Convert);
+    rig.type_keys("nekogasakana");
+    rig.take_calls();
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚");
+    assert_eq!(
+        rig.take_calls(),
+        [
+            Call::Edit(Change::Flush),
+            Call::Commit("猫が魚".to_string())
+        ]
+    );
+}
+
+#[test]
+fn enter_can_convert_first_and_commit_second() {
+    let mut rig = live(STEADY_NO_PAUSE, EnterMode::Twice);
+    rig.type_keys("nekogasakana");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "");
+    assert_eq!(rig.preedit(), "猫|が|魚");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚");
+
+    // With nothing left to convert, the first Enter commits.
+    rig.type_keys("nekoga");
+    assert_eq!(rig.preedit(), "猫|が");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚猫が");
+
+    // A key after the first Enter starts over.
+    rig.type_keys("sakana");
+    rig.key(Key::Enter);
+    assert_eq!(rig.preedit(), "魚");
+    rig.key(Key::Backspace);
+    rig.type_keys("na");
+    assert_eq!(rig.preedit(), "さかな");
+    rig.key(Key::Enter);
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert_eq!(rig.preedit(), "魚");
+    rig.key(Key::Enter);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.document, "猫が魚猫が魚");
+}
+
+#[test]
+fn space_converts_what_is_displayed() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakanawo");
+    rig.take_calls();
+    rig.key(Key::Space);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    assert_eq!(rig.preedit(), "[猫が]|魚を");
+    assert_eq!(
+        rig.take_calls(),
+        [Call::Converting(true), Call::Phrases(Vec::new())]
+    );
+    // Nothing is pushed into a conversion.
+    assert!(!rig.machine.wants_poll());
+    rig.key(Key::Right);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚を");
+}
+
+#[test]
+fn space_settles_the_pending_keys_and_takes_the_whole_reading() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakanan");
+    rig.key(Key::Home);
+    rig.take_calls();
+    rig.key(Key::Space);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    let calls = rig.take_calls();
+    assert_eq!(calls[0], Call::Edit(Change::Caret(u16::MAX)));
+    assert_eq!(calls[1], Call::Converting(true));
+    rig.key(Key::Enter);
+    assert!(rig.document.ends_with('ん'), "{}", rig.document);
+}
+
+#[test]
+fn a_candidate_the_user_chose_is_never_replaced() {
+    let mut rig = live("steady,burst=off,adapt=off,pause=100", EnterMode::Shown);
+    rig.type_keys("nekogasakanawo");
+    rig.key(Key::Space);
+    // The second candidate of the first phrase.
+    rig.key(Key::Space);
+    let chosen = rig.page().items[rig.page().selected].clone();
+    assert_ne!(chosen, "猫が");
+    let shown = rig.preedit();
+    // The pause passes; nothing may change what the user chose.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!rig.machine.wants_poll());
+    assert!(!rig.poll_until_changed(Duration::from_millis(200)));
+    assert_eq!(rig.preedit(), shown);
+    // Typing on commits the choice and starts the next composition.
+    rig.type_keys("ha");
+    assert_eq!(rig.document, format!("{chosen}魚を"));
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    std::thread::sleep(Duration::from_millis(300));
+    rig.poll_until_changed(Duration::from_millis(200));
+    assert_eq!(rig.document, format!("{chosen}魚を"));
+}
+
+#[test]
+fn escape_goes_back_from_the_conversion_to_live_typing() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakanawo");
+    rig.key(Key::Space);
+    rig.take_calls();
+    rig.key(Key::Escape);
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert_eq!(rig.preedit(), "猫|が|魚|を");
+    assert_eq!(rig.take_calls(), [Call::Converting(false)]);
+    rig.type_keys("ne");
+    assert_eq!(rig.take_calls(), edits("ne"));
+    rig.key(Key::Enter);
+    assert!(rig.document.starts_with("猫が魚を"), "{}", rig.document);
+
+    // Escape in live typing abandons the composition.
+    rig.type_keys("neko");
+    rig.key(Key::Escape);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.take_calls().last(), Some(&Call::Cancel));
+}
+
+#[test]
+fn the_caret_moves_and_edits_inside_the_reading() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    rig.take_calls();
+    rig.key(Key::Left);
+    assert_eq!(rig.typing(), "猫がさか^な");
+    for _ in 0..3 {
+        rig.key(Key::Left);
+    }
+    assert_eq!(rig.typing(), "猫^が魚");
+    rig.key(Key::Delete);
+    assert_eq!(rig.typing(), "猫^魚");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.typing(), "ね^魚");
+    rig.key(Key::Home);
+    assert_eq!(rig.typing(), "^ね魚");
+    // Nothing in front of the caret: Backspace and Home do nothing.
+    rig.key(Key::Backspace);
+    rig.key(Key::Home);
+    rig.key(Key::End);
+    assert_eq!(rig.typing(), "ね魚^");
+    // Nothing behind it: Delete and End do nothing.
+    rig.key(Key::Delete);
+    rig.key(Key::End);
+    assert_eq!(
+        rig.take_calls(),
+        [
+            Call::Edit(Change::Caret(5)),
+            Call::Edit(Change::Caret(4)),
+            Call::Edit(Change::Caret(3)),
+            Call::Edit(Change::Caret(2)),
+            Call::Edit(Change::Delete),
+            Call::Edit(Change::Backspace),
+            Call::Edit(Change::Caret(0)),
+            Call::Edit(Change::Caret(4)),
+        ]
+    );
+    // A pending key is settled where the caret leaves it.
+    rig.type_keys("n");
+    rig.key(Key::Left);
+    assert_eq!(rig.typing(), "ね魚^ん");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ね魚ん");
+}
+
+#[test]
+fn deleting_everything_ends_the_composition() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nek");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.preedit(), "ね");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.take_calls().last(), Some(&Call::Cancel));
+    rig.type_keys("neko");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫");
+}
+
+#[test]
+fn a_capital_letter_types_a_latin_word_into_the_reading() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekoga");
+    rig.take_calls();
+    rig.type_keys("Windows");
+    assert_eq!(rig.typing(), "猫がWindows^");
+    let calls = rig.take_calls();
+    assert_eq!(
+        calls[0],
+        Call::Edit(Change::SetReading("ねこがW".to_string(), 4))
+    );
+    assert_eq!(
+        calls.last(),
+        Some(&Call::Edit(Change::SetReading(
+            "ねこがWindows".to_string(),
+            10
+        )))
+    );
+    // After two capitals, a small letter is kana again.
+    rig.type_keys("PCwo");
+    assert_eq!(rig.typing(), "猫がWindowsPCを^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がWindowsPCを");
+
+    // A capital letter can start a composition too.
+    rig.type_keys("OKdesu");
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert!(rig.typing().starts_with("OK"), "{}", rig.typing());
+    let calls = rig.take_calls();
+    assert!(calls.contains(&Call::Edit(Change::SetReading("O".to_string(), 1))));
+}
+
+#[test]
+fn a_function_key_ends_live_conversion_for_the_composition() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekoga");
+    rig.press(KeyEvent::plain(Key::Katakana));
+    assert_eq!(rig.preedit(), "[ネコガ]");
+    assert_eq!(rig.machine.stats().left_live, 1);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ネコガ");
+    // The next composition is live again.
+    rig.take_calls();
+    rig.type_keys("ne");
+    assert_eq!(rig.take_calls(), edits("ne"));
+}
+
+#[test]
+fn ctrl_backspace_takes_a_live_commit_back_as_kana() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekoga");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が");
+    let out = rig.press(KeyEvent {
+        ctrl: true,
+        ..KeyEvent::plain(Key::Backspace)
+    });
+    assert_eq!(out.retract.as_deref(), Some("猫が"));
+    assert_eq!(rig.document, "");
+    assert_eq!(rig.preedit(), "ねこが");
+    rig.key(Key::Space);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が");
+}
+
+#[test]
+fn a_host_that_dies_mid_composition_loses_no_key() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekoga");
+    rig.kill_host();
+    // The composition goes on as an ordinary one, kept by the machine.
+    rig.type_keys("sa");
+    assert_eq!(rig.machine.stats().left_live, 1);
+    assert!(rig.typing().ends_with("sa^"), "{}", rig.typing());
+
+    rig.start_host();
+    rig.wait_for_retry();
+    rig.type_keys("kana");
+    rig.key(Key::Space);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚");
+    // The restarted host has the setting: the next composition is live.
+    rig.take_calls();
+    rig.type_keys("ne");
+    assert_eq!(rig.take_calls(), edits("ne"));
+}
+
+#[test]
+fn a_host_without_live_conversion_is_asked_once() {
+    let mut rig = Rig::new();
+    rig.engine.version_1 = true;
+    rig.engine.live_asked = 0;
+    rig.machine.enter(Policy::Normal, &mut rig.engine);
+    rig.type_keys("neko");
+    rig.key(Key::Enter);
+    rig.type_keys("neko");
+    rig.key(Key::Enter);
+    assert_eq!(rig.engine.live_asked, 1);
+    assert_eq!(rig.document, "ねこねこ");
+    assert!(rig.take_calls().contains(&Call::Input("n".to_string())));
+}
+
+#[test]
+fn the_setting_takes_effect_with_the_next_composition() {
+    let mut rig = Rig::new();
+    rig.type_keys("neko");
+    rig.set_live(EAGER, EnterMode::Shown);
+    // This composition stays as it began.
+    rig.type_keys("ga");
+    assert_eq!(rig.preedit(), "ねこが");
+    // The release of Enter asks again.
+    rig.key(Key::Enter);
+    rig.take_calls();
+    rig.type_keys("ne");
+    assert_eq!(rig.take_calls(), edits("ne"));
+    rig.key(Key::Escape);
+
+    // Off again: the composition after the next release is ordinary.
+    let settings = tsubame_ipc::proto::LiveSettings {
+        enabled: false,
+        ..Default::default()
+    };
+    rig.engine
+        .inner
+        .link_mut()
+        .with(std::time::Instant::now(), |client| {
+            client.set_live_settings(&settings)
+        })
+        .unwrap();
+    // The release of Escape asked before the change: one more
+    // composition is live, the one after it is not.
+    rig.type_keys("ne");
+    rig.key(Key::Escape);
+    rig.take_calls();
+    rig.type_keys("ne");
+    assert_eq!(
+        rig.take_calls(),
+        [Call::Input("n".into()), Call::Input("e".into())]
+    );
+}
+
+#[test]
+fn focus_leaving_commits_what_is_shown() {
+    let mut rig = live(STEADY_NO_PAUSE, EnterMode::Convert);
+    rig.type_keys("nekogasakana");
+    let out = rig.machine.finish(&mut rig.engine);
+    assert_eq!(out.commit.as_deref(), Some("猫がさかな"));
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+}

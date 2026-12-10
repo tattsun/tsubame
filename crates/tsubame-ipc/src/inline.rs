@@ -56,9 +56,9 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
-    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request, Setting, Status, TextList, Update,
-    UserDataStatus, Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveSettings,
+    LiveStatus, MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request, Setting, Status,
+    TextList, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
@@ -394,6 +394,14 @@ impl InlineClient {
         match self.call(&Request::LiveSettings)? {
             Reply::LiveSettings(status) => Ok(status),
             _ => Err(self.protocol_error("unexpected reply to a live settings request")),
+        }
+    }
+
+    /// Replaces the user's live conversion settings (protocol 4).
+    pub fn set_live_settings(&mut self, settings: &LiveSettings) -> Result<(), ClientError> {
+        match self.call(&Request::SetLiveSettings(settings.clone()))? {
+            Reply::Ack { .. } => Ok(()),
+            _ => Err(self.protocol_error("unexpected reply to a live settings change")),
         }
     }
 

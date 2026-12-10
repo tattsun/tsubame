@@ -17,8 +17,8 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, EngineState, FixedPhrase, PhraseList, Segment, Update,
-    UpdateSource, UserDataStatus, Want,
+    Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
+    LiveSettings, LiveStatus, PhraseList, Segment, Update, UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -39,6 +39,38 @@ pub enum Call {
     PhraseCandidates(Vec<Pin>),
     UndoCommit,
     SetSecure(bool),
+    /// `EDIT` (protocol 4), written out.
+    Edit(Change),
+    Converting(bool),
+}
+
+/// An `EDIT` as the tests write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Insert(String),
+    Backspace,
+    Delete,
+    Caret(u16),
+    SetReading(String, u16),
+    Flush,
+}
+
+impl From<&Edit> for Change {
+    fn from(edit: &Edit) -> Change {
+        match edit {
+            Edit::Insert(keys) => Change::Insert(keys.clone()),
+            Edit::Backspace => Change::Backspace,
+            Edit::Delete => Change::Delete,
+            Edit::Caret(to) => Change::Caret(*to),
+            Edit::SetReading { reading, caret } => Change::SetReading(reading.clone(), *caret),
+            Edit::Flush => Change::Flush,
+        }
+    }
+}
+
+/// An `EDIT` inserting `keys`.
+pub fn insert(keys: &str) -> Call {
+    Call::Edit(Change::Insert(keys.to_string()))
 }
 
 /// A pinned phrase as the tests write them.
@@ -81,6 +113,13 @@ pub struct Spy {
     /// Number of questions asked (`connection`, `ready`), for tests that
     /// check that nothing at all reaches the engine.
     pub questions: usize,
+    /// How often the live conversion settings were asked for. Not a
+    /// [`Call`]: the tests of compositions that are not live leave it out.
+    pub live_asked: usize,
+    /// How often they were asked for while a key press was handled.
+    pub live_asked_on_key: usize,
+    /// A display to hand out as if the host had pushed it.
+    pub pushed_display: Option<Display>,
 }
 
 impl Spy {
@@ -204,6 +243,40 @@ impl Engine for Spy {
         }
         self.inner.poll_update()
     }
+
+    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
+        self.live_asked += 1;
+        if self.down {
+            return Err(EngineError::Unavailable);
+        }
+        if self.version_1 {
+            return Err(EngineError::Unsupported);
+        }
+        self.inner.live_settings()
+    }
+
+    fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
+        let reply = self.intercept(Call::Edit(Change::from(&edit)), |e| e.edit(edit))?;
+        self.revision = reply.revision;
+        Ok(reply)
+    }
+
+    fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
+        let reply = self.intercept(Call::Converting(on), |e| e.converting(on))?;
+        self.revision = reply.revision;
+        Ok(reply)
+    }
+
+    fn poll_display(&mut self) -> Option<(u64, Display)> {
+        self.polls += 1;
+        if self.down {
+            return None;
+        }
+        if let Some(display) = self.pushed_display.take() {
+            return Some((self.inner.link().generation(), display));
+        }
+        self.inner.poll_display()
+    }
 }
 
 pub struct Rig {
@@ -278,6 +351,9 @@ impl Rig {
                 polls: 0,
                 revision: 0,
                 questions: 0,
+                live_asked: 0,
+                live_asked_on_key: 0,
+                pushed_display: None,
             },
             machine: Machine::new(true),
             document: String::new(),
@@ -347,6 +423,56 @@ impl Rig {
             .expect("the host answers")
     }
 
+    /// Switches live conversion on, as `tsubame live` does: for every
+    /// connection of the host. The machine learns of it as when the user
+    /// comes back from the terminal they typed the command in: the focus
+    /// comes back.
+    pub fn live_on(&mut self, policy: &str, enter: EnterMode) {
+        self.set_live(policy, enter);
+        let out = self.machine.enter(Policy::Normal, &mut self.engine);
+        assert!(!out.changed, "switched with a composition on screen");
+    }
+
+    /// Switches live conversion on without telling the machine.
+    pub fn set_live(&mut self, policy: &str, enter: EnterMode) {
+        let settings = LiveSettings {
+            enabled: true,
+            enter,
+            policy: policy.to_string(),
+        };
+        self.engine
+            .inner
+            .link_mut()
+            .with(Instant::now(), |client| client.set_live_settings(&settings))
+            .expect("the host takes the settings");
+    }
+
+    /// Calls `Machine::poll` while it wants to, until the composition
+    /// shows `text` or `patience` is over. Returns whether it did.
+    pub fn poll_until_shown(&mut self, text: &str, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        loop {
+            if self
+                .machine
+                .preedit()
+                .is_some_and(|preedit| preedit.text() == text)
+            {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            let before = (self.machine.preedit(), self.machine.candidates());
+            let out = self.machine.poll(&mut self.engine);
+            assert!(!out.eaten && out.commit.is_none() && !out.mode_changed);
+            if !out.changed {
+                assert_eq!(before, (self.machine.preedit(), self.machine.candidates()));
+            }
+            self.check_display();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Number of (reading, spelling) pairs the host has learned.
     pub fn lessons(&mut self) -> u32 {
         let status = self.user_data();
@@ -407,7 +533,9 @@ impl Rig {
         let again = self.machine.would_eat(&event);
         assert_eq!(asked, again, "asking twice gave two answers");
         let before = (self.machine.preedit(), self.machine.candidates());
+        let live_asked = self.engine.live_asked;
         let out = self.machine.key_down(&event, &mut self.engine);
+        self.engine.live_asked_on_key += self.engine.live_asked - live_asked;
         assert_eq!(out.eaten, asked, "{event:?}: the test and the key disagree");
         if !out.eaten {
             assert_eq!(out.commit, None, "a key that was not eaten committed text");
