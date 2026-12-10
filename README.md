@@ -1,0 +1,280 @@
+# tsubame
+
+A Japanese input method (IME) for macOS and Windows with a Rust core.
+
+**Status: milestone 1.** The platform-independent core engine exists and is
+benchmarked: romaji composition, a memory-mapped dictionary, and a
+lattice/Viterbi kana-kanji converter with N-best, prefix-constrained search
+and an incremental per-keystroke API. There are no OS frontends yet, so tsubame
+cannot be installed as an input method today; what you can run is the
+command-line tool and the benchmarks.
+
+## Goals
+
+In priority order:
+
+1. **Latency that feels instant.** A keystroke must never wait on anything
+   slow.
+2. **Accuracy on par with the best open neural kana-kanji converters.**
+3. **Code and a supply chain you can audit.** Few, well-known dependencies;
+   pinned and checksummed data; no network access at run time.
+
+## Two lanes
+
+Neural converters are accurate but take tens of milliseconds per inference;
+dictionary converters answer in microseconds but pick the wrong homophone
+about half the time. tsubame runs both, in two lanes, so that the display is
+never blocked by the model:
+
+```text
+ keystroke
+     │
+     ▼
+ ┌──────────────────────────── sync lane (this milestone) ───────────────────┐
+ │ romaji → kana → dictionary lattice → Viterbi → draft shown immediately    │
+ └───────────────┬───────────────────────────────────────────▲───────────────┘
+                 │ draft                                      │ "the result must
+                 ▼                                            │  start with …"
+ ┌──────────────────────────── async lane (milestone 2) ─────┴───────────────┐
+ │ small local language model reads the draft in one forward pass;           │
+ │ where it disagrees, it sends back a prefix constraint; the lattice is     │
+ │ searched again under that constraint and the display is patched           │
+ └───────────────────────────────────────────────────────────────────────────┘
+```
+
+The async lane follows the *Zenzai* approach described by the azooKey project
+([article, in Japanese](https://zenn.dev/azookey/articles/ea15bacf81521e)): the
+model does not generate text freely, it *verifies* the dictionary lane's draft
+and corrects it through constraints, so every result is still a path through
+the dictionary lattice. The model is planned to be a small GPT-2-class network
+(zenz-v3.2 class, about 95M parameters) run locally through llama.cpp.
+
+Milestone 1 builds the sync lane and the hook the async lane needs:
+[`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs)
+searches only the paths whose text starts with a given string.
+
+## What is in the repository
+
+| Path | Contents |
+| --- | --- |
+| `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
+| `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
+| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
+
+Inside the core:
+
+* **`romaji`**: an incremental state machine fed one key at a time (pending
+  consonants, `n`/`nn`, small tsu, backspace), driven entirely by a rule table
+  that can be replaced or extended
+  ([default table](crates/tsubame-core/src/romaji_default.tsv)).
+* **`dict`**: a compiled binary dictionary that is memory-mapped and read in
+  place, and the builder that produces it. Sources are pluggable through the
+  `DictionarySource` trait; Mozc's open-source dictionary is the first one.
+* **`convert`**: lattice construction and Viterbi search over the mapped
+  dictionary, exact N-best, prefix constraints, and a `Session` that reuses
+  work between keystrokes.
+
+## Quick start
+
+Requirements: a Rust toolchain (the version in `rust-toolchain.toml` is
+installed automatically by rustup; the minimum supported version is 1.88),
+plus `bash` and `curl` for the data script.
+
+```sh
+# 1. Download Mozc's dictionary data and AJIMEE-Bench (about 100 MB, checksummed).
+scripts/fetch-data.sh
+
+# 2. Compile the dictionary (a few seconds; writes data/tsubame.dic, about 56 MB).
+cargo run --release -p tsubame-cli -- dict build --mozc data/mozc --output data/tsubame.dic
+
+# 3. Convert something.
+cargo run --release -p tsubame-cli -- convert きょうはいいてんきですね
+cargo run --release -p tsubame-cli -- convert --romaji -n 3 toukyoutokkyokyokakyoku
+cargo run --release -p tsubame-cli -- convert --prefix 今日は良 きょうはいいてんきですね
+```
+
+`tsubame help` lists every command and option. Neither the downloaded data nor
+the compiled dictionary is stored in this repository; see
+[Third-party data](#third-party-data).
+
+### As a library
+
+```rust
+use std::sync::Arc;
+use tsubame_core::{Composer, Dictionary, Request, Session};
+
+let dict = Arc::new(Dictionary::open("data/tsubame.dic")?);
+let mut composer = Composer::new();
+let mut session = Session::new(dict);
+
+for key in "kyouha".chars() {
+    composer.push(key);
+    // Called on every keystroke; only the new part of the reading is searched.
+    let candidates = session.convert(&Request::new(&composer.reading()));
+    println!("{}", candidates[0].text);
+}
+```
+
+`Request` and `Candidate` are plain data with no borrowed engine state, so the
+same calls can sit behind a process boundary (the planned Windows frontend
+talks to an engine host process).
+
+## Benchmarks
+
+Both benchmarks run from the CLI and in CI on every pull request.
+
+```sh
+cargo build --release
+target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json
+target/release/tsubame bench latency  --data data/ajimee/evaluation_items.json
+```
+
+### Accuracy
+
+[AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench) (`JWTD_v2/v1`, 200
+items, half of them with left context). An item is correct when the best
+candidate is exactly one of the accepted outputs.
+
+| Engine | Top-1 accuracy | Top-10 | Mean CER |
+| --- | --- | --- | --- |
+| tsubame, dictionary lane only (Mozc OSS dictionary) | **54.0%** (108/200) | 85.5% (171/200) | 6.41% |
+
+Things to keep in mind when reading this number:
+
+* With 200 items the 95% confidence interval is about ±7 points. Small
+  differences on this benchmark are noise.
+* Figures that other projects report for dictionary-only conversion on this
+  benchmark are roughly 45–51%, and around 85% with neural verification. Those
+  were not reproduced here and the setups differ (dictionary version, number
+  handling, rewriting steps), so treat them as orientation, not a ranking.
+* The left context is not used for scoring yet. Three simple ways of using it
+  (guessing the class of the word before the cursor) were measured and all
+  made the context half of the benchmark slightly worse, so none was kept.
+  Accuracy is 51% on the items with context and 57% on those without.
+* The top-10 figure is the share of items whose accepted output appears among
+  the first ten candidates: the room a verifier has to work with before it
+  needs words the dictionary does not have.
+* CI fails if top-1 accuracy drops below 53%.
+
+### Latency
+
+Measured by `tsubame bench latency` on the 200 AJIMEE-Bench readings (5 to 117
+kana, median 22). "One keystroke" is a romaji key going through the composer
+and an incremental conversion, which is what a frontend does while the user
+types; "full conversion" converts a reading with nothing cached.
+
+<!-- latency-table:start -->
+Numbers from a CI run are recorded here once the first run on this repository
+has completed.
+<!-- latency-table:end -->
+
+The goal for the sync lane is a p95 well under 2 ms for readings of up to
+about 30 kana on a modern laptop. The benchmark prints the machine it ran on
+and whether the goal was met there; run it on your own hardware rather than
+trusting a table.
+
+Cold start is measured with the dictionary file already in the operating
+system's page cache. The first launch after a reboot also pays for reading the
+touched pages from disk, which this benchmark cannot measure without
+privileges.
+
+## How it works
+
+**Dictionary.** One little-endian file, mapped read-only. Opening it reads a
+64-byte header and a section table and checks that sections lie inside the
+file: no parsing, no allocation proportional to the dictionary, no reading of
+the body. The reading index is a trie stored breadth-first, so a node's
+children are one contiguous, sorted range; entries are sorted by trie node and,
+within a reading, by left context id. The connection matrix is stored
+transposed so that the hot loop scans one row. `tsubame dict info --verify`
+checks a checksum and every internal reference; `open` deliberately does not.
+The full layout is documented in
+[`dict/mod.rs`](crates/tsubame-core/src/dict/mod.rs).
+
+For the Mozc dictionary (1.22M entries after dropping exact duplicates, 744k
+readings, 2672 context classes) the file is 56 MiB: 17.5 MiB trie, 11.6 MiB
+entries, 13.7 MiB surface strings, 13.6 MiB connection matrix. The format
+favours simplicity and lookup speed over size; a succinct trie and a
+compressed matrix could roughly halve it.
+
+**Search.** The lattice has one node per dictionary entry per matching stretch
+of the reading. The forward pass keeps, for each position, the cheapest path
+per distinct right context id; a word's best predecessor is then one scan of
+that short list, shared by all entries of the same reading and left id. This
+is exact Viterbi, not a beam.
+
+**Incremental.** Words ending at or before a position never change when
+characters are appended. A `Session` keeps the trie cursor of every start
+position and the forward state of every position, so a keystroke only looks up
+and scores the words that end in the new characters. If the reading diverges
+(backspace, or a pending romaji consonant turning into kana), state is kept up
+to the common prefix.
+
+**N-best.** Paths are enumerated backwards from the end of the sentence, best
+first, using the forward costs as an exact priority. Candidates with the same
+text are merged. Predecessors are ranked lazily, so asking for ten candidates
+does not touch the thousands of words that can end at each position.
+
+**Prefix constraints.** The search state is extended with the number of bytes
+of the constraint already produced. Words are accepted while they agree with
+the constraint and may straddle its end. The lattice is reused; the forward
+pass is redone, because a constraint changes which paths are best. If the
+dictionary cannot produce the requested prefix the result is empty and the
+caller decides what to do. Every position also offers the typed kana and its
+katakana form as expensive fallback words, so a constraint can always ask for
+plain kana.
+
+**Limits of this milestone.** No number, date or symbol rewriting (`さんびゃく`
+becomes `三百`, not `300`); unknown words fall back to single kana rather than
+katakana runs; no learning from user choices; no segment-by-segment candidate
+editing API yet; left context is carried but not scored.
+
+## Dependencies and supply chain
+
+* The core depends on one crate, [`memmap2`](https://crates.io/crates/memmap2),
+  for portable memory mapping (it pulls in `libc` on Unix). The CLI adds
+  nothing: argument parsing, the JSON reader for the benchmark file, and the
+  benchmark statistics are small modules in this repository. `Cargo.lock` has
+  two third-party packages.
+* The only `unsafe` in the workspace is the call that maps the dictionary
+  file. All reads from the map are bounds-checked.
+* The core performs no network access. Data is fetched by a separate shell
+  script, from pinned commits, and verified against SHA-256 checksums recorded
+  in the script.
+* CI runs `cargo-deny` (licenses, advisories, duplicate versions, crate
+  sources), uses only standard GitHub-hosted runners, pins actions by commit,
+  and runs with a read-only token and no secrets, so it is safe for pull
+  requests from forks.
+
+## Third-party data
+
+tsubame does not redistribute dictionary or benchmark data. The script fetches:
+
+* **Mozc's open-source dictionary** (`src/data/dictionary_oss` of
+  [google/mozc](https://github.com/google/mozc)), BSD-3-Clause, built largely
+  on IPAdic (NAIST/ICOT notices) and the Okinawa Dictionary (public domain).
+  A dictionary compiled from it is a derivative work: distribute
+  [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) with it.
+* **AJIMEE-Bench** evaluation data, CC BY-SA 3.0, used only as benchmark input.
+
+The dictionaries used by the tests are tiny and hand-written for this project.
+Model weights for later milestones (CC BY-SA 4.0) will likewise be downloaded,
+never committed.
+
+No code was taken from other input methods.
+
+## Roadmap
+
+* **M1 (this milestone):** core engine, dictionary, benchmarks, CI.
+* **M2:** neural verification lane: local inference through llama.cpp, the
+  verify → constrain → re-search loop, patching the displayed draft.
+* **M3:** macOS frontend (Swift + InputMethodKit).
+* **M4:** Windows frontend (a Rust TSF DLL talking to an engine host process).
+* **Later:** learning from history, and training tsubame's own model.
+
+## License
+
+The code is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE)
+or [MIT license](LICENSE-MIT) at your option. Third-party material is covered
+by its own licenses; see [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
