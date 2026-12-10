@@ -1072,6 +1072,15 @@ mod check {
         fn welcome(&mut self) {
             let host = self.host();
             let status = host.as_ref().and_then(|host| host.status().ok());
+            // The text service starts the host and the welcome at about the
+            // same time; here the host may or may not be running already.
+            self.note(
+                "welcome/host",
+                format!(
+                    "before the welcome starts, an engine host answers for this user: {}",
+                    status.is_some()
+                ),
+            );
             let empty = host
                 .and_then(|host| host.entries().ok())
                 .is_none_or(|entries| entries.is_empty());
