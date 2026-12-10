@@ -583,6 +583,23 @@ impl Drop for HostProcess {
     }
 }
 
+/// A directory with a short path, removed when the test ends.
+struct ShortDir(PathBuf);
+
+impl ShortDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("tsc{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        ShortDir(dir)
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     let host = Path::new(env!("CARGO_BIN_EXE_tsubame"))
@@ -592,8 +609,12 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
         return;
     }
     let ws = Workspace::new("userdict");
-    let instance = format!("cli{}", std::process::id());
-    let runtime = ws.dir.to_string_lossy().into_owned();
+    // The endpoint gets a directory of its own with a short name: the path
+    // of a Unix socket is limited to about 100 bytes, and the temporary
+    // directory of macOS already uses half of them.
+    let runtime = ShortDir::new();
+    let instance = format!("c{}", std::process::id());
+    let runtime = runtime.0.to_string_lossy().into_owned();
     let user_dir = ws.dir.join("user");
     let endpoint = ["--instance", instance.as_str(), "--runtime-dir", &runtime];
     let run = |args: &[&str]| {
@@ -631,7 +652,7 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("is not running"));
 
-    let _host = HostProcess(
+    let mut host = HostProcess(
         Command::new(&host)
             .arg("serve")
             .args(endpoint)
@@ -650,6 +671,10 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
             assert!(text.contains("learning            on"), "{text}");
             assert!(text.contains("dictionary entries  0"), "{text}");
             break;
+        }
+        // A host that gave up has said why on its standard error.
+        if let Some(status) = host.0.try_wait().unwrap() {
+            panic!("the host stopped by itself: {status}");
         }
         assert!(
             std::time::Instant::now() < deadline,
