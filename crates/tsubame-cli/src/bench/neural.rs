@@ -377,7 +377,7 @@ impl Run {
         );
         let _ = writeln!(
             out,
-            "  loop did not reach  {}  (an accepted output is a path and the model agrees with it)",
+            "  loop did not reach  {}  (an accepted output is a path and the model agrees with it; the loop kept a draft the model objects to by less than the margin, or ran out of passes)",
             self.causes(Cause::Search)
         );
         if n > 0 {

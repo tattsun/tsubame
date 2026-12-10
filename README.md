@@ -208,6 +208,9 @@ target/release/tsubame-host status                          # in another
 Both benchmarks run from the CLI and in CI on every pull request. The latency
 benchmark also times keystrokes through the engine host if `tsubame-host` has
 been built (`cargo build --release` builds both).
+The neural lane's benchmarks need the build and the model from
+[With the neural lane](#with-the-neural-lane); they run in CI on every pull
+request too.
 
 ```sh
 cargo build --release
@@ -238,8 +241,9 @@ Things to keep in mind when reading this number:
   made the context half of the benchmark slightly worse, so none was kept.
   Accuracy is 51% on the items with context and 57% on those without.
 * The top-10 figure is the share of items whose accepted output appears among
-  the first ten candidates: the room a verifier has to work with before it
-  needs words the dictionary does not have.
+  the first ten candidates: the room a reranker of that list would have. The
+  neural lane is not limited to the list (see
+  [Accuracy with the neural lane](#accuracy-with-the-neural-lane)).
 * CI fails if top-1 accuracy drops below 53%.
 
 ### Accuracy on the larger evaluation set
@@ -269,6 +273,67 @@ spelling (`色々` for `いろいろ`), which no engine can fully match.
 [`docs/evaluation.md`](docs/evaluation.md) has the sources that were
 considered, the derivation rules, the error analysis and the limits of the
 measure. CI fails if dev accuracy drops below 46%.
+
+### Accuracy with the neural lane
+
+The same two sets with `zenz-v3.2-small` verifying every draft, at the default
+settings, each sentence converted at once. Numbers are from the
+`neural lane (ubuntu-latest)` job of the pull request that introduced the
+lane (CPU only; llama.cpp built for `x86-64-v3`).
+
+| Set | Dictionary lane | With verification (95% interval) | Fixed / broken | Mean CER |
+| --- | --- | --- | --- | --- |
+| AJIMEE-Bench (200) | 54.0% | **86.5%** (81.1–90.6) | 67 / 2 | 6.41% → 1.67% |
+| KNB dev (2,167) | 46.5% | **57.4%** (55.3–59.4; 52.1–61.0 resampling the authors) | 282 / 46 | 6.27% → 4.57% |
+
+"Fixed / broken" counts sentences that were wrong and became right, and the
+reverse, against the dictionary lane on the same items (`--dump`, then
+`--baseline`); both differences are far outside chance (exact sign test).
+
+```sh
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --neural --baseline before.tsv
+```
+
+How to read this:
+
+* **The two sets disagree about the size of the gain, and the smaller one is
+  the safer estimate.** AJIMEE-Bench has 200 items (about ±7 points) and its
+  sentences come from Wikipedia, which is in the training data of the zenz
+  models; a model does better on text like what it has seen. The KNB set is
+  blog text written for a corpus. The held-out half of the KNB set was not
+  run or looked at during development; CI runs it on `main` only.
+* **Most of what is left on the KNB set is spelling, not word choice.** By the
+  benchmark's mechanical classification, failures where the output is another
+  word or another segmentation fell from 449 to 197. Failures that differ
+  from what the author wrote only in spelling (kana or kanji for the same
+  word, digits, katakana) went from 672 to 695: verification fixed 125
+  sentences of this kind and broke 32 into it, and the count still rose
+  because a sentence whose wrong word was fixed often still differs in
+  spelling. The model has spelling habits of its own (it
+  tends towards `時`, `綺麗`, `全て` where these authors wrote kana), so it
+  moves the output towards a consistent style rather than towards each
+  author's. Exact match against one reference cannot go much higher than
+  this without knowing the writer.
+* **The dictionary is not the limit.** Replacing the model by a stand-in that
+  always prefers a reference answer (`--oracle`) reaches 99.0% on AJIMEE-Bench
+  and 98.9% on KNB dev: for all but 2 and 23 sentences, the reference is a
+  path through the lattice. Milestone 1 guessed from its top-10 accuracy
+  (85.5%) that dictionary coverage would cap the result; that was a limit of
+  ranking, not of coverage. Of the 924 KNB sentences still wrong, 25 have no
+  path, and 825 are ones where the model itself would not write the
+  reference, and 74 are ones where it would but the loop kept a draft it
+  objected to by less than the margin.
+* **Near-ties are left alone** (see [The neural lane](#the-neural-lane)). With
+  every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
+  and 121 broken in an earlier CI run of the same pull request: the same
+  accuracy within noise, but two and a half times as many drafts that were
+  right and became wrong.
+* Admitting words the dictionary lacks is used in 16 of the 2,167 KNB results
+  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). It does not move the
+  KNB number measurably.
+* CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
+  53% on KNB dev.
 
 ### Latency
 
@@ -368,6 +433,97 @@ The host listens before it is ready because it verifies the whole dictionary
 before it converts anything. A frontend that connects in between is told that
 the engine is warming up, and passes keys through.
 
+### Time to a verified result
+
+What the user feels is the time from a key to the moment the verified
+conversion for that key is available. `tsubame bench typing --neural` types
+sentences key by key in romaji, as a frontend would, and verifies after every
+key that produces new kana.
+
+From the same CI job (the benchmark reported `AMD EPYC 9V45 96-Core Processor
+| 4 logical cores | linux x86_64 | avx512`; a shared virtual machine, no GPU,
+four threads). 60 AJIMEE-Bench sentences, 2,968 keys, 1,682 verifications:
+
+| Kana typed so far | Keys | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 1–10 | 556 | 13.8 ms | 22.3 ms | 35.5 ms |
+| 11–20 | 432 | 19.3 ms | 28.3 ms | 60.1 ms |
+| 21–30 | 283 | 23.1 ms | 33.8 ms | 57.9 ms |
+| 31–60 | 362 | 36.4 ms | 48.2 ms | 94.9 ms |
+| 61+ | 49 | 44.9 ms | 59.8 ms | 64.2 ms |
+| all | 1,682 | **21.6 ms** | **43.7 ms** | 94.9 ms |
+
+98.3% of the verified results were ready within 50 ms. A key needed 1.38
+forward passes on average.
+
+| Key-value cache (first 15 sentences) | p50 | p95 | Tokens evaluated per key |
+| --- | --- | --- | --- |
+| Reused | 23.7 ms | 46.0 ms | 24.8 |
+| Not reused | 54.7 ms | 165.3 ms | 97.5 |
+
+Reuse cuts the tokens evaluated per key by 75% and the median time by 57%.
+It does not get a keystroke down to "a few tokens": in the prompt of the zenz
+models the reading comes before the conversion, so a new key changes the
+reading and the conversion after it has to be read again. What survives is
+the left context, the reading typed so far, and everything within one
+verification.
+
+| Keystroke path, one key every 120 ms | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| Lane idle | 31.4 µs | 53.3 µs | 65.7 µs |
+| Lane verifying on its own thread | 34.1 µs | 59.7 µs | 90.3 µs |
+
+The keystroke path here is the composer, the dictionary conversion and
+handing the request to the lane. It never waits for the model: with the lane
+busy on all four cores it stays in the tens of microseconds. At that typing
+speed all 373 verified results arrived while they were still current.
+
+Converting a whole sentence at once instead of key by key took a median of
+45.7 ms (p95 148.9 ms) on AJIMEE-Bench and 66.5 ms (p95 165.5 ms) on KNB dev.
+The slowest KNB sentence took 2.8 s: time grows with the length of the text
+times the number of passes, and the limit is on passes. A frontend that
+converts long text at once should set the time budget.
+
+The other systems get only a smoke run in CI: two short sentences (21 verified keys) on the tiny
+test dictionary. Median time per key was 11.8 ms on the macOS runner
+(`Apple M1 (Virtual) | 3 logical cores`, CPU with NEON and Accelerate),
+26.7 ms on the Windows runner (4 cores, AVX2) and 12.8 ms on the Linux
+runner above. No GPU backend was measured anywhere.
+
+These are shared runners without a GPU: orders of magnitude, not promises.
+The benchmark prints the machine, the CPU features and the llama.cpp backend
+it ran on, so that results from elsewhere can be compared:
+
+```sh
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+    --neural --items 60 --cache-items 15 --paced-items 10
+```
+
+### Churn
+
+A second lane means text on screen can change after it was shown. The typing
+benchmark counts how often, and how far back from the cursor the change
+reaches. Two display policies are compared: show the dictionary lane's draft
+for each new key, or show that draft *held to* the words earlier
+verifications settled (`Verifier::carried_prefix`). From the same run:
+
+| Event | Draft shown | Keys where shown text changed | Mean reach (characters) | p95 reach |
+| --- | --- | --- | --- | --- |
+| A verified result replaces the draft | dictionary draft | 51.7% | 11.6 | 37 |
+| | draft held to earlier results | 30.9% | 2.0 | 4 |
+| The next key's draft replaces the last result | dictionary draft | 64.9% | 9.3 | 34 |
+| | draft held to earlier results | 42.2% | 1.3 | 2 |
+| For comparison, no verification: next draft replaces the last | | 46.0% | 1.6 | 3 |
+
+Shown naively, the two lanes fight: every key brings back the dictionary's
+wrong homophone and the verification corrects it again, eleven characters
+behind the cursor on average. Holding the draft to what was already verified
+removes that; what remains is close to the churn a dictionary-only input
+method has anyway (text near the cursor re-forming as a word is completed).
+After the last key 49 of the 60 sentences were correct, against 30 for the
+dictionary lane. The benchmark measures the mechanics; when a change should
+be shown at all is a decision for the frontends.
+
 ## How it works
 
 **Dictionary.** One little-endian file, mapped read-only. Opening it reads a
@@ -454,7 +610,7 @@ follows constraints that were just granted, those are taken back too.
 **Words the lattice lacks.** Measured with a stand-in model that always
 prefers an accepted output, the lattice could produce an accepted output for
 almost every benchmark sentence, so missing words are a small part of the
-errors (the numbers are below). The lane therefore admits a word from the
+errors ([the numbers](#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
 model only when its reading can be *derived* rather than trusted: an Arabic
 numeral whose value the reading spells (`よんじゅうご` → `45`, never `54`), and a
 dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
@@ -483,8 +639,8 @@ starting constraint of the next verification (the word touching that point is
 not: it may still grow into another word). A frontend can ask for this prefix
 (`Verifier::carried_prefix`) and show the dictionary lane's draft constrained
 to it immediately, instead of the unconstrained draft, so that already
-corrected text does not flip back and forth; the churn numbers below compare
-the two.
+corrected text does not flip back and forth; the [churn numbers](#churn)
+compare the two.
 
 **Off the keystroke path.** `Lane` runs a verifier on its own thread.
 Submitting a request never blocks: it replaces any request still waiting and
