@@ -1,0 +1,327 @@
+# Special conversions
+
+A dictionary lists words. It cannot list every number in every way of writing
+it, today's date, or the answer to `1+1=`, and a symbol such as `→` listed as
+a word for `やじるし` would compete with `矢印` in every sentence. tsubame adds
+those candidates in one stage that runs after the dictionary search: *candidate
+rewriting* ([`crates/tsubame-core/src/rewrite`](../crates/tsubame-core/src/rewrite/mod.rs)).
+
+This page lists every special conversion, what triggers it, where its
+candidates go in the list and why, what the converter learns from them, where
+the data comes from, and what is left out.
+
+> **How this was checked.** The examples on this page were produced by an AI
+> model running `tsubame convert --now 2026-12-10T13:05` with the dictionary
+> that `scripts/fetch-data.sh` and `tsubame dict build` make, and the rules
+> below each have an automated test. **No person has typed these into an
+> application yet**: the engine host passes the lists on, and the Windows
+> frontend shows them, but nobody has looked.
+
+To see a list: `tsubame convert -n 12 100えん`. `--now 2026-12-10T13:05` fixes
+the clock, and `--no-rewrite` shows what the search alone finds.
+
+## What is offered
+
+### Numbers
+
+Triggered by a candidate that writes a number: digits that were typed
+(`100えん`), a number that was spelled out (`ひゃくにじゅうさん`,
+`にせんにじゅうろくねん`), or a word with a native reading that stands for a
+number (`ふたり`, `とおか`, `はたち`). The forms are made from the candidate
+the search found, so the counter and everything else in it stay as they are.
+
+| Form | Example | Offered |
+| --- | --- | --- |
+| Half-width digits | `100円` | always |
+| Full-width digits | `１００円` | always |
+| Digit grouping, half- and full-width | `12,345円`, `１２，３４５円` | from 1,000 up; not for years |
+| Kanji | `百円`, `一万二千三百四十五円` | always (years: after `二〇二六年`) |
+| Digits with 万, 億, 兆 | `1万2345円`, `3兆` | from 10,000 up; not for years |
+| One kanji per digit | `一〇〇円`, `二〇二六年` | always |
+| 大字 | `壱百円`, `壱万弐千参百四拾五円` | with `円`, or when the number stands alone |
+| Circled | `⑫` | 0 to 50, when the number stands alone |
+| Roman numerals | `Ⅻ`, `ⅻ` | 1 to 12, when the number stands alone |
+| Hexadecimal, octal, binary | `0x4D2`, `02322`, `0b10011010010` | typed digits standing alone |
+
+```text
+100えん                  100円  １００円  百円  100えん  100園  一〇〇円  壱百円  …
+12345えん                12345円  １２３４５円  12,345円  １２，３４５円  一万二千三百四十五円  1万2345円  …
+1234                     1234  １２３４  1,234  １，２３４  千二百三十四  一二三四  壱千弐百参拾四  0x4D2  02322  0b10011010010
+にせんにじゅうろくねん   二千二十六年  2026年  ２０２６年  二〇二六年  令和8年  …
+ふたり                   二人  2人  ２人  …
+3じ15ふん                3時15分  ３時１５分  三時十五分  …
+2026ねん12がつ10にち     2026年12月10日  ２０２６年１２月１０日  二〇二六年十二月十日  …
+```
+
+Details:
+
+* The first candidate is whatever the search puts first; this stage never
+  changes it (rule 1 below). With the Mozc open-source dictionary that is
+  digits for typed digits and usually kanji for a spelled number.
+* `1,234`, `1、234` (the comma key in Japanese input) and `3.14`, `3。14`
+  are read as one number. A number with a decimal point, or with leading
+  zeros (`007`), is offered in half-width, full-width and, for leading zeros,
+  one-kanji-per-digit forms only.
+* Numbers are read as numbers below 10^16 (up to 9,999 兆 …); longer rows of
+  digits get the digit-by-digit forms only.
+* When a candidate has several numbers (`2026ねん12がつ10にち`), they are
+  written alike: all half-width, all full-width, all kanji.
+* In a sentence, the forms are not in the sentence's list; see rule 4.
+
+### Dates and times
+
+Triggered by the whole reading, or the whole phrase, being one of the readings
+below. Particles after it are kept: `きょうは` offers `2026/12/10は`.
+
+| Readings | Stands for | Candidates (at 2026-12-10 13:05) |
+| --- | --- | --- |
+| `きょう`, `ほんじつ`, `ひづけ` | today | `2026/12/10`, `2026-12-10`, `2026年12月10日`, `令和8年12月10日`, `12月10日(木)`, `木曜日` |
+| `あした`, `あす`, `みょうにち` | tomorrow | the same six forms |
+| `あさって`, `みょうごにち` · `しあさって` | in two · three days | the same six forms |
+| `きのう`, `さくじつ` | yesterday | the same six forms |
+| `おととい`, `おとつい`, `いっさくじつ` · `さきおととい` | two · three days ago | the same six forms |
+| `にちようび` … `どようび`, `にちよう` … `どよう` | that weekday, the next one from today on (today if it is that day) | `12月14日(月)`, `2026/12/14`, `2026年12月14日` |
+| `ようび` | today's weekday | `木曜日`, `木曜`, `(木)` |
+| `こんげつ`, `らいげつ`, `さらいげつ`, `せんげつ`, `せんせんげつ` | a month | `1月`, `2027年1月`, `2027/01`, `令和9年1月` |
+| `ことし`, `こんねん`, `ほんねん` | this year | `2026年`, `令和8年` |
+| `らいねん`, `みょうねん`, `さらいねん`, `きょねん`, `さくねん`, `おととし`, `いっさくねん` | a year | `2025年`, `令和7年` (every era the year had) |
+| `いま`, `じこく`, `げんざいじこく` | now | `13:05`, `13時05分`, `午後1時5分` |
+| `にちじ` | date and time | `2026/12/10 13:05`, `2026年12月10日13時05分` |
+
+**The clock.** The core never asks the operating system for the time. Whoever
+runs it gives it a clock (`tsubame_core::Clock`): the engine host and the
+command-line tool give it the machine's local time (read with `localtime_r` on
+Unix and `GetLocalTime` on Windows, no new dependency), and tests give it a
+fixed moment. Without a clock no date is offered. The date is computed when the
+list is made, so a composition that stays open over midnight shows the new day
+the next time a list is asked for. Dates are in the proleptic Gregorian
+calendar, years 1 to 9999; eras from 明治 (1868-01-25) to 令和.
+
+### Era years
+
+Triggered by a year in a candidate, in either direction.
+
+```text
+へいせい20ねん    平成20年  2008年  …
+れいわがんねん    令和元年  2019年  …
+2008ねん          2008年  ２００８年  二〇〇八年  平成20年  …
+2019ねん          2019年  ２０１９年  二〇一九年  令和元年  平成31年  …
+れいわ8ねんど     令和8年度  2026年度  …
+```
+
+A year that two eras share offers both. The era of a whole year is by year
+number (`2019年` is `平成31年` and `令和元年`); a full date is converted by its
+day.
+
+### Calculator
+
+Triggered by an expression that ends in `=`: digits, `+ - * / ^`, parentheses
+and a decimal point, up to 64 characters. Keys that arrive as other characters
+in Japanese input are read as the keys they came from (`ー` as `-`, `・` as `/`,
+`。` as `.`, full-width forms of all of them).
+
+```text
+1+1=        1+1=  2  1+1=2
+(1+2)*3=    (1+2)*3=  9  (1+2)*3=9
+10/4=       10/4=  2.5  10/4=2.5
+1/0=        1/0=
+```
+
+Arithmetic is in 64-bit floating point, printed with up to twelve significant
+digits; a result that is not a finite number is not offered.
+
+### Postal codes
+
+Triggered by seven digits, with or without a hyphen (`100-0001`, `1000001`,
+`100ー0001`), **in a dictionary built with postal codes** (see
+[Data](#data)). The default dictionary has none.
+
+```text
+100-0001    100-0001  東京都千代田区千代田  〒100-0001 東京都千代田区千代田
+4520961     4520961  愛知県清須市春日明河原  愛知県清須市春日一番割  …
+```
+
+A code that covers several towns offers each. Japan Post's notes in the town
+column (`以下に掲載がない場合`, `（次のビルを除く）`, ranges of 地割) are left
+out, so such a code gives the municipality. Only the addresses of the general
+file are known: the separate codes of large offices (大口事業所個別番号) are
+not.
+
+### Symbols
+
+Triggered by the whole reading or phrase being the reading of a symbol. Two
+sources, merged:
+
+* **A table that is part of the program** (192 readings, written for tsubame):
+  arrows (`やじるし`, `みぎ`, `ひだり`, `うえ`, `した`), shapes (`まる`,
+  `さんかく`, `しかく`, `ほし`, `ばつ`, `はーと`), marks (`こめ`, `きごう`,
+  `ゆうびん`, `おんぷ`, `しめ`, `おなじ`, `かぶ`, `げんごう`), punctuation and
+  brackets (`から`, `てん`, `さんてん`, `かっこ`, `かぎかっこ`, `すみかっこ`),
+  mathematics (`たす`, `かける`, `わる`, `いこーる`, `むげんだい`, `るーと`,
+  `すうがく`, `ぶんすう`), units and money (`たんい`, `ど`, `せんち`, `きろ`,
+  `へいべい`, `えん`, `どる`, `ゆーろ`), Greek letters (`ぎりしゃ`, `あるふぁ` …
+  `おめが`), Roman and circled numerals (`ろーますうじ`, `まるすうじ`) and
+  box drawing (`けいせん`). The full list is
+  [`rewrite/symbol.rs`](../crates/tsubame-core/src/rewrite/symbol.rs). It
+  works with any dictionary.
+* **Mozc's symbol table**, when the dictionary was built with it (the
+  default): about two thousand symbols with their readings, including ones
+  typed as ASCII (`->` gives `→`, `...` gives `…`). Rare groups (変体仮名,
+  kana with unusual marks, Ainu kana, hieroglyphs) are kept only under
+  readings of three kana or more, so that `あ` does not list them.
+
+```text
+やじるし    矢印  →  ←  ↑  ↓  ⇒  ⇔  ↔  ⇐  …
+まる        丸  マル  まる  ○  ●  ◎  ◯  〇  …
+から        から  殻  カラ  〜  ～  …
+かっこ      カッコ  括弧  かっこ  「」  『』  （）  【】  …
+```
+
+### 顔文字
+
+Triggered by `かお` (a short list), `かおもじ` (all of them), or a reading
+from Mozc's emoticon table (`ねこ`, `にこにこ`, `ばんざい`, …).
+
+### Emoji
+
+Triggered by a reading from Mozc's emoji table: `ねこ` → `🐈`, `はーと` → `❤`.
+Emoji up to Unicode Emoji 16.0 are offered, on the reasoning that an emoji the
+receiving system cannot draw is worse than none; skin-tone variants are not in
+the data. Whether an emoji can be drawn in the candidate window is up to the
+frontend's font.
+
+## Where the candidates go
+
+Ranking is the hard part: `きょう` has to keep giving `今日` first, and the
+ordinary candidates behind it must stay within reach. The rules, each with a
+test of that name in
+[`convert/tests_rewrite.rs`](../crates/tsubame-core/src/convert/tests_rewrite.rs):
+
+1. **The first candidate is the search's first candidate.** This stage never
+   changes what is shown without the user asking for a list. (It runs only
+   when a list is asked for.)
+2. **Ordinary candidates keep their order.** A special candidate is put
+   between two of them; none is removed and none overtakes another.
+3. **A text is listed once**, at the earlier of the places it would have.
+4. **Number forms follow the candidate they are forms of.** They are made
+   for the first of the top three ordinary candidates in which every phrase
+   (文節) has a number: `100えん`, `3じ15ふん`, `2026ねん12がつ10にち`. The
+   everyday forms (`１００円`, `百円`) come directly after that candidate and
+   the rare ones (`一〇〇円`, `壱百円`, `0x64`) after the first three ordinary
+   candidates. A longer conversion gets none: its candidates are whole
+   sentences, and a form of one number in it would push another reading of
+   the sentence out of the list. The phrase with the number has the forms in
+   its own list, which is where a user goes to change one word.
+5. **Everything else is triggered by the whole reading**, or the whole phrase,
+   apart from the particles that end it. `きょうはあめ` offers no date in the
+   sentence's list.
+6. **Such candidates come after the ordinary candidates that are words for the
+   same reading**, up to three of them: `きょう` gives `今日`, `きょう`, `教`
+   and then the dates; `やじるし` gives `矢印` and then `→`, because the next
+   ordinary candidate there is no longer a word but a guess at a phrase. The
+   answer to a calculation and a postal address come directly after the first
+   candidate. Emoji come after six ordinary candidates, because their readings
+   are everyday words.
+7. **At most eight candidates of one kind stand at the kind's place.** A
+   reading with more (`きごう`, `かおもじ`, a postal code that covers many
+   towns) has the rest after the last ordinary candidate.
+8. **The user's own data comes first.** See the next section.
+
+The numbers in these rules (three, six, eight) are constants at the top of
+`rewrite/mod.rs`. They were chosen by reading lists, not tuned on data: there
+is no data on which special candidate a person wanted.
+
+```text
+きょう    今日  きょう  教  2026/12/10  2026-12-10  2026年12月10日  令和8年12月10日  12月10日(木)  木曜日  強  共  鏡
+ねこ      猫  ねこ  ネコ  (ΦωΦ)  (=^・^=)  (=^・・^=)  ((≡ﾟ♀ﾟ≡))  根子  ね子  眠子  🐈  🐈‍⬛
+```
+
+## Learning and the user dictionary
+
+* **User-dictionary words** are ordinary candidates; this stage does not
+  touch them, so they win or lose by cost as before.
+* **A suppressed spelling** (`抑制単語` in the user dictionary) is not offered
+  by this stage either, and cannot be committed through it.
+* **A number form or an era year that was chosen is learned as a word.**
+  Choosing `２０２６年` for `2026ねん` twice makes it the first candidate, in
+  sentences too, exactly like any other learned word
+  ([learning.md](learning.md)); `undo` takes it back. What is learned is that
+  spelling of that number: choosing `２０２６年` does not teach `２０２７年`.
+  Numbers of more than eight digits are not learned, so that telephone and
+  card numbers do not end up in the learning file.
+* **A symbol, a 顔文字 or an emoji that was chosen is remembered as a
+  preference for that reading**: from then on it comes directly after the
+  first candidate, the most often chosen first. It is not learned as a word,
+  because then `🐱` chosen once for `ねこ` would turn up in `猫がいる`.
+* **Dates, answers and addresses teach nothing.** A date would be wrong
+  tomorrow, and an address would be written into the learning file.
+* With learning off, or in a private session, nothing of the above is
+  recorded.
+
+## The neural lane
+
+The model never sees a special candidate unless it asks for one. The first
+candidate is the search's (rule 1), so the draft the model verifies is the
+same as before. When the model wants digits where the draft has kanji
+(`ごじゅうにん` → `50人`), it says so as a prefix constraint, and the core's
+prefix search can now follow it: under a prefix that contains digits, the
+half- and full-width forms of the numbers in the reading are words of the
+lattice. This replaces the neural crate's own admission of numerals, which did
+the same for fewer cases with its own number parser. Symbols, dates, emoji and
+the other kinds are never offered to that search, so the model cannot be
+steered into them. The lane verifies the first candidate only; it does not
+look at the rest of the list, so a special candidate the user picks from it
+is not something the model gets to correct.
+
+## Data
+
+| Data | Source | In the default dictionary | Compiled size |
+| --- | --- | --- | --- |
+| Number forms, dates, eras, calculator, 192 symbol readings | written for tsubame, part of the program | always | — |
+| Symbols, 顔文字, emoji by reading | Mozc's `symbol.tsv`, `emoticon.tsv`, `emoji_data.tsv` at the pinned commit | yes | 267 KiB (6,261 readings) |
+| Postal codes | Japan Post's `utf_ken_all.csv`, edition of 2026-11-30 | **no**: `scripts/fetch-data.sh --postal`, then `tsubame dict build --postal` | 2.5 MiB (124,190 rows) |
+
+Both tables are optional sections of the dictionary file; a dictionary without
+them works, and `tsubame dict build --no-special` leaves the first one out.
+`tsubame dict info` shows what a file contains. Licences and notices are in
+[`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (sections 1 and 7).
+
+**Why postal codes are not in the default dictionary.**
+
+* *Terms.* Japan Post does not publish the file under a named licence. Its
+  description of the file says, under 「使用・再配布・移植・改良について」:
+  「郵便番号データに限っては日本郵便株式会社は著作権を主張しません。自由に配布
+  していただいて結構です。」 (for the postal code data only, Japan Post does
+  not assert copyright; you are free to distribute it). The site's general
+  terms reserve all rights and forbid redistribution without consent, and say
+  that a site's own terms take precedence where it has them; no page says in
+  so many words which applies to this file. Mozc and many others rely on the
+  statement, and so does this option, but that is a judgement and it is the
+  owner's to make. `THIRD_PARTY_NOTICES` quotes both.
+* *Staleness.* Japan Post replaces the file every month. tsubame has no
+  update mechanism and the engine never uses the network, so a dictionary
+  holds the edition it was built from until somebody builds another. The
+  fetch script pins one edition (through a mirror that keeps each edition
+  under version control, because Japan Post's own address always serves the
+  latest); moving to a newer one is a change of a commit and two checksums in
+  the script. The build command that the script prints records the edition in
+  the dictionary (`postal_edition` in `tsubame dict info`).
+* *Size.* 2.5 MiB on a 56.6 MiB dictionary.
+
+## What is left out
+
+| Not done | Why |
+| --- | --- |
+| Changing the first candidate (`にせんにじゅうろくねん` → `2026年` first) | Rule 1. Which spelling a writer wants is not knowable from the reading; the neural lane and learning decide it. |
+| A learned *style* (choosing `２０２６年` teaching full-width for all numbers) | Learning is per reading and spelling. A style setting belongs with the settings that do not exist yet. |
+| Number forms in a sentence's own list | Rule 4: measured, they pushed other readings of the sentence out of the first ten. The phrase's list has them. |
+| Spelled decimals (`いちてんご` → `1.5`), fractions, negative numbers | Not written. |
+| Typed dates and times without units (`1210` → `12月10日`, `1305` → `13:05`) | Too many false triggers for four typed digits without a way to rank them. |
+| Dates anywhere but as a whole reading or phrase (`きょうのよてい` in one list) | Rule 5, for the same reason as rule 4. |
+| Superscript and subscript digits, Roman numerals above 12, circled numbers above 50 | Rare; the characters for some do not exist. |
+| The codes of large offices (大口事業所個別番号) | Japan Post publishes that file in Shift_JIS only; reading it needs a decoder the project does not have. |
+| Address → postal code | Not written. |
+| Emoji newer than Emoji 16.0; skin tones; an `えもじ` list of all emoji | See [Emoji](#emoji). A list of two thousand candidates is not a usable picker. |
+| Notes beside candidates (`大字`, `令和`, the name of a symbol) | A candidate has no field for a note; the candidate window would need one too. |
+| Katakana word → English spelling, single-kanji lists, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |
+| Full-width digits in the reading (`１００えん`) | They get forms, but the search itself reads them worse than half-width digits (`１００園` first). Frontends send half-width digits. |

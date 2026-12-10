@@ -78,9 +78,10 @@ comparing two numbers.
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; not yet used by a person, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
+| `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
-| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums; with `--postal`, Japan Post's postal code file too. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
@@ -99,6 +100,11 @@ Inside the core:
   dictionary, exact N-best, prefix constraints, and a `Session` that reuses
   work between keystrokes, splits a conversion into phrases whose
   boundaries and spellings can be changed, and learns from commits.
+* **`rewrite`**: the stage after the search that adds the candidates a
+  dictionary cannot hold (`１００円` and `百円` for `100えん`, the date for
+  `きょう`, `→` for `やじるし`, the answer to `1+1=`) without changing the
+  first candidate or the order of the others
+  ([`docs/special-conversions.md`](docs/special-conversions.md)).
 * **`user`**: the user dictionary and what was learned, merged into the
   lattice next to the system dictionary's words.
 
@@ -119,6 +125,9 @@ cargo run --release -p tsubame-cli -- dict build --mozc data/mozc --output data/
 cargo run --release -p tsubame-cli -- convert きょうはいいてんきですね
 cargo run --release -p tsubame-cli -- convert --romaji -n 3 toukyoutokkyokyokakyoku
 cargo run --release -p tsubame-cli -- convert --prefix 今日は良 きょうはいいてんきですね
+
+# 4. Numbers, dates, symbols: the candidates no dictionary lists.
+cargo run --release -p tsubame-cli -- convert -n 8 100えん きょう やじるし
 ```
 
 `tsubame help` lists every command and option. Neither the downloaded data nor
@@ -131,14 +140,14 @@ The steps above need only Rust. The neural lane also needs CMake (3.16 or
 newer), a C++17 compiler and `git`, because llama.cpp is compiled from source:
 
 ```sh
-# 4. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
+# 5. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
 scripts/fetch-llama.sh
 scripts/fetch-model.sh
 
-# 5. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
+# 6. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
 cargo build --release -p tsubame-cli --features neural
 
-# 6. The model reads the draft and corrects it.
+# 7. The model reads the draft and corrects it.
 target/release/tsubame convert --neural かれはしょうじょうをうったえた
 target/release/tsubame convert --neural --context 入賞して、 かれはしょうじょうをうけとった
 ```
@@ -794,8 +803,24 @@ boundary a path must have produced exactly the text up to there, so no word
 straddles a boundary the user set. The rest of the reading is converted
 freely under that.
 
-**Limits of the dictionary lane.** No number, date or symbol rewriting
-(`さんびゃく` becomes `三百`, not `300`); unknown words fall back to single kana
+**Special conversions.** When a list of candidates is asked for, one more
+stage runs after the search and adds what a dictionary cannot hold: the other
+ways to write a number (`100円`, `１００円`, `百円`, `壱百円`), today's date and
+the time (`きょう`, `あした`, `いま`, `げつようび`; the core is handed a clock
+and never asks the operating system itself), era years, the answer to a
+calculation, symbols, 顔文字 and emoji by reading, and, in a dictionary built
+with them, addresses for postal codes. The stage never changes the first
+candidate and never reorders or drops what the search found; it only decides
+between which two ordinary candidates each addition goes. So that such a
+candidate can be committed and learned like any other, the stage can also
+describe it as words that only a search *for a given text* may use; the
+unconstrained search never sees them. Every trigger, the placement rules and
+what is left out are in
+[`docs/special-conversions.md`](docs/special-conversions.md).
+
+**Limits of the dictionary lane.** The first candidate for a spelled number
+is whatever the dictionary prefers (`さんびゃく` becomes `三百`; `300` is the
+second candidate); unknown words fall back to single kana
 rather than katakana runs (until one is committed once and learned as a
 word); user dictionary verbs are not conjugated; learning has no
 neighbouring context ([`docs/learning.md`](docs/learning.md)); the left
@@ -902,6 +927,10 @@ boundary) is left to the frontends.
   packages: `memmap2`, `libc`, `windows-sys`, `windows-link`. The neural
   lane did not add any, and neither did the user dictionary and learning:
   their files are plain text read and written by code in this repository.
+  Special conversions did not either: date arithmetic, era names, number
+  formatting and the calculator are written here, and the local time is read
+  with one call to the operating system (`localtime_r`, `GetLocalTime`)
+  through the two crates above.
 * **llama.cpp** is the one large dependency, and it is not a crate. It is
   compiled from source at one pinned commit, only when the `neural` feature
   is asked for; no prebuilt binary is downloaded or linked. The source is
@@ -962,9 +991,22 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
   on IPAdic (NAIST/ICOT notices) and the Okinawa Dictionary (public domain).
   A dictionary compiled from it is a derivative work: distribute
   [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) with it.
+* **Mozc's tables of symbols, emoticons and emoji** with their readings
+  (`src/data/symbol`, `emoticon`, `emoji` of the same repository, same
+  license), compiled into the dictionary. The emoji table's names and
+  versions are Unicode's; the Unicode license notice is reproduced too.
 * **AJIMEE-Bench** evaluation data, CC BY-SA 3.0, used only as benchmark input.
 * **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
   from which `tsubame bench derive` builds the larger evaluation set.
+
+Only when asked (`scripts/fetch-data.sh --postal`), it also fetches **Japan
+Post's postal code file**, which `tsubame dict build --postal` compiles into
+the dictionary (2.5 MiB more) so that a postal code offers its address. It is
+not in the default dictionary: Japan Post says of this data that it does not
+assert copyright and that it may be distributed freely, but publishes it
+under no named license, and the file changes every month while tsubame has
+no way to update a dictionary. Both points are set out in
+[`docs/special-conversions.md`](docs/special-conversions.md#data).
 
 For the neural lane, two more scripts fetch:
 
