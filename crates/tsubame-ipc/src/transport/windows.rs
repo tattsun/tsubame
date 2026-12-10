@@ -33,9 +33,11 @@
 //! Every `unsafe` block in this file is a call into the Windows API; each
 //! says what makes it sound.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -70,8 +72,9 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentThread, INFINITE, OpenProcessToken, OpenThreadToken,
-    SetEvent, WaitForMultipleObjects,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
+    GetCurrentThread, INFINITE, OpenProcessToken, OpenThreadToken, PROCESS_INFORMATION,
+    STARTUPINFOW, SetEvent, WaitForMultipleObjects,
 };
 
 use super::{Endpoint, PeerInfo, TransportError, clamp_timeout};
@@ -1109,9 +1112,140 @@ fn label_rid(sacl: *mut ACL) -> io::Result<u32> {
     Ok(RID_MEDIUM)
 }
 
+// ---------------------------------------------------------------------------
+// Starting the host
+// ---------------------------------------------------------------------------
+
+/// Appends `arg` to a command line, quoted the way the C runtime and
+/// `CommandLineToArgvW` take apart again: quotes only where needed, `2n`
+/// backslashes before a closing quote, `2n + 1` before a literal one.
+fn append_argument(arg: &[u16], line: &mut Vec<u16>) {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let plain = !arg.is_empty()
+        && !arg
+            .iter()
+            .any(|&unit| unit == b' ' as u16 || unit == b'\t' as u16 || unit == QUOTE);
+    if plain {
+        line.extend_from_slice(arg);
+        return;
+    }
+    line.push(QUOTE);
+    let mut backslashes = 0;
+    for &unit in arg {
+        if unit == BACKSLASH {
+            backslashes += 1;
+        } else {
+            if unit == QUOTE {
+                // The backslashes before it are already there once; once
+                // more, plus one for the quote itself.
+                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(unit);
+    }
+    // Backslashes at the end would otherwise escape the closing quote.
+    line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+    line.push(QUOTE);
+}
+
+fn command_line(program: &Path, args: &[OsString]) -> io::Result<Vec<u16>> {
+    let mut line = Vec::new();
+    for (index, arg) in std::iter::once(program.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .enumerate()
+    {
+        let units: Vec<u16> = arg.encode_wide().collect();
+        if units.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an argument contains a NUL character",
+            ));
+        }
+        if index > 0 {
+            line.push(b' ' as u16);
+        }
+        append_argument(&units, &mut line);
+    }
+    line.push(0);
+    Ok(line)
+}
+
+/// Starts `program` without letting it inherit anything from this process
+/// but the environment. See `spawn_host` in the parent module.
+pub(super) fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<()> {
+    let mut line = command_line(program, args)?;
+    let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    let directory: Option<Vec<u16>> = program
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every string is NUL-terminated (and, as `command_line` has
+    // checked, has no NUL inside) and outlives the call; the command line
+    // is a mutable buffer as the API requires; `startup` and `info` are
+    // valid for the call. bInheritHandles is FALSE: the new process gets
+    // none of this process's handles. The program is named by its full path
+    // in lpApplicationName, so nothing is searched for.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            ptr::null(),
+            directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
+            &raw const startup,
+            &raw mut info,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error());
+    }
+    // Nothing is done with the process afterwards: close both handles.
+    drop(owned(info.hThread));
+    drop(owned(info.hProcess));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quoted(arg: &str) -> String {
+        let mut line = Vec::new();
+        append_argument(&arg.encode_utf16().collect::<Vec<u16>>(), &mut line);
+        String::from_utf16(&line).unwrap()
+    }
+
+    #[test]
+    fn arguments_are_quoted_for_the_c_runtime() {
+        assert_eq!(quoted("plain"), "plain");
+        assert_eq!(quoted(r"C:\dir\file.dic"), r"C:\dir\file.dic");
+        assert_eq!(quoted(""), "\"\"");
+        assert_eq!(quoted("two words"), "\"two words\"");
+        assert_eq!(quoted(r"C:\my dir\"), r#""C:\my dir\\""#);
+        assert_eq!(quoted(r#"say "hi""#), r#""say \"hi\"""#);
+        assert_eq!(quoted(r#"a\"b c"#), r#""a\\\"b c""#);
+
+        let line = command_line(
+            Path::new(r"C:\Program Files\tsubame\tsubame-host.exe"),
+            &["--instance".into(), "dev".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf16(&line[..line.len() - 1]).unwrap(),
+            r#""C:\Program Files\tsubame\tsubame-host.exe" --instance dev"#
+        );
+        assert!(command_line(Path::new("x"), &["a\0b".into()]).is_err());
+    }
 
     fn identity(class: IntegrityClass) -> Identity {
         Identity {

@@ -43,7 +43,7 @@ pub use windows::{IntegrityClass, integrity_class};
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Longest instance name accepted by [`Endpoint::with_instance`].
@@ -315,6 +315,77 @@ pub fn socket_path(endpoint: &Endpoint) -> Result<PathBuf, TransportError> {
 #[cfg(windows)]
 pub fn pipe_name(endpoint: &Endpoint) -> Result<String, TransportError> {
     windows::pipe_name_for_current_process(endpoint)
+}
+
+/// A host process started by [`spawn_host`].
+#[derive(Debug)]
+pub struct SpawnedHost {
+    /// Kept so that the process can be reaped when it exits.
+    #[cfg(unix)]
+    child: std::process::Child,
+}
+
+impl SpawnedHost {
+    /// Whether the process has exited (and, on Unix, has been reaped). On
+    /// Windows nothing is kept of the process, so this is always true.
+    pub fn has_exited(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            !matches!(self.child.try_wait(), Ok(None))
+        }
+        #[cfg(windows)]
+        {
+            true
+        }
+    }
+}
+
+/// Starts the engine host `program` as a process that shares as little as
+/// possible with the calling one: a frontend lives inside somebody else's
+/// application, and the host outlives it.
+///
+/// * No handles are inherited. On Windows the process is created with
+///   handle inheritance switched off altogether; on Unix the standard
+///   streams are the null device and descriptors marked close-on-exec are
+///   closed (descriptors the application opened without that mark are a
+///   known gap, see `docs/ipc-security.md`).
+/// * The working directory is the program's own directory, so that the
+///   host does not pin the directory the application happened to be in.
+/// * It gets its own process group (Unix) or no console window (Windows),
+///   so that a Ctrl-C aimed at the application does not reach it and no
+///   window flashes.
+///
+/// `program` must be an absolute path: nothing is searched for.
+pub fn spawn_host(program: &Path, args: &[OsString]) -> io::Result<SpawnedHost> {
+    if !program.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the host program must be given as an absolute path",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        if let Some(dir) = program.parent() {
+            command.current_dir(dir);
+        }
+        Ok(SpawnedHost {
+            child: command.spawn()?,
+        })
+    }
+    #[cfg(windows)]
+    {
+        windows::spawn_detached(program, args)?;
+        Ok(SpawnedHost {})
+    }
 }
 
 /// Clamps a timeout to what the platform calls can express, never zero.

@@ -29,8 +29,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -41,7 +40,7 @@ use crate::proto::{
     CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
     PUSH_SEQ, Reply, Request, Setting, Status, Update, Want,
 };
-use crate::transport::{Connection, Endpoint, TransportError};
+use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
 /// A callback invoked from the client's reader thread. It must return
 /// quickly and must not call back into the client: post a message to the
@@ -861,7 +860,7 @@ fn describe(error: &ClientError) -> &'static str {
 }
 
 fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
-    let mut children: Vec<Child> = Vec::new();
+    let mut children: Vec<SpawnedHost> = Vec::new();
     let mut pause = options.retry_min;
     let mut spawn_pause = Duration::ZERO;
     let mut last_spawn: Option<Instant> = None;
@@ -902,7 +901,7 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
             spawn_pause = Duration::ZERO;
             pause = options.retry_min;
         }
-        children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+        children.retain_mut(|child| !child.has_exited());
 
         let mut client_options = options.client.clone();
         let user_callback = client_options.on_disconnect.take();
@@ -1002,27 +1001,8 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
 
 /// Starts the host program detached from this process's terminal and
 /// standard streams.
-fn spawn_host(program: &PathBuf, options: &SupervisorOptions) -> std::io::Result<Child> {
-    let mut command = Command::new(program);
-    command
-        .args(options.endpoint.host_args())
-        .args(&options.host_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own process group: a Ctrl-C aimed at the frontend's terminal
-        // does not take the host down with it.
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: the host is a console program; do not flash a
-        // console window when a GUI application starts it.
-        command.creation_flags(0x0800_0000);
-    }
-    command.spawn()
+fn spawn_host(program: &Path, options: &SupervisorOptions) -> std::io::Result<SpawnedHost> {
+    let mut args = options.endpoint.host_args();
+    args.extend(options.host_args.iter().cloned());
+    transport::spawn_host(program, &args)
 }
