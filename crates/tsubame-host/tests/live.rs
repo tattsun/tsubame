@@ -1,0 +1,397 @@
+//! Live conversion through the host, without a model: the settings, the
+//! composition kept by the host with its caret, the display policy run by
+//! the host and its timer. The neural lane's part is in `tests/neural.rs`.
+//! Runs on every platform.
+//!
+//! The dictionary is the 13-entry fixture: `ねこがさかなをたべる` converts
+//! to `猫が魚を食べる`.
+
+mod common;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use common::{Fixture, wait_for};
+use tsubame_host::live::LIVE_FILE;
+use tsubame_host::{Host, HostOptions};
+use tsubame_ipc::client::{Client, ClientError};
+use tsubame_ipc::inline::{InlineClient, InlineOptions};
+use tsubame_ipc::proto::{
+    Display, Edit, EnterMode, ErrorCode, FixedPhrase, LiveSettings, MAX_READING_BYTES, PieceState,
+    Want,
+};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+fn user_dir(fixture: &Fixture) -> PathBuf {
+    fixture.dir.join("user")
+}
+
+fn options_with_data(fixture: &Fixture) -> HostOptions {
+    let mut options = fixture.options();
+    options.user_data.dir = Some(user_dir(fixture));
+    options.user_data.save_interval = Duration::from_millis(20);
+    options
+}
+
+/// Switches live conversion on with `policy`.
+fn enable(client: &Client, policy: &str) {
+    client
+        .set_live_settings(&LiveSettings {
+            enabled: true,
+            enter: EnterMode::Shown,
+            policy: policy.to_string(),
+        })
+        .unwrap();
+}
+
+/// Types `keys` one by one with `EDIT`; the last display.
+fn typed(client: &Client, keys: &str) -> Display {
+    let mut last = None;
+    for key in keys.chars() {
+        last = Some(client.edit(Edit::Insert(key.to_string())).unwrap());
+    }
+    last.expect("at least one key")
+}
+
+/// Types `keys` one by one, `gap` apart.
+fn typed_slowly(client: &Client, keys: &str, gap: Duration) -> Display {
+    let mut last = None;
+    for key in keys.chars() {
+        std::thread::sleep(gap);
+        last = Some(client.edit(Edit::Insert(key.to_string())).unwrap());
+    }
+    last.expect("at least one key")
+}
+
+/// The display as `+text` for converted pieces and `-text` for kana ones.
+fn marked(display: &Display) -> String {
+    display
+        .pieces
+        .iter()
+        .map(|piece| {
+            let mark = if piece.state == PieceState::Kana {
+                '-'
+            } else {
+                '+'
+            };
+            format!("{mark}{}", piece.text)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Waits for a pushed display that satisfies `wanted`.
+fn pushed(client: &Client, wanted: impl Fn(&Display) -> bool) -> Display {
+    let mut found = None;
+    assert!(
+        wait_for(WAIT, || {
+            while let Some(display) = client.take_display() {
+                if wanted(&display) {
+                    found = Some(display);
+                }
+            }
+            found.is_some()
+        }),
+        "no such display was pushed"
+    );
+    found.unwrap()
+}
+
+#[test]
+fn live_conversion_is_off_until_it_is_switched_on() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    let status = client.live_settings().unwrap();
+    assert_eq!(status.settings, LiveSettings::default());
+    assert!(!status.settings.enabled);
+    assert_eq!((status.patience_millis, status.pause_millis), (0, 0));
+
+    // Edited with the caret, but shown as typed.
+    let display = typed(&client, "nekoga");
+    assert!(!display.live);
+    assert_eq!(display.reading, "ねこが");
+    assert_eq!(display.caret, 3);
+    assert_eq!(marked(&display), "-ねこが");
+    assert!(!display.more);
+    let display = client.edit(Edit::Insert("s".to_string())).unwrap();
+    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこが", "s"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(client.take_display().is_none());
+
+    // Conversion on request is what it always was. Pending keys are not
+    // part of the reading of an edited composition until they are settled
+    // (here by putting the caret where it is).
+    let phrases = client.phrases(&[]).unwrap();
+    let texts: Vec<&str> = phrases.phrases.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts.concat(), "猫が");
+    let display = client.edit(Edit::Caret(3)).unwrap();
+    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこがs", ""));
+    client.cancel().unwrap();
+    let composition = client.input("neko", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+}
+
+#[test]
+fn a_live_composition_converts_while_typing_and_when_the_user_pauses() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,pause=300");
+    let status = client.live_settings().unwrap();
+    assert!(status.settings.enabled);
+    assert_eq!(status.pause_millis, 300);
+
+    // The word being typed stays kana; the one before it converts.
+    let display = typed(&client, "nekoga");
+    assert!(display.live);
+    assert_eq!(marked(&display), "+猫 -が");
+    assert!(display.more, "the pause is still to come");
+    // The pause: the host converts the rest by itself and pushes it.
+    let display = pushed(&client, |display| !display.text().contains('が') || display.pieces.iter().all(|p| p.state != PieceState::Kana));
+    assert_eq!(display.text(), "猫が");
+    assert!(display.changed);
+    assert!(!display.more);
+
+    // Typing on: what was converted stays converted.
+    let display = typed(&client, "sakanawo");
+    assert!(display.text().starts_with("猫が魚"), "{}", marked(&display));
+    // Enter, converting: everything is shown converted at once.
+    let display = client.edit(Edit::Flush).unwrap();
+    assert_eq!(display.text(), "猫が魚を");
+    client.commit(&display.text()).unwrap();
+
+    // The next composition starts empty.
+    let display = typed(&client, "ne");
+    assert_eq!(display.reading, "ね");
+}
+
+#[test]
+fn keys_that_come_faster_than_anybody_types_are_converted_once_they_stop() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=15,pause=2000");
+    // A test types in microseconds: a burst.
+    let display = typed(&client, "nekogasakanawotaberu");
+    assert!(display.pieces.iter().all(|piece| piece.state == PieceState::Kana));
+    assert!(display.more);
+    // Once the keys have stopped the burst is converted, all but the word
+    // at the caret (no pause yet).
+    let display = pushed(&client, |display| display.text().starts_with("猫"));
+    assert_eq!(marked(&display), "+猫 +が +魚 +を -たべる");
+}
+
+#[test]
+fn the_caret_moves_inside_the_composition_and_typing_goes_there() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,hold=0");
+    let display = typed(&client, "nekowotaberu");
+    assert_eq!(marked(&display), "+猫 +を +食べる");
+
+    // Into a converted word: it is shown in kana around the caret.
+    let display = client.edit(Edit::Caret(1)).unwrap();
+    assert_eq!(display.caret, 1);
+    assert_eq!(display.text(), "ねこを食べる");
+    // Between two words: both stay converted.
+    let display = client.edit(Edit::Caret(2)).unwrap();
+    assert_eq!(display.text(), "猫を食べる");
+    assert_eq!(display.split_reading(), ("ねこ", "をたべる"));
+
+    // Typing there inserts there; the pending key is shown at the caret.
+    let display = client.edit(Edit::Insert("g".to_string())).unwrap();
+    assert_eq!((display.caret, display.pending.as_str()), (2, "g"));
+    let display = client.edit(Edit::Insert("a".to_string())).unwrap();
+    assert_eq!(display.reading, "ねこがをたべる");
+    assert_eq!(display.caret, 3);
+    // What follows the caret has not gone back to kana.
+    assert!(display.text().ends_with("食べる"), "{}", marked(&display));
+
+    // Delete takes the kana after the caret; a caret past the end stops
+    // there.
+    let display = client.edit(Edit::Delete).unwrap();
+    assert_eq!(display.reading, "ねこがたべる");
+    let display = client.edit(Edit::Caret(999)).unwrap();
+    assert_eq!(display.caret, 6);
+    // A pending key is settled where the caret leaves it.
+    client.edit(Edit::Insert("n".to_string())).unwrap();
+    let display = client.edit(Edit::Caret(0)).unwrap();
+    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこがたべるん", ""));
+    let display = client.edit(Edit::Backspace).unwrap();
+    assert_eq!(display.reading, "ねこがたべるん", "nothing before the caret");
+
+    // A reading set directly, with its caret.
+    let display = client
+        .edit(Edit::SetReading {
+            reading: "さかなを".to_string(),
+            caret: 3,
+        })
+        .unwrap();
+    assert_eq!(display.split_reading(), ("さかな", "を"));
+}
+
+#[test]
+fn what_the_user_decided_stays_as_they_left_it() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,hold=0");
+    typed(&client, "nekoga");
+    // The user picks ネコ for the first phrase.
+    let display = client
+        .decide(&[FixedPhrase {
+            chars: 2,
+            text: Some("ネコ".to_string()),
+        }])
+        .unwrap();
+    assert_eq!(display.text(), "ネコが");
+    assert_eq!(display.pieces[0].state, PieceState::Manual);
+    assert!(display.pieces[0].settled);
+    // Nothing automatic changes it: not typing on, not the timer.
+    typed(&client, "sakanawotaberu");
+    std::thread::sleep(Duration::from_millis(600));
+    while client.take_display().is_some() {}
+    let display = client.edit(Edit::Flush).unwrap();
+    assert_eq!(display.text(), "ネコが魚を食べる");
+
+    // While the candidate list is open nothing moves.
+    let display = client.converting(true).unwrap();
+    let before = display.text();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(client.take_display().is_none());
+    let display = client.converting(false).unwrap();
+    assert_eq!(display.text(), before);
+
+    // Asking for phrases does not change a character: the decided phrase
+    // comes back as it was decided, the rest as shown.
+    let phrases = client.phrases(&[]).unwrap();
+    assert!(phrases.found);
+    let texts: Vec<&str> = phrases.phrases.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts[0], "ネコ");
+    assert_eq!(texts.concat(), "ネコが魚を食べる");
+}
+
+#[test]
+fn a_reading_too_long_is_refused_and_leaves_the_composition_as_it_was() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady");
+    let reading = "あ".repeat(MAX_READING_BYTES / 3);
+    let display = client
+        .edit(Edit::SetReading {
+            reading: reading.clone(),
+            caret: 0,
+        })
+        .unwrap();
+    assert_eq!(display.caret, 0);
+    let refused = client.edit(Edit::Insert("ka".to_string()));
+    assert!(matches!(
+        refused,
+        Err(ClientError::Host(ErrorCode::LimitExceeded))
+    ));
+    let display = client.edit(Edit::Caret(0)).unwrap();
+    assert_eq!(display.reading, reading);
+}
+
+#[test]
+fn the_settings_are_kept_with_the_users_data_and_checked() {
+    let fixture = Fixture::new();
+    {
+        let _host = fixture.host_with(options_with_data(&fixture));
+        let client = fixture.client();
+        let refused = client.set_live_settings(&LiveSettings {
+            enabled: true,
+            enter: EnterMode::Convert,
+            policy: "steady,speed=9".to_string(),
+        });
+        assert!(matches!(
+            refused,
+            Err(ClientError::Host(ErrorCode::InvalidSetting))
+        ));
+        assert_eq!(client.live_settings().unwrap().settings, LiveSettings::default());
+        let wanted = LiveSettings {
+            enabled: true,
+            enter: EnterMode::Twice,
+            policy: "calm,pause=500".to_string(),
+        };
+        client.set_live_settings(&wanted).unwrap();
+        let path = user_dir(&fixture).join(LIVE_FILE);
+        assert!(wait_for(WAIT, || path.exists()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("enabled=on\nenter=twice\npolicy=calm,pause=500\n"), "{text}");
+    }
+    // A restarted host has them.
+    {
+        let _host = fixture.host_with(options_with_data(&fixture));
+        let client = fixture.client();
+        let status = client.live_settings().unwrap();
+        assert!(status.settings.enabled);
+        assert_eq!(status.settings.enter, EnterMode::Twice);
+        assert_eq!(status.pause_millis, 500);
+        // Back to the defaults: no file.
+        client.set_live_settings(&LiveSettings::default()).unwrap();
+        let path = user_dir(&fixture).join(LIVE_FILE);
+        assert!(wait_for(WAIT, || !path.exists()));
+    }
+    // A host without user data keeps them in memory only.
+    let _host: Host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "eager");
+    assert!(client.live_settings().unwrap().settings.enabled);
+}
+
+#[test]
+fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,pause=200");
+    let mut inline = InlineClient::connect(
+        &fixture.endpoint,
+        InlineOptions {
+            call_timeout: Duration::from_secs(20),
+            connect_timeout: Duration::from_secs(20),
+        },
+    )
+    .unwrap();
+    assert_eq!(inline.protocol_version(), 4);
+    let mut display = None;
+    for key in "nekoga".chars() {
+        display = Some(inline.edit(Edit::Insert(key.to_string())).unwrap());
+    }
+    assert_eq!(marked(&display.unwrap()), "+猫 -が");
+    let mut found = None;
+    assert!(wait_for(WAIT, || {
+        found = inline.poll_display();
+        found.is_some()
+    }));
+    assert_eq!(found.unwrap().text(), "猫が");
+    // After a key, what is handed out is for the composition after it.
+    let reply = inline.edit(Edit::Insert("s".to_string())).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    if let Some(display) = inline.poll_display() {
+        assert_eq!(display.revision, reply.revision);
+        assert_eq!(display.pending, "s");
+    }
+}
+
+#[test]
+fn a_frontend_that_mixes_requests_gets_a_composition_without_caret() {
+    let fixture = Fixture::new();
+    let _host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady,burst=off");
+    typed(&client, "nekowo");
+    client.edit(Edit::Caret(2)).unwrap();
+    // A request of protocol 1: the caret goes to the end first.
+    let composition = client.input("ga", Want::BEST).unwrap();
+    assert_eq!(composition.reading, "ねこをが");
+    // A typing slowly enough not to be a burst still converts live.
+    client.cancel().unwrap();
+    let display = typed_slowly(&client, "nekoga", Duration::from_millis(20));
+    assert_eq!(marked(&display), "+猫 -が");
+}

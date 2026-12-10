@@ -14,13 +14,15 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FRAME_HEADER_LEN,
-    FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
-    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
-    MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
-    MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES,
-    NeuralState, NeuralStatus, Phrase, PhraseList, Reply, Request, Segment, Setting, Status,
-    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EnterMode,
+    EntryList, ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveSettings, LiveStatus,
+    MAX_CANDIDATES,
+    MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
+    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES,
+    MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES,
+    MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus,
+    Phrase, PhraseList, PieceState, Reply, Request, Segment, Setting, Status, TextList, Update,
+    UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -46,6 +48,12 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
+// Protocol 4.
+const T_LIVE_SETTINGS: u8 = 0x27;
+const T_SET_LIVE_SETTINGS: u8 = 0x28;
+const T_EDIT: u8 = 0x29;
+const T_DECIDE: u8 = 0x2a;
+const T_CONVERTING: u8 = 0x2b;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -61,6 +69,9 @@ const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
+// Protocol 4.
+const T_LIVE_SETTINGS_REPLY: u8 = 0x99;
+const T_DISPLAY: u8 = 0x9a;
 const T_UPDATE: u8 = 0xa0;
 const T_ERROR: u8 = 0xff;
 
@@ -77,6 +88,19 @@ const FLAG_FOUND: u8 = 0x01;
 const FLAG_AVAILABLE: u8 = 0x01;
 const FLAG_LEARNING: u8 = 0x02;
 const FLAG_SECURE: u8 = 0x04;
+const FLAG_ENABLED: u8 = 0x01;
+const FLAG_CHANGED: u8 = 0x01;
+const FLAG_MORE: u8 = 0x02;
+const FLAG_LIVE: u8 = 0x04;
+const FLAG_SETTLED: u8 = 0x01;
+
+// Edit operations.
+const E_INSERT: u8 = 1;
+const E_BACKSPACE: u8 = 2;
+const E_DELETE: u8 = 3;
+const E_CARET: u8 = 4;
+const E_SET_READING: u8 = 5;
+const E_FLUSH: u8 = 6;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -253,6 +277,12 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn live_settings(&mut self, settings: &LiveSettings) -> Result<(), EncodeError> {
+        self.u8(if settings.enabled { FLAG_ENABLED } else { 0 });
+        self.u8(enter_to_wire(settings.enter));
+        self.label("policy", &settings.policy, MAX_POLICY_BYTES)
+    }
+
     fn entry(&mut self, entry: &UserEntry) -> Result<(), EncodeError> {
         if !entry.is_valid() {
             return Err(EncodeError::InvalidValue("entry"));
@@ -369,6 +399,51 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         }),
         Request::ListEntries { start } => framed(out, T_LIST_ENTRIES, seq, |w| {
             w.u32(*start);
+            Ok(())
+        }),
+        Request::LiveSettings => framed(out, T_LIVE_SETTINGS, seq, |_| Ok(())),
+        Request::SetLiveSettings(settings) => {
+            framed(out, T_SET_LIVE_SETTINGS, seq, |w| w.live_settings(settings))
+        }
+        Request::Edit(edit) => framed(out, T_EDIT, seq, |w| match edit {
+            Edit::Insert(keys) => {
+                if keys.is_empty() || keys.chars().any(char::is_control) {
+                    return Err(EncodeError::InvalidValue("keys"));
+                }
+                w.u8(E_INSERT);
+                w.string("keys", keys, MAX_KEYS_BYTES)
+            }
+            Edit::Backspace => {
+                w.u8(E_BACKSPACE);
+                Ok(())
+            }
+            Edit::Delete => {
+                w.u8(E_DELETE);
+                Ok(())
+            }
+            Edit::Caret(to) => {
+                w.u8(E_CARET);
+                w.u16(*to);
+                Ok(())
+            }
+            Edit::SetReading { reading, caret } => {
+                w.u8(E_SET_READING);
+                w.u16(*caret);
+                w.string("reading", reading, MAX_READING_BYTES)
+            }
+            Edit::Flush => {
+                w.u8(E_FLUSH);
+                Ok(())
+            }
+        }),
+        Request::Decide { fixed } => framed(out, T_DECIDE, seq, |w| {
+            if fixed.iter().any(|phrase| phrase.text.is_none()) {
+                return Err(EncodeError::InvalidValue("fixed.text"));
+            }
+            w.fixed(fixed)
+        }),
+        Request::Converting { on } => framed(out, T_CONVERTING, seq, |w| {
+            w.u8(u8::from(*on));
             Ok(())
         }),
     }
@@ -513,10 +588,99 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
             w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
         }),
+        Reply::LiveSettings(status) => framed(out, T_LIVE_SETTINGS_REPLY, seq, |w| {
+            w.live_settings(&status.settings)?;
+            w.u32(status.patience_millis);
+            w.u32(status.pause_millis);
+            w.u16(status.answers);
+            w.u16(status.gaps);
+            Ok(())
+        }),
+        Reply::Display(display) => framed(out, T_DISPLAY, seq, |w| {
+            if display.pieces.len() > MAX_PIECES {
+                return Err(EncodeError::FieldTooLong("pieces"));
+            }
+            if !display_is_consistent(display) {
+                return Err(EncodeError::InvalidValue("pieces"));
+            }
+            w.u32(display.revision);
+            let mut flags = 0;
+            if display.changed {
+                flags |= FLAG_CHANGED;
+            }
+            if display.more {
+                flags |= FLAG_MORE;
+            }
+            if display.live {
+                flags |= FLAG_LIVE;
+            }
+            w.u8(flags);
+            w.u16(display.caret);
+            w.string("reading", &display.reading, MAX_READING_BYTES)?;
+            w.string("pending", &display.pending, MAX_TEXT_BYTES)?;
+            w.u16(display.pieces.len() as u16);
+            for piece in &display.pieces {
+                w.u16(piece.chars);
+                w.u8(piece_state_to_wire(piece.state));
+                w.u8(if piece.settled { FLAG_SETTLED } else { 0 });
+                w.string("piece.text", &piece.text, MAX_TEXT_BYTES)?;
+            }
+            Ok(())
+        }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
             Ok(())
         }),
+    }
+}
+
+/// Whether the pieces of `display` cover its reading exactly, each at least
+/// one character, and the caret lies within it.
+fn display_is_consistent(display: &Display) -> bool {
+    let chars = display.reading.chars().count();
+    let mut covered = 0usize;
+    for piece in &display.pieces {
+        if piece.chars == 0 {
+            return false;
+        }
+        covered += usize::from(piece.chars);
+    }
+    covered == chars && usize::from(display.caret) <= chars
+}
+
+fn enter_to_wire(mode: EnterMode) -> u8 {
+    match mode {
+        EnterMode::Shown => 0,
+        EnterMode::Convert => 1,
+        EnterMode::Twice => 2,
+    }
+}
+
+fn enter_from_wire(value: u8) -> Result<EnterMode, DecodeError> {
+    match value {
+        0 => Ok(EnterMode::Shown),
+        1 => Ok(EnterMode::Convert),
+        2 => Ok(EnterMode::Twice),
+        _ => Err(DecodeError::InvalidValue),
+    }
+}
+
+fn piece_state_to_wire(state: PieceState) -> u8 {
+    match state {
+        PieceState::Kana => 0,
+        PieceState::Draft => 1,
+        PieceState::Verified => 2,
+        PieceState::Manual => 3,
+    }
+}
+
+fn piece_state_from_wire(value: u8) -> Result<PieceState, DecodeError> {
+    match value {
+        0 => Ok(PieceState::Kana),
+        1 => Ok(PieceState::Draft),
+        2 => Ok(PieceState::Verified),
+        3 => Ok(PieceState::Manual),
+        _ => Err(DecodeError::InvalidValue),
     }
 }
 
@@ -768,6 +932,15 @@ impl<'a> Reader<'a> {
         Ok(fixed)
     }
 
+    fn live_settings(&mut self) -> Result<LiveSettings, DecodeError> {
+        let enabled = self.flags(FLAG_ENABLED)? & FLAG_ENABLED != 0;
+        Ok(LiveSettings {
+            enabled,
+            enter: enter_from_wire(self.u8()?)?,
+            policy: self.label(MAX_POLICY_BYTES)?,
+        })
+    }
+
     fn entry(&mut self) -> Result<UserEntry, DecodeError> {
         let entry = UserEntry {
             reading: self.string(MAX_ENTRY_FIELD_BYTES)?,
@@ -880,6 +1053,37 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             word: r.string(MAX_ENTRY_FIELD_BYTES)?,
         },
         T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
+        T_LIVE_SETTINGS => Request::LiveSettings,
+        T_SET_LIVE_SETTINGS => Request::SetLiveSettings(r.live_settings()?),
+        T_EDIT => Request::Edit(match r.u8()? {
+            E_INSERT => {
+                let keys = r.string(MAX_KEYS_BYTES)?;
+                if keys.is_empty() || keys.chars().any(char::is_control) {
+                    return Err(DecodeError::InvalidValue);
+                }
+                Edit::Insert(keys)
+            }
+            E_BACKSPACE => Edit::Backspace,
+            E_DELETE => Edit::Delete,
+            E_CARET => Edit::Caret(r.u16()?),
+            E_SET_READING => {
+                let caret = r.u16()?;
+                Edit::SetReading {
+                    reading: r.string(MAX_READING_BYTES)?,
+                    caret,
+                }
+            }
+            E_FLUSH => Edit::Flush,
+            _ => return Err(DecodeError::InvalidValue),
+        }),
+        T_DECIDE => {
+            let fixed = r.fixed()?;
+            if fixed.iter().any(|phrase| phrase.text.is_none()) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Request::Decide { fixed }
+        }
+        T_CONVERTING => Request::Converting { on: r.boolean()? },
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -1036,6 +1240,54 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
+        T_LIVE_SETTINGS_REPLY => Reply::LiveSettings(LiveStatus {
+            settings: r.live_settings()?,
+            patience_millis: r.u32()?,
+            pause_millis: r.u32()?,
+            answers: r.u16()?,
+            gaps: r.u16()?,
+        }),
+        T_DISPLAY => {
+            let revision = r.u32()?;
+            let flags = r.flags(FLAG_CHANGED | FLAG_MORE | FLAG_LIVE)?;
+            let caret = r.u16()?;
+            let reading = r.string(MAX_READING_BYTES)?;
+            let pending = r.string(MAX_TEXT_BYTES)?;
+            let count = usize::from(r.u16()?);
+            if count > MAX_PIECES {
+                return Err(DecodeError::TooLong);
+            }
+            // A piece is at least 6 bytes.
+            if count > r.bytes.len() / 6 {
+                return Err(DecodeError::Truncated);
+            }
+            let mut pieces = Vec::with_capacity(count);
+            for _ in 0..count {
+                let chars = r.u16()?;
+                let state = piece_state_from_wire(r.u8()?)?;
+                let settled = r.flags(FLAG_SETTLED)? & FLAG_SETTLED != 0;
+                pieces.push(DisplayPiece {
+                    chars,
+                    state,
+                    settled,
+                    text: r.string(MAX_TEXT_BYTES)?,
+                });
+            }
+            let display = Display {
+                revision,
+                live: flags & FLAG_LIVE != 0,
+                changed: flags & FLAG_CHANGED != 0,
+                more: flags & FLAG_MORE != 0,
+                reading,
+                caret,
+                pending,
+                pieces,
+            };
+            if !display_is_consistent(&display) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Reply::Display(display)
+        }
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
@@ -1184,6 +1436,36 @@ mod tests {
             },
             Request::ListEntries { start: 0 },
             Request::ListEntries { start: u32::MAX },
+            Request::LiveSettings,
+            Request::SetLiveSettings(LiveSettings::default()),
+            Request::SetLiveSettings(LiveSettings {
+                enabled: true,
+                enter: EnterMode::Twice,
+                policy: "calm,pause=500,window=off".to_string(),
+            }),
+            Request::Edit(Edit::Insert("ka".to_string())),
+            Request::Edit(Edit::Backspace),
+            Request::Edit(Edit::Delete),
+            Request::Edit(Edit::Caret(0)),
+            Request::Edit(Edit::Caret(u16::MAX)),
+            Request::Edit(Edit::SetReading {
+                reading: "きょうは".to_string(),
+                caret: 2,
+            }),
+            Request::Edit(Edit::SetReading {
+                reading: String::new(),
+                caret: 0,
+            }),
+            Request::Edit(Edit::Flush),
+            Request::Decide { fixed: Vec::new() },
+            Request::Decide {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some("京".to_string()),
+                }],
+            },
+            Request::Converting { on: true },
+            Request::Converting { on: false },
         ]
     }
 
@@ -1308,6 +1590,63 @@ mod tests {
                 cancel_micros: 9_500,
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
+            }),
+            Reply::LiveSettings(LiveStatus::default()),
+            Reply::LiveSettings(LiveStatus {
+                settings: LiveSettings {
+                    enabled: true,
+                    enter: EnterMode::Convert,
+                    policy: "eager".to_string(),
+                },
+                patience_millis: 210,
+                pause_millis: 350,
+                answers: 64,
+                gaps: 12,
+            }),
+            Reply::Display(Display::default()),
+            Reply::Display(Display {
+                revision: 9,
+                live: true,
+                changed: true,
+                more: true,
+                reading: "きょうはいい".to_string(),
+                caret: 4,
+                pending: "t".to_string(),
+                pieces: vec![
+                    DisplayPiece {
+                        chars: 3,
+                        state: PieceState::Verified,
+                        settled: true,
+                        text: "今日".to_string(),
+                    },
+                    DisplayPiece {
+                        chars: 1,
+                        state: PieceState::Manual,
+                        settled: true,
+                        text: "は".to_string(),
+                    },
+                    DisplayPiece {
+                        chars: 2,
+                        state: PieceState::Kana,
+                        settled: false,
+                        text: "いい".to_string(),
+                    },
+                ],
+            }),
+            Reply::Display(Display {
+                revision: 2,
+                live: false,
+                changed: false,
+                more: false,
+                reading: "あ".to_string(),
+                caret: 0,
+                pending: String::new(),
+                pieces: vec![DisplayPiece {
+                    chars: 1,
+                    state: PieceState::Draft,
+                    settled: false,
+                    text: "亜".to_string(),
+                }],
             }),
         ]
     }
@@ -1600,6 +1939,125 @@ mod tests {
             }],
         });
         assert!(encode_reply(1, &lost, &mut out).is_err());
+    }
+
+    #[test]
+    fn invalid_content_of_protocol_4_is_rejected() {
+        let with = |message_type: u8, rest: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(rest);
+            body
+        };
+        // Unknown edit operations; keys that are empty or control
+        // characters; a decision without a text; booleans and Enter modes
+        // out of range; a policy that is not printable ASCII.
+        for body in [
+            with(T_EDIT, &[0]),
+            with(T_EDIT, &[7]),
+            with(T_EDIT, &[E_INSERT, 0, 0]),
+            with(T_EDIT, &[E_INSERT, 1, 0, b'\n']),
+            with(T_DECIDE, &[1, 0, 3, 0, 0]),
+            with(T_CONVERTING, &[2]),
+            with(T_SET_LIVE_SETTINGS, &[1, 3, 0, 0]),
+            with(T_SET_LIVE_SETTINGS, &[2, 0, 0, 0]),
+            with(T_SET_LIVE_SETTINGS, &[1, 0, 1, 0, b'\t']),
+        ] {
+            assert_eq!(decode_request(&body), Err(DecodeError::InvalidValue), "{body:?}");
+        }
+        assert_eq!(
+            decode_request(&with(T_EDIT, &[E_CARET, 1])),
+            Err(DecodeError::Truncated)
+        );
+        let mut out = Vec::new();
+        for bad in [
+            Request::Edit(Edit::Insert(String::new())),
+            Request::Decide {
+                fixed: vec![FixedPhrase {
+                    chars: 1,
+                    text: None,
+                }],
+            },
+            Request::SetLiveSettings(LiveSettings {
+                policy: "ていねい".to_string(),
+                ..LiveSettings::default()
+            }),
+        ] {
+            assert!(encode_request(1, &bad, &mut out).is_err(), "{bad:?}");
+        }
+        assert!(out.is_empty());
+
+        // A display whose pieces do not cover its reading, or have no
+        // characters, or an unknown state; a caret past the reading.
+        let display = |caret: u16, reading: &str, pieces: &[(u16, u8, u8, &str)]| {
+            let mut rest = vec![7, 0, 0, 0, FLAG_LIVE];
+            rest.extend_from_slice(&caret.to_le_bytes());
+            rest.extend_from_slice(&(reading.len() as u16).to_le_bytes());
+            rest.extend_from_slice(reading.as_bytes());
+            rest.extend_from_slice(&[0, 0]);
+            rest.extend_from_slice(&(pieces.len() as u16).to_le_bytes());
+            for (chars, state, flags, text) in pieces {
+                rest.extend_from_slice(&chars.to_le_bytes());
+                rest.extend_from_slice(&[*state, *flags]);
+                rest.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                rest.extend_from_slice(text.as_bytes());
+            }
+            with(T_DISPLAY, &rest)
+        };
+        assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 1, 1, "胃")])).is_ok());
+        for body in [
+            display(0, "あい", &[(1, 0, 0, "あ")]),
+            display(0, "あい", &[(3, 0, 0, "あい")]),
+            display(0, "あい", &[(0, 0, 0, ""), (2, 0, 0, "あい")]),
+            display(0, "あい", &[(2, 4, 0, "あい")]),
+            display(0, "あい", &[(2, 0, 2, "あい")]),
+            display(3, "あい", &[(2, 0, 0, "あい")]),
+        ] {
+            assert_eq!(decode_reply(&body), Err(DecodeError::InvalidValue), "{body:?}");
+        }
+        let mut body = display(0, "", &[]);
+        let count_at = body.len() - 2;
+        body[count_at..].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+        let mut flags = display(0, "", &[]);
+        flags[9] = 0x08;
+        assert_eq!(decode_reply(&flags), Err(DecodeError::InvalidValue));
+        let inconsistent = Reply::Display(Display {
+            reading: "あい".to_string(),
+            ..Display::default()
+        });
+        assert_eq!(
+            encode_reply(1, &inconsistent, &mut out),
+            Err(EncodeError::InvalidValue("pieces"))
+        );
+        assert!(out.is_empty());
+    }
+
+    /// The fuzzers start from `fuzz/seeds`: every seed there must be a
+    /// message that decodes and encodes back to the same bytes, or the
+    /// fuzzer starts from noise.
+    #[test]
+    fn the_fuzz_seeds_are_valid_messages() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
+        for (dir, request) in [("decode_request", true), ("decode_reply", false)] {
+            let mut count = 0;
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                let body = std::fs::read(&path).unwrap();
+                let mut out = Vec::new();
+                if request {
+                    let (seq, message) = decode_request(&body)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    encode_request(seq, &message, &mut out).unwrap();
+                } else {
+                    let (seq, message) = decode_reply(&body)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    encode_reply(seq, &message, &mut out).unwrap();
+                }
+                assert_eq!(out[FRAME_HEADER_LEN..], body[..], "{}", path.display());
+                count += 1;
+            }
+            assert!(count > 10, "{dir}");
+        }
     }
 
     #[test]

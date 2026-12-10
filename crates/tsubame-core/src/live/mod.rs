@@ -22,6 +22,7 @@
 //! | The user asked for the conversion now (Enter) | [`Live::flush`] |
 //! | The user chose a conversion by hand | [`Live::decide`] |
 //! | The user opened or closed the candidate list | [`Live::set_selecting`] |
+//! | The caret moved inside the composition | [`Live::moved`] |
 //! | The composition ended | [`Live::reset`] |
 //!
 //! Each call returns a [`Step`]: whether the display changed, whether a
@@ -65,14 +66,42 @@
 //! With no model at all ([`Live::set_verification`]) nothing waits for a
 //! verification, and the same rules give a dictionary-only live conversion.
 //!
+//! # The caret
+//!
+//! The user may move the caret back into the composition and type there
+//! ([`Live::set_caret`], [`Live::moved`]). The words held back are then the
+//! ones at the caret, not the ones at the end; text after the point where
+//! the reading changed keeps looking converted (it is drafted again, but it
+//! does not fall back to kana); and a word the caret is inside is displayed
+//! in kana, so that the caret has a place between two of its characters.
+//! Anything kept (decided, frozen, verified) after the point where the
+//! reading changed is given up: the layers are prefixes of the reading.
+//!
+//! # Bursts
+//!
+//! Keys that come faster than anybody types ([`Config::burst`]) are not
+//! converted one by one: what the burst typed stays kana, no verification is
+//! ordered per key, and when it is over one verification is ordered for the
+//! whole reading (from [`Live::tick`]).
+//!
+//! # Adapting to the machine
+//!
+//! [`Tuner`] works out [`Config::patience`] and [`Config::pause`] from how
+//! fast the model answered and the user typed recently; the caller applies
+//! it ([`Live::set_config`]) when a composition starts.
+//!
 //! `docs/live-conversion.md` has the reasoning, the measurements behind the
 //! defaults and the presets.
 
 mod config;
 #[cfg(test)]
 mod tests;
+mod tune;
 
 pub use config::{Config, PRESETS, Stale, Tail};
+pub use tune::{
+    LONGEST_GAP, LONGEST_PAUSE, MIN_ANSWERS, MIN_GAPS, SHORTEST_GAP, TUNE_WINDOW, Tuner, Tuning,
+};
 
 use std::time::Duration;
 
@@ -241,6 +270,19 @@ pub struct Live {
     /// The last incomplete verification of the current reading: its
     /// revision and how far it got.
     partial: Option<(u64, usize)>,
+    /// Where the caret is in the reading; `None` at the end.
+    caret: Option<usize>,
+    /// Whether a key has been typed in this composition (`last_key` means
+    /// something).
+    keyed: bool,
+    /// How many keys in a row came faster than [`Config::burst`].
+    quick: u32,
+    /// Where in the reading the current run of quick keys began.
+    run_start: usize,
+    /// While a burst lasts: where in the reading it began.
+    burst_from: Option<usize>,
+    /// A burst changed the reading and no verification was ordered for it.
+    owed: bool,
 }
 
 /// The reading and the text are what the user types: sizes only.
@@ -278,6 +320,12 @@ impl Live {
             flushed: false,
             applied: 0,
             partial: None,
+            caret: None,
+            keyed: false,
+            quick: 0,
+            run_start: 0,
+            burst_from: None,
+            owed: false,
         }
     }
 
@@ -312,6 +360,15 @@ impl Live {
         *self = Live::new(config, self.verification);
     }
 
+    /// Whether `word` is displayed converted: it is, and the caret is not
+    /// inside it.
+    fn displays(&self, word: &Word) -> bool {
+        word.shown
+            && !self
+                .caret
+                .is_some_and(|caret| word.start < caret && caret < word.end)
+    }
+
     /// The display, word by word. Empty for an empty reading.
     pub fn pieces(&self) -> Vec<Piece> {
         let settled = self.manual.len() + self.frozen.len();
@@ -320,16 +377,17 @@ impl Live {
             .enumerate()
             .map(|(index, word)| {
                 let reading: String = self.reading[word.start..word.end].iter().collect();
+                let shown = self.displays(word);
                 Piece {
                     start: word.start,
                     end: word.end,
-                    text: if word.shown {
+                    text: if shown {
                         word.text.clone()
                     } else {
                         reading.clone()
                     },
                     reading,
-                    state: match (word.shown, word.source) {
+                    state: match (shown, word.source) {
                         (false, _) => State::Kana,
                         (true, Source::Draft) => State::Draft,
                         (true, Source::Verified) => State::Verified,
@@ -345,7 +403,7 @@ impl Live {
     pub fn text(&self) -> String {
         let mut text = String::new();
         for word in &self.shown {
-            if word.shown {
+            if self.displays(word) {
                 text.push_str(&word.text);
             } else {
                 text.extend(&self.reading[word.start..word.end]);
@@ -376,6 +434,63 @@ impl Live {
         self.selecting
     }
 
+    /// The reading as the policy last saw it.
+    pub fn reading(&self) -> String {
+        self.reading.iter().collect()
+    }
+
+    /// The text decided by hand ([`Live::decide`]), phrase by phrase, from
+    /// the start of the reading.
+    pub fn decided(&self) -> Vec<Decided<'_>> {
+        self.manual
+            .iter()
+            .map(|word| Decided {
+                chars: word.end - word.start,
+                text: &word.text,
+            })
+            .collect()
+    }
+
+    /// Whether keys are coming in a burst ([`Config::burst`]).
+    pub fn is_bursting(&self) -> bool {
+        self.burst_from.is_some()
+    }
+
+    /// Where the caret is, in characters of the reading; `None` at the end.
+    pub fn caret(&self) -> Option<usize> {
+        self.caret
+    }
+
+    /// Tells the policy where the caret is (characters of the reading;
+    /// `None` or the length of the reading: at the end). It takes effect
+    /// with the next event: call it before [`Live::typed`] when the key
+    /// that changed the reading also moved the caret, which typing in the
+    /// middle does. [`Live::moved`] is for the caret moving on its own.
+    pub fn set_caret(&mut self, caret: Option<usize>) {
+        self.caret = caret;
+    }
+
+    /// The caret moved without the reading changing (arrow keys, Home,
+    /// End). The words held back move with it, and a converted word the
+    /// caret is now inside is displayed in kana.
+    pub fn moved(&mut self, now: Duration, session: &mut Session, caret: Option<usize>) -> Step {
+        let before = self.snapshot();
+        self.caret = caret;
+        if !self.selecting {
+            self.compose(now, session);
+        }
+        self.step(now, before, None)
+    }
+
+    /// The caret as a position in the reading.
+    fn caret_at(&self) -> usize {
+        self.caret.map_or(self.reading.len(), |caret| caret.min(self.reading.len()))
+    }
+
+    fn quiet(&self) -> Duration {
+        self.config.burst.unwrap_or_default() * 3
+    }
+
     /// A key was typed. `session` holds the reading as it is now (kana
     /// only), `pending` the keys that are not kana yet, and `revision` is
     /// the caller's number for this state of the reading: it comes back in
@@ -394,26 +509,83 @@ impl Live {
         let before = self.snapshot();
         let reading: Vec<char> = session.reading().chars().collect();
         let changed_reading = reading != self.reading;
+        let quick = self.keyed
+            && self
+                .config
+                .burst
+                .is_some_and(|burst| now.saturating_sub(self.last_key) < burst);
+        self.keyed = true;
         self.last_key = now;
         self.flushed = false;
         self.pending.clear();
         self.pending.push_str(pending);
+        let mut common = self.reading.len();
         if changed_reading {
-            let common = self
+            common = self
                 .reading
                 .iter()
                 .zip(&reading)
                 .take_while(|(a, b)| a == b)
                 .count();
+            // Text after the change (typing in the middle) keeps looking
+            // converted, except a word the change cut into.
+            let room = self.reading.len().min(reading.len()) - common;
+            let same_end = self.reading[common..]
+                .iter()
+                .rev()
+                .zip(reading[common..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+                .min(room);
+            let change_end = self.reading.len() - same_end;
+            for word in &self.shown {
+                if word.start < change_end && word.end > common {
+                    for flag in &mut self.converted[word.start..word.end] {
+                        *flag = false;
+                    }
+                }
+            }
+            let kept_after = self.converted[change_end..].to_vec();
             self.cut(common);
+            self.converted.resize(reading.len() - same_end, false);
+            self.converted.extend(kept_after);
             self.reading = reading;
-            self.converted.resize(self.reading.len(), false);
             self.revision = revision;
             self.partial = None;
         }
+        // Keys faster than anybody types: a burst from the third on.
+        if quick {
+            self.quick += 1;
+            self.run_start = self.run_start.min(common);
+        } else {
+            self.quick = 0;
+            self.run_start = common;
+            self.burst_from = None;
+        }
+        if self.quick >= 2 {
+            self.burst_from = Some(self.run_start);
+        }
         self.compose(now, session);
-        let verify = (changed_reading && self.wants_verification()).then(|| self.order());
+        let verify = if self.burst_from.is_some() {
+            self.owed |= changed_reading;
+            None
+        } else {
+            let owed = std::mem::take(&mut self.owed);
+            ((changed_reading || owed) && self.wants_verification()).then(|| self.order())
+        };
         self.step(now, before, verify)
+    }
+
+    /// Ends a burst that has had its quiet time; the verification it owes,
+    /// if any.
+    fn end_burst(&mut self, now: Duration, force: bool) -> Option<Order> {
+        self.burst_from?;
+        if !force && now.saturating_sub(self.last_key) < self.quiet() {
+            return None;
+        }
+        self.burst_from = None;
+        self.quick = 0;
+        (std::mem::take(&mut self.owed) && self.wants_verification()).then(|| self.order())
     }
 
     /// A verification arrived. It may answer an older reading than the
@@ -511,12 +683,17 @@ impl Live {
 
     /// Time passed. Call it when [`Step::wake`] comes due; calling it more
     /// often is harmless.
+    ///
+    /// The end of a burst is noticed here: the [`Step`] may then order the
+    /// verification the burst did not.
     pub fn tick(&mut self, now: Duration, session: &mut Session) -> Step {
         let before = self.snapshot();
+        let mut verify = None;
         if !self.selecting {
+            verify = self.end_burst(now, false);
             self.compose(now, session);
         }
-        self.step(now, before, None)
+        self.step(now, before, verify)
     }
 
     /// The user decided how the start of the composition is written:
@@ -594,11 +771,13 @@ impl Live {
     /// gives the same text without changing the display.
     pub fn flush(&mut self, now: Duration, session: &mut Session) -> Step {
         let before = self.snapshot();
+        let mut verify = None;
         if !self.selecting {
+            verify = self.end_burst(now, true);
             self.flushed = true;
             self.compose(now, session);
         }
-        self.step(now, before, None)
+        self.step(now, before, verify)
     }
 
     /// The text [`Live::flush`] would display: every word converted as the
@@ -662,7 +841,7 @@ impl Live {
 
     /// The next time the display would change with no event.
     fn wake(&self, now: Duration) -> Option<Duration> {
-        if self.selecting || self.reading.len() < self.config.min_chars {
+        if self.selecting {
             return None;
         }
         let mut next: Option<Duration> = None;
@@ -671,6 +850,12 @@ impl Live {
                 next = Some(next.map_or(at, |n| n.min(at)));
             }
         };
+        if self.burst_from.is_some() {
+            consider(self.last_key + self.quiet());
+        }
+        if self.reading.len() < self.config.min_chars {
+            return next;
+        }
         for word in self.shown.iter().filter(|word| !word.shown) {
             if self.config.settle > 0 || self.config.hold > 0 {
                 consider(self.last_key + self.config.pause);
@@ -913,13 +1098,20 @@ impl Live {
                 .map_or(n, |old| old.born);
         }
 
-        // Which words are displayed converted.
-        let words = plan.len();
+        // Which words are displayed converted. The word at the caret is the
+        // one being typed: it ends there or the caret is inside it.
+        let caret = self.caret_at();
+        let at_caret = plan
+            .iter()
+            .position(|word| word.start < caret && caret <= word.end);
+        let burst_from = self.burst_from;
         for (index, word) in plan.iter_mut().enumerate() {
             let inherited = self.converted[word.start..word.end].iter().any(|c| *c);
-            // Among the words at the cursor that are held back, or too new
-            // to be trusted to stay a word.
-            let last = words - index <= self.config.hold;
+            // Among the words at the cursor that are held back, or typed in
+            // a burst, or too new to be trusted to stay a word.
+            let last = at_caret
+                .is_some_and(|at| index <= at && at - index < self.config.hold)
+                || burst_from.is_some_and(|from| word.end > from);
             let young = n.saturating_sub(word.born) < self.config.settle;
             word.shown = if index < self.manual.len() + self.frozen.len() {
                 true

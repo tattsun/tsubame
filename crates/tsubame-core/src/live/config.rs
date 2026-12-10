@@ -109,6 +109,19 @@ pub struct Config {
     /// a long text is verified in slices and each slice is shown.
     /// `budget=<ms>|off`.
     pub budget: Option<Duration>,
+    /// Keys that come in less than this apart, three or more in a row, are
+    /// a burst: nobody types that fast, so it is key repeat, a tool typing
+    /// for the user, or keys that piled up while the machine was busy.
+    /// While a burst lasts, what it typed stays kana and no verification is
+    /// ordered per key; when the keys have stopped for three times this
+    /// long, one verification is ordered for the whole reading and the
+    /// other rules take over again. `burst=<ms>|off`.
+    pub burst: Option<Duration>,
+    /// Whether the caller may adapt [`Config::patience`] and
+    /// [`Config::pause`] to how fast the model answers and the user types on
+    /// this machine ([`Tuner`](super::Tuner)). The values above are then
+    /// where the adaptation starts from. `adapt=on|off`.
+    pub adapt: bool,
 }
 
 /// The names [`Config::preset`] knows, the recommended one first.
@@ -144,6 +157,8 @@ impl Config {
             stale: Stale::Salvage,
             interrupt: false,
             budget: Some(Duration::from_millis(150)),
+            burst: Some(Duration::from_millis(15)),
+            adapt: true,
         }
     }
 
@@ -190,6 +205,8 @@ impl Config {
             stale: Stale::Drop,
             interrupt: true,
             budget: None,
+            burst: None,
+            adapt: false,
         }
     }
 
@@ -304,11 +321,13 @@ impl Config {
             }
             "interrupt" => self.interrupt = switch()?,
             "budget" => self.budget = millis()?,
+            "burst" => self.burst = millis()?.filter(|time| !time.is_zero()),
+            "adapt" => self.adapt = switch()?,
             _ => {
                 return Err(format!(
                     "unknown setting `{key}` (settings: tail, patience, hold, settle, pause, min, keep, \
                      keep-last, window, freeze-after, freeze-verified, freeze-unverified, stale, \
-                     interrupt, budget)"
+                     interrupt, budget, burst, adapt)"
                 ));
             }
         }
@@ -352,7 +371,9 @@ impl fmt::Display for Config {
             }
         )?;
         write!(f, ",interrupt={}", switch(self.interrupt))?;
-        write!(f, ",budget={}", millis(self.budget))
+        write!(f, ",budget={}", millis(self.budget))?;
+        write!(f, ",burst={}", millis(self.burst))?;
+        write!(f, ",adapt={}", switch(self.adapt))
     }
 }
 
@@ -387,9 +408,16 @@ mod tests {
 
         let config = Config::parse("budget=off,interrupt=on,stale=drop,hold=0").unwrap();
         assert_eq!(config.budget, None);
+        assert!(config.adapt && config.burst.is_some());
         assert!(config.interrupt && config.hold == 0);
         assert_eq!(config.stale, Stale::Drop);
         assert_eq!(config.tail, Config::steady().tail);
+
+        let config = Config::parse("held,burst=20,adapt=on").unwrap();
+        assert_eq!(config.burst, Some(Duration::from_millis(20)));
+        assert!(config.adapt);
+        assert!(!Config::held().adapt && Config::held().burst.is_none());
+        assert_eq!(Config::parse("burst=0").unwrap().burst, None);
     }
 
     #[test]
@@ -406,6 +434,8 @@ mod tests {
             ("hold=on", "not a value"),
             ("stale=keep", "`drop` or `salvage`"),
             ("window=-1", "not a value"),
+            ("burst=fast", "milliseconds"),
+            ("adapt=1", "`on` or `off`"),
         ] {
             let error = Config::parse(spec).unwrap_err();
             assert!(error.contains(needle), "{spec}: {error}");

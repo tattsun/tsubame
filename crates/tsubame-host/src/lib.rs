@@ -38,6 +38,7 @@
 mod conn;
 pub mod event;
 pub mod late;
+pub mod live;
 pub mod neural;
 pub mod userdata;
 
@@ -57,6 +58,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 use conn::Conn;
 use event::{Event, EventSink};
 use late::{LateLane, LateSource};
+use live::LiveHub;
 use neural::{NeuralLane, NeuralOptions};
 use userdata::{Store, UserDataOptions};
 
@@ -205,6 +207,8 @@ pub(crate) struct Shared {
     connections: Mutex<HashMap<u64, Arc<Conn>>>,
     pub(crate) late: Option<LateLane>,
     pub(crate) neural: Option<NeuralLane>,
+    /// Live conversion: settings, timer, tuner.
+    pub(crate) live: LiveHub,
     pub(crate) timeouts: Timeouts,
     pub(crate) default_table: Arc<RomajiTable>,
     max_connections: usize,
@@ -289,6 +293,7 @@ impl Shared {
         if let Some(lane) = &self.neural {
             lane.stop();
         }
+        self.live.stop();
         let connections: Vec<Arc<Conn>> = lock(&self.connections).values().cloned().collect();
         for conn in connections {
             conn.close();
@@ -344,6 +349,7 @@ impl Host {
             connections: Mutex::new(HashMap::new()),
             late: options.late_source.map(LateLane::new),
             neural: options.neural.map(NeuralLane::new),
+            live: LiveHub::new(),
             timeouts: options.timeouts,
             default_table: Arc::new(RomajiTable::default_table()),
             max_connections: options.max_connections,
@@ -377,7 +383,11 @@ impl Host {
             let shared = Arc::clone(&shared);
             spawn("tsubame-accept", move || accept_loop(&shared, &listener))
         };
-        let mut threads = vec![warm, late, accept];
+        let live = {
+            let shared = Arc::clone(&shared);
+            spawn("tsubame-live", move || live::run(&shared))
+        };
+        let mut threads = vec![warm, late, accept, live];
         if shared.neural.is_some() {
             // Started now, not when the dictionary is ready: the model
             // loads in its own process while the dictionary is verified in

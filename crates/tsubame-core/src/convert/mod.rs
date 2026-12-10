@@ -952,6 +952,19 @@ impl Session {
     /// `text`, or not a conversion of the reading, teaches nothing more than
     /// [`Session::commit`] does.
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
+        self.commit_with(text, shown, true)
+    }
+
+    /// Like [`Session::commit`], but nothing is learned: for a text the
+    /// user did not choose word by word. A live conversion that still shows
+    /// a word as typed when Enter is pressed commits that word in kana
+    /// because the policy held it back, not because the user wants it in
+    /// kana.
+    pub fn commit_unlearned(&mut self, text: &str) -> CommitReport {
+        self.commit_with(text, None, false)
+    }
+
+    fn commit_with(&mut self, text: &str, shown: Option<&str>, learn: bool) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
             left_context: self.left_context.clone(),
@@ -962,7 +975,7 @@ impl Session {
         let learner = self
             .user
             .clone()
-            .filter(|user| user.learning_enabled() && !self.private);
+            .filter(|user| learn && user.learning_enabled() && !self.private);
         let (words, changes) = match &learner {
             Some(user) => self.learn(user, text, shown),
             None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
@@ -1142,6 +1155,71 @@ impl Session {
                 text: self.overflow.clone(),
                 words: Vec::new(),
             });
+        }
+        Some(phrases)
+    }
+
+    /// Converts the reading into phrases that spell exactly `text`, the
+    /// first ones as `fixed` (each with its text) says.
+    ///
+    /// This is what a live conversion needs when the user asks to correct
+    /// it: the text on screen, cut into phrases where the dictionary's word
+    /// classes say, without changing a character of it. `None` if the
+    /// dictionaries cannot spell `text` for this reading under those
+    /// boundaries, or a fixed phrase has no text.
+    pub fn phrases_spelled(
+        &mut self,
+        fixed: &[FixedPhrase<'_>],
+        text: &str,
+    ) -> Option<Vec<Phrase>> {
+        if self.lattice.len() == 0 {
+            return (fixed.is_empty() && text.is_empty()).then(Vec::new);
+        }
+        self.refresh();
+        if !self.overflow.is_empty() {
+            return None;
+        }
+        let mut ends = Vec::with_capacity(fixed.len());
+        let mut end = 0usize;
+        for phrase in fixed {
+            phrase.text?;
+            end = end.checked_add(phrase.chars).filter(|_| phrase.chars > 0)?;
+            if end > self.lattice.len() {
+                return None;
+            }
+            ends.push(end as u32);
+        }
+        let dict = &*self.dict;
+        let mut tableau =
+            Tableau::limited(self.start_right_id(), text.as_bytes(), true, ends.clone());
+        for _ in 0..self.lattice.len() {
+            tableau.extend(dict, &self.lattice, &mut self.scratch);
+        }
+        let (_, path) = tableau.best_path(&self.dict)?;
+        let words = self.words(&tableau, &path);
+
+        let mut phrases = Vec::new();
+        let mut at = 0;
+        for (phrase, &end) in fixed.iter().zip(&ends) {
+            let count = words[at..]
+                .iter()
+                .take_while(|word| word.end <= end as usize)
+                .count();
+            let found = self.phrase(&words[at..at + count]);
+            // The text as a whole is right; the cut between two phrases
+            // may still fall elsewhere in the spelling.
+            if phrase.text != Some(found.text.as_str()) {
+                return None;
+            }
+            phrases.push(found);
+            at += count;
+        }
+        let mut start = at;
+        for index in at + 1..=words.len() {
+            if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
+                phrases.push(self.phrase(&words[start..index]));
+                start = index;
+            }
         }
         Some(phrases)
     }

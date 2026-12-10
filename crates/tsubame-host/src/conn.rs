@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
+use tsubame_core::live::{Decided, Order, State as Shown};
 use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session};
 use tsubame_ipc::proto::codec::{
     DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, UPDATE_OVERHEAD,
@@ -34,17 +35,19 @@ use tsubame_ipc::proto::codec::{
 };
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
-    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
-    MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, Reply,
-    Request, Segment, Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
-    Want,
+    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
+    ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES,
+    MAX_READING_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase,
+    PhraseList, PieceState, Reply, Request, Segment, Setting, Status, TextList, Update,
+    UpdateSource, UserDataStatus, UserEntry, Want,
 };
+use tsubame_neural::Verified;
 use tsubame_ipc::transport::Connection;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
-use crate::neural::NeuralRequest;
+use crate::live::Composing;
+use crate::neural::{LiveOrder, NeuralRequest};
 use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
 
@@ -100,6 +103,12 @@ struct State {
     generation: u64,
     /// What the neural lane found for the current generation.
     verified: Option<VerifiedResult>,
+    /// The live conversion of the current composition (protocol 4): from
+    /// its first [`Request::Edit`] until it ends.
+    live: Option<Composing>,
+    /// The kana after the caret, in a composition edited with
+    /// [`Request::Edit`]. Always empty otherwise.
+    after: String,
 }
 
 /// A conversion the neural lane has verified.
@@ -153,6 +162,10 @@ pub(crate) struct Conn {
     revision: AtomicU32,
     /// Copy of `State::generation` readable without the lock.
     generation: AtomicU64,
+    /// The revision of the last reply written. A display is not pushed for
+    /// a revision whose reply is not on the wire yet: the frontend would
+    /// take the push for one of an older composition and drop it.
+    replied: AtomicU32,
     closed: AtomicBool,
 }
 
@@ -174,9 +187,12 @@ impl Conn {
                 lane_reading: String::new(),
                 generation: 0,
                 verified: None,
+                live: None,
+                after: String::new(),
             }),
             revision: AtomicU32::new(0),
             generation: AtomicU64::new(0),
+            replied: AtomicU32::new(0),
             closed: AtomicBool::new(false),
         }
     }
@@ -394,6 +410,162 @@ impl Conn {
         }
         true
     }
+
+    /// Takes a result the neural lane found for a live composition's
+    /// order: the display policy uses it as far as it still applies to the
+    /// reading, which may have changed since. A changed display is pushed
+    /// by the live thread. Returns false if the connection has moved on to
+    /// another composition (or context) since the order.
+    pub(crate) fn deliver_live(
+        self: &Arc<Self>,
+        shared: &Shared,
+        generation: u64,
+        verified: &Verified,
+    ) -> bool {
+        let (changed, wake, order) = {
+            let Ok(mut state) = self.state.lock() else {
+                return false;
+            };
+            if self.closed.load(Ordering::SeqCst) || state.generation != generation || state.secure
+            {
+                return false;
+            }
+            let state = &mut *state;
+            let (Some(core), Some(composing)) = (state.core.as_mut(), state.live.as_mut()) else {
+                return false;
+            };
+            if let Some(took) = composing.answered(verified.revision, Instant::now()) {
+                shared.live.answered(took);
+            }
+            let Some(policy) = composing.policy.as_mut() else {
+                return false;
+            };
+            let Some(verification) = verified.verification() else {
+                return false;
+            };
+            verified.admit_into(&mut core.session);
+            let step = policy.verified(shared.live.now(), &mut core.session, &verification);
+            composing.wake = step.wake;
+            let order = step
+                .verify
+                .map(|order| lane_request(&core.session, composing, order));
+            (step.changed, step.wake, order)
+        };
+        if changed {
+            shared.live.schedule(self, Instant::now());
+        }
+        if let Some(at) = wake {
+            shared.live.schedule(self, shared.live.instant(at));
+        }
+        if let (Some(request), Some(lane)) = (order, &shared.neural) {
+            lane.submit(shared, self, generation, Some(request));
+        }
+        true
+    }
+
+    /// The live thread's turn for this connection: the policy's timer, if
+    /// it is due, and a push of the display if it is not what the frontend
+    /// was last sent.
+    pub(crate) fn live_wake(self: &Arc<Self>, shared: &Shared) {
+        let (push, wake, order) = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if self.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let generation = state.generation;
+            let state = &mut *state;
+            let (Some(core), Some(composing)) = (state.core.as_mut(), state.live.as_mut()) else {
+                return;
+            };
+            let now = shared.live.now();
+            let mut wake = None;
+            let mut order = None;
+            if let Some(policy) = composing.policy.as_mut()
+                && composing.wake.is_some_and(|at| at <= now)
+            {
+                let step = policy.tick(now, &mut core.session);
+                composing.wake = step.wake;
+                wake = step.wake;
+                order = step
+                    .verify
+                    .map(|order| (generation, lane_request(&core.session, composing, order)));
+            }
+            let push = if state.revision != self.replied.load(Ordering::SeqCst) {
+                // The reply for this revision is still on its way; its
+                // thread asks again once it is written.
+                if let Some(composing) = state.live.as_mut() {
+                    composing.deferred = true;
+                }
+                None
+            } else {
+                state.display_to_push()
+            };
+            (push, wake, order)
+        };
+        if let Some(display) = push {
+            self.push(&Reply::Display(display), shared.timeouts.push);
+        }
+        if let Some(at) = wake {
+            shared.live.schedule(self, shared.live.instant(at));
+        }
+        if let (Some((generation, request)), Some(lane)) = (order, &shared.neural) {
+            lane.submit(shared, self, generation, Some(request));
+        }
+    }
+
+    /// After a reply was written: a push that was held back for it is due
+    /// now.
+    fn replied(self: &Arc<Self>, shared: &Shared, revision: u32) {
+        self.replied.store(revision, Ordering::SeqCst);
+        let deferred = self.state.lock().is_ok_and(|mut state| {
+            state
+                .live
+                .as_mut()
+                .is_some_and(|composing| std::mem::take(&mut composing.deferred))
+        });
+        if deferred {
+            shared.live.schedule(self, Instant::now());
+        }
+    }
+}
+
+/// The neural lane's request for a live composition's order.
+fn lane_request(session: &Session, composing: &mut Composing, order: Order) -> NeuralRequest {
+    composing.ordered(order.revision, Instant::now());
+    NeuralRequest {
+        reading: session.reading(),
+        position: session.position(),
+        live: Some(LiveOrder {
+            revision: order.revision,
+            locked: order.locked,
+            interrupt: order.interrupt,
+            budget: order.budget,
+        }),
+    }
+}
+
+/// The revision a reply carries, if it carries one.
+fn revision_of(reply: &Reply) -> Option<u32> {
+    match reply {
+        Reply::Composition(composition) => Some(composition.revision),
+        Reply::Candidates(list) => Some(list.revision),
+        Reply::Ack { revision } => Some(*revision),
+        Reply::Phrases(list) => Some(list.revision),
+        Reply::Texts(list) => Some(list.revision),
+        Reply::Display(display) => Some(display.revision),
+        _ => None,
+    }
+}
+
+fn piece_state(state: Shown) -> PieceState {
+    match state {
+        Shown::Kana => PieceState::Kana,
+        Shown::Draft => PieceState::Draft,
+        Shown::Verified => PieceState::Verified,
+        Shown::Manual => PieceState::Manual,
+    }
 }
 
 /// What handling one request produced.
@@ -402,6 +574,14 @@ struct Outcome {
     /// A job for the late-update thread, if the request started a new
     /// revision that the frontend wants updates for.
     late: Option<LateRequest>,
+    /// What a live composition's policy asked for: a verification (with
+    /// the generation it is for) and a wake-up.
+    live: Option<LiveFollowUp>,
+}
+
+struct LiveFollowUp {
+    order: Option<(u64, NeuralRequest)>,
+    wake: Option<Duration>,
 }
 
 struct LateRequest {
@@ -414,7 +594,11 @@ struct LateRequest {
 
 impl Outcome {
     fn reply(reply: Reply) -> Self {
-        Outcome { reply, late: None }
+        Outcome {
+            reply,
+            late: None,
+            live: None,
+        }
     }
 
     fn error(code: ErrorCode) -> Self {
@@ -468,18 +652,26 @@ impl State {
     /// state, if anything: a reading, of a frontend that wants updates and
     /// is not in secure input.
     fn neural_request(&self) -> Option<NeuralRequest> {
-        if self.late.candidates == 0 || self.secure || self.lane_reading.is_empty() {
+        // A live composition's policy orders its own verifications.
+        if self.late.candidates == 0
+            || self.secure
+            || self.lane_reading.is_empty()
+            || self.live.is_some()
+        {
             return None;
         }
         Some(NeuralRequest {
             reading: self.lane_reading.clone(),
             position: self.core.as_ref()?.session.position(),
+            live: None,
         })
     }
 
     /// Ends the composition: nothing typed, nothing to convert.
     fn clear_composition(&mut self, conn: &Conn) -> u32 {
         self.base.clear();
+        self.after.clear();
+        self.live = None;
         if let Some(core) = &mut self.core {
             core.composer.clear();
             core.session.set_reading("");
@@ -574,7 +766,292 @@ impl State {
         Outcome {
             reply: Reply::Composition(composition),
             late,
+            live: None,
         }
+    }
+
+    /// What the frontend shows for the composition: the policy's pieces
+    /// for a live one, the reading as typed otherwise.
+    fn display(&self) -> Display {
+        let (kana, pending) = match &self.core {
+            Some(core) => (core.composer.kana(), core.composer.pending()),
+            None => ("", ""),
+        };
+        let before = format!("{}{kana}", self.base);
+        let reading = format!("{before}{}", self.after);
+        let policy = self
+            .live
+            .as_ref()
+            .and_then(|composing| composing.policy.as_ref())
+            .filter(|policy| policy.reading() == reading);
+        let pieces = match policy {
+            Some(policy) => policy
+                .pieces()
+                .into_iter()
+                .map(|piece| DisplayPiece {
+                    chars: (piece.end - piece.start) as u16,
+                    state: piece_state(piece.state),
+                    settled: piece.settled,
+                    text: piece.text,
+                })
+                .collect(),
+            None if reading.is_empty() => Vec::new(),
+            None => vec![DisplayPiece {
+                chars: reading.chars().count() as u16,
+                state: PieceState::Kana,
+                settled: false,
+                text: reading.clone(),
+            }],
+        };
+        Display {
+            revision: self.revision,
+            live: policy.is_some(),
+            changed: false,
+            more: self.live.as_ref().is_some_and(Composing::expects_more),
+            caret: before.chars().count() as u16,
+            reading,
+            pending: pending.to_string(),
+            pieces,
+        }
+    }
+
+    /// The display, marked as changed if it is not the one the frontend
+    /// was last given; remembered as given.
+    fn display_reply(&mut self) -> Display {
+        let mut display = self.display();
+        if let Some(composing) = &mut self.live {
+            display.changed = composing.shown.as_ref().is_none_or(|old| !same(old, &display));
+            composing.shown = Some(display.clone());
+        }
+        display
+    }
+
+    /// The display, if it changed since the frontend was last given one.
+    fn display_to_push(&mut self) -> Option<Display> {
+        let display = self.display();
+        let composing = self.live.as_mut()?;
+        if composing.shown.as_ref().is_some_and(|old| same(old, &display)) {
+            return None;
+        }
+        composing.shown = Some(Display {
+            changed: true,
+            ..display
+        });
+        composing.shown.clone()
+    }
+
+    /// Makes pending keys part of the kana before the caret, as they stand
+    /// (a trailing `n` is `ん`, anything else stays as typed).
+    fn settle(&mut self) {
+        if let Some(core) = &mut self.core
+            && !core.composer.is_empty()
+        {
+            self.base.push_str(&core.composer.reading());
+            core.composer.clear();
+        }
+    }
+
+    /// Before a request of protocol 1 to 3 that changes the reading: a live
+    /// composition is one no longer, with the caret at the end.
+    fn leave_live(&mut self) {
+        if !self.after.is_empty() {
+            self.settle();
+            let after = std::mem::take(&mut self.after);
+            self.base.push_str(&after);
+        }
+        self.live = None;
+    }
+
+    /// Whether the policy of a live composition should wait for the model.
+    fn verification(&self, shared: &Shared) -> bool {
+        !self.secure && shared.neural.as_ref().is_some_and(|lane| lane.is_ready())
+    }
+
+    /// [`Request::Edit`].
+    fn edit(&mut self, shared: &Shared, conn: &Conn, edit: Edit) -> Outcome {
+        if let Err(code) = self.core(shared) {
+            return Outcome::error(code);
+        }
+        if self.live.is_none() {
+            let config = shared.live.config_for_new_composition();
+            self.live = Some(Composing::new(config, self.verification(shared)));
+        }
+        let core = self.core.as_mut().expect("the core was just created");
+        let saved = (self.base.clone(), core.composer.clone(), self.after.clone());
+        let pending_before = core.composer.pending().to_string();
+        let key = matches!(edit, Edit::Insert(_) | Edit::Backspace | Edit::Delete);
+        match &edit {
+            Edit::Insert(keys) => core.composer.push_str(keys),
+            Edit::Backspace => {
+                if !core.composer.backspace() {
+                    self.base.pop();
+                }
+            }
+            Edit::Delete => {
+                self.settle();
+                if let Some(c) = self.after.chars().next() {
+                    self.after.drain(..c.len_utf8());
+                }
+            }
+            Edit::Caret(to) => {
+                self.settle();
+                let all = format!("{}{}", self.base, self.after);
+                let at = all
+                    .char_indices()
+                    .nth(usize::from(*to))
+                    .map_or(all.len(), |(at, _)| at);
+                self.after = all[at..].to_string();
+                self.base = all[..at].to_string();
+            }
+            Edit::SetReading { reading, caret } => {
+                core.composer.clear();
+                let at = reading
+                    .char_indices()
+                    .nth(usize::from(*caret))
+                    .map_or(reading.len(), |(at, _)| at);
+                self.base = reading[..at].to_string();
+                self.after = reading[at..].to_string();
+            }
+            Edit::Flush => {}
+        }
+        let core = self.core.as_mut().expect("the core exists");
+        let kana = core.composer.kana();
+        let pending = core.composer.pending().to_string();
+        if self.base.len() + kana.len() + pending.len() + self.after.len() > MAX_READING_BYTES {
+            (self.base, core.composer, self.after) = saved;
+            return Outcome::error(ErrorCode::LimitExceeded);
+        }
+        let before = format!("{}{kana}", self.base);
+        let reading = format!("{before}{}", self.after);
+        let caret = before.chars().count();
+        let at_end = self.after.is_empty();
+        let changed = core.session.reading() != reading;
+        if changed {
+            core.session.set_reading(&reading);
+        }
+        self.renumber(conn);
+
+        let verification = self.verification(shared);
+        let generation = self.generation;
+        let core = self.core.as_mut().expect("the core exists");
+        let composing = self.live.as_mut().expect("the composition was just started");
+        let now = Instant::now();
+        if key {
+            if let Some(last) = composing.last_key {
+                shared.live.key_gap(now.saturating_duration_since(last));
+            }
+            composing.last_key = Some(now);
+        }
+        let mut follow = LiveFollowUp {
+            order: None,
+            wake: None,
+        };
+        if let Some(policy) = composing.policy.as_mut() {
+            if policy.verification() && !verification {
+                composing.ordered.clear();
+            }
+            policy.set_verification(verification);
+            let clock = shared.live.now();
+            let caret = (!at_end).then_some(caret);
+            let step = if matches!(edit, Edit::Flush) {
+                policy.flush(clock, &mut core.session)
+            } else if key || changed || pending != pending_before {
+                if changed {
+                    composing.seq += 1;
+                }
+                policy.set_caret(caret);
+                policy.typed(clock, &mut core.session, composing.seq, &pending)
+            } else {
+                policy.moved(clock, &mut core.session, caret)
+            };
+            composing.wake = step.wake;
+            follow.wake = step.wake;
+            follow.order = step
+                .verify
+                .map(|order| (generation, lane_request(&core.session, composing, order)));
+        }
+        let display = self.display_reply();
+        Outcome {
+            reply: Reply::Display(display),
+            late: None,
+            live: Some(follow),
+        }
+    }
+
+    /// [`Request::Decide`] and [`Request::Converting`]: the user took the
+    /// display in hand.
+    fn take_in_hand(
+        &mut self,
+        shared: &Shared,
+        conn: &Conn,
+        decide: Option<&[FixedPhrase]>,
+        selecting: Option<bool>,
+    ) -> Outcome {
+        if let Err(code) = self.core(shared) {
+            return Outcome::error(code);
+        }
+        self.renumber(conn);
+        let generation = self.generation;
+        let mut follow = LiveFollowUp {
+            order: None,
+            wake: None,
+        };
+        let core = self.core.as_mut().expect("the core was just created");
+        if let Some(composing) = self.live.as_mut()
+            && let Some(policy) = composing.policy.as_mut()
+        {
+            let clock = shared.live.now();
+            let step = match (decide, selecting) {
+                (Some(fixed), _) => {
+                    let phrases: Vec<Decided<'_>> = fixed
+                        .iter()
+                        .map(|phrase| Decided {
+                            chars: usize::from(phrase.chars),
+                            text: phrase.text.as_deref().unwrap_or_default(),
+                        })
+                        .collect();
+                    policy.decide(clock, &mut core.session, &phrases)
+                }
+                (None, Some(on)) => policy.set_selecting(clock, &mut core.session, on),
+                (None, None) => policy.tick(clock, &mut core.session),
+            };
+            composing.wake = step.wake;
+            follow.wake = step.wake;
+            follow.order = step
+                .verify
+                .map(|order| (generation, lane_request(&core.session, composing, order)));
+        }
+        let display = self.display_reply();
+        Outcome {
+            reply: Reply::Display(display),
+            late: None,
+            live: Some(follow),
+        }
+    }
+
+    /// The phrases of a live composition as it is planned: the decided
+    /// phrases as the user left them and the rest as the policy would show
+    /// it, so that asking for phrases does not change a character. `None`
+    /// if it is not a live composition or the plan cannot be cut into
+    /// phrases.
+    fn live_phrases(&mut self) -> Option<Vec<tsubame_core::Phrase>> {
+        let policy = self.live.as_ref()?.policy.as_ref()?;
+        let core = self.core.as_mut()?;
+        if policy.reading() != core.session.reading() {
+            return None;
+        }
+        let decided: Vec<tsubame_core::FixedPhrase<'_>> = policy
+            .decided()
+            .into_iter()
+            .map(|phrase| tsubame_core::FixedPhrase {
+                chars: phrase.chars,
+                text: Some(phrase.text),
+            })
+            .collect();
+        let planned = policy.planned_text();
+        core.session
+            .phrases_spelled(&decided, &planned)
+            .or_else(|| core.session.phrases_spelled(&[], &planned))
     }
 
     fn handle(&mut self, shared: &Shared, conn: &Conn, request: Request) -> Outcome {
@@ -635,6 +1112,7 @@ impl State {
                     .unwrap_or_default(),
             )),
             Request::Input { keys, want } => {
+                self.leave_live();
                 let base_len = self.base.len();
                 let core = match self.core(shared) {
                     Ok(core) => core,
@@ -651,6 +1129,7 @@ impl State {
                 self.composition(shared, conn, want)
             }
             Request::Backspace { want } => {
+                self.leave_live();
                 let core = match self.core(shared) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
@@ -661,6 +1140,7 @@ impl State {
                 self.composition(shared, conn, want)
             }
             Request::SetReading { reading, want } => {
+                self.leave_live();
                 let core = match self.core(shared) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
@@ -705,6 +1185,27 @@ impl State {
                 }))
             }
             Request::Commit { text } => {
+                // In a live composition, a commit of what was on screen
+                // while part of it was still kana teaches nothing: the
+                // policy held those words back, the user did not choose
+                // kana for them. A commit of something else corrects what
+                // the policy would have shown.
+                let live = self
+                    .live
+                    .as_ref()
+                    .and_then(|composing| composing.policy.as_ref())
+                    .map(|policy| (policy.text(), policy.planned_text()));
+                if let (Some(core), Some((displayed, planned))) = (&mut self.core, live) {
+                    if text == displayed && displayed != planned {
+                        core.session.commit_unlearned(&text);
+                    } else {
+                        core.session.commit_shown(&text, Some(&planned));
+                    }
+                    self.left_context.clear();
+                    self.left_context.push_str(core.session.left_context());
+                    let revision = self.clear_composition(conn);
+                    return Outcome::reply(Reply::Ack { revision });
+                }
                 match &mut self.core {
                     // The session learns from the commit (unless learning is
                     // off or the connection is in secure input), remembers
@@ -751,11 +1252,17 @@ impl State {
             }
             Request::Phrases { fixed } => {
                 let revision = self.revision;
-                let core = match self.core(shared) {
-                    Ok(core) => core,
-                    Err(code) => return Outcome::error(code),
+                if let Err(code) = self.core(shared) {
+                    return Outcome::error(code);
+                }
+                let found = if fixed.is_empty()
+                    && let Some(phrases) = self.live_phrases()
+                {
+                    Some(phrases)
+                } else {
+                    let core = self.core.as_mut().expect("the core was just created");
+                    core.session.phrases(&fixed_of(&fixed))
                 };
-                let found = core.session.phrases(&fixed_of(&fixed));
                 let mut list = PhraseList {
                     revision,
                     found: found.is_some(),
@@ -944,8 +1451,35 @@ impl State {
                 let revision = self.clear_composition(conn);
                 Outcome::reply(Reply::Ack { revision })
             }
+            Request::LiveSettings => match shared.engine_state() {
+                // The settings are read with the user's data.
+                EngineState::Warming => Outcome::error(ErrorCode::NotReady),
+                _ => Outcome::reply(Reply::LiveSettings(shared.live.status())),
+            },
+            Request::SetLiveSettings(settings) => {
+                if shared.engine_state() == EngineState::Warming {
+                    return Outcome::error(ErrorCode::NotReady);
+                }
+                if shared.live.set(settings).is_err() {
+                    return Outcome::error(ErrorCode::InvalidSetting);
+                }
+                if let Some(store) = shared.store() {
+                    store.save_soon();
+                }
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::Edit(edit) => self.edit(shared, conn, edit),
+            Request::Decide { fixed } => self.take_in_hand(shared, conn, Some(&fixed), None),
+            Request::Converting { on } => self.take_in_hand(shared, conn, None, Some(on)),
         }
     }
+}
+
+/// Whether two displays show the same.
+fn same(a: &Display, b: &Display) -> bool {
+    a.reading == b.reading && a.caret == b.caret && a.pending == b.pending && a.pieces == b.pieces
 }
 
 /// The user's data, or the error that says the host keeps none.
@@ -1051,6 +1585,9 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
     if !conn.send(seq, &outcome.reply, shared.timeouts.reply) {
         return Next::Close(CloseReason::WriteFailed);
     }
+    if let Some(revision) = revision_of(&outcome.reply) {
+        conn.replied(shared, revision);
+    }
     if let Reply::Error(code) = outcome.reply
         && code.is_fatal()
     {
@@ -1069,6 +1606,14 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
     // After the reply is on its way: the frontend does not wait for this.
     if let (Some((generation, request)), Some(lane)) = (neural, &shared.neural) {
         lane.submit(shared, conn, generation, request);
+    }
+    if let Some(follow) = outcome.live {
+        if let (Some((generation, request)), Some(lane)) = (follow.order, &shared.neural) {
+            lane.submit(shared, conn, generation, Some(request));
+        }
+        if let Some(at) = follow.wake {
+            shared.live.schedule(conn, shared.live.instant(at));
+        }
     }
     Next::Continue
 }

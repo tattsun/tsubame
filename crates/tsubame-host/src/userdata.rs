@@ -16,6 +16,9 @@
 //! * `learning.off`: an empty file that is there while learning is switched
 //!   off, so that the switch survives a restart. (Creating it by hand works
 //!   too.)
+//! * `live-conversion.txt`: the live conversion settings
+//!   ([`crate::live::LIVE_FILE`]), `key=value` lines; there only while they
+//!   are not the defaults. A line that does not make sense is passed over.
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -37,6 +40,7 @@ use tsubame_core::{Dictionary, UserData};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
+use crate::live::LIVE_FILE;
 use crate::{Shared, lock};
 
 /// File of the user dictionary.
@@ -95,6 +99,7 @@ struct Saved {
     dictionary: u64,
     learning: u64,
     learning_on: bool,
+    live: u64,
 }
 
 fn reason(error: &StoreError) -> &'static str {
@@ -184,6 +189,7 @@ impl Store {
         // learn.
         let learning_on = matches!(dir.read(LEARNING_OFF_FILE, 0), Ok(None));
         user.set_learning(learning_on);
+        crate::live::load_from(&shared.live, &dir);
 
         shared.emit(&Event::UserDataReady {
             entries: user.entry_count(),
@@ -195,6 +201,7 @@ impl Store {
                 dictionary: user.dictionary_revision(),
                 learning: user.learning_revision(),
                 learning_on,
+                live: shared.live.file().0,
             }),
             user,
             dir,
@@ -253,6 +260,17 @@ impl Store {
             match result {
                 Ok(()) => saved.learning = revision,
                 Err(e) => failed = Some((LEARNING_FILE, reason(&e))),
+            }
+        }
+        let (revision, text) = shared.live.file();
+        if revision != saved.live {
+            let result = match text {
+                Some(text) => self.dir.write(LIVE_FILE, text.as_bytes()),
+                None => self.dir.remove(LIVE_FILE).map(|_| ()),
+            };
+            match result {
+                Ok(()) => saved.live = revision,
+                Err(e) => failed = Some((LIVE_FILE, reason(&e))),
             }
         }
         match failed {

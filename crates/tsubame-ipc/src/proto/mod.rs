@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 3: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -65,6 +65,12 @@ pub const MAX_ENTRY_FIELD_BYTES: usize = 300;
 pub const MAX_ENTRY_POS_BYTES: usize = 64;
 /// Most user-dictionary entries in one message.
 pub const MAX_ENTRIES_PER_MESSAGE: usize = 1024;
+
+/// Longest display policy in [`LiveSettings`], in bytes.
+pub const MAX_POLICY_BYTES: usize = 512;
+/// Most pieces in one [`Display`]. A piece is at least one character of a
+/// reading of at most [`MAX_READING_BYTES`].
+pub const MAX_PIECES: usize = MAX_READING_BYTES;
 
 /// Sequence number of messages the host sends without being asked.
 pub const PUSH_SEQ: u32 = 0;
@@ -243,11 +249,266 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
+    /// Protocol 4. Asks for the live conversion settings. Replied to with
+    /// [`Reply::LiveSettings`].
+    LiveSettings,
+    /// Protocol 4. Changes the live conversion settings, for every
+    /// connection of this host; they take effect with the next composition
+    /// and are kept with the user's data. Replied to with [`Reply::Ack`],
+    /// or [`ErrorCode::InvalidSetting`] if the policy does not parse.
+    SetLiveSettings(LiveSettings),
+    /// Protocol 4. Changes the composition at the caret, which the host
+    /// keeps. Replied to with [`Reply::Display`]: what to show.
+    Edit(Edit),
+    /// Protocol 4. The user decided how the start of the composition is
+    /// written: these phrases, from its first character, each with its
+    /// text. Nothing automatic changes them afterwards. Replied to with
+    /// [`Reply::Display`].
+    Decide {
+        /// The phrases; every one has a text.
+        fixed: Vec<FixedPhrase>,
+    },
+    /// Protocol 4. The user opened (`on`) or closed the candidate list of a
+    /// live conversion: while it is open nothing automatic changes the
+    /// display. Replied to with [`Reply::Display`].
+    Converting {
+        /// Whether the list is open.
+        on: bool,
+    },
+}
+
+/// Protocol 4. What Enter does while part of a live conversion is still
+/// shown as typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnterMode {
+    /// Commit what is on screen.
+    #[default]
+    Shown,
+    /// Convert what is still kana, and commit the result.
+    Convert,
+    /// Convert what is still kana and show it; a second Enter commits. If
+    /// converting changed nothing, the first Enter commits.
+    Twice,
+}
+
+impl EnterMode {
+    /// Every mode, the default first.
+    pub const ALL: [EnterMode; 3] = [EnterMode::Shown, EnterMode::Convert, EnterMode::Twice];
+
+    /// The mode's name in settings and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            EnterMode::Shown => "shown",
+            EnterMode::Convert => "convert",
+            EnterMode::Twice => "twice",
+        }
+    }
+
+    /// The mode called `name`.
+    pub fn from_name(name: &str) -> Option<EnterMode> {
+        EnterMode::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+}
+
+/// Protocol 4. The live conversion settings. Host-wide: every connection
+/// uses the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSettings {
+    /// Whether text converts while it is typed. Off, a composition stays
+    /// kana until the user converts it.
+    pub enabled: bool,
+    /// What Enter does.
+    pub enter: EnterMode,
+    /// The display policy in its text form: a preset name, settings, or
+    /// both (`steady`, `calm,pause=500`). Printable ASCII, at most
+    /// [`MAX_POLICY_BYTES`]. `docs/live-conversion.md` lists them.
+    pub policy: String,
+}
+
+impl Default for LiveSettings {
+    /// Off; Enter commits what is shown; the `steady` preset.
+    fn default() -> Self {
+        LiveSettings {
+            enabled: false,
+            enter: EnterMode::Shown,
+            policy: "steady".to_string(),
+        }
+    }
+}
+
+/// Protocol 4. The reply to [`Request::LiveSettings`]: the settings, and
+/// what the host has made of them on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LiveStatus {
+    /// The settings.
+    pub settings: LiveSettings,
+    /// How long a word waits for the model in a composition that starts
+    /// now, in milliseconds, after adapting to how fast the model has
+    /// answered; 0 if it does not wait or live conversion is off.
+    pub patience_millis: u32,
+    /// How long without a key counts as a pause, in milliseconds, after
+    /// adapting to how fast the user types; 0 if live conversion is off.
+    pub pause_millis: u32,
+    /// How many answers of the model the adaptation has measured.
+    pub answers: u16,
+    /// How many gaps between keys it has measured.
+    pub gaps: u16,
+}
+
+/// Protocol 4. A change of the composition at the caret ([`Request::Edit`]).
+///
+/// The host keeps the reading and the caret: the kana before the caret, the
+/// keys there that are not kana yet, and the kana after it. Positions count
+/// characters of the reading (kana before and after the caret, pending keys
+/// not included).
+#[derive(Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// Typed keys, at the caret. The same rules as [`Request::Input`].
+    Insert(String),
+    /// Deletes the last pending key, or else the kana before the caret.
+    Backspace,
+    /// Deletes the kana after the caret. Pending keys are settled first.
+    Delete,
+    /// Moves the caret to this position (clamped to the reading). Pending
+    /// keys are settled first, as far as they make kana; the rest are
+    /// dropped.
+    Caret(u16),
+    /// Replaces the reading, bypassing the romaji composer, and puts the
+    /// caret at this position (kana keyboards, reconversion, a frontend
+    /// that reconnects).
+    SetReading {
+        /// The new reading.
+        reading: String,
+        /// Where the caret goes.
+        caret: u16,
+    },
+    /// The user wants the conversion now: everything held back is shown
+    /// converted, until the next key.
+    Flush,
+}
+
+impl fmt::Debug for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Edit::Insert(keys) => f.debug_tuple("Insert").field(&Size(keys)).finish(),
+            Edit::Backspace => f.write_str("Backspace"),
+            Edit::Delete => f.write_str("Delete"),
+            Edit::Caret(to) => f.debug_tuple("Caret").field(to).finish(),
+            Edit::SetReading { reading, caret } => f
+                .debug_struct("SetReading")
+                .field("reading", &Size(reading))
+                .field("caret", caret)
+                .finish(),
+            Edit::Flush => f.write_str("Flush"),
+        }
+    }
+}
+
+/// Protocol 4. How a piece of a [`Display`] is shown, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceState {
+    /// As typed: the text is the reading.
+    Kana,
+    /// The dictionary's conversion; the model has not confirmed it.
+    Draft,
+    /// The model agreed with it.
+    Verified,
+    /// The user decided it.
+    Manual,
+}
+
+/// Protocol 4. One piece of a [`Display`]: a stretch of the reading and
+/// what to show for it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DisplayPiece {
+    /// Characters of the reading it covers; at least 1.
+    pub chars: u16,
+    /// See [`PieceState`].
+    pub state: PieceState,
+    /// Nothing automatic changes it any more: decided by hand, or frozen.
+    pub settled: bool,
+    /// What to show.
+    pub text: String,
+}
+
+impl fmt::Debug for DisplayPiece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisplayPiece")
+            .field("chars", &self.chars)
+            .field("state", &self.state)
+            .field("settled", &self.settled)
+            .field("text", &Size(&self.text))
+            .finish()
+    }
+}
+
+/// Protocol 4. What to show for the composition: the reply to the requests
+/// of protocol 4 that touch it, and pushed (sequence number [`PUSH_SEQ`])
+/// when the display changes without a key. A frontend shows a pushed one
+/// only if its revision is the current one.
+///
+/// The pieces cover the reading in order; the pending keys are shown at the
+/// caret, which lies between two pieces or inside a piece shown as kana.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Display {
+    /// The revision of the reading.
+    pub revision: u32,
+    /// Whether live conversion is on for this composition. Off, the reading
+    /// is shown as typed, in one piece.
+    pub live: bool,
+    /// The display is not what the previous one for this composition was.
+    pub changed: bool,
+    /// The display may still change without a key: the host will push it.
+    pub more: bool,
+    /// The whole reading, before and after the caret, pending keys not
+    /// included.
+    pub reading: String,
+    /// Characters of `reading` before the caret.
+    pub caret: u16,
+    /// Keys at the caret that are not kana yet.
+    pub pending: String,
+    /// The display, piece by piece.
+    pub pieces: Vec<DisplayPiece>,
+}
+
+impl Display {
+    /// The text shown, without the pending keys.
+    pub fn text(&self) -> String {
+        self.pieces.iter().map(|piece| piece.text.as_str()).collect()
+    }
+
+    /// The reading before the caret, and after it.
+    pub fn split_reading(&self) -> (&str, &str) {
+        let at = self
+            .reading
+            .char_indices()
+            .nth(usize::from(self.caret))
+            .map_or(self.reading.len(), |(at, _)| at);
+        self.reading.split_at(at)
+    }
+}
+
+impl fmt::Debug for Display {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Display")
+            .field("revision", &self.revision)
+            .field("live", &self.live)
+            .field("changed", &self.changed)
+            .field("more", &self.more)
+            .field("reading", &Size(&self.reading))
+            .field("caret", &self.caret)
+            .field("pending", &Size(&self.pending))
+            .field("pieces", &self.pieces)
+            .finish()
+    }
 }
 
 impl Request {
     /// Whether the request changes the reading of the composition, so that
-    /// the reply starts a new revision.
+    /// the reply starts a new revision. The requests of protocol 4 that
+    /// touch a composition all start one, also those that change only what
+    /// is shown: a display pushed before them must not be taken for one
+    /// after.
     pub fn changes_reading(&self) -> bool {
         matches!(
             self,
@@ -257,6 +518,9 @@ impl Request {
                 | Request::Commit { .. }
                 | Request::Cancel
                 | Request::Configure(Setting::RomajiTable(_))
+                | Request::Edit(_)
+                | Request::Decide { .. }
+                | Request::Converting { .. }
         )
     }
 
@@ -284,6 +548,11 @@ impl Request {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
+            Request::LiveSettings
+            | Request::SetLiveSettings(_)
+            | Request::Edit(_)
+            | Request::Decide { .. }
+            | Request::Converting { .. } => 4,
         }
     }
 }
@@ -345,6 +614,13 @@ impl fmt::Debug for Request {
             Request::ListEntries { start } => {
                 f.debug_struct("ListEntries").field("start", start).finish()
             }
+            Request::LiveSettings => f.write_str("LiveSettings"),
+            Request::SetLiveSettings(settings) => {
+                f.debug_tuple("SetLiveSettings").field(settings).finish()
+            }
+            Request::Edit(edit) => f.debug_tuple("Edit").field(edit).finish(),
+            Request::Decide { fixed } => f.debug_struct("Decide").field("fixed", fixed).finish(),
+            Request::Converting { on } => f.debug_struct("Converting").field("on", on).finish(),
         }
     }
 }
@@ -961,6 +1237,12 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
+    /// Protocol 4. Reply to [`Request::LiveSettings`].
+    LiveSettings(LiveStatus),
+    /// Protocol 4. Reply to [`Request::Edit`], [`Request::Decide`] and
+    /// [`Request::Converting`]; also pushed, with sequence number
+    /// [`PUSH_SEQ`].
+    Display(Display),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -984,6 +1266,8 @@ impl fmt::Debug for Reply {
             Reply::Entries(list) => list.fmt(f),
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
+            Reply::LiveSettings(status) => status.fmt(f),
+            Reply::Display(display) => display.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1067,6 +1351,17 @@ mod tests {
                 reading: SECRET.to_string(),
                 word: SECRET.to_string(),
             },
+            Request::Edit(Edit::Insert(SECRET.to_string())),
+            Request::Edit(Edit::SetReading {
+                reading: SECRET.to_string(),
+                caret: 1,
+            }),
+            Request::Decide {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some(SECRET.to_string()),
+                }],
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1106,6 +1401,21 @@ mod tests {
                 total: 1,
                 start: 0,
                 entries: vec![entry()],
+            }),
+            Reply::Display(Display {
+                revision: 7,
+                live: true,
+                changed: true,
+                more: false,
+                reading: SECRET.to_string(),
+                caret: 2,
+                pending: SECRET.to_string(),
+                pieces: vec![DisplayPiece {
+                    chars: 3,
+                    state: PieceState::Draft,
+                    settled: false,
+                    text: SECRET.to_string(),
+                }],
             }),
         ];
         let mut printed = String::new();
