@@ -23,7 +23,9 @@ Contents
                                process of its own with reduced rights; does
                                nothing until a model is installed
   tsubame.dic                  the dictionary, compiled from Mozc's
-                               open-source dictionary data
+                               open-source dictionary data and Japan
+                               Post's postal codes (one edition, named
+                               in BUILD-INFO.txt; nothing updates it)
   x64\tsubame_tsf.dll          the text service for 64-bit programs
   x86\tsubame_tsf.dll          the text service for 32-bit programs
   tools\                       the command-line tool and the test probe
@@ -32,7 +34,8 @@ Contents
   licenses\                    tsubame's licenses and the notices of the
                                third-party material in this package
   docs\                        the testing guide and the design notes
-  BUILD-INFO.txt               the commit this was built from
+  BUILD-INFO.txt               the commit this was built from and the
+                               edition of the postal codes
 
 Quick start (elevated Windows PowerShell, in this directory):
 

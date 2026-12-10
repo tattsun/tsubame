@@ -89,16 +89,17 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
 | `crates/tsubame-neural` | The neural lane, Rust only: the verification loop, its worker thread, model pinning, and the messages by which the loop asks a model in another process. [Its README](crates/tsubame-neural/README.md). |
 | `crates/tsubame-infer` | The `tsubame-infer` binary: the inference process. llama.cpp is compiled into this program only (behind its `llama` feature); the engine host starts it with reduced rights and never links it. [Its README](crates/tsubame-infer/README.md) covers the build. |
-| `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
+| `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. Its `benchdata/` holds 25 readings for the special conversions and what each must offer, written for tsubame. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; installed and typed with by one person on one machine so far, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
+| `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
 | `fuzz` | Fuzz targets for the IPC decoders and for the messages between the host and the inference process (a separate Cargo workspace). |
-| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, and Japan Post's postal code file at a pinned edition, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `docs/reconversion.md` | Reconversion (再変換) of committed text: what the user does, what Microsoft IME and Google Japanese Input do, reverse lookup and how well it reads, what is learned and kept. |
@@ -119,6 +120,11 @@ Inside the core:
   dictionary, exact N-best, prefix constraints, and a `Session` that reuses
   work between keystrokes, splits a conversion into phrases whose
   boundaries and spellings can be changed, and learns from commits.
+* **`rewrite`**: the stage after the search that adds the candidates a
+  dictionary cannot hold (`１００円` and `百円` for `100えん`, the date for
+  `きょう`, `→` for `やじるし`, the answer to `1+1=`) without changing the
+  first candidate or the order of the others
+  ([`docs/special-conversions.md`](docs/special-conversions.md)).
 * **`user`**: the user dictionary and what was learned, merged into the
   lattice next to the system dictionary's words.
 * **`reverse`**: from written text back to its reading, for reconversion:
@@ -137,16 +143,21 @@ installed automatically by rustup; the minimum supported version is 1.88),
 plus `bash` and `curl` for the data script.
 
 ```sh
-# 1. Download Mozc's dictionary data and AJIMEE-Bench (about 100 MB, checksummed).
+# 1. Download Mozc's dictionary data, Japan Post's postal codes and AJIMEE-Bench
+#    (about 115 MB, checksummed).
 scripts/fetch-data.sh
 
-# 2. Compile the dictionary (a few seconds; writes data/tsubame.dic, about 56 MB).
+# 2. Compile the dictionary (a few seconds; writes data/tsubame.dic, about 59 MB).
+#    Postal codes are found in data/postal and included; --no-postal leaves them out.
 cargo run --release -p tsubame-cli -- dict build --mozc data/mozc --output data/tsubame.dic
 
 # 3. Convert something.
 cargo run --release -p tsubame-cli -- convert きょうはいいてんきですね
 cargo run --release -p tsubame-cli -- convert --romaji -n 3 toukyoutokkyokyokakyoku
 cargo run --release -p tsubame-cli -- convert --prefix 今日は良 きょうはいいてんきですね
+
+# 4. Numbers, dates, symbols: the candidates no dictionary lists.
+cargo run --release -p tsubame-cli -- convert -n 8 100えん きょう やじるし
 ```
 
 `tsubame help` lists every command and option. Neither the downloaded data nor
@@ -159,18 +170,18 @@ The steps above need only Rust. The neural lane also needs CMake (3.16 or
 newer), a C++17 compiler and `git`, because llama.cpp is compiled from source:
 
 ```sh
-# 4. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
+# 5. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
 scripts/fetch-llama.sh
 scripts/fetch-model.sh
 
-# 5. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
+# 6. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
 cargo build --release -p tsubame-cli --features neural
 
-# 6. The model reads the draft and corrects it.
+# 7. The model reads the draft and corrects it.
 target/release/tsubame convert --neural かれはしょうじょうをうったえた
 target/release/tsubame convert --neural --context 入賞して、 かれはしょうじょうをうけとった
 
-# 7. The same through the engine host: build the inference program and the host,
+# 8. The same through the engine host: build the inference program and the host,
 #    start the host, and ask it what its neural lane is doing.
 cargo build --release -p tsubame-infer --features llama
 cargo build --release -p tsubame-host
@@ -463,15 +474,22 @@ How to read this:
   ranking, not of coverage. Of the 924 KNB sentences still wrong, 25 have no
   path, and 825 are ones where the model itself would not write the
   reference, and 74 are ones where it would but the loop kept a draft it
-  objected to by less than the margin.
+  objected to by less than the margin. (Since the core's prefix search
+  writes the numbers a reading spells, the stand-in reaches 99.1% on KNB
+  dev, 19 sentences without a path, in the CI run of the pull request that
+  added [special conversions](docs/special-conversions.md).)
 * **Near-ties are left alone** (see [The neural lane](#the-neural-lane)). With
   every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
   and 121 broken in an earlier CI run of the same pull request: the same
   accuracy within noise, but two and a half times as many drafts that were
   right and became wrong.
-* Admitting words the dictionary lacks is used in 16 of the 2,167 KNB results
-  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). It does not move the
-  KNB number measurably.
+* Admitting words the dictionary lacks was used in 16 of the 2,167 KNB results
+  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). Numerals no longer
+  need it (see [The neural lane](#the-neural-lane)): in the CI run of the pull
+  request that moved them into the core's search it was used in 5 and 1, with
+  the same 173 of 200 on AJIMEE-Bench and 1,244 against 1,243 of 2,167 on KNB
+  dev (the two runs were on different processors, and one sentence is within
+  what that alone changes).
 * CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
   53% on KNB dev.
 
@@ -657,6 +675,62 @@ on one development machine did not show a difference (it was within that
 machine's noise of about 3%; an AI ran this, on an old processor that is
 not representative). It is recorded here as an open question, not as a
 result.
+
+### Latency of a candidate list with special conversions
+
+The stage that adds number forms, dates, symbols and the rest
+([`docs/special-conversions.md`](docs/special-conversions.md)) runs only
+when a list of candidates is asked for, which is when the user presses
+Space, not while typing. The best candidate and the keystroke path do not go
+through it: in the CI run of the pull request that added it they measured
+52.4 µs and 4.5 µs at p95 for readings of up to 30 kana (the benchmark
+reported `INTEL(R) XEON(R) PLATINUM 8573C | 4 logical cores | linux x86_64 |
+avx512`), against 52.8 µs and 4.7 µs in the run on `main` just before it, on
+another processor model (`AMD EPYC 9V74`), so the two agree only as far as
+two different machines can.
+
+What the stage itself costs is measured within one run: `bench latency`
+asks for the same ten candidates with the stage and without it, turn by
+turn. From that run, for the 200 AJIMEE-Bench readings (sentences, to which
+the stage adds nothing: this is its cost when it has nothing to say):
+
+| 10 candidates, reading already typed | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| The search alone | 37.0 µs | 117.3 µs | 201.5 µs |
+| With the stage | 42.3 µs | 120.8 µs | 161.8 µs |
+
+And for twenty readings that the stage does add to (`100えん`, `きょう`,
+`やじるし`, `ねこ`, `2026ねん12がつ10にち`, a calculation, ...):
+
+| | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| 10 candidates, the search alone | 12.9 µs | 233.4 µs | 257.1 µs |
+| 10 candidates, with the stage | 29.4 µs | 254.5 µs | 289.1 µs |
+| Commit of a candidate the stage added | 17.8 µs | 203.6 µs | 217.7 µs |
+
+The p95 of these twenty is set by the readings with typed digits and
+punctuation, for which the search alone enumerates many paths; the stage
+adds about 5 µs to a list at the median when it has nothing to add and
+about 17 µs when it does. This is one run on a shared runner; the
+`accuracy + latency benchmarks` job of any CI run has current numbers.
+
+**With postal codes in the dictionary.** The run above used a dictionary
+without the table of postal codes, which went into the default dictionary
+later in the same pull request (59.2 MiB instead of 56.6 MiB). The table is
+read only for a reading that has the shape of a postal code, and accuracy
+with it is what it was without it: the same first candidate and the same
+number of readings with an accepted output among the first ten, on both
+sets. The CI run with it landed on a slower processor model (`AMD EPYC 7763
+64-Core Processor | 4 logical cores | linux x86_64 | avx2`), where the best
+candidate and a keystroke measured 75.7 µs and 6.4 µs at p95, so it cannot
+be compared with the run above. Within that run the stage cost what it cost
+before: 5.9 µs at the median for a list it adds nothing to (44.9 → 50.8 µs),
+and 17.9 µs for the twenty readings it adds to (15.1 → 33.0 µs), one of
+which is a postal code. Alternating a build of `main` and this one on one
+development machine, an AI model saw no difference in the best candidate or
+the keystroke beyond that machine's noise. What a larger file does cost is
+at start: the engine host verifies the whole dictionary before it is ready,
+and the postal table is part of what it reads.
 
 ### Latency through the engine host
 
@@ -883,7 +957,9 @@ the model was ready after 0.95 to 1.3 s (hash 455 to 630 ms), on the
 Windows runners after 0.5 to 0.7 s.
 
 **Memory.** Engine host 60 to 61 MiB resident with the full dictionary
-mapped (it was the same before the lane); inference process 108 to 109 MiB
+mapped (it was the same before the lane; 63 to 64 MiB in one later run with
+postal codes in the dictionary, and the index for reverse lookup has been
+added since); inference process 108 to 109 MiB
 when ready, 114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
 
 **Key to verified result**, 60 AJIMEE-Bench sentences typed key by key,
@@ -1010,8 +1086,10 @@ The full layout is documented in
 [`dict/mod.rs`](crates/tsubame-core/src/dict/mod.rs).
 
 For the Mozc dictionary (1.22M entries after dropping exact duplicates, 744k
-readings, 2672 context classes) the file is 56 MiB: 17.5 MiB trie, 11.6 MiB
-entries, 13.7 MiB surface strings, 13.6 MiB connection matrix. The format
+readings, 2672 context classes) the file is 59 MiB: 17.5 MiB trie, 11.6 MiB
+entries, 13.7 MiB surface strings, 13.6 MiB connection matrix, and 2.8 MiB of
+tables for special conversions (0.3 MiB of symbols, 顔文字 and emoji, 2.5 MiB
+of postal codes). The format
 favours simplicity and lookup speed over size; a succinct trie and a
 compressed matrix could roughly halve it.
 
@@ -1060,8 +1138,24 @@ boundary a path must have produced exactly the text up to there, so no word
 straddles a boundary the user set. The rest of the reading is converted
 freely under that.
 
-**Limits of the dictionary lane.** No number, date or symbol rewriting
-(`さんびゃく` becomes `三百`, not `300`); unknown words fall back to single kana
+**Special conversions.** When a list of candidates is asked for, one more
+stage runs after the search and adds what a dictionary cannot hold: the other
+ways to write a number (`100円`, `１００円`, `百円`, `壱百円`), today's date and
+the time (`きょう`, `あした`, `いま`, `げつようび`; the core is handed a clock
+and never asks the operating system itself), era years, the answer to a
+calculation, symbols, 顔文字 and emoji by reading, and the address for a
+postal code typed with its hyphen (`100-0001`). The stage never changes the first
+candidate and never reorders or drops what the search found; it only decides
+between which two ordinary candidates each addition goes. So that such a
+candidate can be committed and learned like any other, the stage can also
+describe it as words that only a search *for a given text* may use; the
+unconstrained search never sees them. Every trigger, the placement rules and
+what is left out are in
+[`docs/special-conversions.md`](docs/special-conversions.md).
+
+**Limits of the dictionary lane.** The first candidate for a spelled number
+is whatever the dictionary prefers (`さんびゃく` becomes `三百`; `300` is the
+second candidate); unknown words fall back to single kana
 rather than katakana runs (until one is committed once and learned as a
 word); user dictionary verbs are not conjugated; learning has no
 neighbouring context ([`docs/learning.md`](docs/learning.md)); the left
@@ -1107,13 +1201,26 @@ sentence of the 2,167 in the KNB dev set comes out differently, and one of
 prefers an accepted output, the lattice could produce an accepted output for
 almost every benchmark sentence, so missing words are a small part of the
 errors ([the numbers](#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
-model only when its reading can be *derived* rather than trusted: an Arabic
-numeral whose value the reading spells (`よんじゅうご` → `45`, never `54`), and a
+model only when its reading can be *derived* rather than trusted: a
 dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
 `がけ` after 夜). An admitted word is added to the lattice of that one
 composition and competes like any other word. Everything else the model
 proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
 can be switched off (`--no-admit`).
+
+Digits for a spelled-out number (`よんじゅうご` → `45`, never `54`) used to be
+admitted the same way. They no longer need to be: the core's search under a
+prefix that contains digits offers the numbers the reading spells itself
+([special conversions](docs/special-conversions.md#the-neural-lane)), so the
+model's constraint finds a path, in the verifier's session, in the lattice
+the engine host verifies on, and in the session that displays the result. Two rules keep what the admission guaranteed. A
+number that the reading spells in kana is accepted only where a word of the
+draft begins: `じゅうに` inside `あすじゅうに` (明日中に) spells twelve, and a
+model that wants a `1` there is not believed. And when the model asked for
+`1` and the search wrote `12`,
+any objection of the model to the `2` counts, however small, and one that
+cannot be followed takes the number back. `--no-admit` switches numbers off
+as well, for results made of dictionary words only.
 
 **Left context.** The text before the cursor goes to the model as it is (the
 last 40 characters) and nowhere else. Milestone 1 tried to use it in the
@@ -1159,7 +1266,7 @@ the caller's process.
 compile time (no run-time dispatch: a distributed build needs AVX2 and
 checks for it); no GPU backend is built (the model's
 process may only compute, see `docs/ipc-security.md`); words are
-admitted only for numerals and voiced compounds; when the loop runs out of
+admitted only for voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
 policy ([`docs/live-conversion.md`](docs/live-conversion.md)) exists in the
 core and is measured by simulated typing, but the engine host and the
@@ -1179,6 +1286,10 @@ frontends do not use it yet.
   packages: `memmap2`, `libc`, `windows-sys`, `windows-link`. The neural
   lane did not add any, and neither did the user dictionary and learning:
   their files are plain text read and written by code in this repository.
+  Special conversions did not either: date arithmetic, era names, number
+  formatting and the calculator are written here, and the local time is read
+  with one call to the operating system (`localtime_r`, `GetLocalTime`)
+  through the two crates above.
 * **llama.cpp** is the one large dependency, and it is not a crate. It is
   compiled from source at one pinned commit, only when the `neural` feature
   is asked for; no prebuilt binary is downloaded or linked. The source is
@@ -1255,9 +1366,24 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
   on IPAdic (NAIST/ICOT notices) and the Okinawa Dictionary (public domain).
   A dictionary compiled from it is a derivative work: distribute
   [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) with it.
+* **Mozc's tables of symbols, emoticons and emoji** with their readings
+  (`src/data/symbol`, `emoticon`, `emoji` of the same repository, same
+  license), compiled into the dictionary. The emoji table's names and
+  versions are Unicode's; the Unicode license notice is reproduced too.
 * **AJIMEE-Bench** evaluation data, CC BY-SA 3.0, used only as benchmark input.
 * **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
   from which `tsubame bench derive` builds the larger evaluation set.
+
+It also fetches **Japan Post's postal code file** (`utf_ken_all.csv`, the
+edition of 2026-11-30), which `tsubame dict build` compiles into the
+dictionary (2.5 MiB) so that a postal code offers its address;
+`--no-postal` on either command leaves it out. Japan Post publishes this
+data under no named license; it says that it does not assert copyright in it
+and that it may be distributed freely, and tsubame relies on that statement
+as Mozc does. The file changes every month and **tsubame has no way to
+update a dictionary**, so the addresses are those of the edition that was
+built in, which `tsubame dict info` shows. Both points are set out in
+[`docs/special-conversions.md`](docs/special-conversions.md#data).
 
 For the neural lane, two more scripts fetch:
 

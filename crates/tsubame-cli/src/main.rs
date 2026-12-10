@@ -34,7 +34,8 @@ use std::time::Instant;
 
 use args::{Args, Opt, flag, value};
 use tsubame_core::{
-    Composer, Dictionary, DictionarySource, MozcSource, Request, Session, build_to_file,
+    Clock, Composer, DateTime, Dictionary, DictionarySource, Extras, FixedClock, MozcSource,
+    Request, Rewriter, Session, build_to_file_with,
 };
 
 const USAGE: &str = "\
@@ -65,12 +66,27 @@ convert: convert readings given as arguments, or one per line on standard input
     -r, --romaji          TEXT is romaji keystrokes instead of kana
     -n, --count <N>       Number of candidates [default: 5]
     -p, --prefix <TEXT>   Only candidates that start with TEXT
+        --now <WHEN>      The date and time for きょう, いま, ...: YYYY-MM-DD or
+                          YYYY-MM-DDTHH:MM[:SS] [default: this machine's clock]
+        --no-rewrite      Only what the dictionary search finds (no number
+                          forms, dates, symbols, ...; see docs/special-conversions.md)
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
         --neural          Put the model-verified conversion first (see below)
 
 dict build: compile dictionary sources into one binary file
-        --mozc <DIR>      Directory with Mozc's dictionary_oss files
+        --mozc <DIR>      Directory with Mozc's dictionary_oss files, and
+                          optionally its symbol.tsv, emoticon.tsv and
+                          emoji_data.tsv (symbols, 顔文字 and emoji)
+        --no-special      Leave symbols, 顔文字 and emoji out
+        --postal <FILE>   Japan Post's utf_ken_all.csv: postal codes convert
+                          to addresses (about 2.5 MiB)
+                          [default: postal/utf_ken_all.csv next to the Mozc
+                          directory, where scripts/fetch-data.sh puts it; a
+                          dictionary is built without postal codes if that
+                          file is not there]. The edition is recorded if an
+                          edition.txt is beside the file
+        --no-postal       Leave postal codes out
     -o, --output <FILE>   Where to write the compiled dictionary
         --note <K=V>      Extra metadata line to record (repeatable)
 
@@ -107,6 +123,9 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --dump <FILE>     Write one tab-separated line per item to FILE
         --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
+        --now <WHEN>      Convert as if it were this date and time (as for
+                          `convert`), so that きょう offers a date; without
+                          it the benchmark has no clock and offers none
         --neural          Verify every draft with the model and report what is left
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
@@ -273,6 +292,25 @@ fn open_dict(args: &Args) -> Result<(String, Arc<Dictionary>), String> {
     Ok((path, Arc::new(dict)))
 }
 
+/// The local date and time of this machine, for `きょう` and the like.
+#[derive(Debug)]
+struct LocalClock;
+
+impl Clock for LocalClock {
+    fn now(&self) -> Option<DateTime> {
+        let now = tsubame_ipc::clock::local_now()?;
+        DateTime::new(
+            now.year, now.month, now.day, now.hour, now.minute, now.second,
+        )
+    }
+}
+
+/// `2026-12-10` or `2026-12-10T09:30[:00]`.
+fn parse_moment(text: &str) -> Result<DateTime, String> {
+    DateTime::parse(text)
+        .ok_or_else(|| format!("`--now` takes YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS], not `{text}`"))
+}
+
 fn convert(raw: &[String]) -> Result<(), String> {
     let args = Args::parse(
         raw,
@@ -286,6 +324,8 @@ fn convert(raw: &[String]) -> Result<(), String> {
             value("count", Some('n')),
             value("prefix", Some('p')),
             value("context", Some('c')),
+            value("now", None),
+            flag("no-rewrite"),
             flag("segments"),
         ]
         .into_iter()
@@ -304,6 +344,14 @@ fn convert(raw: &[String]) -> Result<(), String> {
     let prefix = args.get("prefix").unwrap_or("");
     let context = args.get("context").unwrap_or("");
     let mut session = Session::new(dict);
+    session.set_rewriter(if args.flag("no-rewrite") {
+        Rewriter::off()
+    } else {
+        match args.get("now") {
+            Some(text) => Rewriter::with_clock(Arc::new(FixedClock(parse_moment(text)?))),
+            None => Rewriter::with_clock(Arc::new(LocalClock)),
+        }
+    });
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
 
@@ -425,6 +473,9 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
             value("mozc", None),
             value("output", Some('o')),
             value("note", None),
+            value("postal", None),
+            flag("no-postal"),
+            flag("no-special"),
         ],
     )?;
     let Some(dir) = args.get("mozc") else {
@@ -444,8 +495,53 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
 
     let started = Instant::now();
     let data = source.load().map_err(|e| e.to_string())?;
+    // Symbols, 顔文字 and emoji, if their files are next to the dictionary's.
+    let mut extras = if args.flag("no-special") {
+        Extras::default()
+    } else {
+        source.extras().map_err(|e| e.to_string())?
+    };
+    // Postal codes: the file that was named, or the one the fetch script
+    // puts next to the Mozc directory. A file that was named must exist.
+    let postal = match (args.get("postal"), args.flag("no-postal")) {
+        (Some(_), true) => {
+            return Err("--postal and --no-postal cannot be given together".to_string());
+        }
+        (_, true) => None,
+        (Some(path), false) => Some(std::path::PathBuf::from(path)),
+        (None, false) => {
+            let default = source
+                .dir()
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .join("postal")
+                .join("utf_ken_all.csv");
+            if default.is_file() {
+                Some(default)
+            } else {
+                eprintln!(
+                    "note: no postal codes: {} is not there (scripts/fetch-data.sh fetches it; \
+                     --no-postal silences this)",
+                    default.display()
+                );
+                None
+            }
+        }
+    };
+    if let Some(postal) = &postal {
+        tsubame_core::dict::special_source::load_japan_post(postal, &mut extras)
+            .map_err(|e| e.to_string())?;
+        // Which monthly edition this is, if the fetch script said so.
+        let named = source.extra_description.contains("postal_edition=");
+        if let Some(edition) = postal_edition(postal).filter(|_| !named) {
+            extras
+                .description
+                .push_str(&format!("postal_edition={edition}\n"));
+        }
+    }
     let loaded = started.elapsed();
-    let stats = build_to_file(data, std::path::Path::new(output)).map_err(|e| e.to_string())?;
+    let stats = build_to_file_with(data, &extras, std::path::Path::new(output))
+        .map_err(|e| e.to_string())?;
     println!(
         "wrote {output}: {:.1} MiB",
         stats.bytes as f64 / (1024.0 * 1024.0)
@@ -459,11 +555,35 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         stats.nodes, stats.classes
     );
     println!(
+        "  {} readings of symbols, emoticons and emoji ({:.1} KiB)",
+        stats.special_readings,
+        stats.special_bytes as f64 / 1024.0
+    );
+    println!(
+        "  {} postal code rows ({:.1} MiB)",
+        stats.postal_rows,
+        stats.postal_bytes as f64 / (1024.0 * 1024.0)
+    );
+    println!(
         "  read sources in {:.1} s, compiled in {:.1} s",
         loaded.as_secs_f64(),
         (started.elapsed() - loaded).as_secs_f64()
     );
     Ok(())
+}
+
+/// The edition of the postal code file at `csv`, from the `edition.txt`
+/// that `scripts/fetch-data.sh` writes beside it: a date such as
+/// `2026-11-30`. `None` if there is no such file or it holds anything else.
+fn postal_edition(csv: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(csv.with_file_name("edition.txt")).ok()?;
+    let edition = text.trim();
+    let plain = !edition.is_empty()
+        && edition.len() <= 32
+        && edition
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    plain.then(|| edition.to_string())
 }
 
 fn dict_info(raw: &[String]) -> Result<(), String> {
@@ -481,6 +601,8 @@ fn dict_info(raw: &[String]) -> Result<(), String> {
     println!("  trie nodes      {}", dict.num_nodes());
     println!("  context classes {}", dict.num_classes());
     println!("  longest reading {} UTF-16 units", dict.max_key_units());
+    println!("  special readings {}", dict.special_reading_count());
+    println!("  postal code rows {}", dict.postal_row_count());
     println!("  checksum        {:016x}", dict.checksum());
     println!("  sections");
     for (name, bytes) in dict.section_sizes() {
@@ -547,6 +669,7 @@ fn hosted_launch(args: &Args, budget_ms: Option<u64>) -> Result<bench::hosted::L
         user_data: false,
         ignore_taught: false,
         seen_at_once: false,
+        now: None,
     })
 }
 
@@ -561,6 +684,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         value("dump", None),
         value("baseline", None),
         value("fail-under", None),
+        value("now", None),
         flag("oracle"),
         flag("model-alone"),
     ];
@@ -570,6 +694,11 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let Some(data) = args.get("data") else {
         return Err("`bench accuracy` needs --data <evaluation_items.json>".to_string());
     };
+    // One moment for every session of this run, and for the host's if the
+    // run goes through one.
+    if let Some(now) = args.get("now") {
+        tsubame_core::rewrite::set_default_clock(Arc::new(FixedClock(parse_moment(now)?)));
+    }
     let floor = match args.get("fail-under") {
         None => None,
         Some(text) => Some(
@@ -612,7 +741,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let report = if through_host {
         // No time limit unless one is asked for: the result must not depend
         // on how fast this machine is.
-        let launch = hosted_launch(&args, Some(0))?;
+        let mut launch = hosted_launch(&args, Some(0))?;
+        launch.now = args.get("now").map(str::to_string);
         println!(
             "tsubame accuracy benchmark: {data}, dictionary lane + neural verification, \
              through the engine host"

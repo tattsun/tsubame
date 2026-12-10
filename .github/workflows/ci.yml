@@ -123,6 +123,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
@@ -132,8 +133,11 @@ jobs:
         # tsubame-host too: the latency benchmark times keystrokes through it.
         run: cargo build --release --locked -p tsubame-cli -p tsubame-host
       - name: Build the dictionary
+        # The postal code file is named so that a build without it fails
+        # here; by default it is found next to data/mozc.
         run: |
-          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
           target/release/tsubame dict info data/tsubame.dic --verify
       - name: Accuracy (AJIMEE-Bench)
         run: |
@@ -347,6 +351,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
@@ -456,6 +461,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
@@ -513,6 +519,45 @@ jobs:
               exit 1
             fi
           done
+      # The candidates that no dictionary lists (docs/special-conversions.md):
+      # number forms, dates, symbols, a postal code, and numbers in digits
+      # that the model asks for. The whole list of every reading, through
+      # the host and in one process, with the same model and the same moment
+      # for both (`--now`; otherwise the host has the system's clock and the
+      # benchmark none). The readings and the candidate each must offer among
+      # the first ten were written for tsubame.
+      - name: Special conversions through the host (the same lists as in one process)
+        run: |
+          set -euo pipefail
+          tsubame=target/release/tsubame
+          data=crates/tsubame-cli/benchdata/special-readings.json
+          now=2026-12-10T13:05
+          "$tsubame" bench accuracy --data "$data" --now "$now" --neural --threads 2 --summary \
+            --dump special-in-process.tsv > special-in-process.txt &
+          in_process=$!
+          "$tsubame" bench accuracy --data "$data" --now "$now" --through-host --threads 2 \
+            --dump special-through-host.tsv > host-accuracy-special.txt
+          wait "$in_process"
+          {
+            echo
+            echo "in one process: $(grep '^top-1 accuracy' special-in-process.txt)"
+            echo "in one process: $(grep '^top-10 accuracy' special-in-process.txt)"
+            differing="$(paste <(cut -f1,12 special-in-process.tsv) <(cut -f1,12 special-through-host.tsv) \
+              | awk -F'\t' 'NR > 1 && $2 != $4' | wc -l)"
+            echo "readings whose list of candidates differs between the two: $differing"
+          } >> host-accuracy-special.txt
+          cat host-accuracy-special.txt
+          paste <(cut -f1,7,12 special-in-process.tsv) <(cut -f12 special-through-host.tsv) \
+            | awk -F'\t' 'NR > 1 && $3 != $4 { print "differs: " $2 "\n  in one process:   " $3 "\n  through the host: " $4 }'
+          if [ "$differing" != 0 ]; then
+            echo "error: the host's candidate lists differ from the in-process ones" >&2
+            exit 1
+          fi
+          # Every reading offers what it is there for among the first ten.
+          if ! grep -q '^top-10 accuracy *100\.0%' host-accuracy-special.txt; then
+            echo "error: a special candidate is missing from the first ten" >&2
+            exit 1
+          fi
       # Learning and verification together. Three hosts at a time, one
       # inference thread each.
       - name: Learning with verification, through the host (KNB corpus dev)
@@ -527,6 +572,7 @@ jobs:
                         typing-4:'typing, 4 inference threads' \
                         accuracy-ajimee:'accuracy, AJIMEE-Bench' \
                         accuracy-dev:'accuracy, KNB corpus dev set' \
+                        accuracy-special:'special conversions, the same lists as in one process' \
                         learning:'learning with verification, KNB corpus dev set'; do
               [ -f "host-${part%%:*}.txt" ] || continue
               echo "### Through the engine host: ${part#*:} (shared CI runner, CPU only)"
