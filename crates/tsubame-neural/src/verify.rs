@@ -510,9 +510,25 @@ impl<S: Scorer> Verifier<S> {
                 }
             };
 
+            // The model asked for the beginning of a number (`1`) and the
+            // search under that constraint wrote a longer one (`12`, which
+            // the reading spells): the digits the model has not asked for.
+            // Any objection to them counts, however small, because a number
+            // is right or wrong and never a matter of taste; an objection
+            // that cannot be followed takes the whole number back.
+            let unread_digits = match steps.last() {
+                Some(step) if step.constraint.len() == confirmed => {
+                    confirmed..digits_end(&draft.text, confirmed)
+                }
+                _ => confirmed..confirmed,
+            };
+
             for (index, disagreement) in disagreements.iter().enumerate() {
+                let in_number = unread_digits.contains(&disagreement.at);
                 // Locked text cannot move, whatever the model thinks of it.
-                if disagreement.margin < self.options.min_margin || disagreement.at < locked {
+                if (disagreement.margin < self.options.min_margin && !in_number)
+                    || disagreement.at < locked
+                {
                     continue;
                 }
                 let mut constraint = draft.text[..disagreement.at].to_string();
@@ -521,7 +537,18 @@ impl<S: Scorer> Verifier<S> {
                     unresolved = true;
                     continue;
                 }
-                if let Some(candidate) = self.session.candidates_with_prefix(&constraint, 1).pop() {
+                // A digit where the draft has none asks for a number in
+                // digits, which the search can write wherever the reading
+                // spells one. It is followed only where a word of the draft
+                // begins: `じゅうに` inside `あすじゅうに` (明日中に) spells
+                // twelve, and no model that wants a `1` there is to be
+                // believed.
+                let followed = !is_digit_at(&disagreement.proposal, 0)
+                    || begins_word_or_continues_number(&draft, disagreement.at);
+                if followed
+                    && let Some(candidate) =
+                        self.session.candidates_with_prefix(&constraint, 1).pop()
+                {
                     steps.push(Step {
                         before: std::mem::replace(&mut draft, candidate),
                         remaining: disagreements[index + 1..].to_vec(),
@@ -540,7 +567,11 @@ impl<S: Scorer> Verifier<S> {
                 // beginning of. Take those constraints back: a draft that
                 // follows the model for a character and then cannot continue
                 // is worse than the draft it started from.
-                let mut origin = disagreement.at;
+                let mut origin = if in_number {
+                    confirmed
+                } else {
+                    disagreement.at
+                };
                 let mut chain = 0;
                 for step in steps.iter().rev() {
                     if !self.options.rollback || step.constraint.len() != origin {
@@ -647,6 +678,46 @@ impl<S: Scorer> Verifier<S> {
         result.admitted = admitted;
         result
     }
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+/// Whether the character of `text` at byte `at` is a digit.
+fn is_digit_at(text: &str, at: usize) -> bool {
+    text.get(at..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(is_digit)
+}
+
+/// Where the number that `at` cuts through ends in `text`: `at` itself
+/// unless the character before it and the one after it are both digits.
+fn digits_end(text: &str, at: usize) -> usize {
+    if !text[..at].chars().next_back().is_some_and(is_digit) {
+        return at;
+    }
+    text[at..]
+        .char_indices()
+        .find(|&(_, c)| !is_digit(c))
+        .map_or(text.len(), |(offset, _)| at + offset)
+}
+
+/// Whether a word of `draft` begins at byte `at` of its text, or `at` is
+/// inside a word that is digits only (a number the draft already has).
+fn begins_word_or_continues_number(draft: &Candidate, at: usize) -> bool {
+    let mut start = 0;
+    for segment in &draft.segments {
+        let end = start + segment.surface.len();
+        if at == start {
+            return true;
+        }
+        if at < end {
+            return segment.surface.chars().all(is_digit);
+        }
+        start = end;
+    }
+    at == start
 }
 
 fn failure(error: ScoreError) -> Status {

@@ -634,6 +634,108 @@ fn admitted_words_can_be_given_to_the_session_that_displays_them() {
     assert_eq!(best.first().map(|c| c.text.as_str()), Some("45年"));
 }
 
+/// A model that wants a number to begin with `4` and, shown `45`, would
+/// have written another digit after it, by a margin too small to act on
+/// anywhere else.
+struct AnotherNumber {
+    second_thoughts: bool,
+}
+
+impl Scorer for AnotherNumber {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        let mut score = Score::default();
+        let objection = if !request.draft.starts_with('4') {
+            Some((0, "4", 10.0))
+        } else if self.second_thoughts && request.draft.starts_with("45") {
+            Some((1, "6", 0.1))
+        } else {
+            None
+        };
+        if let Some((at, proposal, margin)) = objection {
+            score.disagreements.push(crate::scorer::Disagreement {
+                at,
+                proposal: proposal.to_string(),
+                margin,
+            });
+        }
+        Ok(score)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Ok(Completion::default())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::default()
+    }
+}
+
+#[test]
+fn a_number_the_model_only_began_is_kept_only_if_it_agrees_with_all_of_it() {
+    let verify = |second_thoughts| {
+        Verifier::new(
+            dictionary(),
+            AnotherNumber { second_thoughts },
+            VerifyOptions::default(),
+        )
+        .verify(&request(1, "よんじゅうごねん"))
+    };
+    // The model asked for `4`; the reading spells 45, and the model reads
+    // the `5` without objection.
+    let agreed = verify(false);
+    assert_eq!(agreed.text(), "45年");
+    assert_eq!(agreed.status, Status::Agreed);
+    // The model asked for `4` and had another number in mind (`46`). The
+    // reading does not spell that one, so the draft it started from stays:
+    // `45` was the search's guess at what the model meant, not the model's.
+    let refused = verify(true);
+    assert_eq!(refused.text(), refused.draft);
+    assert!(!refused.text().contains('4'), "{}", refused.text());
+    assert_eq!(refused.status, Status::Unresolved);
+}
+
+/// A model that wants a digit in the middle of a word of the draft.
+struct DigitInAWord;
+
+impl Scorer for DigitInAWord {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        let mut score = Score::default();
+        if request.draft == "夜市" {
+            score.disagreements.push(crate::scorer::Disagreement {
+                at: "夜".len(),
+                proposal: "1".to_string(),
+                margin: 10.0,
+            });
+        }
+        Ok(score)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Ok(Completion::default())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::default()
+    }
+}
+
+#[test]
+fn a_number_is_not_cut_out_of_a_word_of_the_draft() {
+    // `いち` inside `よいち` spells one, and the search could write `夜1`
+    // if asked to. A digit is followed only where a word of the draft
+    // begins.
+    let mut session = tsubame_core::Session::new(dictionary());
+    session.set_reading("よいち");
+    let forced = session.candidates_with_prefix("夜1", 1);
+    assert_eq!(forced.first().map(|c| c.text.as_str()), Some("夜1"));
+
+    let mut verifier = Verifier::new(dictionary(), DigitInAWord, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よいち"));
+    assert_eq!(result.draft, "夜市");
+    assert_eq!(result.text(), "夜市");
+    assert_eq!(result.status, Status::Unresolved);
+}
+
 #[test]
 fn a_queued_request_waits_for_the_one_that_is_running() {
     // Each pass takes 300 ms. With `queue` the first request is finished
