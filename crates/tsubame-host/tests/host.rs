@@ -17,6 +17,99 @@ use tsubame_ipc::proto::codec::EncodeError;
 use tsubame_ipc::proto::{EngineState, ErrorCode, MAX_CONTEXT_BYTES, Setting, UpdateSource, Want};
 use tsubame_ipc::transport::TransportError;
 
+/// The candidates of the rewriting stage (`tsubame_core::rewrite`: number
+/// forms, symbols, a calculation) are made by the session, so a frontend
+/// must get the list a session gives in one process: the same texts in the
+/// same order, made of the same words. (No dates here: a host inside a test
+/// is given no clock, and neither is this session.)
+#[test]
+fn special_candidates_through_the_host_match_the_core() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let client = fixture.client();
+    let mut session = Session::new(fixture.core_dictionary());
+    let want = Want::top(10).with_segments();
+    let mut special = Vec::new();
+    for (reading, expected) in [
+        ("100えん", "１００えん"),
+        // The fixture has `五` for `ご`: a number spelled in kana.
+        ("ご", "5"),
+        ("やじるし", "→"),
+        ("1+1=", "2"),
+        ("こめ", "※"),
+        // Seven digits are a number; no dictionary here has postal codes.
+        ("1000001", "1,000,001"),
+        ("ねこ", "ネコ"),
+    ] {
+        session.set_reading(reading);
+        let core = session.candidates(10);
+        let core_texts: Vec<&str> = core.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            core_texts.contains(&expected),
+            "{reading}: {core_texts:?} has no {expected}"
+        );
+        special.push((reading, expected));
+
+        // In the answer to the reading itself, and when asked for again.
+        let composition = client.set_reading(reading, want).unwrap();
+        let list = client.candidates(want, "").unwrap();
+        for candidates in [&composition.candidates, &list.candidates] {
+            let texts: Vec<&str> = candidates.iter().map(|c| c.text.as_str()).collect();
+            assert_eq!(texts, core_texts, "{reading}");
+            for (got, want) in candidates.iter().zip(&core) {
+                assert_eq!(got.cost, want.cost, "{reading}: {}", want.text);
+                let words = |segments: &mut dyn Iterator<Item = (&str, &str, bool)>| {
+                    segments
+                        .map(|(reading, surface, known)| format!("{reading}/{surface}/{known}"))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    words(&mut got.segments.iter().map(|s| (
+                        s.reading.as_str(),
+                        s.surface.as_str(),
+                        s.known
+                    ))),
+                    words(&mut want.segments.iter().map(|s| (
+                        s.reading.as_str(),
+                        s.surface.as_str(),
+                        s.known
+                    ))),
+                    "{reading}: {}",
+                    want.text
+                );
+            }
+        }
+        // Under a prefix: the search the neural lane and the late updates
+        // make.
+        let prefix: String = expected.chars().take(1).collect();
+        let list = client.candidates(Want::top(3), &prefix).unwrap();
+        let texts: Vec<&str> = list.candidates.iter().map(|c| c.text.as_str()).collect();
+        let core = session.candidates_with_prefix(&prefix, 3);
+        let core_texts: Vec<&str> = core.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, core_texts, "{reading} under {prefix}");
+        client.cancel().unwrap();
+    }
+    assert_eq!(special.len(), 7);
+
+    // In a sentence the number's digits are not in the list (the rule is in
+    // `docs/special-conversions.md`), but a search for them finds them: the
+    // neural lane's way to `猫が5`.
+    session.set_reading("ねこがご");
+    client.set_reading("ねこがご", want).unwrap();
+    assert!(session.candidates(10).iter().all(|c| c.text != "猫が5"));
+    let list = client.candidates(Want::top(2), "猫が5").unwrap();
+    let texts: Vec<&str> = list.candidates.iter().map(|c| c.text.as_str()).collect();
+    let core = session.candidates_with_prefix("猫が5", 2);
+    assert_eq!(core[0].text, "猫が5");
+    assert_eq!(
+        texts,
+        core.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+    );
+
+    drop(client);
+    host.shutdown();
+}
+
 #[test]
 fn typing_through_the_host_matches_the_core() {
     let fixture = Fixture::new();

@@ -941,6 +941,34 @@ impl Scorer for DigitInAWord {
     }
 }
 
+/// The engine host verifies on a lattice of its own making
+/// ([`Verifier::verify_on`]). The digits come from that session's search and
+/// the guards are the loop's, so nothing about numbers depends on whose
+/// lattice it is.
+#[test]
+fn numbers_and_their_guards_are_the_same_on_a_callers_lattice() {
+    fn on_a_session<S: Scorer>(scorer: S, reading: &str) -> Verified {
+        let user = tsubame_core::UserData::new(dictionary());
+        let mut session = tsubame_core::Session::with_user_data(user);
+        session.set_reading(reading);
+        Verifier::new(dictionary(), scorer, VerifyOptions::default())
+            .verify_on(&mut session, &request(1, reading))
+    }
+    let second_thoughts = false;
+    let agreed = on_a_session(AnotherNumber { second_thoughts }, "よんじゅうごねん");
+    assert_eq!((agreed.text(), &agreed.status), ("45年", &Status::Agreed));
+    assert!(agreed.admitted.is_empty());
+    let second_thoughts = true;
+    let refused = on_a_session(AnotherNumber { second_thoughts }, "よんじゅうごねん");
+    assert_eq!(refused.text(), refused.draft);
+    assert_eq!(refused.status, Status::Unresolved);
+
+    let cut = on_a_session(DigitInAWord, "よいち");
+    assert_eq!((cut.text(), &cut.status), ("夜市", &Status::Unresolved));
+    let typed = on_a_session(DigitInAWord, "ぜいこみ1");
+    assert_eq!((typed.text(), &typed.status), ("税込1", &Status::Agreed));
+}
+
 #[test]
 fn a_number_is_not_cut_out_of_a_word_of_the_draft() {
     // `いち` inside `よいち` spells one, and the search could write `夜1`

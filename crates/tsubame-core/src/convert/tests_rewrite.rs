@@ -696,6 +696,44 @@ fn committing_changes_no_later_search() {
     }
 }
 
+/// A session that searched for a text of the stage has special words in its
+/// lattice. They are not words to hand to another session
+/// ([`Session::added_words`], which the engine host does with the neural
+/// lane's lattice): there they would be ordinary words, open to every
+/// search, and the first candidate would change. The other session makes
+/// its own when it is asked for the text.
+#[test]
+fn special_words_are_not_handed_to_another_session() {
+    let dict = dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    session.set_reading("ひゃくえん");
+    assert_eq!(
+        session.candidates_with_prefix("1", 1)[0].text,
+        "100円",
+        "the search for a digit finds the number the reading spells"
+    );
+    assert!(session.added_words().is_empty());
+    assert_eq!(session.best().unwrap().text, "百円", "rule 1 still holds");
+    // A word that was added is reported, with the special ones beside it.
+    let noun = crate::Entry {
+        left_id: NOUN,
+        right_id: NOUN,
+        cost: 20_000,
+    };
+    assert!(session.add_word(0, 3, "飛躍", noun));
+    let added = session.added_words();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].surface, "飛躍");
+
+    let mut other = Session::new(Arc::clone(&dict));
+    other.set_reading("ひゃくえん");
+    for word in session.added_words() {
+        other.add_word(word.start, word.end, &word.surface, word.class);
+    }
+    assert_eq!(other.best().unwrap().text, "百円");
+    assert_eq!(other.candidates_with_prefix("100", 1)[0].text, "100円");
+}
+
 #[test]
 fn a_chosen_number_form_is_learned_as_a_word() {
     let dict = dict();

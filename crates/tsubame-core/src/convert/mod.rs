@@ -597,10 +597,16 @@ impl Session {
     /// [`Session::add_word`] of another session with the same reading (or a
     /// longer one that starts with it), they make that session able to
     /// produce what this one produces.
+    ///
+    /// The special words of the candidate-rewriting stage are not among
+    /// them: nobody added those, a session makes them for itself when it is
+    /// asked for a text that needs them, and in another session's lattice
+    /// they would be ordinary words that every search may use.
     pub fn added_words(&self) -> Vec<AddedWord> {
         self.lattice
             .extras_within(self.lattice.len())
             .into_iter()
+            .filter(|word| !word.special)
             .map(|word| AddedWord {
                 start: word.start as usize,
                 end: word.end as usize,
