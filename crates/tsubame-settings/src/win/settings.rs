@@ -14,7 +14,7 @@ use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
 use super::dialog::{self, BUTTON, EDIT, Handler, STATIC, Template};
-use super::{Ui, ask, checked, enable, set_checked, set_text, tell};
+use super::{Single, Ui, ask, checked, enable, set_checked, set_text, tell};
 
 /// Width of the content, in dialog units.
 const WIDTH: i16 = 300;
@@ -44,6 +44,9 @@ struct Window {
 }
 
 pub fn show(ui: &Ui) {
+    let Some(_single) = Single::claim("main", ui.t(T::SettingsTitle)) else {
+        return;
+    };
     let mut window = Window {
         settings: Settings::new(),
         shown: Vec::new(),

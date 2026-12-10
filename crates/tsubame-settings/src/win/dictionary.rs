@@ -37,7 +37,7 @@ use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
 use super::dialog::{self, BUTTON, EDIT, Handler, LIST_VIEW, STATIC, Template, notification};
-use super::{Ui, ask, enable, focus, item, save_file, set_text, text_of, wide};
+use super::{Single, Ui, ask, enable, focus, item, save_file, set_text, text_of, wide};
 
 const MARGIN: i16 = 7;
 const GAP: i16 = 4;
@@ -74,6 +74,9 @@ struct Window {
 }
 
 pub fn show(ui: &Ui, owner: HWND) {
+    let Some(_single) = Single::claim("dictionary", ui.t(T::DictionaryTitle)) else {
+        return;
+    };
     let m = &ui.metrics;
     let buttons = [T::Add, T::Edit, T::Delete, T::Import, T::Export, T::Close];
     let button_width = buttons

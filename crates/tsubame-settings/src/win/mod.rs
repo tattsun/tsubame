@@ -33,7 +33,9 @@ use tsubame_ipc::transport::{Endpoint, spawn_host};
 use tsubame_settings::host::{HostError, connect};
 use tsubame_settings::text::{Lang, T};
 use tsubame_settings::word::WordForm;
-use windows_sys::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
     CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
@@ -46,6 +48,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW, RegSetKeyValueW,
 };
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
     OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -61,9 +64,10 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, GetClientRect, GetDlgItem, GetSystemMetrics,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
-    SM_CXICON, SM_CXSMICON, SendMessageW, SetWindowTextW, WM_SETICON,
+    BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, FindWindowW, GetClientRect, GetDlgItem,
+    GetLastActivePopup, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, SM_CXICON, SM_CXSMICON, SW_RESTORE,
+    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WM_SETICON,
 };
 
 use self::dialog::Metrics;
@@ -240,7 +244,7 @@ impl Ui {
 }
 
 /// The selected text the text service passed on standard input: a pipe it
-/// wrote and closed before starting this program. Anything that is not
+/// writes once and closes (crates/tsubame-tsf/src/tools.rs). Anything that is not
 /// such a pipe (a console, nothing) is not read, so that the program never
 /// waits for input. At most 1 KiB; more is not a selection to register.
 fn read_selection() -> String {
@@ -263,6 +267,56 @@ fn read_selection() -> String {
         return String::new();
     }
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// The one window of a kind (the settings, the dictionary tool). Asking
+/// for it again, from the menu or from the settings, brings the open one
+/// forward instead: two dictionary tools would each show a list that the
+/// other one changes. Word registration may be open more than once, each
+/// with its own selection. The claim lasts as long as the value.
+pub struct Single(HANDLE);
+
+impl Single {
+    /// Claims the window `name`. If another has it, brings the window with
+    /// the title `title` forward and returns `None`.
+    pub fn claim(name: &str, title: &str) -> Option<Single> {
+        let mutex = wide(&format!("Local\\tsubame-settings-{name}"));
+        // SAFETY: a named mutex with default security, which is never
+        // waited for: only whether it existed is used. The window calls
+        // take a window found just now; a window that has gone in between
+        // makes them fail harmlessly.
+        unsafe {
+            let handle = CreateMutexW(null(), 0, mutex.as_ptr());
+            if handle.is_null() {
+                // Cannot tell: open the window anyway.
+                return Some(Single(handle));
+            }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return Some(Single(handle));
+            }
+            CloseHandle(handle);
+            let class = wide("#32770");
+            let title = wide(title);
+            let window = FindWindowW(class.as_ptr(), title.as_ptr());
+            if !window.is_null() {
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, SW_RESTORE);
+                }
+                // The window on top of it, if it has a dialog open.
+                SetForegroundWindow(GetLastActivePopup(window));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Single {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the handle was opened in `claim` and is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
 }
 
 const WELCOME_KEY: &str = "Software\\tsubame";

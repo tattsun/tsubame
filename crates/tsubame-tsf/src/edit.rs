@@ -507,6 +507,43 @@ pub fn policy(ec: u32, context: &ITfContext) -> Policy {
     }
 }
 
+/// The selected text, for word registration: `None` if nothing is
+/// selected, or more than `max` UTF-16 units are (that is no word).
+pub fn selected_text(ec: u32, context: &ITfContext, max: usize) -> Option<String> {
+    let mut selection = TF_SELECTION::default();
+    let mut fetched = 0;
+    // SAFETY: there is room for the one selection asked for; `fetched` is
+    // valid for writes. A returned range comes with a reference for us.
+    let range = unsafe {
+        if context.GetSelection(ec, TF_DEFAULT_SELECTION, 1, &mut selection, &mut fetched) < 0
+            || fetched == 0
+        {
+            return None;
+        }
+        ITfRange::from_raw(selection.range)?
+    };
+    let mut empty = 0;
+    // One unit more than may be taken, to see whether there is more.
+    let mut text = vec![0u16; max + 1];
+    let mut got = 0u32;
+    // SAFETY: `ec` is the running session's cookie; the out-pointers are
+    // valid and `text` is valid for the length that is passed. Flags 0:
+    // the range is not moved.
+    unsafe {
+        if range.IsEmpty(ec, &mut empty) < 0 || empty != 0 {
+            return None;
+        }
+        if range.GetText(ec, 0, text.as_mut_ptr(), text.len() as u32, &mut got) < 0 {
+            return None;
+        }
+    }
+    let got = got as usize;
+    if got == 0 || got > max {
+        return None;
+    }
+    String::from_utf16(&text[..got]).ok()
+}
+
 fn input_scopes(scope: &ITfInputScope) -> Result<Vec<i32>, HRESULT> {
     let mut array: *mut i32 = ptr::null_mut();
     let mut count = 0u32;
