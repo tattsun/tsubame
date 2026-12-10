@@ -502,7 +502,10 @@ impl InlineClient {
                 // not a frontend's business: this client asks for none of
                 // them, and the call that receives one refuses it as
                 // unexpected.
-                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
+                Reply::Count { .. }
+                | Reply::Entries(_)
+                | Reply::NeuralStatus(_)
+                | Reply::PrivateMode { .. } => {}
             }
             return Ok(Some(reply));
         }

@@ -278,6 +278,7 @@ fn requests_of_version_2_are_refused_on_a_version_1_connection() {
         },
         Request::ListEntries { start: 0 },
         Request::Configure(Setting::SecureInput(true)),
+        Request::PrivateMode { set: Some(true) },
     ];
     for (i, request) in later.iter().enumerate() {
         let seq = 10 + i as u32;
@@ -469,6 +470,16 @@ fn a_version_2_connection_is_served_as_before_version_3() {
         }
         other => panic!("{other:?}"),
     }
+
+    // Version 4 added private mode: refused on an older connection, which
+    // it nevertheless covers once a newer one has switched it on.
+    old.request(202, &Request::PrivateMode { set: Some(true) });
+    assert_eq!(
+        old.reply(),
+        Some((202, Reply::Error(ErrorCode::Unsupported)))
+    );
+    new.request(202, &Request::PrivateMode { set: None });
+    assert_eq!(new.reply(), Some((202, Reply::PrivateMode { on: false })));
     drop((old, new));
     assert_host_is_healthy(&fixture, &host);
 }

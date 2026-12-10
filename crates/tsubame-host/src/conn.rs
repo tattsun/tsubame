@@ -323,6 +323,7 @@ impl Conn {
             if self.closed.load(Ordering::SeqCst)
                 || state.generation != generation
                 || state.secure
+                || shared.private_mode()
                 || state.lane_reading != reading
             {
                 return false;
@@ -464,11 +465,17 @@ impl State {
         self.touch(conn);
     }
 
+    /// Whether nothing of this connection may be kept: it is in secure
+    /// input, or the user has private mode on.
+    fn keeps_nothing(&self, shared: &Shared) -> bool {
+        self.secure || shared.private_mode()
+    }
+
     /// What the neural lane should look at in the connection's current
     /// state, if anything: a reading, of a frontend that wants updates and
-    /// is not in secure input.
-    fn neural_request(&self) -> Option<NeuralRequest> {
-        if self.late.candidates == 0 || self.secure || self.lane_reading.is_empty() {
+    /// is not in secure input (or private mode).
+    fn neural_request(&self, shared: &Shared) -> Option<NeuralRequest> {
+        if self.late.candidates == 0 || self.keeps_nothing(shared) || self.lane_reading.is_empty() {
             return None;
         }
         Some(NeuralRequest {
@@ -501,7 +508,7 @@ impl State {
                 Engine::Warming => return Err(ErrorCode::NotReady),
                 Engine::Failed => return Err(ErrorCode::EngineUnavailable),
             };
-            session.set_private(self.secure);
+            session.set_private(self.keeps_nothing(shared));
             session.set_left_context(&self.left_context);
             self.core = Some(Core {
                 composer: Composer::with_table(Arc::clone(&self.table)),
@@ -606,6 +613,12 @@ impl State {
             // Not part of the version this connection agreed on.
             return Outcome::error(ErrorCode::Unsupported);
         }
+        // Private mode may have been switched by another connection since
+        // the last request: the session follows before it does anything.
+        let keeps_nothing = self.keeps_nothing(shared);
+        if let Some(core) = &mut self.core {
+            core.session.set_private(keeps_nothing);
+        }
 
         match request {
             Request::Hello { .. } => unreachable!("handled above"),
@@ -626,6 +639,18 @@ impl State {
                             .as_ref()
                             .is_some_and(|lane| lane.is_available()),
                 }))
+            }
+            Request::PrivateMode { set } => {
+                if let Some(on) = set {
+                    shared.set_private_mode(on);
+                }
+                let keeps_nothing = self.keeps_nothing(shared);
+                if let Some(core) = &mut self.core {
+                    core.session.set_private(keeps_nothing);
+                }
+                Outcome::reply(Reply::PrivateMode {
+                    on: shared.private_mode(),
+                })
             }
             Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(
                 shared
@@ -727,7 +752,7 @@ impl State {
                         self.left_context.push_str(core.session.left_context());
                     }
                     // Nothing was converted on this connection yet.
-                    None if self.secure => self.left_context.clear(),
+                    None if keeps_nothing => self.left_context.clear(),
                     None => {
                         let context = format!("{}{text}", self.left_context);
                         self.left_context = tail(&context, MAX_CONTEXT_BYTES).to_string();
@@ -902,8 +927,9 @@ impl State {
                     self.secure = on;
                     self.touch(conn);
                 }
+                let keeps_nothing = self.keeps_nothing(shared);
                 if let Some(core) = &mut self.core {
-                    core.session.set_private(on);
+                    core.session.set_private(keeps_nothing);
                 }
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
@@ -1034,7 +1060,7 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
         // it is doing for this connection is to be dropped, and what it
         // should do instead is this.
         let neural = (outcome.is_ok() && shared.neural.is_some() && state.generation != before)
-            .then(|| (state.generation, state.neural_request()));
+            .then(|| (state.generation, state.neural_request(shared)));
         (outcome, neural)
     };
     let Ok(outcome) = outcome else {

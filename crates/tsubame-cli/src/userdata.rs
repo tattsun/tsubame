@@ -325,6 +325,28 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
     }
 }
 
+pub fn private(raw: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: tsubame private status|on|off";
+    let command = raw.first().map(String::as_str);
+    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
+    if !args.positional.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    let set = match command {
+        Some("status") => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        _ => return Err(USAGE.to_string()),
+    };
+    let client = connect(&args)?;
+    if client.protocol_version() < 4 {
+        return Err("the running tsubame-host is too old to have a private mode".to_string());
+    }
+    let on = client.private_mode(set).map_err(explain)?;
+    println!("private mode is {}", if on { "on" } else { "off" });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

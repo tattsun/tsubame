@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -243,6 +243,16 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
+    /// Protocol 4. Asks whether private mode is on, and switches it on or
+    /// off first if `set` says so. Private mode is the user's switch for
+    /// the whole host: while it is on, every connection is served as if it
+    /// were in secure input ([`Setting::SecureInput`]). It is kept in the
+    /// host's memory only and is off when the host starts. Replied to with
+    /// [`Reply::PrivateMode`].
+    PrivateMode {
+        /// `Some(on)` to switch it, `None` only to ask.
+        set: Option<bool>,
+    },
 }
 
 impl Request {
@@ -284,6 +294,7 @@ impl Request {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
+            Request::PrivateMode { .. } => 4,
         }
     }
 }
@@ -334,6 +345,9 @@ impl fmt::Debug for Request {
                 .finish(),
             Request::UserData => f.write_str("UserData"),
             Request::NeuralStatus => f.write_str("NeuralStatus"),
+            Request::PrivateMode { set } => {
+                f.debug_struct("PrivateMode").field("set", set).finish()
+            }
             Request::SetLearning { on } => f.debug_struct("SetLearning").field("on", on).finish(),
             Request::ClearLearning => f.write_str("ClearLearning"),
             Request::AddEntry(entry) => f.debug_tuple("AddEntry").field(entry).finish(),
@@ -961,6 +975,12 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
+    /// Protocol 4. Reply to [`Request::PrivateMode`]: whether private mode
+    /// is on, after the request.
+    PrivateMode {
+        /// On or off.
+        on: bool,
+    },
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -984,6 +1004,7 @@ impl fmt::Debug for Reply {
             Reply::Entries(list) => list.fmt(f),
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
+            Reply::PrivateMode { on } => f.debug_struct("PrivateMode").field("on", on).finish(),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }

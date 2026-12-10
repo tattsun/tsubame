@@ -39,6 +39,9 @@ pub enum T {
     GroupDictionary,
     GroupLearning,
     GroupNeural,
+    GroupPrivateMode,
+    PrivateModeToggle,
+    PrivateModeHelp,
     NeuralHelp,
     NeuralHowToGet,
     LearningToggle,
@@ -108,6 +111,13 @@ impl T {
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
             T::GroupNeural => "言語モデルによる確認",
+            T::GroupPrivateMode => "プライベート モード",
+            T::PrivateModeToggle => "プライベート モードにする(&P)",
+            T::PrivateModeHelp => {
+                "オンの間は、どのアプリで入力した内容も学習せず、エンジンに残しません(パスワード欄と\
+                 同じ扱いです)。これまでに学習した内容とユーザー辞書は使います。エンジンが起動し直すと\
+                 オフに戻ります。"
+            }
             T::NeuralHelp => {
                 "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
                  動き、入力した内容が外に出ることはありません。モデルがないときや遅すぎるときは、辞書だけで\
@@ -211,6 +221,7 @@ pub fn number(n: usize) -> String {
 pub fn item_label(lang: Lang, item: Item) -> &'static str {
     let t = match item {
         Item::Toggle(Toggle::Learning) => T::LearningToggle,
+        Item::Toggle(Toggle::PrivateMode) => T::PrivateModeToggle,
         Item::Action(Action::ClearLearning) => T::ClearLearning,
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
@@ -224,6 +235,7 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
 pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
     match item {
         Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
+        Item::Toggle(Toggle::PrivateMode) => Some(T::PrivateModeHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
@@ -547,6 +559,7 @@ mod tests {
     fn every_label_with_an_access_key_has_one_letter() {
         let all = [
             T::LearningToggle,
+            T::PrivateModeToggle,
             T::ClearLearning,
             T::AddWord,
             T::OpenDictionary,
@@ -580,6 +593,7 @@ mod tests {
         let windows: [&[T]; 4] = [
             &[
                 T::LearningToggle,
+                T::PrivateModeToggle,
                 T::ClearLearning,
                 T::AddWord,
                 T::OpenDictionary,

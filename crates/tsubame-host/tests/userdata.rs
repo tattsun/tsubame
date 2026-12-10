@@ -338,6 +338,61 @@ fn secure_input_learns_and_stores_nothing() {
 }
 
 #[test]
+fn private_mode_covers_every_connection_until_it_is_switched_off() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let settings = fixture.client();
+    let other = fixture.client();
+    // A frontend that knows nothing of private mode, with a session that
+    // existed before it was switched on.
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(10),
+    };
+    let mut old = InlineClient::connect_up_to(&fixture.endpoint, options, 1).unwrap();
+    old.set_reading("さかな", Want::BEST).unwrap();
+    old.cancel().unwrap();
+
+    assert!(!settings.private_mode(None).unwrap());
+    assert!(settings.private_mode(Some(true)).unwrap());
+    assert!(other.private_mode(None).unwrap());
+    // It is not secure input: that stays the business of each connection.
+    assert!(!other.user_data().unwrap().secure_input);
+
+    other.set_left_context("ひみつ").unwrap();
+    commit(&other, "ねこ", "ネコ");
+    assert_eq!(best(&other, "ねこ"), "猫");
+    other.cancel().unwrap();
+    old.set_reading("さかな", Want::BEST).unwrap();
+    old.commit("肴").unwrap();
+    assert_eq!(settings.user_data().unwrap().lessons, 0);
+    // A protocol 1 connection cannot ask, but is covered all the same.
+    assert!(old.set_reading("さかな", Want::BEST).is_ok());
+    old.cancel().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!exists(&fixture, LEARNING_FILE));
+
+    // Off again: learning as before.
+    assert!(!settings.private_mode(Some(false)).unwrap());
+    commit(&other, "ねこ", "ネコ");
+    assert_eq!(best(&other, "ねこ"), "ネコ");
+    other.cancel().unwrap();
+    assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)));
+    let learned = file(&fixture, LEARNING_FILE).unwrap();
+    assert!(!learned.contains('肴') && !learned.contains("ひみつ"));
+
+    // In memory only: a host that starts again starts with it off.
+    assert!(settings.private_mode(Some(true)).unwrap());
+    drop((settings, other, old));
+    first.shutdown();
+    let second = host(&fixture);
+    let client = fixture.client();
+    assert!(!client.private_mode(None).unwrap());
+    drop(client);
+    second.shutdown();
+}
+
+#[test]
 fn the_user_dictionary_is_edited_through_the_host() {
     let fixture = Fixture::new();
     let host = host(&fixture);

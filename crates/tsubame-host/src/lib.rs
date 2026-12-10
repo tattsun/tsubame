@@ -210,6 +210,10 @@ pub(crate) struct Shared {
     max_connections: usize,
     events: Option<EventSink>,
     stopping: AtomicBool,
+    /// The user's private mode (protocol 4): while on, every connection is
+    /// served as if it were in secure input. In memory only: off when the
+    /// host starts.
+    private_mode: AtomicBool,
     accepted: AtomicU64,
     rejected: AtomicU64,
 }
@@ -223,6 +227,15 @@ impl Shared {
 
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Whether the user has switched private mode on.
+    pub(crate) fn private_mode(&self) -> bool {
+        self.private_mode.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_private_mode(&self, on: bool) {
+        self.private_mode.store(on, Ordering::SeqCst);
     }
 
     pub(crate) fn connection_count(&self) -> usize {
@@ -349,6 +362,7 @@ impl Host {
             max_connections: options.max_connections,
             events: options.events,
             stopping: AtomicBool::new(false),
+            private_mode: AtomicBool::new(false),
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
         });

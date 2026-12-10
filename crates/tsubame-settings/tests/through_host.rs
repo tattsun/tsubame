@@ -121,6 +121,14 @@ fn the_settings_show_and_change_what_the_host_has() {
     settings.set(&host, Toggle::Learning, true).unwrap();
     assert_eq!(settings.toggle(Toggle::Learning), Some(true));
 
+    // Private mode is the host's: another connection sees it.
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(false));
+    settings.set(&host, Toggle::PrivateMode, true).unwrap();
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(true));
+    assert!(typist.private_mode(None).unwrap());
+    settings.set(&host, Toggle::PrivateMode, false).unwrap();
+    assert!(!typist.private_mode(None).unwrap());
+
     // This host was started without the neural lane, and says so.
     assert_eq!(
         settings.neural().map(|n| n.state),
@@ -144,6 +152,11 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     settings.refresh(&host);
     assert_eq!(settings.error(), Some(HostError::NoUserData));
     assert_eq!(settings.toggle(Toggle::Learning), None);
+    // Private mode needs no user data.
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(false));
+    assert!(settings.enabled(tsubame_settings::settings::Item::Toggle(
+        Toggle::PrivateMode
+    )));
     let form = WordForm::from_selection("ツバメ");
     assert!(matches!(
         form.register(&host),

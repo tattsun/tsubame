@@ -49,6 +49,7 @@ USAGE:
     tsubame userdict remove <READING> <WORD>
     tsubame userdict list
     tsubame learning status|on|off|clear
+    tsubame private status|on|off
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -76,7 +77,7 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning: the user's own words, and what commits have taught.
+userdict, learning, private: the user's own words, and what commits have taught.
     Both are kept by the running engine host (tsubame-host); these commands
     talk to it. docs/user-data.md says where the files are.
   userdict import     Add the entries of a file exported by Microsoft IME,
@@ -93,6 +94,11 @@ userdict, learning: the user's own words, and what commits have taught.
   learning on|off     Off: nothing is learned and nothing learned is applied;
                       what was learned is kept
   learning clear      Forget everything that was learned
+  private status      Whether private mode is on
+  private on|off      On: nothing typed anywhere is learned or kept, as in a
+                      password field; what was learned is still applied.
+                      For every program, until it is switched off or the
+                      host stops
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
 
@@ -224,6 +230,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("userdict"), _) => userdata::userdict(&raw[1..]),
         (Some("learning"), _) => userdata::learning(&raw[1..]),
+        (Some("private"), _) => userdata::private(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),

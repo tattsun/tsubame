@@ -46,6 +46,8 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
+/// Protocol 4.
+const T_PRIVATE_MODE: u8 = 0x27;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -61,6 +63,8 @@ const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
+/// Protocol 4.
+const T_PRIVATE_MODE_REPLY: u8 = 0x99;
 const T_UPDATE: u8 = 0xa0;
 const T_ERROR: u8 = 0xff;
 
@@ -357,6 +361,14 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         }),
         Request::UserData => framed(out, T_USER_DATA, seq, |_| Ok(())),
         Request::NeuralStatus => framed(out, T_NEURAL_STATUS, seq, |_| Ok(())),
+        Request::PrivateMode { set } => framed(out, T_PRIVATE_MODE, seq, |w| {
+            w.u8(match set {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            });
+            Ok(())
+        }),
         Request::SetLearning { on } => framed(out, T_SET_LEARNING, seq, |w| {
             w.u8(u8::from(*on));
             Ok(())
@@ -512,6 +524,10 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             }
             w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
             w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
+        }),
+        Reply::PrivateMode { on } => framed(out, T_PRIVATE_MODE_REPLY, seq, |w| {
+            w.u8(u8::from(*on));
+            Ok(())
         }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
@@ -872,6 +888,14 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
         }
         T_USER_DATA => Request::UserData,
         T_NEURAL_STATUS => Request::NeuralStatus,
+        T_PRIVATE_MODE => Request::PrivateMode {
+            set: match r.u8()? {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err(DecodeError::InvalidValue),
+            },
+        },
         T_SET_LEARNING => Request::SetLearning { on: r.boolean()? },
         T_CLEAR_LEARNING => Request::ClearLearning,
         T_ADD_ENTRY => Request::AddEntry(r.entry()?),
@@ -1036,6 +1060,7 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
+        T_PRIVATE_MODE_REPLY => Reply::PrivateMode { on: r.boolean()? },
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
@@ -1173,6 +1198,9 @@ mod tests {
             },
             Request::UserData,
             Request::NeuralStatus,
+            Request::PrivateMode { set: None },
+            Request::PrivateMode { set: Some(false) },
+            Request::PrivateMode { set: Some(true) },
             Request::SetLearning { on: true },
             Request::SetLearning { on: false },
             Request::ClearLearning,
@@ -1286,6 +1314,8 @@ mod tests {
                 lessons: 345,
             }),
             Reply::UserData(UserDataStatus::default()),
+            Reply::PrivateMode { on: false },
+            Reply::PrivateMode { on: true },
             Reply::NeuralStatus(NeuralStatus::default()),
             Reply::NeuralStatus(NeuralStatus {
                 state: NeuralState::Ready,
@@ -1475,6 +1505,38 @@ mod tests {
         let mut body = vec![T_CANDIDATE_LIST, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
         body.extend_from_slice(&[0, 0, 0, 0, 0xff, 0x03]);
         assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn private_mode_is_asked_switched_off_or_on_and_nothing_else() {
+        let with = |message_type: u8, rest: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(rest);
+            body
+        };
+        for (byte, set) in [(0, None), (1, Some(false)), (2, Some(true))] {
+            assert_eq!(
+                decode_request(&with(T_PRIVATE_MODE, &[byte])),
+                Ok((1, Request::PrivateMode { set }))
+            );
+        }
+        assert_eq!(
+            decode_request(&with(T_PRIVATE_MODE, &[3])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_request(&with(T_PRIVATE_MODE, &[])),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            decode_request(&with(T_PRIVATE_MODE, &[0, 0])),
+            Err(DecodeError::TrailingBytes)
+        );
+        assert_eq!(
+            decode_reply(&with(T_PRIVATE_MODE_REPLY, &[2])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(Request::PrivateMode { set: None }.min_version(), 4);
     }
 
     #[test]

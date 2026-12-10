@@ -453,6 +453,16 @@ impl Client {
         }
     }
 
+    /// Whether the user's private mode is on (protocol 4). `set` switches
+    /// it first; the answer is the state after the request. While it is
+    /// on, the host serves every connection as if it were in secure input.
+    pub fn private_mode(&self, set: Option<bool>) -> Result<bool, ClientError> {
+        match self.call(&Request::PrivateMode { set })? {
+            Reply::PrivateMode { on } => Ok(on),
+            _ => Err(self.protocol_error("unexpected reply to a private mode request")),
+        }
+    }
+
     /// Tells the host whether this connection is in a place whose text must
     /// not be kept (a password field, a private window). While it is,
     /// nothing committed here is learned from or kept.
@@ -735,6 +745,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::Entries(_)
         | Reply::UserData(_)
         | Reply::NeuralStatus(_)
+        | Reply::PrivateMode { .. }
         | Reply::Error(_) => {}
     }
     state.reply = Some(reply);

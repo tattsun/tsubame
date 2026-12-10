@@ -7,8 +7,8 @@
 //! (there is no OK button), as in Windows' own settings.
 //!
 //! What exists today is what the engine host offers over its protocol:
-//! learning on and off, clearing what was learned, and the user
-//! dictionary. Settings that live elsewhere (input modes, keys and the
+//! learning on and off, clearing what was learned, private mode, the user
+//! dictionary, and the state of the neural lane. Settings that live elsewhere (input modes, keys and the
 //! romaji table, which another change is adding for the command line) get
 //! their own kind of [`Item`] and their own store when they arrive.
 
@@ -22,6 +22,9 @@ use crate::text::T;
 pub enum Toggle {
     /// Learning from the user's choices (`SET_LEARNING`).
     Learning,
+    /// Private mode (`PRIVATE_MODE`): nothing typed anywhere is learned or
+    /// kept until it is switched off.
+    PrivateMode,
 }
 
 /// A button.
@@ -91,6 +94,10 @@ pub const PAGES: &[Page] = &[Page {
             ],
         },
         Group {
+            title: T::GroupPrivateMode,
+            items: &[Item::Toggle(Toggle::PrivateMode)],
+        },
+        Group {
             title: T::GroupNeural,
             items: &[Item::NeuralLane],
         },
@@ -131,6 +138,7 @@ impl LaneSummary {
 #[derive(Debug, Default)]
 pub struct Settings {
     status: Option<Status>,
+    private_mode: Option<bool>,
     neural: Option<Neural>,
     error: Option<HostError>,
 }
@@ -145,6 +153,8 @@ impl Settings {
         // The lane is the host's, not the user's: it is shown even by a
         // host that keeps no user data.
         self.neural = host.neural().ok();
+        // Private mode, too, is the host's and works without user data.
+        self.private_mode = host.private_mode(None).ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -170,7 +180,10 @@ impl Settings {
     /// Whether an item can be used now.
     pub fn enabled(&self, item: Item) -> bool {
         match item {
-            Item::Count(_) | Item::Toggle(_) | Item::Action(_) => self.status.is_some(),
+            Item::Toggle(Toggle::PrivateMode) => self.private_mode.is_some(),
+            Item::Count(_) | Item::Toggle(Toggle::Learning) | Item::Action(_) => {
+                self.status.is_some()
+            }
             Item::NeuralLane => true,
         }
     }
@@ -186,10 +199,10 @@ impl Settings {
 
     /// The state of a switch; `None` while it is not known.
     pub fn toggle(&self, toggle: Toggle) -> Option<bool> {
-        let status = self.status?;
-        Some(match toggle {
-            Toggle::Learning => status.learning,
-        })
+        match toggle {
+            Toggle::Learning => self.status.map(|status| status.learning),
+            Toggle::PrivateMode => self.private_mode,
+        }
     }
 
     pub fn count(&self, count: Count) -> Option<u32> {
@@ -210,6 +223,7 @@ impl Settings {
     ) -> Result<(), HostError> {
         let result = match toggle {
             Toggle::Learning => host.set_learning(on),
+            Toggle::PrivateMode => host.private_mode(Some(on)).map(|_| ()),
         };
         self.refresh(host);
         result
