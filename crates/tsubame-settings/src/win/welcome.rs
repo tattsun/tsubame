@@ -139,6 +139,14 @@ fn template(ui: &Ui) -> Template {
 }
 
 impl Handler for Window {
+    /// No control gets the focus: giving one the focus activates the
+    /// window, and the program that started this one (the one the user is
+    /// typing in) may let it come to the front. The dialog manager focuses
+    /// the default button when the user activates the window.
+    fn init(&mut self, _ui: &Ui, _dialog: HWND) -> bool {
+        false
+    }
+
     fn command(&mut self, _ui: &Ui, dialog: HWND, id: u16, _code: u16) -> bool {
         if id == ID_IMPORT {
             self.import = true;

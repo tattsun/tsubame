@@ -1005,7 +1005,9 @@ mod check {
                         control.kind.as_str(),
                         "Button" | "CheckBox" | "RadioButton" | "SplitButton" | "Hyperlink"
                     );
-                if !(control.focusable || operated) {
+                // Parts of the window frame (the title bar) have no window
+                // of their own and are not this program's controls.
+                if control.window == 0 || !(control.focusable || operated) {
                     continue;
                 }
                 operable += 1;

@@ -173,14 +173,29 @@ impl Window {
             SUMMARY_HEIGHT,
         );
         y += SUMMARY_HEIGHT + 6;
+        // The bar's label comes right before it, so that UI Automation
+        // names the bar by it; the bar carries the same text as well,
+        // which is not drawn, for clients that read the window text.
+        let progress = ui.t(T::ImportProgress);
+        let progress_width = m.width(progress);
+        t.add(
+            STATIC,
+            progress,
+            0,
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+            MARGIN,
+            y + 1,
+            progress_width,
+            8,
+        );
         t.add(
             PROGRESS,
-            "",
+            progress,
             ID_PROGRESS,
             WS_CHILD | WS_VISIBLE,
-            MARGIN,
+            MARGIN + progress_width + 4,
             y,
-            WIDTH,
+            WIDTH - progress_width - 4,
             10,
         );
         y += 10 + 4;
