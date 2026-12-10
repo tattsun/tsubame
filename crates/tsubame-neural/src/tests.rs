@@ -160,7 +160,8 @@ fn a_word_that_does_not_fit_the_reading_is_refused() {
 #[test]
 fn a_dead_end_takes_back_the_constraints_that_led_to_it() {
     // The model wants `45`. The lattice has `4` for よん, so the first
-    // character can be granted, but then nothing can follow as `5`.
+    // character can be granted, but then nothing can follow as `5`: with
+    // numbers off, every result is made of dictionary words.
     let oracle = OracleScorer::new().with("よんじゅうごねん", "45年");
     let mut verifier = Verifier::new(
         dictionary(),
@@ -182,33 +183,53 @@ fn a_dead_end_takes_back_the_constraints_that_led_to_it() {
         .map(|r| r.draft.as_str())
         .collect();
     assert_eq!(drafts, ["四十五年", "4十五年"]);
+
+    // The same with numbers on, for a number the reading does not spell:
+    // `4` is the start of `45`, and `46` leads nowhere.
+    let oracle = OracleScorer::new().with("よんじゅうごねん", "46年");
+    let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よんじゅうごねん"));
+    assert_eq!(result.text(), "四十五年");
+    assert_eq!(result.status, Status::Unresolved);
+    assert!(result.admitted.is_empty());
 }
 
 #[test]
-fn a_numeral_the_reading_spells_is_admitted() {
-    let result = verify(
-        OracleScorer::new().with("よんじゅうごねん", "45年"),
-        "よんじゅうごねん",
-    );
+fn a_numeral_the_reading_spells_is_found_without_admission() {
+    let oracle = OracleScorer::new().with("よんじゅうごねん", "45年");
+    let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よんじゅうごねん"));
     assert_eq!(result.text(), "45年");
     assert_eq!(result.status, Status::Agreed);
-    assert_eq!(result.admitted.len(), 1);
-    let word = &result.admitted[0];
-    assert_eq!((word.start, word.end), (0, 6));
-    assert_eq!(
-        (word.reading.as_str(), word.surface.as_str()),
-        ("よんじゅうご", "45")
-    );
+    // The engine core offers the number to a search for digits: no word is
+    // admitted.
+    assert!(result.admitted.is_empty());
     let candidate = result.candidate.unwrap();
-    let segment = &candidate.segments[0];
-    assert_eq!((segment.surface.as_str(), segment.known), ("45", false));
+    let words: Vec<(&str, &str, bool)> = candidate
+        .segments
+        .iter()
+        .map(|s| (s.reading.as_str(), s.surface.as_str(), s.known))
+        .collect();
+    assert_eq!(words[0], ("よんじゅうご", "45", true));
+    // The draft the model saw on the way is a number, not `4十五年`.
+    let drafts: Vec<&str> = verifier
+        .scorer()
+        .seen
+        .iter()
+        .map(|r| r.draft.as_str())
+        .collect();
+    assert_eq!(drafts, ["四十五年", "45年"]);
 
-    // Full-width digits are admitted as the model writes them.
+    // Full-width digits are written as the model writes them.
     let wide = verify(
         OracleScorer::new().with("よんじゅうごねん", "４５年"),
         "よんじゅうごねん",
     );
     assert_eq!(wide.text(), "４５年");
+
+    // The dictionary lane's own draft is what it was: the number is only
+    // found by a search that asks for digits.
+    assert_eq!(result.draft, "四十五年");
 }
 
 #[test]

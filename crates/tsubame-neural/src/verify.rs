@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tsubame_core::{Candidate, Dictionary, Entry, Session};
+use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
 use crate::admit::{self, Admission};
 use crate::scorer::{Disagreement, ScoreError, ScoreRequest, Scorer, Usage};
@@ -292,6 +292,17 @@ impl<S: Scorer> Verifier<S> {
     /// Verifies the conversion of `request.reading`.
     pub fn verify(&mut self, request: &VerifyRequest) -> Verified {
         let started = Instant::now();
+        // A search for a text with digits in it is offered the numbers the
+        // reading spells (`45` for `よんじゅうご`), unless the options say
+        // that every result is to be made of dictionary words.
+        let numbers = self.options.admission.numbers;
+        if numbers != self.session.rewriter().is_on() {
+            self.session.set_rewriter(if numbers {
+                Rewriter::default()
+            } else {
+                Rewriter::off()
+            });
+        }
         self.session.set_left_context(&request.left_context);
         self.session.set_reading(&request.reading);
         let sync_draft = self.session.best();
