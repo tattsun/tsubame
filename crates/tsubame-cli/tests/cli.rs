@@ -735,4 +735,87 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert!(stdout(&run(&["learning", "clear"])).contains("forgot 0 learned"));
     assert!(!run(&["learning"]).status.success());
     assert!(!run(&["learning", "status", "extra"]).status.success());
+
+    // The settings, and the key table among them.
+    let listed = stdout(&run(&["settings"]));
+    assert!(
+        listed.contains("keys.preset = ms-ime (the default)"),
+        "{listed}"
+    );
+    assert!(
+        stdout(&run(&["settings", "set", "keys.preset", "ATOK"]))
+            .contains("keys.preset is now atok")
+    );
+    assert_eq!(stdout(&run(&["settings", "get", "keys.preset"])), "atok\n");
+    assert!(
+        !run(&["settings", "set", "keys.preset", "foo"])
+            .status
+            .success()
+    );
+    assert!(!run(&["settings", "set", "nothing", "x"]).status.success());
+    assert!(!run(&["settings", "get"]).status.success());
+    // A keymap as Google Japanese Input exports it, with a line tsubame
+    // cannot use.
+    let keymap = ws.dir.join("keymap.txt");
+    std::fs::write(
+        &keymap,
+        "status\tkey\tcommand\r\n\
+         Composition\tCtrl k\tCommit\r\n\
+         Prediction\tTab\tCommit\r\n",
+    )
+    .unwrap();
+    let keymap = keymap.to_string_lossy().into_owned();
+    let output = run(&["keys", "import", &keymap]);
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert!(
+        report.contains("1 bindings, laid over the atok preset"),
+        "{report}"
+    );
+    let problems = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        problems.contains("line 3: tsubame has no `Prediction` stage"),
+        "{problems}"
+    );
+    assert_eq!(
+        stdout(&run(&["keys", "export"])),
+        "status\tkey\tcommand\nComposition\tCtrl k\tCommit\nPrediction\tTab\tCommit\n"
+    );
+    let shown = stdout(&run(&["keys", "show"]));
+    assert!(shown.contains("\nComposition\tCtrl k\tCommit\n"), "{shown}");
+    assert!(
+        shown.contains("\nComposition\tHenkan\tConvert\n"),
+        "{shown}"
+    );
+    // A whole table says everything: nothing of a preset is left, and
+    // the user is told what that costs.
+    let output = run(&["keys", "import", &keymap, "--complete"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no key turns Japanese input on"));
+    assert_eq!(
+        stdout(&run(&["keys", "preset"])).lines().next(),
+        Some("none")
+    );
+    assert_eq!(
+        stdout(&run(&["keys", "show"])),
+        "status\tkey\tcommand\nComposition\tCtrl k\tCommit\n"
+    );
+    // Saved by the host into files of the user's data.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !(std::fs::read_to_string(user_dir.join("keys.tsv"))
+        .is_ok_and(|text| text.contains("Ctrl k"))
+        && std::fs::read_to_string(user_dir.join("settings.tsv"))
+            .is_ok_and(|text| text.contains("keys.preset\tnone")))
+    {
+        assert!(std::time::Instant::now() < deadline, "nothing was saved");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(stdout(&run(&["keys", "reset"])).contains("back to the ms-ime preset"));
+    assert_eq!(
+        stdout(&run(&["settings", "get", "keys.preset"])),
+        "ms-ime\n"
+    );
+    assert_eq!(stdout(&run(&["keys", "export"])), "");
+    assert!(!run(&["keys", "preset", "emacs"]).status.success());
+    assert!(!run(&["keys"]).status.success());
 }

@@ -39,6 +39,7 @@ mod conn;
 pub mod event;
 pub mod late;
 pub mod neural;
+pub mod settings;
 pub mod userdata;
 
 use std::collections::HashMap;

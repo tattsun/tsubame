@@ -52,9 +52,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::key::{Key, KeyEvent};
 
-/// The longest table that is read, in bytes. A full table of Google
-/// Japanese Input is about 6 KB.
-pub const MAX_TABLE_BYTES: usize = 32 * 1024;
+/// The longest table that is read, in bytes: the longest the setting
+/// takes. A full table of Google Japanese Input is about 6 KB.
+pub const MAX_TABLE_BYTES: usize = tsubame_ipc::settings::MAX_KEY_TABLE_BYTES;
 
 /// The most lines of a table that are read.
 pub const MAX_TABLE_LINES: usize = 1024;
@@ -921,6 +921,15 @@ mod tests {
             }
             assert_eq!(bound.len(), keymap.len(), "{}", preset.name());
         }
+    }
+
+    #[test]
+    fn the_presets_are_the_choices_of_the_setting() {
+        use tsubame_ipc::settings::{KEYS_PRESET, spec};
+        let setting = spec(KEYS_PRESET).unwrap();
+        let names: Vec<&str> = Preset::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(setting.choices(), names);
+        assert_eq!(setting.default, Preset::default().name());
     }
 
     #[test]

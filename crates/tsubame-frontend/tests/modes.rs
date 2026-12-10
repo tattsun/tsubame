@@ -128,7 +128,10 @@ fn full_width_alphanumeric_types_the_keys_full_width() {
     rig.document.clear();
     let out = rig.press(shifted(Key::NonConvert));
     assert!(out.mode_changed);
-    assert!(!rig.machine.is_open(), "half-width alphanumeric is direct input");
+    assert!(
+        !rig.machine.is_open(),
+        "half-width alphanumeric is direct input"
+    );
     rig.type_keys("ok");
     assert_eq!(rig.document, "ok");
     rig.press(shifted(Key::NonConvert));
@@ -185,7 +188,9 @@ fn half_width_alphanumeric_set_from_outside_is_direct_input() {
     let mut rig = Rig::new();
     // An application asks for half-width alphanumeric input with Japanese
     // input on.
-    let out = rig.machine.set_input_mode(InputMode::HalfAlphanumeric, &mut rig.engine);
+    let out = rig
+        .machine
+        .set_input_mode(InputMode::HalfAlphanumeric, &mut rig.engine);
     assert!(out.mode_changed && out.commit.is_none());
     assert!(rig.machine.is_open() && !rig.machine.typing_japanese());
     rig.type_keys("ok");
@@ -197,7 +202,9 @@ fn half_width_alphanumeric_set_from_outside_is_direct_input() {
     rig.type_keys("ne");
     assert_eq!(rig.preedit(), "ね");
     // Set from outside in the middle of a composition: it is committed.
-    let out = rig.machine.set_input_mode(InputMode::HalfAlphanumeric, &mut rig.engine);
+    let out = rig
+        .machine
+        .set_input_mode(InputMode::HalfAlphanumeric, &mut rig.engine);
     rig.apply(&out);
     assert_eq!(rig.document, "okね");
     assert_eq!(rig.machine.phase(), Phase::Idle);
