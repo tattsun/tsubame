@@ -61,6 +61,17 @@ pub enum Key {
     /// The other function keys, F1 to F5 and F11 to F24. Without a binding
     /// they are the application's, at every stage.
     Function(u8),
+    /// The カタカナ/ひらがな key of a Japanese keyboard, pressed without
+    /// Shift (`Hiragana` in a key table).
+    HiraganaKey,
+    /// The same key with Shift, which Windows reports as a key of its own
+    /// (`Katakana` in a key table).
+    KatakanaKey,
+    /// 英数 of a Japanese keyboard (`Eisu` in a key table). With Shift it
+    /// is Caps Lock.
+    Eisu,
+    /// Caps Lock. Without a binding it is the system's, as it always was.
+    CapsLock,
     /// Switch between Japanese and direct input (半角/全角, or Alt+` on a
     /// keyboard without that key).
     ToggleMode,
@@ -68,7 +79,8 @@ pub enum Key {
     ModeOn,
     /// Switch to direct input.
     ModeOff,
-    /// Shift, Ctrl, Alt, the Windows keys and the lock keys on their own.
+    /// Shift, Ctrl, Alt, the Windows keys, and Num Lock, Scroll Lock and
+    /// the kana lock on their own.
     Modifier,
     /// Any other key: function keys, media keys, keys the input method has
     /// no use for. Never eaten.
@@ -198,7 +210,6 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         vk::SHIFT
         | vk::CONTROL
         | vk::MENU
-        | vk::CAPITAL
         | vk::KANA
         | vk::LWIN
         | vk::RWIN
@@ -211,8 +222,12 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         // way to press it. Layouts that know this report it as VK_KANJI;
         // this covers the ones that do not.
         vk::OEM_3 if raw.alt && !raw.ctrl => Key::ToggleMode,
-        vk::IME_ON | vk::DBE_HIRAGANA | vk::DBE_KATAKANA => Key::ModeOn,
-        vk::IME_OFF | vk::DBE_ALPHANUMERIC => Key::ModeOff,
+        vk::IME_ON => Key::ModeOn,
+        vk::IME_OFF => Key::ModeOff,
+        vk::DBE_HIRAGANA => Key::HiraganaKey,
+        vk::DBE_KATAKANA => Key::KatakanaKey,
+        vk::DBE_ALPHANUMERIC => Key::Eisu,
+        vk::CAPITAL => Key::CapsLock,
         vk::CONVERT => Key::Convert,
         vk::NONCONVERT => Key::NonConvert,
         vk::SPACE => Key::Space,
@@ -373,9 +388,13 @@ mod tests {
             assert_eq!(translate(raw(code, None)).key, Key::ToggleMode);
         }
         assert_eq!(translate(raw(vk::IME_ON, None)).key, Key::ModeOn);
-        assert_eq!(translate(raw(vk::DBE_HIRAGANA, None)).key, Key::ModeOn);
         assert_eq!(translate(raw(vk::IME_OFF, None)).key, Key::ModeOff);
-        assert_eq!(translate(raw(vk::DBE_ALPHANUMERIC, None)).key, Key::ModeOff);
+        // The mode keys of a Japanese keyboard are named, not interpreted:
+        // what they do is the key table's business.
+        assert_eq!(translate(raw(vk::DBE_HIRAGANA, None)).key, Key::HiraganaKey);
+        assert_eq!(translate(raw(vk::DBE_KATAKANA, None)).key, Key::KatakanaKey);
+        assert_eq!(translate(raw(vk::DBE_ALPHANUMERIC, None)).key, Key::Eisu);
+        assert_eq!(translate(raw(vk::CAPITAL, None)).key, Key::CapsLock);
 
         // Alt+` toggles; ` alone types, and Ctrl+Alt+` is somebody's
         // shortcut.
@@ -399,7 +418,6 @@ mod tests {
             vk::SHIFT,
             vk::CONTROL,
             vk::MENU,
-            vk::CAPITAL,
             vk::LWIN,
             vk::RWIN,
             0xA0,

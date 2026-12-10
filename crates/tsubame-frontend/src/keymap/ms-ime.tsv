@@ -24,6 +24,26 @@ DirectInput	Henkan	IMEOn
 DirectInput	Shift Henkan	IMEOn
 Precomposition	Space	InsertSpace
 Precomposition	Ctrl Backspace	Undo
+# Input modes: the keys of Microsoft's "Microsoft IME" key template.
+DirectInput	Hiragana	InputModeHiragana
+DirectInput	Katakana	InputModeFullKatakana
+DirectInput	Eisu	ToggleAlphanumericMode
+DirectInput	Ctrl CapsLock	InputModeHiragana
+DirectInput	Shift Muhenkan	ToggleAlphanumericWidth
+Precomposition	Hiragana	InputModeHiragana
+Precomposition	Katakana	InputModeFullKatakana
+Precomposition	Eisu	ToggleAlphanumericMode
+Precomposition	Ctrl CapsLock	InputModeHiragana
+Precomposition	Muhenkan	InputModeSwitchKanaType
+Precomposition	Shift Muhenkan	ToggleAlphanumericWidth
+Composition	Hiragana	InputModeHiragana
+Composition	Katakana	InputModeFullKatakana
+Composition	Eisu	ToggleAlphanumericMode
+Composition	Ctrl CapsLock	InputModeHiragana
+Conversion	Hiragana	InputModeHiragana
+Conversion	Katakana	InputModeFullKatakana
+Conversion	Eisu	ToggleAlphanumericMode
+Conversion	Ctrl CapsLock	InputModeHiragana
 Composition	Backspace	Backspace
 Composition	Shift Backspace	Backspace
 Composition	Ctrl Backspace	Backspace

@@ -30,10 +30,13 @@
 //!
 //! # Presets and the user's table
 //!
-//! A [`Preset`] is a complete table that ships with tsubame. The user's
-//! own table is laid over one: each of its lines replaces the preset's
-//! binding of the same key at the same stage, or adds one. Everything else
-//! stays as the preset has it.
+//! A [`Preset`] is a complete table that ships with tsubame: Microsoft
+//! IME's keys (the default), ATOK's and Kotoeri's as Google Japanese Input
+//! has them, and an empty one. The user's own table is laid over one: each
+//! of its lines replaces the preset's binding of the same key at the same
+//! stage, or adds one. Everything else stays as the preset has it. A
+//! complete table exported from Google Japanese Input is best laid over
+//! the empty preset, so that it says everything.
 //!
 //! # Untrusted input
 //!
@@ -177,6 +180,31 @@ pub enum Action {
     Shrink,
     /// Make the focused phrase one character longer.
     Expand,
+    /// Discard what is being typed or converted, and switch Japanese input
+    /// off.
+    CancelAndImeOff,
+    /// Hiragana mode, switching Japanese input on.
+    ModeHiragana,
+    /// Katakana mode, switching Japanese input on.
+    ModeKatakana,
+    /// Half-width katakana mode, switching Japanese input on.
+    ModeHalfKatakana,
+    /// Full-width alphanumeric mode, switching Japanese input on.
+    ModeFullAlphanumeric,
+    /// Half-width alphanumeric: direct input, as [`Action::ImeOff`].
+    ModeHalfAlphanumeric,
+    /// Hiragana, katakana, half-width katakana in turn (hiragana from any
+    /// other mode).
+    ModeCycleKana,
+    /// Half-width alphanumeric from a kana mode, hiragana from anything
+    /// else.
+    ModeToggleAlphanumeric,
+    /// Half-width alphanumeric from full-width, full-width from anything
+    /// else.
+    ModeToggleWidth,
+    /// Hiragana (from any kana mode or direct input), then full-width
+    /// alphanumeric, then half-width alphanumeric, in turn.
+    ModeCycleAlphanumeric,
 }
 
 const ANY: u8 = 0b1111;
@@ -253,28 +281,67 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
     (Action::FocusLast, "SegmentFocusLast", &[], CONVERTING),
     (Action::Shrink, "SegmentWidthShrink", &[], CONVERTING),
     (Action::Expand, "SegmentWidthExpand", &[], CONVERTING),
+    (Action::CancelAndImeOff, "CancelAndIMEOff", &[], ANY),
+    (
+        Action::ModeHiragana,
+        "InputModeHiragana",
+        &["CompositionModeHiragana"],
+        ANY,
+    ),
+    (
+        Action::ModeKatakana,
+        "InputModeFullKatakana",
+        &["CompositionModeFullKatakana"],
+        ANY,
+    ),
+    (
+        Action::ModeHalfKatakana,
+        "InputModeHalfKatakana",
+        &["CompositionModeHalfKatakana"],
+        ANY,
+    ),
+    (
+        Action::ModeFullAlphanumeric,
+        "InputModeFullAlphanumeric",
+        &["CompositionModeFullAlphanumeric"],
+        ANY,
+    ),
+    (
+        Action::ModeHalfAlphanumeric,
+        "InputModeHalfAlphanumeric",
+        &["CompositionModeHalfAlphanumeric"],
+        ANY,
+    ),
+    (
+        Action::ModeCycleKana,
+        "InputModeSwitchKanaType",
+        &["CompositionModeSwitchKanaType"],
+        ANY,
+    ),
+    (
+        Action::ModeToggleAlphanumeric,
+        "ToggleAlphanumericMode",
+        &[],
+        ANY,
+    ),
+    // Not commands of Google Japanese Input: mode keys of Microsoft IME's
+    // templates that it has no command for.
+    (Action::ModeToggleWidth, "ToggleAlphanumericWidth", &[], ANY),
+    (
+        Action::ModeCycleAlphanumeric,
+        "CycleAlphanumericMode",
+        &[],
+        ANY,
+    ),
 ];
 
 /// Commands of Google Japanese Input that tsubame does not have. A line
 /// with one of them is reported as such, not as a typing mistake.
 const NOT_HERE: &[&str] = &[
-    "CancelAndIMEOff",
     "CommitFirstSuggestion",
     "CommitOnlyFirstSegment",
-    "CompositionModeFullAlphanumeric",
-    "CompositionModeFullKatakana",
-    "CompositionModeHalfAlphanumeric",
-    "CompositionModeHalfKatakana",
-    "CompositionModeHiragana",
-    "CompositionModeSwitchKanaType",
     "ConvertWithoutHistory",
     "DeleteSelectedCandidate",
-    "InputModeFullAlphanumeric",
-    "InputModeFullKatakana",
-    "InputModeHalfAlphanumeric",
-    "InputModeHalfKatakana",
-    "InputModeHiragana",
-    "InputModeSwitchKanaType",
     "InsertAlternateSpace",
     "InsertFullSpace",
     "InsertHalfSpace",
@@ -285,7 +352,6 @@ const NOT_HERE: &[&str] = &[
     "Reconvert",
     "ReportBug",
     "Revert",
-    "ToggleAlphanumericMode",
     "ZeroQuerySuggestion",
 ];
 
@@ -319,9 +385,9 @@ impl Action {
 /// A character key is named by its character. With Ctrl held a letter is
 /// named in lower case, with Shift as a modifier (`Ctrl Shift r`); any
 /// other character already says whether Shift was held (`@`), so Shift is
-/// not part of its name. The keys that switch modes on a Japanese keyboard
-/// are bound without modifiers, as Windows reports them with whatever was
-/// held.
+/// not part of its name. 半角/全角 and the ON and OFF keys are bound
+/// without modifiers, as Windows reports them with whatever was held; so is
+/// Katakana, which is what the カタカナ/ひらがな key reports with Shift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Chord {
     /// The key.
@@ -349,6 +415,8 @@ impl Chord {
                 chord.ctrl = false;
                 chord.alt = false;
             }
+            // Shift is what makes the key report itself as this one.
+            Key::KatakanaKey => chord.shift = false,
             Key::Char(c) if c.is_ascii_alphabetic() => {
                 chord.key = Key::Char(c.to_ascii_lowercase());
             }
@@ -453,6 +521,10 @@ const KEY_NAMES: &[(Key, &[&str])] = &[
     ),
     (Key::ModeOn, &["ON"]),
     (Key::ModeOff, &["OFF"]),
+    (Key::HiraganaKey, &["Hiragana", "Kana"]),
+    (Key::KatakanaKey, &["Katakana"]),
+    (Key::Eisu, &["Eisu"]),
+    (Key::CapsLock, &["CapsLock"]),
 ];
 
 fn key_named(name: &str) -> Option<Key> {
@@ -516,16 +588,27 @@ pub enum Preset {
     /// Microsoft IME's keys: the default.
     #[default]
     MsIme,
+    /// ATOK's keys, as Google Japanese Input has them, with the mode keys
+    /// of Microsoft IME's ATOK template.
+    Atok,
+    /// Kotoeri's keys (macOS), as Google Japanese Input has them.
+    Kotoeri,
+    /// No keys at all: for a complete table of the user's own, such as
+    /// one exported from Google Japanese Input.
+    None,
 }
 
 impl Preset {
     /// Every preset.
-    pub const ALL: [Preset; 1] = [Preset::MsIme];
+    pub const ALL: [Preset; 4] = [Preset::MsIme, Preset::Atok, Preset::Kotoeri, Preset::None];
 
     /// The name a setting gives it.
     pub fn name(self) -> &'static str {
         match self {
             Preset::MsIme => "ms-ime",
+            Preset::Atok => "atok",
+            Preset::Kotoeri => "kotoeri",
+            Preset::None => "none",
         }
     }
 
@@ -540,15 +623,17 @@ impl Preset {
     pub fn table(self) -> &'static str {
         match self {
             Preset::MsIme => include_str!("ms-ime.tsv"),
+            Preset::Atok => include_str!("atok.tsv"),
+            Preset::Kotoeri => include_str!("kotoeri.tsv"),
+            Preset::None => "",
         }
     }
 
     /// The preset's key map, built once.
     pub fn keymap(self) -> Arc<Keymap> {
-        static MS_IME: OnceLock<Arc<Keymap>> = OnceLock::new();
-        let cell = match self {
-            Preset::MsIme => &MS_IME,
-        };
+        static MAPS: [OnceLock<Arc<Keymap>>; Preset::ALL.len()] =
+            [const { OnceLock::new() }; Preset::ALL.len()];
+        let cell = &MAPS[self as usize];
         Arc::clone(cell.get_or_init(|| {
             let (keymap, _) = Keymap::default().overlaid(self.table());
             Arc::new(keymap)
@@ -614,6 +699,10 @@ fn place(stage: Stage, chord: Chord) -> Option<usize> {
                 Key::ToggleMode => 22,
                 Key::ModeOn => 23,
                 Key::ModeOff => 24,
+                Key::HiraganaKey => 25,
+                Key::KatakanaKey => 26,
+                Key::Eisu => 27,
+                Key::CapsLock => 28,
                 Key::Modifier | Key::Other | Key::Char(_) | Key::Function(_) => return None,
             };
             128 + 25 + number
@@ -813,8 +902,24 @@ mod tests {
         for preset in Preset::ALL {
             let (keymap, problems) = Keymap::default().overlaid(preset.table());
             assert_eq!(problems, [], "{}", preset.name());
-            assert!(keymap.len() > 50, "{}", preset.name());
+            assert_eq!(keymap.is_empty(), preset == Preset::None);
             assert_eq!(*preset.keymap(), keymap);
+            assert_eq!(Preset::parse(preset.name()), Some(preset));
+            // No line is overridden by a later one that says something
+            // else (two names of one key may say the same).
+            let mut bound = std::collections::HashMap::new();
+            for line in preset.table().lines() {
+                let (one, _) = Keymap::default().overlaid(line);
+                for (stage, chord, action) in one.bindings() {
+                    let before = bound.insert((stage, chord), action);
+                    assert!(
+                        before.is_none_or(|before| before == action),
+                        "{}: {line}",
+                        preset.name()
+                    );
+                }
+            }
+            assert_eq!(bound.len(), keymap.len(), "{}", preset.name());
         }
     }
 

@@ -131,6 +131,7 @@ use crate::kana::{
 };
 use crate::key::{Key, KeyEvent};
 use crate::keymap::{Action, Keymap, Preset, Stage};
+use crate::mode::InputMode;
 use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle};
 
 /// Candidates shown at once. They are picked with the keys 1 to 9.
@@ -184,7 +185,7 @@ pub struct Outcome {
     /// from before the event. After a commit, a preedit that is there
     /// belongs to a new composition.
     pub changed: bool,
-    /// Whether [`Machine::is_open`] changed.
+    /// Whether [`Machine::is_open`] or [`Machine::input_mode`] changed.
     pub mode_changed: bool,
     /// The last commit is taken back (Ctrl+Backspace): this is the text
     /// it put into the document. If that text is still right in front of
@@ -774,6 +775,9 @@ struct Last {
 pub struct Machine {
     /// Japanese input (true) or direct input (false).
     open: bool,
+    /// What typing produces while Japanese input is on. Half-width
+    /// alphanumeric is direct input whatever `open` says.
+    mode: InputMode,
     policy: Policy,
     /// Whether the engine could convert when last asked. Decides whether a
     /// key that would start a composition is eaten; only changed where that
@@ -840,6 +844,7 @@ impl Machine {
     pub fn new(open: bool) -> Self {
         Machine {
             open,
+            mode: InputMode::default(),
             policy: Policy::Normal,
             engine_ok: false,
             state: State::Idle,
@@ -865,7 +870,7 @@ impl Machine {
 
     /// The stage keys are looked up at.
     fn stage(&self) -> Stage {
-        if !self.open {
+        if !self.typing_japanese() {
             return Stage::Direct;
         }
         match self.state {
@@ -904,8 +909,17 @@ impl Machine {
                 Stage::Idle if !self.engine_ok => Input::Pass,
                 _ => Input::Type(c),
             },
-            // Keys that no table binds by default stay the application's.
-            (_, Key::Function(_) | Key::Insert) => Input::Pass,
+            // Keys that a table leaves unbound stay the application's (and
+            // the system's: Caps Lock), at every stage.
+            (
+                _,
+                Key::Function(_)
+                | Key::Insert
+                | Key::CapsLock
+                | Key::HiraganaKey
+                | Key::KatakanaKey
+                | Key::Eisu,
+            ) => Input::Pass,
             // With a composition on screen every other key is ours: one
             // that reached the application would act on a document that
             // has unfinished text in it.
@@ -914,9 +928,22 @@ impl Machine {
         }
     }
 
-    /// Whether Japanese input is on.
+    /// Whether Japanese input is on. In half-width alphanumeric mode it
+    /// may be on and type nothing but direct input
+    /// ([`Machine::typing_japanese`]).
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The input mode: what typing produces while Japanese input is on.
+    pub fn input_mode(&self) -> InputMode {
+        self.mode
+    }
+
+    /// Whether keys are composed: Japanese input is on, in a mode other
+    /// than half-width alphanumeric (or a composition is still on screen).
+    pub fn typing_japanese(&self) -> bool {
+        self.open && (self.mode != InputMode::HalfAlphanumeric || self.state != State::Idle)
     }
 
     /// The policy of the place that has the focus.
@@ -947,13 +974,16 @@ impl Machine {
     pub fn preedit(&self) -> Option<Preedit> {
         let (spans, caret) = match &self.state {
             State::Idle => return None,
-            State::Composing(typing) => (
-                vec![Span {
-                    text: typing.display(),
-                    style: SpanStyle::Input,
-                }],
-                Some(typing.caret()),
-            ),
+            State::Composing(typing) => {
+                let (text, caret) = self.shown(typing);
+                (
+                    vec![Span {
+                        text,
+                        style: SpanStyle::Input,
+                    }],
+                    Some(caret),
+                )
+            }
             State::Converting(conversion) => (
                 conversion
                     .segments
@@ -1008,9 +1038,32 @@ impl Machine {
         // Whatever was committed last, only Ctrl+Backspace takes it back.
         let undo = self.undo.take();
         let last = self.last.take();
+        let mode_after = match input {
+            Input::Act(action) => self.mode_after(action),
+            _ => None,
+        };
+        if let Some(target) = mode_after {
+            self.switch_input_mode(target, engine, &mut out);
+            return out;
+        }
         match input {
-            Input::Act(Action::ImeOn) => self.switch_mode(true, engine, &mut out),
+            Input::Act(Action::ImeOn) => {
+                self.switch_mode(true, engine, &mut out);
+                if self.mode == InputMode::HalfAlphanumeric {
+                    // On means typing Japanese.
+                    self.mode = InputMode::Hiragana;
+                    out.mode_changed = true;
+                }
+            }
             Input::Act(Action::ImeOff) => self.switch_mode(false, engine, &mut out),
+            Input::Act(Action::CancelAndImeOff) => {
+                if self.state != State::Idle {
+                    self.state = State::Idle;
+                    self.abandon(engine);
+                    out.changed = true;
+                }
+                self.switch_mode(false, engine, &mut out);
+            }
             _ => {
                 self.state = match std::mem::replace(&mut self.state, State::Idle) {
                     State::Idle => match (input, last) {
@@ -1148,7 +1201,7 @@ impl Machine {
         let text = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
-                let text = typing.display();
+                let text = self.shown(&typing).0;
                 if typing.gather() {
                     self.synced = None;
                 }
@@ -1173,6 +1226,105 @@ impl Machine {
         let mut out = Outcome::default();
         self.switch_mode(open, engine, &mut out);
         out
+    }
+
+    /// Something other than a key chose an input mode (the system's mode
+    /// indicator, an application). Unlike a key it does not switch
+    /// Japanese input on: that is [`Machine::set_open`]'s business.
+    pub fn set_input_mode(&mut self, mode: InputMode, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        if mode == self.mode {
+            return out;
+        }
+        if mode == InputMode::HalfAlphanumeric && self.state != State::Idle {
+            // Direct input from here: what was typed is committed, as
+            // switching off commits it.
+            let finished = self.finish(engine);
+            if let Some(text) = &finished.commit {
+                out.add_commit(text);
+            }
+            out.changed = true;
+        }
+        self.restyle(mode, &mut out);
+        out
+    }
+
+    /// Where a mode action goes from the mode the machine is in: a mode,
+    /// or `None` for direct input. Not a mode action: `None` at the outer
+    /// level.
+    fn mode_after(&self, action: Action) -> Option<Option<InputMode>> {
+        use InputMode::{FullAlphanumeric, FullKatakana, HalfKatakana, Hiragana};
+        let current = self.typing_japanese().then_some(self.mode);
+        let kana = current.is_some_and(InputMode::is_kana);
+        Some(match action {
+            Action::ModeHiragana => Some(Hiragana),
+            Action::ModeKatakana => Some(FullKatakana),
+            Action::ModeHalfKatakana => Some(HalfKatakana),
+            Action::ModeFullAlphanumeric => Some(FullAlphanumeric),
+            Action::ModeHalfAlphanumeric => None,
+            Action::ModeCycleKana => Some(match current {
+                Some(mode) if kana => mode.next_kana(),
+                _ => Hiragana,
+            }),
+            Action::ModeToggleAlphanumeric => (!kana).then_some(Hiragana),
+            Action::ModeToggleWidth => {
+                (current != Some(FullAlphanumeric)).then_some(FullAlphanumeric)
+            }
+            Action::ModeCycleAlphanumeric => match current {
+                Some(FullAlphanumeric) => None,
+                Some(_) => Some(FullAlphanumeric),
+                None => Some(Hiragana),
+            },
+            _ => return None,
+        })
+    }
+
+    /// A mode key: switches to `target`, switching Japanese input on for
+    /// it, or off for direct input (`None`).
+    fn switch_input_mode(
+        &mut self,
+        target: Option<InputMode>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        let Some(mode) = target else {
+            self.switch_mode(false, engine, out);
+            return;
+        };
+        if !self.open {
+            self.switch_mode(true, engine, out);
+        }
+        self.restyle(mode, out);
+    }
+
+    /// Takes `mode` on. A composition on screen stays, and is shown in the
+    /// new mode from now on.
+    fn restyle(&mut self, mode: InputMode, out: &mut Outcome) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        out.mode_changed = true;
+        if let State::Composing(typing) = &mut self.state {
+            if mode != InputMode::FullAlphanumeric {
+                // Keys are kana again from here.
+                typing.latin = None;
+            }
+            out.changed = true;
+        }
+    }
+
+    /// A composition's text and caret as the input mode shows them.
+    fn shown(&self, typing: &Typing) -> (String, usize) {
+        let text = typing.display();
+        let caret = typing.caret();
+        if self.mode == InputMode::Hiragana {
+            return (text, caret);
+        }
+        // Each character is shown on its own, so the part in front of the
+        // cursor is shown as the front of the whole.
+        let before: String = text.chars().take(caret).collect();
+        (self.mode.show(&text), count(&self.mode.show(&before)))
     }
 
     fn switch_mode(&mut self, open: bool, engine: &mut dyn Engine, out: &mut Outcome) {
@@ -1389,7 +1541,16 @@ impl Machine {
         // The host should see the commit against the reading it was made
         // from: after a Latin run or a move of the cursor it has less.
         let _ = self.synchronise(&mut typing, engine);
-        self.commit(typing.text(), engine, out);
+        if self.mode == InputMode::Hiragana {
+            self.commit(typing.text(), engine, out);
+        } else {
+            // The mode chose the spelling, not the user: the host is told
+            // that the composition is over, and learns nothing from it.
+            out.add_commit(&self.mode.show(&typing.text()));
+            out.changed = true;
+            self.abandon(engine);
+            self.undo = None;
+        }
     }
 
     /// Appends a typed character to the composition.
@@ -1402,15 +1563,17 @@ impl Machine {
     ) -> State {
         // A capital letter starts a Latin run. It lasts until the
         // composition ends or the cursor moves; and after two capitals or
-        // more (`PC`, `USB`) the next small letter is kana again.
-        if typing.latin.is_none() && c.is_ascii_uppercase() {
+        // more (`PC`, `USB`) the next small letter is kana again. In
+        // full-width alphanumeric mode everything is one.
+        let alphanumeric = self.mode == InputMode::FullAlphanumeric;
+        if typing.latin.is_none() && (c.is_ascii_uppercase() || alphanumeric) {
             typing.latin = Some(Latin {
                 start: typing.caret(),
                 capitals: 0,
             });
         }
         if let Some(mut latin) = typing.latin.take() {
-            let over = c.is_ascii_lowercase() && latin.capitals >= 2;
+            let over = c.is_ascii_lowercase() && latin.capitals >= 2 && !alphanumeric;
             if c.is_ascii_graphic() && !over {
                 latin.capitals = match c {
                     'A'..='Z' => latin.capitals + 1,
@@ -1449,7 +1612,7 @@ impl Machine {
                 let sent = sent.chars().next().unwrap_or(c);
                 if count(&typing.pending) >= MAX_UNSENT_KEYS {
                     typing.type_locally(c, sent);
-                    out.add_commit(&typing.display());
+                    out.add_commit(&self.shown(&typing).0);
                     return State::Idle;
                 }
                 typing.type_locally(c, sent);
@@ -2393,6 +2556,16 @@ mod tests {
                             },
                             _ => event,
                         };
+                        // Added since, with the input modes: with nothing
+                        // typed, 無変換 cycles the kana modes and Shift+無変換
+                        // the alphanumeric widths (from direct input too),
+                        // as Microsoft documents its key template.
+                        let nonconvert = key == Key::NonConvert && !event.ctrl && !event.alt;
+                        if nonconvert
+                            && (stage == Stage::Idle || (stage == Stage::Direct && event.shift))
+                        {
+                            continue;
+                        }
                         assert_eq!(
                             machine.decide(&event),
                             before_tables(stage, &event, last, engine_ok),

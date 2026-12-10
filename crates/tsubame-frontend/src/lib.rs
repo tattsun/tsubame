@@ -8,9 +8,10 @@
 //!
 //! * this crate decides **what a key does and what is displayed**: the
 //!   composition state machine ([`machine`]), the keys it understands
-//!   ([`key`]) and what they do ([`keymap`]), what it shows ([`view`]) and
-//!   how it talks to the engine host ([`engine`]). It is pure, safe Rust with no operating-system
-//!   calls, and its tests type through a real engine host on any platform;
+//!   ([`key`]) and what they do ([`keymap`]), the input modes ([`mode`]),
+//!   what it shows ([`view`]) and how it talks to the engine host
+//!   ([`engine`]). It is pure, safe Rust with no operating-system calls,
+//!   and its tests type through a real engine host on any platform;
 //! * the platform layer (`tsubame-tsf` on Windows) only translates: key
 //!   messages into [`key::KeyEvent`]s, [`machine::Outcome`]s into edits of
 //!   the application's document, [`view::CandidatePage`]s into a window.
@@ -26,10 +27,12 @@ pub mod kana;
 pub mod key;
 pub mod keymap;
 pub mod machine;
+pub mod mode;
 pub mod view;
 
 pub use engine::{Engine, EngineError, HostEngine};
 pub use key::{Key, KeyEvent, RawKey, translate};
 pub use keymap::{Action, Keymap, Preset, Stage};
 pub use machine::{Machine, Outcome, Phase, Policy, Stats};
+pub use mode::InputMode;
 pub use view::{CandidatePage, Preedit, Span, SpanStyle};

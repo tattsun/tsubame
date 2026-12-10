@@ -1,0 +1,138 @@
+# Key bindings: ATOK.
+#
+# Google Japanese Input's ATOK keymap, translated line by line: Mozc's
+# src/data/keymap/atok.tsv at commit 2b9916deb8204f121a91e6ddad7bf88f0567d706
+# (Copyright 2010-2018 Google Inc., 3-clause BSD license; see
+# THIRD_PARTY_NOTICES). The format is the same (see src/keymap/mod.rs).
+#
+# Left out, because tsubame does not have the command: Tab
+# (PredictAndConvert), F2 (ConvertWithoutHistory), Ctrl+N while converting
+# (CommitOnlyFirstSegment), Shift+Henkan (Reconvert), Backspace with
+# nothing typed (Revert), Shift+Space with nothing typed
+# (InsertAlternateSpace: the key reaches the application, which types a
+# half-width space), F1 and F3 (ReportBug), Ctrl+F7 and Ctrl+F12 (dialogs).
+# Down while converting commits the first phrase in ATOK
+# (CommitOnlyFirstSegment); here it walks the candidates, as in the
+# Microsoft IME preset, until tsubame can do that.
+#
+# The keys that switch input modes follow Microsoft's documentation of
+# its IME's "ATOK" key template where Google's table has no line for them
+# or says otherwise (support.microsoft.com, "Microsoft Japanese IME",
+# keyboard shortcuts): the lines after the table from Google.
+status	key	command
+Composition	Backspace	Backspace
+Composition	Ctrl [	Cancel
+Composition	Ctrl @	ConvertToHalfAlphanumeric
+Composition	Ctrl g	Delete
+Composition	Ctrl h	Backspace
+Composition	Ctrl i	ConvertToFullKatakana
+Composition	Ctrl k	MoveCursorLeft
+Composition	Ctrl l	MoveCursorRight
+Composition	Ctrl Left	MoveCursorToBeginning
+Composition	Ctrl m	Commit
+Composition	Ctrl n	Commit
+Composition	Ctrl o	ConvertToHalfWidth
+Composition	Ctrl p	ConvertToFullAlphanumeric
+Composition	Ctrl Right	MoveCursorToEnd
+Composition	Ctrl Space	Convert
+Composition	Ctrl u	ConvertToHiragana
+Composition	Delete	Delete
+Composition	Down	Commit
+Composition	Eisu	ToggleAlphanumericMode
+Composition	Enter	Commit
+Composition	ESC	Cancel
+Composition	F10	ConvertToHalfAlphanumeric
+Composition	F6	ConvertToHiragana
+Composition	F7	ConvertToFullKatakana
+Composition	F8	ConvertToHalfWidth
+Composition	F9	ConvertToFullAlphanumeric
+Composition	Hankaku/Zenkaku	CancelAndIMEOff
+Composition	Henkan	Convert
+Composition	Hiragana	ToggleAlphanumericMode
+Composition	Kana	ToggleAlphanumericMode
+Composition	Kanji	CancelAndIMEOff
+Composition	Left	MoveCursorLeft
+Composition	Muhenkan	ToggleAlphanumericMode
+Composition	OFF	CancelAndIMEOff
+Composition	ON	IMEOn
+Composition	Right	MoveCursorRight
+Composition	Shift Henkan	Convert
+Composition	Shift Muhenkan	ToggleAlphanumericMode
+Composition	Shift Space	Convert
+Composition	Space	Convert
+Conversion	Backspace	Cancel
+Conversion	Ctrl [	Cancel
+Conversion	Ctrl @	ConvertToHalfAlphanumeric
+Conversion	Ctrl h	Cancel
+Conversion	Ctrl i	ConvertToFullKatakana
+Conversion	Ctrl k	SegmentWidthShrink
+Conversion	Ctrl l	SegmentWidthExpand
+Conversion	Ctrl Left	SegmentFocusFirst
+Conversion	Ctrl m	Commit
+Conversion	Ctrl o	ConvertToHalfWidth
+Conversion	Ctrl p	ConvertToFullAlphanumeric
+Conversion	Ctrl Right	SegmentFocusLast
+Conversion	Ctrl Shift Left	SegmentWidthShrink
+Conversion	Ctrl Shift Right	SegmentWidthExpand
+Conversion	Ctrl Space	ConvertNext
+Conversion	Ctrl u	ConvertToHiragana
+Conversion	Eisu	ToggleAlphanumericMode
+Conversion	Enter	Commit
+Conversion	ESC	Cancel
+Conversion	F10	ConvertToHalfAlphanumeric
+Conversion	F6	ConvertToHiragana
+Conversion	F7	ConvertToFullKatakana
+Conversion	F8	ConvertToHalfWidth
+Conversion	F9	ConvertToFullAlphanumeric
+Conversion	Hankaku/Zenkaku	CancelAndIMEOff
+Conversion	Henkan	ConvertNextPage
+Conversion	Hiragana	ToggleAlphanumericMode
+Conversion	Insert	Cancel
+Conversion	Kanji	CancelAndIMEOff
+Conversion	Left	SegmentWidthShrink
+Conversion	OFF	CancelAndIMEOff
+Conversion	ON	IMEOn
+Conversion	Right	SegmentWidthExpand
+Conversion	Shift Henkan	ConvertPrevPage
+Conversion	Shift Left	SegmentFocusLeft
+Conversion	Shift Right	SegmentFocusRight
+Conversion	Shift Space	ConvertNext
+Conversion	Shift Tab	ConvertPrev
+Conversion	Space	ConvertNext
+Conversion	Up	ConvertPrev
+DirectInput	Hankaku/Zenkaku	IMEOn
+DirectInput	Henkan	IMEOn
+DirectInput	Kanji	IMEOn
+DirectInput	Muhenkan	IMEOn
+DirectInput	ON	IMEOn
+Precomposition	Ctrl Backspace	Undo
+Precomposition	Eisu	ToggleAlphanumericMode
+Precomposition	F10	ToggleAlphanumericMode
+Precomposition	Hankaku/Zenkaku	CancelAndIMEOff
+Precomposition	Henkan	CancelAndIMEOff
+Precomposition	Kana	ToggleAlphanumericMode
+Precomposition	Kanji	CancelAndIMEOff
+Precomposition	Muhenkan	CancelAndIMEOff
+Precomposition	OFF	CancelAndIMEOff
+Precomposition	ON	IMEOn
+Precomposition	Space	InsertSpace
+# Microsoft IME's ATOK template: ひらがな toggles between hiragana and
+# alphanumeric, Ctrl+無変換 cycles the kana modes, Shift+無変換 cycles
+# hiragana, full-width and half-width alphanumeric.
+DirectInput	Hiragana	ToggleAlphanumericMode
+DirectInput	Ctrl Muhenkan	InputModeSwitchKanaType
+Precomposition	Ctrl Muhenkan	InputModeSwitchKanaType
+DirectInput	Shift Muhenkan	CycleAlphanumericMode
+Precomposition	Shift Muhenkan	CycleAlphanumericMode
+# Shared by both of Microsoft's templates: Shift+カタカナ/ひらがな is
+# katakana mode, Ctrl+Caps Lock the ひらがな key of a keyboard without one.
+DirectInput	Katakana	InputModeFullKatakana
+Precomposition	Katakana	InputModeFullKatakana
+Composition	Katakana	InputModeFullKatakana
+Conversion	Katakana	InputModeFullKatakana
+DirectInput	Ctrl CapsLock	InputModeHiragana
+Precomposition	Ctrl CapsLock	InputModeHiragana
+Composition	Ctrl CapsLock	InputModeHiragana
+Conversion	Ctrl CapsLock	InputModeHiragana
+# See above: Down while converting.
+Conversion	Down	CandidateNext
