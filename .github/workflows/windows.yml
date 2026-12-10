@@ -233,7 +233,7 @@ jobs:
                 echo
                 echo "$arch run:"
                 echo '```'
-                grep -E '^\s+(time\.|count\.(keys|keys_eaten|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics)=|link=|engine=)' \
+                grep -E '^\s+(time\.|count\.(keys|keys_eaten|keys_before_policy|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics|mode_switches|mode_clicks|ticks|updates_applied|commits_undone|resizes|retractions|retractions_failed)=|link=|engine=|indicator=|host_stalls=)' \
                   "evidence/probe-$arch.txt" | sed 's/^ *//' || true
                 echo '```'
               fi
@@ -251,7 +251,7 @@ jobs:
             Write-Host 'diagnose.ps1 raised an error'
             exit 1
           }
-          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame') {
+          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
               Write-Host "diagnose.ps1 did not print: $expected"
               exit 1

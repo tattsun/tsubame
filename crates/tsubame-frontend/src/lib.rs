@@ -29,5 +29,5 @@ pub mod view;
 
 pub use engine::{Engine, EngineError, HostEngine};
 pub use key::{Key, KeyEvent, RawKey, translate};
-pub use machine::{Machine, Outcome, Phase, Policy};
+pub use machine::{Machine, Outcome, Phase, Policy, Stats};
 pub use view::{CandidatePage, Preedit, Span, SpanStyle};

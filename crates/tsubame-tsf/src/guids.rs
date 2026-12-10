@@ -33,5 +33,18 @@ pub const DISPLAY_FOCUSED: GUID = GUID::from_u128(0x47f745e6_258b_4c80_868a_b6c5
 /// The window class of the candidate window.
 pub const CANDIDATE_WINDOW_CLASS: &str = "TsubameCandidateWindow";
 
+/// The window class of the window that is never shown and receives the
+/// timer ticks.
+pub const TICKER_WINDOW_CLASS: &str = "TsubameTicker";
+
+/// The preserved key that switches between Japanese and direct input with
+/// the key the keyboard layout reports as `VK_KANJI`:
+/// `{6D014601-9219-4BEB-996B-7F6A6C562C89}`.
+pub const PRESERVED_KANJI: GUID = GUID::from_u128(0x6d014601_9219_4beb_996b_7f6a6c562c89);
+
+/// The preserved key that does the same with Alt+` on a keyboard without
+/// a 半角/全角 key: `{6C71D07D-744E-406D-BD35-C092013BBE54}`.
+pub const PRESERVED_ALT_GRAVE: GUID = GUID::from_u128(0x6c71d07d_744e_406d_bd35_c092013bbe54);
+
 /// The file name of the DLL, for looking the loaded module up by name.
 pub const DLL_NAME: &str = "tsubame_tsf.dll";

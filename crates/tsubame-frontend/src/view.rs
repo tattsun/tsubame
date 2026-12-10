@@ -43,12 +43,25 @@ impl fmt::Debug for Span {
 pub struct Preedit {
     /// The text, in order. Never empty, and no span is empty.
     pub spans: Vec<Span>,
+    /// Where the cursor is, in characters from the start of the
+    /// composition; `None`: at the end.
+    pub caret: Option<usize>,
 }
 
 impl Preedit {
     /// The whole text.
     pub fn text(&self) -> String {
         self.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    /// Where the cursor is, in UTF-16 code units from the start of the
+    /// composition.
+    pub fn caret_utf16(&self) -> usize {
+        let text = self.text();
+        match self.caret {
+            Some(caret) => text.chars().take(caret).map(char::len_utf16).sum(),
+            None => text.encode_utf16().count(),
+        }
     }
 
     /// Where the focused span starts and ends, in UTF-16 code units from
@@ -120,20 +133,31 @@ mod tests {
                 span("𠮷野家", SpanStyle::Focused),
                 span("です", SpanStyle::Converted),
             ],
+            caret: None,
         };
         assert_eq!(preedit.text(), "今日は𠮷野家です");
         assert_eq!(preedit.focus_utf16(), (3, 7));
 
+        assert_eq!(preedit.caret_utf16(), 9);
+
         let typing = Preedit {
             spans: vec![span("にほんg", SpanStyle::Input)],
+            caret: Some(2),
         };
         assert_eq!(typing.focus_utf16(), (0, 4));
+        assert_eq!(typing.caret_utf16(), 2);
+        let rare = Preedit {
+            spans: vec![span("𠮷野家", SpanStyle::Input)],
+            caret: Some(1),
+        };
+        assert_eq!(rare.caret_utf16(), 2);
     }
 
     #[test]
     fn debug_output_has_sizes_not_text() {
         let preedit = Preedit {
             spans: vec![span("ひみつ", SpanStyle::Input)],
+            caret: None,
         };
         let page = CandidatePage {
             items: vec!["秘密".to_string()],

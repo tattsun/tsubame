@@ -24,15 +24,17 @@
 use core::ffi::c_void;
 use std::cell::RefCell;
 use std::sync::Once;
+use std::time::Instant;
 
 use tsubame_frontend::CandidatePage;
 use windows_sys::Win32::Foundation::{LRESULT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontW, DEFAULT_CHARSET, DeleteObject, EndPaint, FillRect,
-    GetDC, GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, HDC, HFONT,
-    HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
+    DEFAULT_CHARSET, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW,
+    GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, HDC, HFONT, HMONITOR, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -45,11 +47,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::com::{HWND, LPARAM, RECT, WPARAM, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
-use crate::trace::{self, Counter};
+use crate::trace::{self, Counter, Timer};
 use crate::{dll, guard};
 
 /// Text size in points.
 const FONT_POINTS: i32 = 11;
+
+/// What [`CandidateWindow::warm`] measures and draws: the kinds of
+/// characters a candidate list has.
+const WARM_UP_TEXT: &str = "1 あア漢字 9/9";
+
+/// Where the window is shown while it is prepared: where Windows itself
+/// keeps windows that are not to be seen.
+const OFF_SCREEN: i32 = -32000;
 
 /// What the window procedure needs to paint.
 struct Paint {
@@ -173,6 +183,66 @@ impl CandidateWindow {
         }
     }
 
+    /// Does, while nothing is waiting for it, the slow parts of the first
+    /// [`CandidateWindow::show`]: creating the font and using it for
+    /// Japanese text, and putting the window on screen once. The first
+    /// program to use a font after Windows has started waits for it to be
+    /// loaded; on a machine where nothing had drawn Japanese text yet the
+    /// first show took 84 ms on CI, which a key press would otherwise have
+    /// waited for. Windows keeps the font loaded for every program after
+    /// that.
+    pub fn warm(&self) {
+        let Some(cell) = self.paint() else { return };
+        let Ok(mut paint) = cell.try_borrow_mut() else {
+            return;
+        };
+        // SAFETY: plain calls on our own window with valid pointers; every
+        // object created here is deleted here, except the font, which the
+        // window keeps and deletes with itself.
+        unsafe {
+            if paint.font.is_null() {
+                let dpi = match GetDpiForWindow(self.window) {
+                    0 => 96,
+                    dpi => dpi,
+                };
+                paint.font = font(dpi);
+                paint.dpi = dpi;
+            }
+            // Measured, and drawn where nobody sees it: both are part of
+            // what the first use of a font costs.
+            let window = GetDC(self.window);
+            let memory = CreateCompatibleDC(window);
+            let bitmap = CreateCompatibleBitmap(window, 160, 40);
+            let surface = SelectObject(memory, bitmap);
+            let previous = SelectObject(memory, paint.font);
+            text_width(memory, WARM_UP_TEXT);
+            draw_text(memory, 0, 0, WARM_UP_TEXT);
+            SelectObject(memory, previous);
+            SelectObject(memory, surface);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(self.window, window);
+            // The first time a window is put on screen costs as well.
+            // One pixel, far outside every monitor, and hidden again at
+            // once: nobody sees it.
+            if IsWindowVisible(self.window) == 0 {
+                SetWindowPos(
+                    self.window,
+                    core::ptr::null_mut(),
+                    OFF_SCREEN,
+                    OFF_SCREEN,
+                    1,
+                    1,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+                ShowWindow(self.window, SW_HIDE);
+                // Where it is now says nothing about the monitor the text
+                // will be on.
+                paint.monitor = core::ptr::null_mut();
+            }
+        }
+    }
+
     /// Shows `page` next to `anchor`, the rectangle of the text the
     /// candidates are for, in screen coordinates.
     pub fn show(&self, page: &CandidatePage, anchor: RECT) {
@@ -225,28 +295,13 @@ impl CandidateWindow {
                     if !paint.font.is_null() {
                         DeleteObject(paint.font);
                     }
-                    let face = wide("Yu Gothic UI");
-                    paint.font = CreateFontW(
-                        -(FONT_POINTS * dpi as i32 / 72),
-                        0,
-                        0,
-                        0,
-                        400,
-                        0,
-                        0,
-                        0,
-                        DEFAULT_CHARSET as u32,
-                        0,
-                        0,
-                        CLEARTYPE_QUALITY as u32,
-                        0,
-                        face.as_ptr(),
-                    );
+                    paint.font = font(dpi);
                     paint.dpi = dpi;
                 }
                 paint.monitor = monitor;
             }
 
+            let measuring = Instant::now();
             let sizes = metrics(paint.dpi);
             let dc = GetDC(self.window);
             let previous = SelectObject(dc, paint.font);
@@ -281,6 +336,8 @@ impl CandidateWindow {
 
             paint.page = Some(page.clone());
             drop(paint);
+            trace::time(Timer::WindowMeasure, measuring.elapsed());
+            let placing = Instant::now();
             SetWindowPos(
                 self.window,
                 HWND_TOPMOST,
@@ -291,6 +348,7 @@ impl CandidateWindow {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             InvalidateRect(self.window, core::ptr::null(), 1);
+            trace::time(Timer::WindowPlace, placing.elapsed());
         }
         trace::count(Counter::WindowShown);
     }
@@ -303,6 +361,30 @@ impl Drop for CandidateWindow {
         unsafe {
             DestroyWindow(self.window);
         }
+    }
+}
+
+/// The font of the window at `dpi`.
+fn font(dpi: u32) -> HFONT {
+    let face = wide("Yu Gothic UI");
+    // SAFETY: the face name is NUL-terminated and outlives the call.
+    unsafe {
+        CreateFontW(
+            -(FONT_POINTS * dpi as i32 / 72),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            face.as_ptr(),
+        )
     }
 }
 

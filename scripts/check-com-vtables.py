@@ -42,6 +42,8 @@ ALIASES = {
     "HWND": "*void",
     "HKL": "*void",
     "BSTR": "*void",
+    "HICON": "*void",
+    "TfLBIClick": "i32",
     "PCWSTR": "*u16",
     "PWSTR": "*u16",
     "BOOL": "i32",
