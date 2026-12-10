@@ -398,6 +398,21 @@ jobs:
               exit 1
             }
           }
+      # The installed host's start, from launch until it converts, against a
+      # fixed piece of work timed on the same runner (see `tsubame bench ipc
+      # --help`); fails if the fastest of five starts is over the limit. On
+      # an endpoint of its own, beside the host the text service uses.
+      - name: Start-up of the installed host
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
+              --rounds 2 --starts 5 --start-limit 1.5 |
+            Tee-Object -FilePath evidence\start-up.txt
+          if ($LASTEXITCODE) { exit 1 }
       # The neural lane as installed: no model at first (checked above), then
       # the model fetched by the script a tester runs, then typing through
       # the installed host, which starts the installed inference program

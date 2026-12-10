@@ -45,7 +45,9 @@ pub(crate) fn encode<'a>(entries: impl Iterator<Item = (u32, &'a [u16], &'a str)
 
 /// Checks the section of `dict`: every id names an entry, and the order is
 /// the one [`encode`] writes. A dictionary that passes cannot make a lookup
-/// panic; one that fails only on the order would give wrong readings.
+/// panic; one that fails only on the order would give wrong readings. Does
+/// not rely on the entries having been verified (it may run at the same
+/// time): a damaged surface reads as empty here.
 pub(crate) fn verify(dict: &Dictionary) -> Result<(), String> {
     let index = Index::new(dict);
     let mut previous: Option<(&[u8], u32)> = None;

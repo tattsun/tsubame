@@ -290,6 +290,27 @@ up in the *failed* state and answers `EngineUnavailable`; it never converts
 with a dictionary that has not been verified, and it does not exit, so
 that a supervisor does not restart it in a loop.
 
+The parts of `verify` run at the same time, on three threads of the host
+(the checksum; the trie, the entries and the tables; the index of reverse
+lookup), and conversion waits for all of them, as it waited for the one
+pass before. The checks of structure therefore read bytes whose checksum
+is not confirmed yet. Each part reads only through bounds-checked slices
+and returns an error instead of panicking; a test damages every byte of a
+fixture dictionary in turn and runs each part on it, and a panic would
+still be caught and counted as a damaged file. If several parts fail, the
+error reported is the one the single pass would have reported.
+
+The checksum is FNV-1a: it finds damage (a truncated copy, a bad disk), not
+an attacker. Whoever can write the dictionary file can give it a valid
+checksum, and so can make every conversion say what they want, or make
+the host refuse to convert (keys then reach applications as typed). That
+was so before the checks ran at the same time and is so now. What they
+cannot do, before or after, is make the host read outside the file or
+crash it through a lookup: every lookup is bounds-checked, and the checks
+of structure all pass before the first conversion. On Windows the file is
+under `Program Files`, where writing it takes an administrator, who could
+as well replace the host program.
+
 ## The user's data
 
 Since protocol version 2 the host keeps a user dictionary and what it

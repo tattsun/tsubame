@@ -52,7 +52,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{Dictionary, Request, RomajiTable, Session};
+use tsubame_core::{Dictionary, Request, RomajiTable, Session, VerifyPart};
 use tsubame_ipc::proto::EngineState;
 use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
 
@@ -488,27 +488,26 @@ impl Drop for Host {
 }
 
 /// Opens and verifies the dictionary, then runs one conversion so that the
-/// first real one finds the code and data it needs already in memory.
+/// first real one finds the code and data it needs already in memory, and
+/// loads the user data. Conversions wait for all of it.
 fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let started = Instant::now();
         let dictionary = Dictionary::open(path)?;
         let open = started.elapsed();
         let started = Instant::now();
-        dictionary.verify()?;
+        let parts = verify(&dictionary)?;
         let verify = started.elapsed();
         let dictionary = Arc::new(dictionary);
+        let started = Instant::now();
         let mut session = Session::new(Arc::clone(&dictionary));
         std::hint::black_box(session.convert(&Request::new("にほんご").n_best(2)));
-        Ok::<_, tsubame_core::DictError>((dictionary, open, verify))
+        let warm = started.elapsed();
+        Ok::<_, tsubame_core::DictError>((dictionary, open, verify, parts, warm))
     }));
     let (engine, event) = match result {
-        Ok(Ok((dictionary, open, verify))) => {
-            let event = Event::DictionaryReady {
-                entries: dictionary.num_entries(),
-                open_micros: open.as_micros().min(u128::from(u64::MAX)) as u64,
-                verify_millis: verify.as_millis().min(u128::from(u64::MAX)) as u64,
-            };
+        Ok(Ok((dictionary, open, verify, parts, warm))) => {
+            let started = Instant::now();
             let store = user_data.and_then(|dir| {
                 catch_unwind(AssertUnwindSafe(|| Store::open(shared, &dictionary, dir)))
                     .unwrap_or_else(|_| {
@@ -518,6 +517,18 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
                         None
                     })
             });
+            let user_data = store.is_some().then(|| started.elapsed());
+            let event = Event::DictionaryReady {
+                entries: dictionary.num_entries(),
+                open_micros: micros(open),
+                verify_micros: micros(verify),
+                parts: parts
+                    .into_iter()
+                    .map(|(part, took)| (part, micros(took)))
+                    .collect(),
+                warm_micros: micros(warm),
+                user_data_micros: user_data.map(micros),
+            };
             (Engine::Ready { dictionary, store }, event)
         }
         Ok(Err(e)) => (
@@ -539,6 +550,73 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
     *lock(&shared.engine) = engine;
     shared.engine_changed.notify_all();
     shared.emit(&event);
+}
+
+fn micros(duration: Duration) -> u64 {
+    duration.as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+/// The parts of the dictionary's verification that run one after the other
+/// on one thread; the lanes run at the same time. The checksum reads every
+/// byte in a chain that cannot be split, so it has a lane of its own and
+/// is what the whole takes; the other parts are arranged to finish before
+/// it.
+const VERIFY_LANES: [&[VerifyPart]; 3] = [
+    &[VerifyPart::Checksum],
+    &[VerifyPart::Trie, VerifyPart::Entries, VerifyPart::Tables],
+    &[VerifyPart::Reverse],
+];
+
+/// [`Dictionary::verify`], its parts at the same time on threads of their
+/// own (the first lane on this thread; a lane whose thread cannot be
+/// started runs here too). Returns how long each part took, in the order
+/// of [`VerifyPart::ALL`], or the error `verify` would have returned: that
+/// of the first part in that order that failed. A lane stops at its first
+/// failure, so a part it did not run comes after one that failed.
+fn verify(dictionary: &Dictionary) -> Result<Vec<(VerifyPart, Duration)>, tsubame_core::DictError> {
+    type Outcome = (VerifyPart, Result<Duration, tsubame_core::DictError>);
+    let run = |lane: &[VerifyPart]| -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        for &part in lane {
+            let started = Instant::now();
+            let result = dictionary.verify_part(part);
+            let failed = result.is_err();
+            outcomes.push((part, result.map(|()| started.elapsed())));
+            if failed {
+                break;
+            }
+        }
+        outcomes
+    };
+    let mut outcomes: Vec<Outcome> = thread::scope(|scope| {
+        let others: Vec<_> = VERIFY_LANES[1..]
+            .iter()
+            .map(|&lane| {
+                let spawned = thread::Builder::new()
+                    .name("tsubame-verify".to_string())
+                    .stack_size(THREAD_STACK)
+                    .spawn_scoped(scope, move || run(lane));
+                (lane, spawned)
+            })
+            .collect();
+        let mut outcomes = run(VERIFY_LANES[0]);
+        for (lane, spawned) in others {
+            match spawned {
+                Ok(handle) => match handle.join() {
+                    Ok(lane) => outcomes.extend(lane),
+                    // Caught by `warm_up`, like a panic on this thread.
+                    Err(panic) => std::panic::resume_unwind(panic),
+                },
+                Err(_) => outcomes.extend(run(lane)),
+            }
+        }
+        outcomes
+    });
+    outcomes.sort_by_key(|(part, _)| VerifyPart::ALL.iter().position(|p| p == part));
+    outcomes
+        .into_iter()
+        .map(|(part, result)| result.map(|took| (part, took)))
+        .collect()
 }
 
 fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {

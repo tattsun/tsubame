@@ -243,6 +243,43 @@ pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// A part of [`Dictionary::verify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyPart {
+    /// The checksum of every byte after the header.
+    Checksum,
+    /// The reading trie: child and entry ranges, the order of labels.
+    Trie,
+    /// Every entry's class ids and surface.
+    Entries,
+    /// Metadata, symbols and emoji, postal codes.
+    Tables,
+    /// The index of reverse lookup.
+    Reverse,
+}
+
+impl VerifyPart {
+    /// Every part, in the order they are checked.
+    pub const ALL: [VerifyPart; 5] = [
+        VerifyPart::Checksum,
+        VerifyPart::Trie,
+        VerifyPart::Entries,
+        VerifyPart::Tables,
+        VerifyPart::Reverse,
+    ];
+
+    /// A short name, for reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            VerifyPart::Checksum => "checksum",
+            VerifyPart::Trie => "trie",
+            VerifyPart::Entries => "entries",
+            VerifyPart::Tables => "tables",
+            VerifyPart::Reverse => "reverse",
+        }
+    }
+}
+
 impl Dictionary {
     /// Memory-maps a compiled dictionary.
     ///
@@ -414,17 +451,53 @@ impl Dictionary {
     /// file). Run it once after building or installing a dictionary; a
     /// dictionary that passes cannot make lookups panic.
     pub fn verify(&self) -> Result<(), DictError> {
-        let bytes = self.backing.bytes();
-        let actual = fnv1a64(&bytes[HEADER_LEN..]);
+        self.verify_by_part(|_| {})
+    }
+
+    /// [`Dictionary::verify`], calling `done` after each part that passed,
+    /// in the order of [`VerifyPart::ALL`]; for timing them.
+    pub fn verify_by_part(&self, mut done: impl FnMut(VerifyPart)) -> Result<(), DictError> {
+        for part in VerifyPart::ALL {
+            self.verify_part(part)?;
+            done(part);
+        }
+        Ok(())
+    }
+
+    /// One part of [`Dictionary::verify`]. The parts do not depend on each
+    /// other: each one reads only through bounds-checked slices and returns
+    /// an error, without panicking, whatever the others would find, so they
+    /// can run in any order or at the same time. The dictionary is sound
+    /// once every one of them has passed; if several fail, the first in
+    /// [`VerifyPart::ALL`] is the one to report, as [`Dictionary::verify`]
+    /// does.
+    pub fn verify_part(&self, part: VerifyPart) -> Result<(), DictError> {
+        match part {
+            VerifyPart::Checksum => self.verify_checksum(),
+            VerifyPart::Trie => self.verify_trie(),
+            VerifyPart::Entries => self.verify_entries(),
+            VerifyPart::Tables => self.verify_tables(),
+            VerifyPart::Reverse => crate::reverse::index::verify(self).map_err(DictError::Invalid),
+        }
+    }
+
+    fn verify_checksum(&self) -> Result<(), DictError> {
+        let actual = fnv1a64(&self.backing.bytes()[HEADER_LEN..]);
         if actual != self.checksum {
             return invalid(format!(
                 "checksum mismatch: header {:016x}, contents {:016x}",
                 self.checksum, actual
             ));
         }
+        Ok(())
+    }
+
+    fn verify_trie(&self) -> Result<(), DictError> {
+        let bytes = self.backing.bytes();
         let nodes = self.num_nodes as usize;
         let children = &bytes[self.children.clone()];
         let node_entries = &bytes[self.node_entries.clone()];
+        let labels = &bytes[self.labels.clone()];
         if read_u32(children, 0) != 1 && nodes > 1 {
             return invalid("root's first child must be node 1");
         }
@@ -439,7 +512,6 @@ impl Dictionary {
             if a != b && a as usize <= i {
                 return invalid(format!("node {i} has a child that is not after it"));
             }
-            let labels = &bytes[self.labels.clone()];
             for c in a + 1..b {
                 if read_u16(labels, c as usize - 1) >= read_u16(labels, c as usize) {
                     return invalid(format!("children of node {i} are not sorted"));
@@ -455,7 +527,13 @@ impl Dictionary {
         {
             return invalid("trie tables do not cover all nodes and entries");
         }
+        Ok(())
+    }
+
+    fn verify_entries(&self) -> Result<(), DictError> {
+        let bytes = self.backing.bytes();
         let pool = &bytes[self.surfaces.clone()];
+        let offsets = &bytes[self.entry_surfaces.clone()];
         for e in 0..self.num_entries {
             let entry = self.entry(e);
             if usize::from(entry.left_id) >= self.num_classes
@@ -463,12 +541,17 @@ impl Dictionary {
             {
                 return invalid(format!("entry {e} has an out-of-range class id"));
             }
-            let offset = read_u32(&bytes[self.entry_surfaces.clone()], e as usize) as usize;
+            let offset = read_u32(offsets, e as usize) as usize;
             match surface_at(pool, offset) {
                 Some(s) if std::str::from_utf8(s).is_ok() => {}
                 _ => return invalid(format!("entry {e} has an invalid surface")),
             }
         }
+        Ok(())
+    }
+
+    fn verify_tables(&self) -> Result<(), DictError> {
+        let bytes = self.backing.bytes();
         if std::str::from_utf8(&bytes[self.meta.clone()]).is_err() {
             return invalid("metadata is not UTF-8");
         }
@@ -478,7 +561,6 @@ impl Dictionary {
         if let Err(problem) = special::PostalTable::new(&bytes[self.postal.clone()]).verify() {
             return invalid(problem);
         }
-        crate::reverse::index::verify(self).map_err(DictError::Invalid)?;
         Ok(())
     }
 
