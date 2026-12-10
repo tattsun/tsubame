@@ -97,7 +97,7 @@ process of its own that is allowed nothing but computation
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
-| `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
+| `docs/user-data.md`, `docs/learning.md` | The user dictionary, the learning data and the settings: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
 | `fuzz` | Fuzz targets for the IPC decoders and for the messages between the host and the inference process (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, and Japan Post's postal code file at a pinned edition, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
@@ -217,6 +217,15 @@ tsubame does not know are kept and treated as nouns.
 [`docs/user-data.md`](docs/user-data.md) has the table, where the files are
 and how to delete them.
 
+The keys are Microsoft IME's unless the user chooses otherwise; the host
+keeps that choice too, and the Windows text service reads it from there:
+
+```sh
+target/release/tsubame keys preset atok            # or kotoeri; ms-ime is the default
+target/release/tsubame keys import keymap.txt      # a keymap exported from Google Japanese Input, over the preset
+target/release/tsubame settings                    # every setting, its value and what it takes
+```
+
 ### As a library
 
 ```rust
@@ -267,7 +276,9 @@ background shows nothing; its output appears when redirected, for example
   it has already answered, tagged with the revision of the reading they
   belong to; a frontend drops an update if the user has typed on. That is
   how the neural lane's results arrive (below). Version 3 adds one request,
-  the state of that lane.
+  the state of that lane; version 4 reconversion of text in the document;
+  version 5 the user's settings, kept by the host
+  ([user-data.md](docs/user-data.md#settings)).
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer

@@ -140,6 +140,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use tsubame_ipc::proto::codec::is_reconvert_range;
 use tsubame_ipc::proto::{
@@ -152,6 +153,8 @@ use crate::kana::{
     full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
 };
 use crate::key::{Key, KeyEvent};
+use crate::keymap::{Action, Keymap, Preset, Stage};
+use crate::mode::InputMode;
 use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle};
 
 /// Candidates shown at once. They are picked with the keys 1 to 9.
@@ -210,7 +213,7 @@ pub struct Outcome {
     /// from before the event. After a commit, a preedit that is there
     /// belongs to a new composition.
     pub changed: bool,
-    /// Whether [`Machine::is_open`] changed.
+    /// Whether [`Machine::is_open`] or [`Machine::input_mode`] changed.
     pub mode_changed: bool,
     /// The last commit is taken back (Ctrl+Backspace): this is the text
     /// it put into the document. If that text is still right in front of
@@ -943,6 +946,9 @@ struct Last {
 pub struct Machine {
     /// Japanese input (true) or direct input (false).
     open: bool,
+    /// What typing produces while Japanese input is on. Half-width
+    /// alphanumeric is direct input whatever `open` says.
+    mode: InputMode,
     policy: Policy,
     /// Whether the engine could convert when last asked. Decides whether a
     /// key that would start a composition is eaten; only changed where that
@@ -958,6 +964,21 @@ pub struct Machine {
     /// Set by Enter, gone with the next key.
     last: Option<Last>,
     stats: Stats,
+    /// What the keys do.
+    keymap: Arc<Keymap>,
+}
+
+/// What a key press comes to, decided before anything is done with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// The key is the application's.
+    Pass,
+    /// The key is consumed and does nothing.
+    Swallow,
+    /// A character is typed.
+    Type(char),
+    /// The key table's action.
+    Act(Action),
 }
 
 impl fmt::Debug for Machine {
@@ -994,6 +1015,7 @@ impl Machine {
     pub fn new(open: bool) -> Self {
         Machine {
             open,
+            mode: InputMode::default(),
             policy: Policy::Normal,
             engine_ok: false,
             state: State::Idle,
@@ -1003,12 +1025,98 @@ impl Machine {
             undo: None,
             last: None,
             stats: Stats::default(),
+            keymap: Preset::default().keymap(),
         }
     }
 
-    /// Whether Japanese input is on.
+    /// Uses this key table from the next key on.
+    pub fn set_keymap(&mut self, keymap: Arc<Keymap>) {
+        self.keymap = keymap;
+    }
+
+    /// The key table in use.
+    pub fn keymap(&self) -> &Arc<Keymap> {
+        &self.keymap
+    }
+
+    /// The stage keys are looked up at.
+    fn stage(&self) -> Stage {
+        if !self.typing_japanese() {
+            return Stage::Direct;
+        }
+        match self.state {
+            State::Idle => Stage::Idle,
+            State::Composing(_) => Stage::Composing,
+            State::Converting(_) => Stage::Converting,
+        }
+    }
+
+    /// What a key press comes to now. Changes nothing.
+    fn decide(&self, event: &KeyEvent) -> Input {
+        if self.policy == Policy::Disabled {
+            return Input::Pass;
+        }
+        if matches!(event.key, Key::Modifier | Key::Other) {
+            return Input::Pass;
+        }
+        let stage = self.stage();
+        if let Some(action) = self.keymap.action(stage, event) {
+            return match action {
+                // Taking back the commit that was just made.
+                Action::Undo if self.last.is_none() => Input::Pass,
+                // Without an engine the user is typing direct input,
+                // spaces included.
+                Action::InsertSpace if !self.engine_ok => Input::Pass,
+                // Nor is there anything to reconvert with.
+                Action::Reconvert if stage == Stage::Idle && !self.engine_ok => Input::Pass,
+                action => Input::Act(action),
+            };
+        }
+        if event.alt {
+            return Input::Pass;
+        }
+        match (stage, event.key) {
+            (Stage::Direct, _) => Input::Pass,
+            (_, Key::Char(c)) if !event.ctrl => match stage {
+                // Only if there is an engine to compose with.
+                Stage::Idle if !self.engine_ok => Input::Pass,
+                _ => Input::Type(c),
+            },
+            // Keys that a table leaves unbound stay the application's (and
+            // the system's: Caps Lock), at every stage.
+            (
+                _,
+                Key::Function(_)
+                | Key::Insert
+                | Key::CapsLock
+                | Key::HiraganaKey
+                | Key::KatakanaKey
+                | Key::Eisu,
+            ) => Input::Pass,
+            // With a composition on screen every other key is ours: one
+            // that reached the application would act on a document that
+            // has unfinished text in it.
+            (Stage::Composing | Stage::Converting, _) => Input::Swallow,
+            (Stage::Idle, _) => Input::Pass,
+        }
+    }
+
+    /// Whether Japanese input is on. In half-width alphanumeric mode it
+    /// may be on and type nothing but direct input
+    /// ([`Machine::typing_japanese`]).
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The input mode: what typing produces while Japanese input is on.
+    pub fn input_mode(&self) -> InputMode {
+        self.mode
+    }
+
+    /// Whether keys are composed: Japanese input is on, in a mode other
+    /// than half-width alphanumeric (or a composition is still on screen).
+    pub fn typing_japanese(&self) -> bool {
+        self.open && (self.mode != InputMode::HalfAlphanumeric || self.state != State::Idle)
     }
 
     /// The policy of the place that has the focus.
@@ -1039,13 +1147,16 @@ impl Machine {
     pub fn preedit(&self) -> Option<Preedit> {
         let (spans, caret) = match &self.state {
             State::Idle => return None,
-            State::Composing(typing) => (
-                vec![Span {
-                    text: typing.display(),
-                    style: SpanStyle::Input,
-                }],
-                Some(typing.caret()),
-            ),
+            State::Composing(typing) => {
+                let (text, caret) = self.shown(typing);
+                (
+                    vec![Span {
+                        text,
+                        style: SpanStyle::Input,
+                    }],
+                    Some(caret),
+                )
+            }
             State::Converting(conversion) => (
                 conversion
                     .segments
@@ -1086,76 +1197,65 @@ impl Machine {
     /// Whether [`Machine::key_down`] would consume this key. Changes
     /// nothing.
     pub fn would_eat(&self, event: &KeyEvent) -> bool {
-        if self.policy == Policy::Disabled {
-            return false;
-        }
-        match event.key {
-            Key::Modifier | Key::Other => return false,
-            Key::ToggleMode | Key::ModeOn | Key::ModeOff | Key::Reconvert => return true,
-            // 変換 in direct input switches Japanese input on: the key has
-            // no other use there, and it is where the thumb already is. A
-            // selection is reconverted as well.
-            Key::Convert if !self.open => return !event.ctrl && !event.alt,
-            _ => {}
-        }
-        if !self.open || event.alt {
-            return false;
-        }
-        match &self.state {
-            // Only a key that starts a composition, or the space bar, and
-            // only if there is an engine to compose with: without one the
-            // user is typing direct input, spaces included.
-            State::Idle => match event.key {
-                // Taking back the commit that was just made.
-                Key::Backspace => event.ctrl && !event.shift && self.last.is_some(),
-                Key::Char(_) => !event.ctrl && self.engine_ok,
-                Key::Space => !event.ctrl && !event.shift && self.engine_ok,
-                // Reconversion of what is selected, or at the caret.
-                Key::Convert => !event.ctrl && !event.shift && self.engine_ok,
-                _ => false,
-            },
-            // With a composition on screen every key is ours: one that
-            // reached the application would act on a document that has
-            // unfinished text in it.
-            State::Composing(_) | State::Converting(_) => true,
-        }
+        self.decide(event) != Input::Pass
     }
 
     /// Handles a key press.
     pub fn key_down(&mut self, event: &KeyEvent, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
-        if !self.would_eat(event) {
+        let input = self.decide(event);
+        if input == Input::Pass {
             return out;
         }
         out.eaten = true;
         // Whatever was committed last, only Ctrl+Backspace takes it back.
         let undo = self.undo.take();
         let last = self.last.take();
-        match event.key {
-            Key::ToggleMode => self.switch_mode(!self.open, engine, &mut out),
-            Key::ModeOn => self.switch_mode(true, engine, &mut out),
-            Key::ModeOff => self.switch_mode(false, engine, &mut out),
-            Key::Convert if !self.open => {
+        let mode_after = match input {
+            Input::Act(action) => self.mode_after(action),
+            _ => None,
+        };
+        if let Some(target) = mode_after {
+            self.switch_input_mode(target, engine, &mut out);
+            return out;
+        }
+        match input {
+            Input::Act(Action::ImeOn) => {
+                // Finishes what is being typed, also when already on.
                 self.switch_mode(true, engine, &mut out);
+                self.switch_on(engine, &mut out);
+            }
+            // 変換 in direct input: on, and a selection reconverted.
+            Input::Act(Action::ImeOnReconvertSelection) => {
+                self.switch_on(engine, &mut out);
                 out.reconvert = Some(Reach::Selection);
             }
-            Key::Reconvert => {
-                if !self.open {
-                    self.switch_mode(true, engine, &mut out);
-                }
-                if self.state == State::Idle && self.policy != Policy::Disabled {
+            Input::Act(Action::Reconvert) => {
+                self.switch_on(engine, &mut out);
+                if self.state == State::Idle {
                     out.reconvert = Some(Reach::SelectionOrCaret);
                 }
             }
+            Input::Act(Action::ImeOff) => self.switch_mode(false, engine, &mut out),
+            Input::Act(Action::CancelAndImeOff) => {
+                if self.state != State::Idle {
+                    self.state = State::Idle;
+                    self.abandon(engine);
+                    out.changed = true;
+                }
+                self.switch_mode(false, engine, &mut out);
+            }
             _ => {
                 self.state = match std::mem::replace(&mut self.state, State::Idle) {
-                    State::Idle => match (event.key, last) {
-                        (Key::Backspace, Some(last)) => self.retract(last, undo, engine, &mut out),
-                        _ => self.key_idle(event, engine, &mut out),
+                    State::Idle => match (input, last) {
+                        (Input::Act(Action::Undo), Some(last)) => {
+                            self.retract(last, undo, engine, &mut out)
+                        }
+                        _ => self.key_idle(input, engine, &mut out),
                     },
-                    State::Composing(typing) => self.key_composing(typing, event, engine, &mut out),
+                    State::Composing(typing) => self.key_composing(typing, input, engine, &mut out),
                     State::Converting(conversion) => {
-                        self.key_converting(conversion, event, engine, &mut out)
+                        self.key_converting(conversion, input, engine, &mut out)
                     }
                 };
             }
@@ -1282,7 +1382,7 @@ impl Machine {
         let (text, teach) = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
-                let text = typing.display();
+                let text = self.shown(&typing).0;
                 if typing.gather() {
                     self.synced = None;
                 }
@@ -1309,6 +1409,127 @@ impl Machine {
         out
     }
 
+    /// Something other than a key (the system, an application, the mode
+    /// indicator) chose Japanese input in `mode`, or direct input
+    /// (`None`): as the mode keys do, this switches Japanese input on or
+    /// off as needed.
+    pub fn choose_mode(&mut self, mode: Option<InputMode>, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        self.switch_input_mode(mode, engine, &mut out);
+        out
+    }
+
+    /// Something other than a key chose an input mode (the system's mode
+    /// indicator, an application). Unlike a key it does not switch
+    /// Japanese input on: that is [`Machine::set_open`]'s business.
+    pub fn set_input_mode(&mut self, mode: InputMode, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        if mode == self.mode {
+            return out;
+        }
+        if mode == InputMode::HalfAlphanumeric && self.state != State::Idle {
+            // Direct input from here: what was typed is committed, as
+            // switching off commits it.
+            let finished = self.finish(engine);
+            if let Some(text) = &finished.commit {
+                out.add_commit(text);
+            }
+            out.changed = true;
+        }
+        self.restyle(mode, &mut out);
+        out
+    }
+
+    /// Where a mode action goes from the mode the machine is in: a mode,
+    /// or `None` for direct input. Not a mode action: `None` at the outer
+    /// level.
+    fn mode_after(&self, action: Action) -> Option<Option<InputMode>> {
+        use InputMode::{FullAlphanumeric, FullKatakana, HalfKatakana, Hiragana};
+        let current = self.typing_japanese().then_some(self.mode);
+        let kana = current.is_some_and(InputMode::is_kana);
+        Some(match action {
+            Action::ModeHiragana => Some(Hiragana),
+            Action::ModeKatakana => Some(FullKatakana),
+            Action::ModeHalfKatakana => Some(HalfKatakana),
+            Action::ModeFullAlphanumeric => Some(FullAlphanumeric),
+            Action::ModeHalfAlphanumeric => None,
+            Action::ModeCycleKana => Some(match current {
+                Some(mode) if kana => mode.next_kana(),
+                _ => Hiragana,
+            }),
+            Action::ModeToggleAlphanumeric => (!kana).then_some(Hiragana),
+            Action::ModeToggleWidth => {
+                (current != Some(FullAlphanumeric)).then_some(FullAlphanumeric)
+            }
+            Action::ModeCycleAlphanumeric => match current {
+                Some(FullAlphanumeric) => None,
+                Some(_) => Some(FullAlphanumeric),
+                None => Some(Hiragana),
+            },
+            _ => return None,
+        })
+    }
+
+    /// A mode key: switches to `target`, switching Japanese input on for
+    /// it, or off for direct input (`None`).
+    fn switch_input_mode(
+        &mut self,
+        target: Option<InputMode>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        let Some(mode) = target else {
+            self.switch_mode(false, engine, out);
+            return;
+        };
+        if !self.open {
+            self.switch_mode(true, engine, out);
+        }
+        self.restyle(mode, out);
+    }
+
+    /// Takes `mode` on. A composition on screen stays, and is shown in the
+    /// new mode from now on.
+    fn restyle(&mut self, mode: InputMode, out: &mut Outcome) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        out.mode_changed = true;
+        if let State::Composing(typing) = &mut self.state {
+            if mode != InputMode::FullAlphanumeric {
+                // Keys are kana again from here.
+                typing.latin = None;
+            }
+            out.changed = true;
+        }
+    }
+
+    /// A composition's text and caret as the input mode shows them.
+    fn shown(&self, typing: &Typing) -> (String, usize) {
+        let text = typing.display();
+        let caret = typing.caret();
+        if self.mode == InputMode::Hiragana {
+            return (text, caret);
+        }
+        // Each character is shown on its own, so the part in front of the
+        // cursor is shown as the front of the whole.
+        let before: String = text.chars().take(caret).collect();
+        (self.mode.show(&text), count(&self.mode.show(&before)))
+    }
+
+    /// Switches Japanese input on, if it is not, and out of half-width
+    /// alphanumeric: on means typing Japanese.
+    fn switch_on(&mut self, engine: &mut dyn Engine, out: &mut Outcome) {
+        if !self.open {
+            self.switch_mode(true, engine, out);
+        }
+        if self.mode == InputMode::HalfAlphanumeric {
+            self.mode = InputMode::Hiragana;
+            out.mode_changed = true;
+        }
+    }
+
     fn switch_mode(&mut self, open: bool, engine: &mut dyn Engine, out: &mut Outcome) {
         if self.state != State::Idle {
             let finished = self.finish(engine);
@@ -1328,15 +1549,11 @@ impl Machine {
 
     // -- Idle ---------------------------------------------------------------
 
-    fn key_idle(&mut self, event: &KeyEvent, engine: &mut dyn Engine, out: &mut Outcome) -> State {
-        match event.key {
-            Key::Char(c) => self.type_char(Typing::default(), c, engine, out),
-            Key::Space => {
+    fn key_idle(&mut self, input: Input, engine: &mut dyn Engine, out: &mut Outcome) -> State {
+        match input {
+            Input::Type(c) => self.type_char(Typing::default(), c, engine, out),
+            Input::Act(Action::InsertSpace) => {
                 out.add_commit(FULL_WIDTH_SPACE);
-                State::Idle
-            }
-            Key::Convert => {
-                out.reconvert = Some(Reach::SelectionOrCaret);
                 State::Idle
             }
             _ => State::Idle,
@@ -1479,20 +1696,21 @@ impl Machine {
     fn key_composing(
         &mut self,
         mut typing: Typing,
-        event: &KeyEvent,
+        input: Input,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        if event.ctrl && matches!(event.key, Key::Char(_) | Key::Space) {
+        let action = match input {
+            Input::Type(c) => return self.type_char(typing, c, engine, out),
+            Input::Act(action) => action,
             // No shortcuts inside a composition; the key is swallowed so
             // that it does not act on the document underneath.
-            return State::Composing(typing);
-        }
-        match event.key {
-            Key::Char(c) => self.type_char(typing, c, engine, out),
+            Input::Pass | Input::Swallow => return State::Composing(typing),
+        };
+        match action {
             // Nothing in front of the cursor to delete.
-            Key::Backspace if typing.at_start() => State::Composing(typing),
-            Key::Backspace => {
+            Action::Backspace if typing.at_start() => State::Composing(typing),
+            Action::Backspace => {
                 if let Some(latin) = typing.latin {
                     // A Latin run is ours alone until it is converted.
                     typing.erase_locally();
@@ -1515,18 +1733,18 @@ impl Machine {
                 out.changed = true;
                 self.composing_or_idle(typing, engine)
             }
-            Key::Delete => {
+            Action::Delete => {
                 if typing.delete() {
                     out.changed = true;
                 }
                 self.composing_or_idle(typing, engine)
             }
-            Key::Left | Key::Right | Key::Home | Key::End if !event.shift && !event.ctrl => {
+            Action::CursorLeft | Action::CursorRight | Action::CursorHome | Action::CursorEnd => {
                 let mut moved = false;
-                match event.key {
-                    Key::Left => moved = typing.move_left(),
-                    Key::Right => moved = typing.move_right(),
-                    Key::Home => {
+                match action {
+                    Action::CursorLeft => moved = typing.move_left(),
+                    Action::CursorRight => moved = typing.move_right(),
+                    Action::CursorHome => {
                         while typing.move_left() {
                             moved = true;
                         }
@@ -1544,13 +1762,13 @@ impl Machine {
                 }
                 State::Composing(typing)
             }
-            Key::Enter => {
+            Action::Commit => {
                 let before = State::Composing(typing.clone());
                 self.commit_typing(typing, engine, out);
                 self.remember(before, out);
                 State::Idle
             }
-            Key::Escape => {
+            Action::Cancel | Action::StepBack => {
                 self.abandon(engine);
                 out.changed = true;
                 // A reconversion given up: what was there is put back.
@@ -1559,13 +1777,13 @@ impl Machine {
                 }
                 State::Idle
             }
-            Key::Space | Key::Convert => self.convert(typing, engine, out),
-            Key::Hiragana
-            | Key::Katakana
-            | Key::HalfKatakana
-            | Key::FullAlphanumeric
-            | Key::HalfAlphanumeric
-            | Key::NonConvert => {
+            Action::Convert => self.convert(typing, engine, out),
+            Action::ToHiragana
+            | Action::ToKatakana
+            | Action::ToHalfKatakana
+            | Action::ToFullAlphanumeric
+            | Action::ToHalfAlphanumeric
+            | Action::CycleKana => {
                 // The whole reading written another way, as a conversion
                 // of one phrase. Needs no engine.
                 if typing.gather() {
@@ -1575,7 +1793,7 @@ impl Machine {
                 let reading = typing.reading.clone();
                 let keys = typing.keys_of(0, count(&reading));
                 let mut segment = Segment::new(reading.clone(), reading.clone());
-                segment.selected = segment.offer(rewritten(event.key, &reading, &keys, &reading));
+                segment.selected = segment.offer(rewritten(action, &reading, &keys, &reading));
                 out.changed = true;
                 State::Converting(Conversion {
                     typing,
@@ -1587,9 +1805,7 @@ impl Machine {
                     awaiting: false,
                 })
             }
-            // There are no predictions for Tab to pick from, and the
-            // arrows with Shift or Ctrl have no meaning here: the keys are
-            // swallowed.
+            // What only means something while converting.
             _ => State::Composing(typing),
         }
     }
@@ -1623,9 +1839,18 @@ impl Machine {
         // The host should see the commit against the reading it was made
         // from: after a Latin run or a move of the cursor it has less.
         let _ = self.synchronise(&mut typing, engine);
-        let text = typing.text();
-        let teach = teaches(&typing, self.synced);
-        self.commit_as(text, teach, engine, out);
+        if self.mode == InputMode::Hiragana {
+            let text = typing.text();
+            let teach = teaches(&typing, self.synced);
+            self.commit_as(text, teach, engine, out);
+        } else {
+            // The mode chose the spelling, not the user: the host is told
+            // that the composition is over, and learns nothing from it.
+            out.add_commit(&self.mode.show(&typing.text()));
+            out.changed = true;
+            self.abandon(engine);
+            self.undo = None;
+        }
     }
 
     /// Appends a typed character to the composition.
@@ -1638,15 +1863,17 @@ impl Machine {
     ) -> State {
         // A capital letter starts a Latin run. It lasts until the
         // composition ends or the cursor moves; and after two capitals or
-        // more (`PC`, `USB`) the next small letter is kana again.
-        if typing.latin.is_none() && c.is_ascii_uppercase() {
+        // more (`PC`, `USB`) the next small letter is kana again. In
+        // full-width alphanumeric mode everything is one.
+        let alphanumeric = self.mode == InputMode::FullAlphanumeric;
+        if typing.latin.is_none() && (c.is_ascii_uppercase() || alphanumeric) {
             typing.latin = Some(Latin {
                 start: typing.caret(),
                 capitals: 0,
             });
         }
         if let Some(mut latin) = typing.latin.take() {
-            let over = c.is_ascii_lowercase() && latin.capitals >= 2;
+            let over = c.is_ascii_lowercase() && latin.capitals >= 2 && !alphanumeric;
             if c.is_ascii_graphic() && !over {
                 latin.capitals = match c {
                     'A'..='Z' => latin.capitals + 1,
@@ -1685,7 +1912,7 @@ impl Machine {
                 let sent = sent.chars().next().unwrap_or(c);
                 if count(&typing.pending) >= MAX_UNSENT_KEYS {
                     typing.type_locally(c, sent);
-                    out.add_commit(&typing.display());
+                    out.add_commit(&self.shown(&typing).0);
                     return State::Idle;
                 }
                 typing.type_locally(c, sent);
@@ -1761,56 +1988,62 @@ impl Machine {
     fn key_converting(
         &mut self,
         mut conversion: Conversion,
-        event: &KeyEvent,
+        input: Input,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        if event.ctrl && matches!(event.key, Key::Char(_) | Key::Space) {
-            return State::Converting(conversion);
-        }
+        let action = match input {
+            Input::Type(c) => return self.type_converting(conversion, c, engine, out),
+            Input::Act(action) => action,
+            Input::Pass | Input::Swallow => return State::Converting(conversion),
+        };
         let last = conversion.segments.len().saturating_sub(1);
-        match event.key {
-            Key::Space | Key::Convert if conversion.plain => {
+        match action {
+            Action::ConvertNext | Action::ConvertPrev if conversion.plain => {
                 // What a function key wrote out is converted for real.
                 out.changed = true;
                 return self.convert(conversion.typing, engine, out);
             }
-            Key::Space | Key::Convert | Key::Tab => {
-                let step = if event.shift { -1 } else { 1 };
-                self.step(&mut conversion, step, engine, out);
+            Action::ConvertNext | Action::CandidateNext => {
+                self.step(&mut conversion, 1, engine, out);
             }
-            Key::Down => self.step(&mut conversion, 1, engine, out),
-            Key::Up => self.step(&mut conversion, -1, engine, out),
-            Key::PageDown => self.turn_page(&mut conversion, 1, engine, out),
-            Key::PageUp => self.turn_page(&mut conversion, -1, engine, out),
-            Key::Left if event.shift => self.resize(&mut conversion, -1, engine, out),
-            Key::Right if event.shift => self.resize(&mut conversion, 1, engine, out),
-            Key::Left => move_focus(&mut conversion, |focus| focus.saturating_sub(1), out),
-            Key::Right => move_focus(&mut conversion, |focus| (focus + 1).min(last), out),
-            Key::Home => move_focus(&mut conversion, |_| 0, out),
-            Key::End => move_focus(&mut conversion, |_| last, out),
-            Key::Hiragana
-            | Key::Katakana
-            | Key::HalfKatakana
-            | Key::FullAlphanumeric
-            | Key::HalfAlphanumeric
-            | Key::NonConvert => {
+            Action::ConvertPrev | Action::CandidatePrev => {
+                self.step(&mut conversion, -1, engine, out);
+            }
+            Action::PageNext => self.turn_page(&mut conversion, 1, engine, out),
+            Action::PagePrev => self.turn_page(&mut conversion, -1, engine, out),
+            Action::Shrink => self.resize(&mut conversion, -1, engine, out),
+            Action::Expand => self.resize(&mut conversion, 1, engine, out),
+            Action::FocusLeft => {
+                move_focus(&mut conversion, |focus| focus.saturating_sub(1), out);
+            }
+            Action::FocusRight => {
+                move_focus(&mut conversion, |focus| (focus + 1).min(last), out);
+            }
+            Action::FocusFirst => move_focus(&mut conversion, |_| 0, out),
+            Action::FocusLast => move_focus(&mut conversion, |_| last, out),
+            Action::ToHiragana
+            | Action::ToKatakana
+            | Action::ToHalfKatakana
+            | Action::ToFullAlphanumeric
+            | Action::ToHalfAlphanumeric
+            | Action::CycleKana => {
                 let (from, to) = conversion.focus_range();
                 let keys = conversion.typing.keys_of(from, to);
                 if let Some(segment) = conversion.focused() {
-                    let text = rewritten(event.key, &segment.reading, &keys, segment.text());
+                    let text = rewritten(action, &segment.reading, &keys, segment.text());
                     segment.selected = segment.offer(text);
                     conversion.touched = true;
                     out.changed = true;
                 }
             }
-            Key::Enter => {
+            Action::Commit => {
                 let before = State::Converting(conversion.clone());
                 self.commit_conversion(conversion, engine, out);
                 self.remember(before, out);
                 return State::Idle;
             }
-            Key::Escape if conversion.listing.is_some() => {
+            Action::StepBack if conversion.listing.is_some() => {
                 // The first level: the list closes and the phrase is
                 // written as it was before the list was opened.
                 let before = conversion.listing.take();
@@ -1821,37 +2054,47 @@ impl Machine {
                 }
                 out.changed = true;
             }
-            Key::Escape | Key::Backspace => {
+            Action::StepBack | Action::Cancel => {
                 out.changed = true;
                 return State::Composing(conversion.typing);
             }
-            Key::Char(c) => {
-                if conversion.listing.is_some()
-                    && let Some(digit) = c.to_digit(10)
-                    && digit >= 1
-                {
-                    // Picks from the page on screen; a digit with nothing
-                    // behind it does nothing.
-                    if let Some(segment) = conversion.focused() {
-                        let index = segment.selected / PAGE_SIZE * PAGE_SIZE + digit as usize - 1;
-                        if index < segment.candidates.len() {
-                            segment.selected = index;
-                            conversion.listing = None;
-                            conversion.focus = (conversion.focus + 1).min(last);
-                            conversion.touched = true;
-                            out.changed = true;
-                        }
-                    }
-                } else {
-                    // Typing on accepts the conversion and starts the next
-                    // composition.
-                    self.commit_conversion(conversion, engine, out);
-                    return self.type_char(Typing::default(), c, engine, out);
-                }
-            }
+            // What only means something while typing.
             _ => {}
         }
         State::Converting(conversion)
+    }
+
+    /// A character typed while converting.
+    fn type_converting(
+        &mut self,
+        mut conversion: Conversion,
+        c: char,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        let last = conversion.segments.len().saturating_sub(1);
+        if conversion.listing.is_some()
+            && let Some(digit) = c.to_digit(10)
+            && digit >= 1
+        {
+            // Picks from the page on screen; a digit with nothing behind
+            // it does nothing.
+            if let Some(segment) = conversion.focused() {
+                let index = segment.selected / PAGE_SIZE * PAGE_SIZE + digit as usize - 1;
+                if index < segment.candidates.len() {
+                    segment.selected = index;
+                    conversion.listing = None;
+                    conversion.focus = (conversion.focus + 1).min(last);
+                    conversion.touched = true;
+                    out.changed = true;
+                }
+            }
+            return State::Converting(conversion);
+        }
+        // Typing on accepts the conversion and starts the next
+        // composition.
+        self.commit_conversion(conversion, engine, out);
+        self.type_char(Typing::default(), c, engine, out)
     }
 
     /// Moves the selection of the focused segment by one, opening the
@@ -2321,7 +2564,7 @@ fn segments_from(phrases: Vec<Phrase>, reading: &str) -> Option<Vec<Segment>> {
 /// What a function key makes of a phrase: `reading` is its kana, `keys`
 /// the keys typed for it, `current` how it is written now. Keys that have
 /// several spellings step to the next one each time they are pressed.
-fn rewritten(key: Key, reading: &str, keys: &str, current: &str) -> String {
+fn rewritten(action: Action, reading: &str, keys: &str, current: &str) -> String {
     let next = |spellings: Vec<String>| {
         let at = spellings.iter().position(|spelling| spelling == current);
         let index = at.map_or(0, |at| (at + 1) % spellings.len().max(1));
@@ -2329,18 +2572,18 @@ fn rewritten(key: Key, reading: &str, keys: &str, current: &str) -> String {
     };
     // The kana keys keep the digits as they were shown while typing.
     let shown = widen_digits(reading);
-    match key {
-        Key::Katakana => to_katakana(&shown),
-        Key::HalfKatakana => to_half_width(reading),
-        Key::FullAlphanumeric => next(
+    match action {
+        Action::ToKatakana => to_katakana(&shown),
+        Action::ToHalfKatakana => to_half_width(reading),
+        Action::ToFullAlphanumeric => next(
             letter_cases(keys)
                 .iter()
                 .map(|case| to_full_width_ascii(case))
                 .collect(),
         ),
-        Key::HalfAlphanumeric => next(letter_cases(keys)),
+        Action::ToHalfAlphanumeric => next(letter_cases(keys)),
         // 無変換 steps through the kana: hiragana, katakana, half-width.
-        Key::NonConvert => next(vec![
+        Action::CycleKana => next(vec![
             shown.clone(),
             to_katakana(&shown),
             to_half_width(reading),
@@ -2433,4 +2676,236 @@ fn apply_update(conversion: &mut Conversion, update: &Update) -> bool {
     conversion.focus = 0;
     conversion.listing = None;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a key did before the keys went through a table, written out
+    /// from the code of that time: the default preset must give the same
+    /// for every key, modifier and stage.
+    fn before_tables(stage: Stage, event: &KeyEvent, last: bool, engine_ok: bool) -> Input {
+        use Action as A;
+        let (shift, ctrl, alt) = (event.shift, event.ctrl, event.alt);
+        match event.key {
+            Key::Modifier | Key::Other => return Input::Pass,
+            Key::ToggleMode if stage == Stage::Direct => return Input::Act(A::ImeOn),
+            Key::ToggleMode | Key::ModeOff => return Input::Act(A::ImeOff),
+            Key::ModeOn => return Input::Act(A::ImeOn),
+            // These were "any other key" then: never eaten.
+            Key::Function(_) | Key::Insert => return Input::Pass,
+            _ => {}
+        }
+        if stage == Stage::Direct {
+            return if event.key == Key::Convert && !ctrl && !alt {
+                Input::Act(A::ImeOnReconvertSelection)
+            } else {
+                Input::Pass
+            };
+        }
+        if alt {
+            return Input::Pass;
+        }
+        // The letters that stood in for keys with Ctrl.
+        let stand_in = match event.key {
+            Key::Char(c) if ctrl && !shift => match c {
+                'h' => Some(Key::Backspace),
+                'm' => Some(Key::Enter),
+                'u' => Some(Key::Hiragana),
+                'i' => Some(Key::Katakana),
+                'o' => Some(Key::HalfKatakana),
+                'p' => Some(Key::FullAlphanumeric),
+                't' => Some(Key::HalfAlphanumeric),
+                _ => None,
+            },
+            _ => None,
+        };
+        let key = stand_in.unwrap_or(event.key);
+        let form = |key: Key| match key {
+            Key::Hiragana => Some(A::ToHiragana),
+            Key::Katakana => Some(A::ToKatakana),
+            Key::HalfKatakana => Some(A::ToHalfKatakana),
+            Key::FullAlphanumeric => Some(A::ToFullAlphanumeric),
+            Key::HalfAlphanumeric => Some(A::ToHalfAlphanumeric),
+            Key::NonConvert => Some(A::CycleKana),
+            _ => None,
+        };
+        match stage {
+            Stage::Direct => Input::Pass,
+            Stage::Idle => match key {
+                // (Ctrl+H stood in for Backspace here too, so that Ctrl+H
+                // right after a commit took it back. That was a defect,
+                // not a binding: Ctrl+H is an application's shortcut.)
+                Key::Backspace if ctrl && !shift && stand_in.is_none() && last => {
+                    Input::Act(A::Undo)
+                }
+                Key::Char(c) if !ctrl && engine_ok => Input::Type(c),
+                Key::Space if !ctrl && !shift && engine_ok => Input::Act(A::InsertSpace),
+                // Reconversion of what is selected, or at the caret.
+                Key::Convert if !ctrl && !shift && engine_ok => Input::Act(A::Reconvert),
+                _ => Input::Pass,
+            },
+            Stage::Composing => {
+                if stand_in.is_none() && ctrl && matches!(key, Key::Char(_) | Key::Space) {
+                    return Input::Swallow;
+                }
+                match key {
+                    Key::Char(c) => Input::Type(c),
+                    Key::Backspace => Input::Act(A::Backspace),
+                    Key::Delete => Input::Act(A::Delete),
+                    Key::Left if !shift && !ctrl => Input::Act(A::CursorLeft),
+                    Key::Right if !shift && !ctrl => Input::Act(A::CursorRight),
+                    Key::Home if !shift && !ctrl => Input::Act(A::CursorHome),
+                    Key::End if !shift && !ctrl => Input::Act(A::CursorEnd),
+                    Key::Enter => Input::Act(A::Commit),
+                    Key::Escape => Input::Act(A::Cancel),
+                    Key::Space | Key::Convert => Input::Act(A::Convert),
+                    key => form(key).map_or(Input::Swallow, Input::Act),
+                }
+            }
+            Stage::Converting => {
+                if stand_in.is_none() && ctrl && matches!(key, Key::Char(_) | Key::Space) {
+                    return Input::Swallow;
+                }
+                match key {
+                    Key::Space | Key::Convert if shift => Input::Act(A::ConvertPrev),
+                    Key::Space | Key::Convert => Input::Act(A::ConvertNext),
+                    Key::Tab if shift => Input::Act(A::CandidatePrev),
+                    Key::Tab | Key::Down => Input::Act(A::CandidateNext),
+                    Key::Up => Input::Act(A::CandidatePrev),
+                    Key::PageDown => Input::Act(A::PageNext),
+                    Key::PageUp => Input::Act(A::PagePrev),
+                    Key::Left if shift => Input::Act(A::Shrink),
+                    Key::Right if shift => Input::Act(A::Expand),
+                    Key::Left => Input::Act(A::FocusLeft),
+                    Key::Right => Input::Act(A::FocusRight),
+                    Key::Home => Input::Act(A::FocusFirst),
+                    Key::End => Input::Act(A::FocusLast),
+                    Key::Enter => Input::Act(A::Commit),
+                    Key::Escape => Input::Act(A::StepBack),
+                    Key::Backspace => Input::Act(A::Cancel),
+                    Key::Char(c) => Input::Type(c),
+                    key => form(key).map_or(Input::Swallow, Input::Act),
+                }
+            }
+        }
+    }
+
+    fn machine_at(stage: Stage, last: bool, engine_ok: bool) -> Machine {
+        let mut machine = Machine::new(stage != Stage::Direct);
+        machine.engine_ok = engine_ok;
+        let typing = Typing {
+            kana: "ね".to_string(),
+            reading: "ね".to_string(),
+            ..Typing::default()
+        };
+        machine.state = match stage {
+            Stage::Direct | Stage::Idle => State::Idle,
+            Stage::Composing => State::Composing(typing),
+            Stage::Converting => State::Converting(Conversion {
+                segments: vec![Segment::new("ね".to_string(), "根".to_string())],
+                typing,
+                focus: 0,
+                listing: None,
+                touched: false,
+                plain: false,
+                awaiting: false,
+            }),
+        };
+        if last {
+            machine.last = Some(Last {
+                text: "根".to_string(),
+                state: State::Idle,
+            });
+        }
+        machine
+    }
+
+    #[test]
+    fn the_default_table_does_what_the_keys_did_before_it() {
+        let mut keys = vec![
+            Key::Space,
+            Key::Enter,
+            Key::Escape,
+            Key::Backspace,
+            Key::Tab,
+            Key::Delete,
+            Key::Insert,
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+            Key::Convert,
+            Key::NonConvert,
+            Key::Hiragana,
+            Key::Katakana,
+            Key::HalfKatakana,
+            Key::FullAlphanumeric,
+            Key::HalfAlphanumeric,
+            Key::Function(1),
+            Key::Function(12),
+            Key::ToggleMode,
+            Key::ModeOn,
+            Key::ModeOff,
+            Key::Modifier,
+            Key::Other,
+        ];
+        keys.extend("abhimoptuzsAZ019@[;-/ ".chars().map(Key::Char));
+        let mut compared = 0;
+        for stage in Stage::ALL {
+            for (last, engine_ok) in [(false, true), (true, true), (false, false), (true, false)] {
+                let machine = machine_at(stage, last, engine_ok);
+                assert_eq!(machine.stage(), stage);
+                for &key in &keys {
+                    for bits in 0..8u8 {
+                        let event = KeyEvent {
+                            key,
+                            shift: bits & 1 != 0,
+                            ctrl: bits & 2 != 0,
+                            alt: bits & 4 != 0,
+                        };
+                        // A letter with Ctrl arrives in lower case.
+                        let event = match key {
+                            Key::Char(c) if event.ctrl && !event.alt => KeyEvent {
+                                key: Key::Char(c.to_ascii_lowercase()),
+                                ..event
+                            },
+                            _ => event,
+                        };
+                        // Added since, with the input modes: with nothing
+                        // typed, 無変換 cycles the kana modes and Shift+無変換
+                        // the alphanumeric widths (from direct input too),
+                        // as Microsoft documents its key template.
+                        let nonconvert = key == Key::NonConvert && !event.ctrl && !event.alt;
+                        if nonconvert
+                            && (stage == Stage::Idle || (stage == Stage::Direct && event.shift))
+                        {
+                            continue;
+                        }
+                        // And with reconversion: Ctrl with the ImeOn key
+                        // reconverts with nothing typed, as in Microsoft's
+                        // template (tests/reconversion.rs).
+                        if key == Key::ModeOn
+                            && event.ctrl
+                            && matches!(stage, Stage::Direct | Stage::Idle)
+                        {
+                            continue;
+                        }
+                        assert_eq!(
+                            machine.decide(&event),
+                            before_tables(stage, &event, last, engine_ok),
+                            "{stage:?} {event:?} last={last} engine={engine_ok}"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 4000);
+    }
 }
