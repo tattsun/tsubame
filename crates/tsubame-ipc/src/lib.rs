@@ -24,17 +24,21 @@
 //!   [`inline::InlineClient`] does each call on the calling thread, and
 //!   [`inline::Link`] reconnects when the caller gives it the chance,
 //!   spacing its attempts by the clock the caller passes in.
+//! * [`clock`]: the local date and time, which the standard library cannot
+//!   tell. One more call into the operating system, for the host and the
+//!   command-line tool to hand to the engine core.
 //! * [`worker`]: a helper process with fewer rights than the host, for the
-//!   language model, and the private pipe to it. The other place with
+//!   language model, and the private pipe to it. Another place with
 //!   `unsafe` code, for the same reason.
 //!
 //! The security model and its known gaps are in `docs/ipc-security.md`.
 
-// The exceptions are the operating-system calls in `transport`, `store` and
-// `worker`.
+// The exceptions are the operating-system calls in `transport`, `store`,
+// `clock` and `worker`.
 #![deny(unsafe_code)]
 
 pub mod client;
+pub mod clock;
 pub mod inline;
 pub mod proto;
 pub mod store;

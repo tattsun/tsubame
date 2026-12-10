@@ -72,8 +72,12 @@ in the tables):
 4. No suggestions appear while typing.
 5. Committed text cannot be converted again. (Now built for Windows, as
    far as automation can tell: [reconversion.md](reconversion.md).)
-6. `きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
-   number does not offer digits, and there are no emoji.
+6. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
+   number does not offer digits, and there are no emoji.~~ The engine now
+   offers these ([special-conversions.md](special-conversions.md)); nobody
+   has used them in an application yet. A postal code needs its hyphen, the
+   addresses are one month's edition that nothing updates, and candidates
+   carry no notes.
 7. The conversion is the dictionary lane's until the model is fetched by
    hand: the neural lane, which is where tsubame's measured accuracy comes
    from, is in the engine host, but the 74 MB model is not in the package,
@@ -182,21 +186,25 @@ names, addresses) get typed. Its absence is felt in every sentence.
 ## 4. Special conversions
 
 The tsubame column was checked by running the command-line converter with
-the Mozc open-source dictionary (`R9`).
+the Mozc open-source dictionary (`R9`). Every trigger and the rules for where
+these candidates go in the list are in
+[special-conversions.md](special-conversions.md) (`R10`); "engine" in this
+table means the lists the core and the engine host produce, which the Windows
+frontend shows as they are. No person has looked at them there.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
 | Digits with a counter (`3にん` → `3人`) | ❓ not looked up | ❓ not looked up | ❓ | ✅ | — | R9 |
-| Number forms for typed digits: full-width, kanji, 大字, separators, Roman, circled | ❓ | ✅ also hexadecimal, octal, binary, superscript | ✅ full-width, ASCII, `百二十三`, `一二三`, `百弐拾参` | ❌ `100えん` offers `100円` and nothing else | **P1** | Z `base/number_util.h`; A11; R9 |
-| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ❌ gives `二千二十六年`; the neural lane can supply digits, where a model is installed | P2 | R1, R9 |
-| Today's date and the time from `きょう`, `あした`, `いま` | ✅ sec.: as suggestions, in several formats | ✅ a long list of readings (days, weekdays, months, years, `いま`, `にちじ`) | ❓ a 2018 article only | ❌ | P2 | m3, m5; Z `rewriter/date_rewriter.cc`; a2; R9 |
-| Era years ↔ Western years | ❓ | ✅ | ❓ | ❌ `へいせい20ねん` gives `平成20年` only | P3 | Z `rewriter/date_rewriter.cc`; R9 |
-| Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ❌ only the arrows and marks of the `z` romaji rules (`zh` → `←`) | P2 | m5; Z `data/symbol/symbol.tsv`; A12; R9, R8 `romaji_default.tsv` |
-| Emoji by reading | ✅ sec.; and the Windows emoji panel (Windows key + .) | ✅ off by default in the source's configuration; `えもじ` lists them | ✅ | ❌ in conversion. The Windows panel belongs to Windows; whether it works while tsubame is selected has not been tried | P2 | m5, M1; Z `rewriter/emoji_rewriter.cc`; A17; R9 |
-| 顔文字 by reading (`かお`) | ✅ sec. | ✅ | ❓ a 2018 article only | ❌ | P3 | m5; Z `rewriter/emoticon_rewriter.cc`; a2; R9 |
-| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ❌ | P2 | m6, m7; Z `rewriter/zipcode_rewriter.cc`; a2; R9 |
+| Number forms for typed digits: full-width, kanji, 大字, separators, Roman, circled | ❓ | ✅ also hexadecimal, octal, binary, superscript | ✅ full-width, ASCII, `百二十三`, `一二三`, `百弐拾参` | ✅ engine: full-width, digit grouping, kanji, `1万2345`, one kanji per digit, 大字, and for a number alone circled (to 50), Roman (to 12), hexadecimal, octal, binary. No superscript. Forms are offered for a number expression, not inside a sentence's own list | — | Z `base/number_util.h`; A11; R9, R10 |
+| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ◐ engine: `二千二十六年` stays first and `2026年`, `２０２６年` follow it; choosing one twice makes it first. The neural lane can put digits first, where a model is installed | P3 | R1, R9, R10 |
+| Today's date and the time from `きょう`, `あした`, `いま` | ✅ sec.: as suggestions, in several formats | ✅ a long list of readings (days, weekdays, months, years, `いま`, `にちじ`) | ❓ a 2018 article only | ✅ engine: days from three ago to three ahead, weekdays, months, years, `いま`, `じこく`, `にちじ`, after up to three ordinary candidates. Not for typed digits (`1210`) | — | m3, m5; Z `rewriter/date_rewriter.cc`; a2; R9, R10 |
+| Era years ↔ Western years | ❓ | ✅ | ❓ | ✅ engine: both directions, 明治 to 令和 (`へいせい20ねん` → `2008年`, `2019ねん` → `令和元年`, `平成31年`) | — | Z `rewriter/date_rewriter.cc`; R9, R10 |
+| Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ✅ engine: a built-in table of 192 readings, and Mozc's table when the dictionary is built with it (the default). No symbol tab or picker | — | m5; Z `data/symbol/symbol.tsv`; A12; R9, R10, R8 `romaji_default.tsv` |
+| Emoji by reading | ✅ sec.; and the Windows emoji panel (Windows key + .) | ✅ off by default in the source's configuration; `えもじ` lists them | ✅ | ◐ engine: by reading from Mozc's table, up to Emoji 16.0, after six ordinary candidates; no skin tones, no `えもじ` list. Whether the candidate window draws them has not been looked at. The Windows panel belongs to Windows; whether it works while tsubame is selected has not been tried | P3 | m5, M1; Z `rewriter/emoji_rewriter.cc`; A17; R9, R10 |
+| 顔文字 by reading (`かお`) | ✅ sec. | ✅ | ❓ a 2018 article only | ✅ engine: `かお`, `かおもじ`, and the readings of Mozc's table | — | m5; Z `rewriter/emoticon_rewriter.cc`; a2; R9, R10 |
+| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ◐ engine, in the default dictionary: a code typed with its hyphen (`100-0001`) offers its address directly after the first candidate; seven digits without a hyphen are a number, as in Google Japanese Input (for Microsoft IME, ❓: see R10). The data is Japan Post's edition of 2026-11-30 and **nothing updates it**. No codes of large offices; no conversion of three or five digits; no address → code | P2 | m6, m7; Z `rewriter/zipcode_rewriter.cc`; a2; R9, R10 |
 | Katakana word → English spelling (`ぐーぐる` → `Google`) | ❓ | ✅ | ❓ | ❌ | P3 | G1 (166765); R9 |
-| Calculator (`1+1=` → `2`) | ❌ sec.: described as Google's alone | ✅ | ❓ nothing found | ❌ | P3 | m5; Z `rewriter/calculator_rewriter.cc`; R9 |
+| Calculator (`1+1=` → `2`) | ❌ sec.: described as Google's alone | ✅ | ❓ nothing found | ✅ engine: `+ - * / ^`, parentheses, decimals | — | m5; Z `rewriter/calculator_rewriter.cc`; R9, R10 |
 | Names of people and places | ❓ | ◐ name and place word classes; a place list | ◐ uses the user's Contacts | ◐ what the Mozc open-source dictionary has | P3 | Z `data/dictionary_manual/places.tsv`; A10; R9 |
 | Novelties: version string, おみくじ, dice | ❓ | ✅ | ❓ | ❌ | P3 | Z `rewriter/version_rewriter.cc`, `rewriter/fortune_rewriter.cc`, `rewriter/dice_rewriter.cc` |
 
@@ -205,7 +213,7 @@ and choosing between `100`, `１００` and `百` at conversion time is how peop
 type them. Dates, symbols, emoji and postal codes are each used by fewer
 people or less often, but together they are most of what "the IME knows
 things" means to a user; they share one mechanism (rewriting candidates
-after the search) and should be built as one.
+after the search) and were built as one.
 
 ## 5. Dictionaries and dictionary tools
 
@@ -464,10 +472,13 @@ window and has not been tried on a real machine.)
    does; candidates for applications that draw their own
    (`GetReconversion`); macOS, with the frontend (item 15).
 8. **Candidate rewriting: numbers, dates, symbols, emoji, postal codes.**
-   One stage after the search that adds candidates; number forms and
-   symbols first, then dates and times, emoji, postal codes, the rest.
-   *Depends on:* data with clear licences, fetched and pinned like the
-   dictionary (*decision* on sources).
+   Built in the engine ([special-conversions.md](special-conversions.md)).
+   What remains: a person looking at these lists in an application; a way
+   for a newer edition of the postal codes to reach an installed tsubame
+   (the default dictionary carries them since the owner decided so, and
+   Japan Post changes them every month; this is one case of the question of
+   how any dictionary or model update reaches users); notes beside
+   candidates; the rows of §4 that are still ❌.
 9. **Settings screen and dictionary windows**, opened from the indicator's
    menu: options, adding a word, the dictionary tool, learning on/off/clear,
    private mode; and import of a Microsoft IME export (Shift-JIS, its
@@ -699,6 +710,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R7 | [learning.md](learning.md) |
 | R8 | Source files under `crates/` and `packaging/`, named in the cell |
 | R9 | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
+| R10 | [special-conversions.md](special-conversions.md) |
 | R10 | [live-conversion.md](live-conversion.md) |
 | R11 | [reconversion.md](reconversion.md) |
 

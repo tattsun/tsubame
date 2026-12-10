@@ -205,6 +205,52 @@ fn the_host_program_keeps_user_data_where_it_is_told_and_logs_none_of_it() {
     host.kill();
 }
 
+/// The host program hands the converter a clock, which a host inside a test
+/// does not have: `きょう` offers the date, the same one as a session in
+/// this process that is given the same moment, at the same place in the
+/// list. `--now` names the moment; without it the date is the system's.
+#[test]
+fn the_host_program_tells_the_converter_the_time() {
+    use tsubame_core::{DateTime, FixedClock, Rewriter, Session};
+    let fixture = Fixture::new();
+    let mut host = HostProcess::spawn(&fixture, &["--now", "2026-12-10T13:05"]);
+    let client = connect_when_ready(&fixture);
+    let mut session = Session::new(fixture.core_dictionary());
+    let moment = DateTime::parse("2026-12-10T13:05").unwrap();
+    session.set_rewriter(Rewriter::with_clock(std::sync::Arc::new(FixedClock(
+        moment,
+    ))));
+    for (reading, expected) in [
+        ("きょう", "2026年12月10日"),
+        ("あした", "12月11日(金)"),
+        ("いま", "13:05"),
+        ("ことし", "令和8年"),
+    ] {
+        let composition = client.set_reading(reading, Want::top(10)).unwrap();
+        let got: Vec<String> = composition.candidates.into_iter().map(|c| c.text).collect();
+        session.set_reading(reading);
+        let core: Vec<String> = session.candidates(10).into_iter().map(|c| c.text).collect();
+        assert_eq!(got, core, "{reading}");
+        assert!(got.iter().any(|c| c == expected), "{reading}: {got:?}");
+        client.cancel().unwrap();
+    }
+    drop(client);
+    host.kill();
+
+    // Without `--now`: today's date, whatever it is.
+    let fixture = Fixture::new();
+    let _host = HostProcess::spawn(&fixture, &[]);
+    let client = connect_when_ready(&fixture);
+    let composition = client.set_reading("ことし", Want::top(10)).unwrap();
+    assert!(
+        composition
+            .candidates
+            .iter()
+            .any(|c| c.text.starts_with("20") && c.text.ends_with('年')),
+        "no year among the candidates"
+    );
+}
+
 #[test]
 fn usage_errors_and_a_bad_dictionary_are_reported() {
     let output = Command::new(HOST).arg("--help").output().unwrap();
@@ -213,6 +259,12 @@ fn usage_errors_and_a_bad_dictionary_are_reported() {
 
     let output = Command::new(HOST).arg("--no-such-option").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
+    let output = Command::new(HOST)
+        .args(["serve", "--now", "yesterday"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--now"));
     let output = Command::new(HOST)
         .args(["serve", "--instance", "not/a/valid/name"])
         .output()

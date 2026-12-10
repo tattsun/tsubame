@@ -37,6 +37,7 @@ use tsubame_neural::serve::{announce, refuse, serve};
 use tsubame_neural::wire::{Ready, StartFailure, WIRE_VERSION};
 use tsubame_neural::{
     Canceller, CompleteRequest, Completion, OracleScorer, Score, ScoreError, ScoreRequest, Scorer,
+    Verifier, VerifyOptions, VerifyRequest,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -119,6 +120,10 @@ fn main() {
         (
             "verification_does_not_undo_what_the_user_taught",
             verification_does_not_undo_what_the_user_taught,
+        ),
+        (
+            "numbers_in_digits_are_verified_as_in_one_process",
+            numbers_in_digits_are_verified_as_in_one_process,
         ),
         (
             "a_frontend_takes_what_the_lane_pushes_by_its_own_rule",
@@ -233,10 +238,7 @@ fn stand_in(args: &[String]) -> ! {
     // An oracle agrees with any draft of a reading it was told nothing
     // about, including the kana left over from the reading before; the
     // tests ask for updates only about these.
-    let mut oracle = OracleScorer::new()
-        .with("ねこ", "ネコ")
-        .with("さかな", "魚")
-        .with("さかなを", "魚を");
+    let mut oracle = oracle();
     if mode == "slow" {
         oracle = oracle.with_delay(Duration::from_millis(argument.parse().unwrap_or(100)));
     }
@@ -263,6 +265,19 @@ fn stand_in(args: &[String]) -> ! {
 }
 
 // --- helpers ------------------------------------------------------------------
+
+/// What the stand-in's model wants. The last two are numbers in digits,
+/// which no dictionary lists: `ご` is `五` in the fixture, so the reading
+/// spells five where the model wants a `5`. In `ねこがご` that is a word of
+/// its own; in `にほんご` it is the end of `日本語`.
+fn oracle() -> OracleScorer {
+    OracleScorer::new()
+        .with("ねこ", "ネコ")
+        .with("さかな", "魚")
+        .with("さかなを", "魚を")
+        .with("ねこがご", "猫が5")
+        .with("にほんご", "日本5")
+}
 
 fn model_path(fixture: &Fixture) -> std::path::PathBuf {
     fixture.dir.join("model.bin")
@@ -1206,6 +1221,113 @@ impl Typist {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+/// The digits for a number that the reading spells come from the session's
+/// search (`tsubame_core::rewrite`), not from an admission by the lane, so
+/// they are there on the host's lattice as on the verifier's own; and the
+/// loop's two guards hold on both. The same model in one process is the
+/// reference.
+fn numbers_in_digits_are_verified_as_in_one_process() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let mut verifier = Verifier::new(
+        fixture.core_dictionary(),
+        oracle(),
+        VerifyOptions::default(),
+    );
+    let mut in_one_process = |reading: &str| {
+        verifier.reset();
+        let verified = verifier.verify(&VerifyRequest {
+            reading: reading.to_string(),
+            ..VerifyRequest::default()
+        });
+        (verified.text().to_string(), verified.admitted.len())
+    };
+
+    // A number where a word begins: the model gets its digit.
+    let composition = typed(&client, "nekogago");
+    assert_eq!(composition.candidates[0].text, "猫が五");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(texts(&update)[..2], ["猫が5", "猫が五"]);
+    assert_eq!(in_one_process("ねこがご"), ("猫が5".to_string(), 0));
+    let words: Vec<(&str, &str)> = update.candidates[0]
+        .segments
+        .iter()
+        .map(|s| (s.reading.as_str(), s.surface.as_str()))
+        .collect();
+    assert_eq!(words, [("ねこ", "猫"), ("が", "が"), ("ご", "5")]);
+    // The list a frontend asks for has it first too, and it can be
+    // committed like any candidate.
+    let list = client.candidates(Want::top(3), "").unwrap();
+    assert_eq!(list.candidates[0].text, "猫が5");
+    // The digit is the lane's, not the dictionary lane's: the number is no
+    // word of the connection's lattice, where every search could use it. A
+    // key that is not a kana yet shows what that lattice gives by itself
+    // after the verified conversion.
+    let pending = client.input("g", Want::top(3)).unwrap();
+    let got: Vec<&str> = pending.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(got[..2], ["猫が5g", "猫が五g"]);
+    client.backspace(Want::BEST).unwrap();
+
+    // Committing it teaches what it teaches in one process: `5` becomes a
+    // word of the user's for `ご`, and nothing is held against `五`.
+    let user = tsubame_core::UserData::new(fixture.core_dictionary());
+    let mut session = tsubame_core::Session::with_user_data(user);
+    let mut commit_in_one_process = |text: &str, shown: &str| {
+        session.set_reading("ねこがご");
+        session.commit_shown(text, Some(shown));
+        session.set_reading("ねこがご");
+        session.best().unwrap().text
+    };
+    client.commit("猫が5").unwrap();
+    assert_eq!(commit_in_one_process("猫が5", "猫が5"), "猫が5");
+    let composition = typed(&client, "nekogago");
+    assert_eq!(composition.candidates[0].text, "猫が5");
+    update_for(&client, composition.revision);
+
+    // Shown the digit and committing the kanji is a correction like any
+    // other: the dictionary lane follows, and the lane does not bring the
+    // digit back.
+    std::thread::sleep(Duration::from_millis(60));
+    client.commit("猫が五").unwrap();
+    assert_eq!(commit_in_one_process("猫が五", "猫が5"), "猫が五");
+    let composition = typed(&client, "nekogago");
+    assert_eq!(composition.candidates[0].text, "猫が五");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "猫が五");
+    client.cancel().unwrap();
+
+    // A number cut out of the middle of a word of the draft: refused, with
+    // the model in the host as with the model here.
+    let composition = typed(&client, "nihongo");
+    assert_eq!(composition.candidates[0].text, "日本語");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "日本語");
+    assert_eq!(in_one_process("にほんご"), ("日本語".to_string(), 0));
+    client.cancel().unwrap();
+
+    // A host told to verify with dictionary words only offers no such
+    // number to the model, as a verifier with that option does not.
+    drop(client);
+    drop(_host);
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "normal");
+    lane.verify.admission.numbers = false;
+    let _host = host_with_lane(&fixture, lane.clone());
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+    let composition = typed(&client, "nekogago");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "猫が五");
+    let mut verifier = Verifier::new(fixture.core_dictionary(), oracle(), lane.verify);
+    let verified = verifier.verify(&VerifyRequest {
+        reading: "ねこがご".to_string(),
+        ..VerifyRequest::default()
+    });
+    assert_eq!(verified.text(), "猫が五");
 }
 
 fn a_frontend_takes_what_the_lane_pushes_by_its_own_rule() {

@@ -85,6 +85,10 @@ serve: listen for frontends of the current user and convert for them
                                 second endpoint where a client may only type
                                 [default: on Windows]
         --no-sandboxed-endpoint Serve no sandboxed applications
+        --now <WHEN>            Tests and measurements: the date and time for
+                                きょう, いま and the like, YYYY-MM-DD or
+                                YYYY-MM-DDTHH:MM[:SS] [default: the system's
+                                local time, read at each conversion]
     -q, --quiet                 Do not log to standard error
 
 status: ask the running host for its state
@@ -124,6 +128,7 @@ struct Args {
     user_data_dir: Option<String>,
     no_user_data: bool,
     sandboxed_endpoint: Option<bool>,
+    now: Option<String>,
     quiet: bool,
     help: bool,
     version: bool,
@@ -177,6 +182,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--no-user-data" => args.no_user_data = true,
             "--sandboxed-endpoint" => args.sandboxed_endpoint = Some(true),
             "--no-sandboxed-endpoint" => args.sandboxed_endpoint = Some(false),
+            "--now" => args.now = Some(value(name)?),
             "-q" | "--quiet" => args.quiet = true,
             "-h" | "--help" | "help" => args.help = true,
             "-V" | "--version" => args.version = true,
@@ -254,6 +260,21 @@ fn main() -> ExitCode {
 }
 
 fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
+    // The converter is told the time by the program that runs it; this is
+    // the one that serves a person (`きょう` to today's date). A run that
+    // must give the same answers on any day names its own moment.
+    match args.now.as_deref().map(tsubame_core::DateTime::parse) {
+        None => {
+            tsubame_core::rewrite::set_default_clock(Arc::new(tsubame_host::clock::LocalClock));
+        }
+        Some(Some(moment)) => {
+            tsubame_core::rewrite::set_default_clock(Arc::new(tsubame_core::FixedClock(moment)));
+        }
+        Some(None) => {
+            eprintln!("tsubame-host: `--now` takes YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    }
     let dictionary = args
         .dict
         .clone()

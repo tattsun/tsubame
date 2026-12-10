@@ -132,6 +132,7 @@ pub fn evaluate<S: Scorer>(
         ranked.extend(candidates.iter().map(|c| &c.text).filter(|t| **t != output));
         ranked.truncate(n_best);
         let rank = ranked.iter().position(|t| accepted(t)).map(|at| at + 1);
+        let ranked: Vec<String> = ranked.into_iter().cloned().collect();
 
         let mut kind_of = |best: Option<&tsubame_core::Candidate>, rank: Option<usize>| match best {
             Some(best) if options.classify && rank != Some(1) => {
@@ -178,6 +179,7 @@ pub fn evaluate<S: Scorer>(
             rank: draft_rank,
             cer: min_cer(&item.expected, &verified.draft),
             output: verified.draft.clone(),
+            ranked: candidates.iter().map(|c| c.text.clone()).collect(),
             kind: draft_kind,
             detail: draft_detail,
         });
@@ -185,6 +187,7 @@ pub fn evaluate<S: Scorer>(
             rank,
             cer: min_cer(&item.expected, &output),
             output,
+            ranked,
             kind,
             detail,
         });
@@ -476,6 +479,7 @@ pub fn evaluate_model_alone<S: Scorer>(
         report.outcomes.push(Outcome {
             rank: ok.then_some(1),
             cer: min_cer(&item.expected, &output),
+            ranked: vec![output.clone()],
             output,
             kind: None,
             detail: String::new(),
