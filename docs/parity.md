@@ -102,7 +102,7 @@ On macOS there is nothing to switch to yet.
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
 | Romaji input | ✅ | ✅ | ✅ its own input source, "Japanese – Romaji" | ✅ engine and Win | — | M1; Z `protocol/config.proto`; A16; R1 |
-| Kana input (JIS kana layout) | ✅ Alt+ImeOn switches it, and Alt+カタカナひらがな if enabled in settings; ❓ on a US layout | ✅ `PreeditMethod` `KANA`; the Windows client asks the keyboard layout with the kana lock on | ✅ "Japanese – Kana" | ✅ Win: the `input.method` setting, or Alt+ImeOn (kept as the setting). The keyboard layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys pressed. On a 101/102-key keyboard, Windows' arrangement for it (ろ left of 1, ー on Shift+ほ, 「」 on Shift+゛゜), from Microsoft's layout sources and compared with the layout by CI; a layout without kana is taken as such a keyboard. Alt+カタカナひらがな is not bound. Typed by automation through the 101/102-key Japanese layout only; no Japanese keyboard has typed | — | M1, M2; Z `protocol/config.proto`, `win32/base/keyevent_handler.cc`; A16; R2, R3, R8 `tsubame-frontend/src/kana_input.rs`, `tsubame-tsf/src/keys.rs`; Microsoft's driver samples `input/layout/fe_kbds/jpn/{106,101}` |
+| Kana input (JIS kana layout) | ✅ Alt+ImeOn switches it, and Alt+カタカナひらがな if enabled in settings; ❓ on a US layout | ✅ `PreeditMethod` `KANA`; the Windows client asks the keyboard layout with the kana lock on | ✅ "Japanese – Kana" | ✅ Win: the `input.method` setting, or Alt+ImeOn (kept as the setting). The keyboard layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys pressed. On a 101/102-key keyboard, Windows' arrangement for it (ろ left of 1, ー on Shift+ほ, 「」 on Shift+゛゜), from Microsoft's layout sources and compared with the layout by CI; a layout without kana is taken as such a keyboard. Alt+カタカナひらがな is not bound. Typed by automation through the 101/102-key Japanese layout only; no Japanese keyboard has typed | — | M1, M2; Z `protocol/config.proto`, `win32/base/keyevent_handler.cc`; A16; M24; R2, R3, R8 `tsubame-frontend/src/kana_input.rs`, `tsubame-tsf/src/keys.rs` |
 | Thumb shift (NICOLA) | ❓ not looked for | ❌ not built in; the maintainer describes an experimental setup through the romaji table | ❓ not looked for | ❌ | P3 | G3 (2023-05-05) |
 | Full-width digits and symbols while composing (`？`, `！`, `（）`, `１２３`) | ❓ no page states the default | ✅ a width rule per character group; every group is full-width in the composition by default | ✅ "Full-width numeral characters" option | ✅ Win: symbols full-width; digits shown full-width and converted as typed. The rule is in the frontend, not in the romaji table; `1,000` gives `１、０００` | **P1** | Z `config/character_form_manager.cc`; A1; R8 `tsubame-core/src/romaji_default.tsv`, R9 |
 | Full-width space in Japanese mode; the other width with Shift+Space | ✅ sec.: follows the input mode, or always full, or always half; Shift+Space gives the other width | ✅ `space_character_form`; `InsertAlternateSpace` | ❓ | ✅ Win: full-width with nothing typed; Shift+Space is left to the application | **P1** | m1, m5, m6; Z `protocol/config.proto`, `data/keymap/ms-ime.tsv`; R8 `tsubame-frontend/src/machine.rs` |
@@ -504,11 +504,11 @@ sandboxed applications must be supported.)
 12. **Candidate window to Microsoft's requirements:** the UI Automation
     convention for screen readers, UI-less mode for games, mouse clicks,
     dark mode. *Depends on:* the window rebuilt in item 11.
-13. **Kana input and the romaji table.** The five input modes and the
-    key-binding presets (Microsoft IME, ATOK, Kotoeri) are in the Windows
-    build, with the user's own key table through the command-line tool;
-    left are kana-layout input, a user's romaji table, and editors for both
-    in the settings window. *Depends on:* item 9 for the editors.
+13. **Kana input and the romaji table.** The five input modes, the
+    key-binding presets (Microsoft IME, ATOK, Kotoeri) and kana-layout
+    input are in the Windows build, with the user's own key table through
+    the command-line tool; left are a user's romaji table, and editors for
+    both in the settings window. *Depends on:* item 9 for the editors.
 14. **ARM64 Windows:** the forwarder DLL, an install branch, CI on an ARM
     runner. *Depends on:* item 10.
 15. **macOS frontend**, with live conversion, the 英数/かな keys, a signed
@@ -611,6 +611,7 @@ on 2026-12-10. Secondary sources are in lower case.
 | M21 | [Windows Insider Blog: build 22557](https://blogs.windows.com/windows-insider/2022/02/16/announcing-windows-11-insider-preview-build-22557/) | 2022-02-16 |
 | M22 | [Copilot Keyboard](https://www.microsoft.com/ja-jp/area/atlife/copilotkeyboard) (Microsoft Japan) | undated |
 | M23 | Windows Blog for Japan, about the IME before 2020: [2017-01-10](https://blogs.windows.com/japan/2017/01/10/windows-10-insider-preview-15002-pc-ime/), [2017-02-17](https://blogs.windows.com/japan/2017/02/17/imejptips4/) | 2017 |
+| M24 | Windows driver samples: the Japanese keyboard layouts, [`input/layout/fe_kbds/jpn`](https://github.com/microsoft/Windows-driver-samples/tree/main/input/layout/fe_kbds/jpn) (`106/kbd106.c` for a Japanese keyboard, `101/kbd101.c` for a 101/102-key one; the kana columns of their tables) | read 2026-12-10 |
 | m1 | @IT: [settings of the new IME](https://atmarkit.itmedia.co.jp/ait/articles/2202/17/news021.html) | 2022-02-17 |
 | m2 | @IT: [IME on Windows 11, including ARM](https://atmarkit.itmedia.co.jp/ait/articles/2504/18/news040.html) | 2025-04-18 |
 | m3 | @IT: [IME shortcuts and conversions](https://atmarkit.itmedia.co.jp/ait/articles/2608/14/news008.html) | 2026-08-14 |

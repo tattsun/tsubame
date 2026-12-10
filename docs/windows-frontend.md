@@ -101,8 +101,7 @@ been verified and by whom. For installing and trying a build, see
 
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), a menu on the mode
-indicator, clicking in the candidate window, kana-layout input, a user's
-romaji table, drawing
+indicator, clicking in the candidate window, a user's romaji table, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -1177,7 +1176,7 @@ in a way that assumes they will not come:
   cover are written down where they are made (the starting mode, the space
   bar's full-width space). A window, opened from the indicator's menu, will
   change the same settings the same way.
-* **Kana-layout input** and **the user's romaji table**.
+* **The user's romaji table**.
 * **An installer with a user interface**, and an updater that does not need
   the network from inside the product. Today: two PowerShell scripts.
 * **Code signing.** Without it Smart App Control and some applications will
@@ -1232,12 +1231,27 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   real Japanese keyboard sends for which key and Shift state was not
   checked.
 * *The key table*: a one-line table imported with the packaged
-  `tsubame.exe keys import` reaches the text service at a focus change (a
-  counter in the DLL says so), Ctrl+J while typing then does what the line
-  says (ネコ, where Microsoft IME's keys leave ねこ), and `tsubame keys
-  reset` puts it back. Only where the host keeps the user's data: in the
-  run at medium integrity, not in the two elevated ones; on a machine
-  where the user has chosen keys of their own the step is skipped.
+  `tsubame.exe keys import` reaches the text service at a key release,
+  without a focus change (a counter in the DLL says so; under a second
+  after the import), Ctrl+J while typing then does what the line says
+  (ネコ, where Microsoft IME's keys leave ねこ), and `tsubame keys reset`
+  puts it back. Only where the host keeps the user's data: in the run at
+  medium integrity, not in the two elevated ones; on a machine where the
+  user has chosen keys of their own the step is skipped.
+* *ImeOn and ImeOff with modifiers*, sent as the virtual keys
+  `VK_IME_ON` and `VK_IME_OFF`: Shift+ImeOn gives full-width katakana and
+  ImeOn hiragana again; while typing, Ctrl+ImeOff makes the composition
+  katakana (ネコ) and Shift+ImeOff full-width letters (ｎｅｋｏ).
+* *Kana input*, in the run at medium integrity: the keyboard layout's kana
+  are compared with tsubame's copy of its arrangement, key by key, with
+  and without Shift (the runner's Japanese layout is the one for
+  101/102-key keyboards); `tsubame settings set input.method kana` reaches
+  the text service at a key release and clears the compartment's `ROMAN`
+  bit; か ゛ は ゜ う ゛ ろ ー and Shift with 3 0 Z, typed on the keys the
+  layout has them on, give がぱゔろーぁをっ; the , and B keys and Space
+  give 猫; F10 after ちか gives `at`; Alt+ImeOn switches back to romaji,
+  the text service writes the setting once, the window does not fall into
+  its menu, and `ka` is か again.
 * *Keys*: F6 to F10 (F10 does not open the menu); Esc level by level; the
   full-width space; a digit picking from the list; Shift+← and Shift+→
   resizing a phrase.
@@ -1341,7 +1355,9 @@ which nothing Japanese has been drawn yet, which is what a CI runner is
 and a Japanese user's desktop is not; nobody has measured the latter.
 
 Limits of that test: the runner is Windows Server 2025, not Windows 11; one
-display at 100% scaling; whatever keyboard the runner emulates; two controls
+display at 100% scaling; the runner's Japanese layout is the one for
+101/102-key keyboards, so the keys only a Japanese keyboard has (ろ, ¥)
+were never pressed, and no physical keyboard is involved; two controls
 in a program written for the purpose and one text box in one browser; the medium-integrity run still uses an
 administrator's token with a lowered integrity level, not a standard user's;
 nobody looks at the taskbar, so that the mode item is registered and paints
