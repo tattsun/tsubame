@@ -1028,7 +1028,7 @@ mod probe {
                     let index = index as i32;
                     DrawIconEx(
                         dc,
-                        20 + index * 44,
+                        330 + index * 44,
                         230,
                         *icon,
                         32,
@@ -1039,7 +1039,7 @@ mod probe {
                     );
                     DrawIconEx(
                         dc,
-                        130 + index * 28,
+                        440 + index * 28,
                         238,
                         *icon,
                         0,
@@ -1528,10 +1528,13 @@ mod probe {
                     ),
                 );
             }
-            // Back to a host as the text service starts it.
+            // Back to a host as the text service starts it. The text
+            // service notices that its host is gone when it next needs it:
+            // a key is typed for that, and thrown away afterwards.
             self.clear(control);
             kill_host();
             pump(Duration::from_millis(300));
+            type_text("a");
             let until = Instant::now() + Duration::from_secs(60);
             let mut back = false;
             while Instant::now() < until {
@@ -1542,6 +1545,7 @@ mod probe {
                     break;
                 }
             }
+            self.clear(control);
             self.check(
                 &format!("{kind}/updates-host-replaced"),
                 back,
@@ -2223,7 +2227,8 @@ mod probe {
 
     fn finish(mut probe: Probe) -> i32 {
         if let Some(on) = probe.learning_was {
-            let restored = set_learning(on);
+            // The host may be starting: one of the tests replaces it.
+            let restored = wait_for(Duration::from_secs(20), || set_learning(on));
             probe.check(
                 "cleanup/learning",
                 restored,

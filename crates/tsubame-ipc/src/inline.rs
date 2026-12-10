@@ -130,6 +130,19 @@ impl InlineClient {
     /// host, and negotiates the protocol version. Takes at most
     /// [`InlineOptions::connect_timeout`].
     pub fn connect(endpoint: &Endpoint, options: InlineOptions) -> Result<Self, ClientError> {
+        Self::connect_up_to(endpoint, options, MAX_VERSION)
+    }
+
+    /// Like [`InlineClient::connect`], but offers the host no protocol
+    /// version newer than `newest` (which is clamped to the versions this
+    /// client speaks): what a frontend built before that version existed
+    /// does. For tests of how a host serves such a frontend.
+    pub fn connect_up_to(
+        endpoint: &Endpoint,
+        options: InlineOptions,
+        newest: u16,
+    ) -> Result<Self, ClientError> {
+        let newest = newest.clamp(MIN_PROTOCOL_VERSION, MAX_VERSION);
         let started = Instant::now();
         let connection =
             Connection::connect(endpoint, options.connect_timeout).map_err(ClientError::Connect)?;
@@ -150,7 +163,7 @@ impl InlineClient {
 
         let hello = Request::Hello {
             min_version: MIN_PROTOCOL_VERSION,
-            max_version: MAX_VERSION,
+            max_version: newest,
         };
         let budget = options
             .connect_timeout
@@ -158,7 +171,7 @@ impl InlineClient {
             .max(Duration::from_millis(1));
         match client.call_with_timeout(&hello, budget)? {
             Reply::HelloAck { version, state }
-                if (MIN_PROTOCOL_VERSION..=MAX_VERSION).contains(&version) =>
+                if (MIN_PROTOCOL_VERSION..=newest).contains(&version) =>
             {
                 client.version = version;
                 client.engine = state;

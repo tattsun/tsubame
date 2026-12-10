@@ -159,11 +159,13 @@ pub enum Timer {
     Window,
     /// Drawing the mode icon.
     Icon,
+    /// Preparing the candidate window while nothing waits for it.
+    Warm,
 }
 
-const TIMERS: usize = Timer::Icon as usize + 1;
+const TIMERS: usize = Timer::Warm as usize + 1;
 const TIMER_NAMES: [&str; TIMERS] = [
-    "key_test", "key_down", "edit", "focus", "machine", "window", "icon",
+    "key_test", "key_down", "edit", "focus", "machine", "window", "icon", "warm",
 ];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket

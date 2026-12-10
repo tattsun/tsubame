@@ -105,6 +105,11 @@ const MAX_REFUSALS: u32 = 3;
 /// host.
 const POLL_INTERVAL_MS: u32 = 25;
 
+/// How long after activation the candidate window is prepared, if the
+/// application is idle then (a timer message is the last thing a message
+/// loop delivers).
+const WARM_UP_AFTER_MS: u32 = 200;
+
 /// How long after the conversion it keeps looking. A better answer that
 /// comes later than this would replace text the user has been reading for
 /// a while; it is dropped instead.
@@ -462,6 +467,9 @@ struct State {
     language_bar: Option<ITfLangBarItemMgr>,
     /// The timer that looks for pushed updates, and when it gives up.
     ticker: Option<Ticker>,
+    /// Whether the candidate window has been prepared (or used) on this
+    /// thread; until then the timer's first tick does that.
+    warm: bool,
     polling_until: Option<Instant>,
     /// The last key press that went on to the application, so that it is
     /// counted once however often the framework asks about it.
@@ -762,6 +770,7 @@ impl Core {
                 button: None,
                 language_bar: None,
                 ticker: None,
+                warm: false,
                 polling_until: None,
                 passed: None,
                 focus: None,
@@ -931,6 +940,14 @@ impl Core {
             state.publishing = false;
             state.button = Some(button);
             state.language_bar = language_bar;
+            // The first tick, when the application has nothing else to do,
+            // prepares the candidate window.
+            state.warm = state.window.is_some();
+            if !state.warm
+                && let Some(ticker) = &ticker
+            {
+                ticker.start(WARM_UP_AFTER_MS);
+            }
             state.ticker = ticker;
             state.polling_until = None;
             state.passed = None;
@@ -1377,11 +1394,40 @@ impl Core {
         self.apply(guard, out);
     }
 
+    /// Prepares the candidate window, so that the first conversion does
+    /// not wait for it. Called from the timer, when the application's
+    /// message loop has nothing else to do.
+    fn warm_up(self: &Rc<Self>) {
+        let window = {
+            let Some(mut state) = self.active() else {
+                return;
+            };
+            if state.warm {
+                return;
+            }
+            state.warm = true;
+            state.window.take()
+        };
+        // Not while the state is borrowed: creating a window calls out.
+        let started = Instant::now();
+        let window = window.or_else(CandidateWindow::create);
+        if let Some(window) = &window {
+            window.warm();
+        }
+        trace::time(Timer::Warm, started.elapsed());
+        if let Some(mut state) = self.borrow()
+            && state.window.is_none()
+        {
+            state.window = window;
+        }
+    }
+
     /// A tick of the timer: look for a better conversion.
     fn tick(self: &Rc<Self>) {
         if guard::poisoned() {
             return;
         }
+        self.warm_up();
         // (Busy: the next tick will do.)
         let Some(mut guard) = self.active() else {
             return;
@@ -1815,6 +1861,7 @@ impl Core {
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
             // Taken out while it is used, so that nothing that happens
             // while the window is moved finds the state borrowed.
+            state.warm = true;
             (page, span, state.window.take(), state.anchor)
         };
 
