@@ -712,104 +712,214 @@ in a way that assumes they will not come:
 
 ## What has been verified
 
-Three levels, and nothing should be read as more than its level:
+Three levels, and nothing should be read as more than its level. All of it
+was done by an AI model and by automation; **no person has typed through
+this build**.
 
 **Ran on GitHub's Windows runner (automation, not a person).** The *Windows
 frontend* workflow builds the DLL for x64 and x86, stages the package, runs
 `install.ps1` in Windows PowerShell 5.1, and runs `tsubame-tsf-probe` three
 times: as a 64-bit program at medium integrity (what a program started from
 the Start menu has), as a 64-bit program elevated, and as a 32-bit program
-elevated. The probe creates a rich edit control (which uses TSF directly) and
-a plain edit control (which goes through the framework's compatibility
-layer), selects tsubame for its process, and presses keys with `SendInput`;
-the DLL has to start the real host itself, with the full dictionary. In each
-run and each control it asserts on the text of the control after: kana and
-Enter; Space and Enter; Esc; Backspace; typing on after a conversion; choosing
-another candidate (and that the candidate window is visible, then gone);
-switching to direct input and back. It checks that a password edit control
-and a control that declares the password input scope get plain letters, and it
-kills the host in the middle of a composition and finishes the word once a
-new host is up. A run fails if the DLL counted a panic or a call on the wrong
-thread. Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks
-that nothing is left registered, running or installed.
+elevated. The probe creates a rich edit control (which implements the
+framework itself) and a plain edit control (which goes through Windows'
+compatibility layer), selects tsubame for its process, and presses keys
+with `SendInput`; the DLL has to start the real host itself, with the full
+dictionary. About a hundred checks per run; a run fails if one does, or if
+the DLL counted a panic or a call on the wrong thread. What they cover:
 
-Measured there, inside the DLL, over the 109 keys each run consumes (two
-jobs on shared runners; expect these to move): a consumed key took 1.0 to
-3.7 ms on average from `OnKeyDown` to its return, which includes the request
-to the host and, in these controls, the edit of the document; half of them at
-most 1.6 ms (3.2 ms in one 32-bit run) and nine in ten at most 3.2 ms. The
-slowest key was 5 to 20 ms in the second and third run of a job, and 90 and
-108 ms in the first run of each job: one slow key per freshly installed
-system, in the first run's case inside an edit session. Its cause was not
-looked into; first use of something (fonts for the candidate window, or the
-host's dictionary not yet in memory) is a guess. Answering `OnTestKeyDown`
-took under 10 µs on average. This is not key-to-display time: what the
-application and the compositor do after the DLL returns is not in it. The x64
-DLL is 344 KB, the x86 DLL 288 KB, the host 433 KB (release builds with the
-workspace's settings). Each run's summary page has that run's numbers.
+* *The classic flow*, in both controls: kana and Enter; Space and Enter;
+  Esc; Backspace; typing on after a conversion; choosing another candidate
+  (the candidate window visible, then gone, and where it was).
+* *The mode*: a new thread starts in direct input; writing the framework's
+  compartment switches it; the language bar has tsubame's input-mode item,
+  a click on it switches, its two icons differ and are painted into the
+  screenshot; 半角/全角, Alt+\` (the window does not fall into its menu) and
+  変換 each switch exactly once and the compartments agree.
+* *Keys*: F6 to F10 (F10 does not open the menu); Esc level by level; the
+  full-width space; a digit picking from the list; Shift+← and Shift+→
+  resizing a phrase.
+* *Widths, Latin words, the cursor*: `？！１２`; `Windows11` after a capital;
+  `PCを`; three times ←, then typing, lands in the middle, and the rich
+  edit control reports its cursor there; Delete and Backspace on either
+  side.
+* *Taking a commit back*: Ctrl+Backspace restores the conversion in the
+  rich edit control; in the plain edit control, and after the text was
+  changed behind tsubame's back, it changes nothing and nothing is being
+  composed afterwards.
+* *Focus*: leaving a control in the middle of a composition leaves the
+  text there, and the first key in the other control is converted (the
+  defect of the first milestone; zero keys arrived before the policy of
+  the new place was known).
+* *A busy application*: the probe holds the document's lock (an edit
+  session of its own, for reading and for writing) while it types a word
+  and Enter. In the rich edit control the text service gets no edit
+  session meanwhile, none is refused, and the text arrives when the lock
+  is released: five sessions that had been queued. (The compatibility
+  layer of the plain edit control lets the text service in under the
+  probe's write lock; the text arrives there too.) A read-only control:
+  nothing is composed, no key is taken.
+* *Learning*: choosing the second candidate teaches the host; Ctrl+Z
+  right after takes it back (`UNDO_COMMIT`). The probe switches learning
+  off for the rest of its run and restores the setting, so that a person
+  who runs it loses nothing.
+* *The user dictionary*: a file in Google Japanese Input's export format
+  is imported with the packaged `tsubame.exe`, the word is typed and
+  converted, and removed again.
+* *Secrets*: a password edit control and a control that declares the
+  password input scope get plain letters; in a control that declares the
+  private scope conversion works and nothing is learned.
+* *The host*: killed in the middle of a composition, the word is finished
+  once a new host is up; a host that pushes a second answer 400 ms late
+  replaces an untouched conversion and does not replace one the user has
+  moved in.
+
+Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks the
+diagnostics' new lines and that nothing is left registered, running or
+installed.
+
+Measured there, inside the DLL, over the roughly 500 keys each run consumes
+(one job on a shared runner; expect these to move): a consumed key took 1.1
+to 1.5 ms on average from `OnKeyDown` to its return, which includes the
+requests to the host and, in these controls, the edit of the document; half
+of them at most 1.6 ms (3.2 ms in the 32-bit run), nine in ten at most
+3.2 ms, 99 in 100 at most 6.4 ms. The state machine's share, with every
+request to the host, was 0.11 ms on average and 0.66 ms at most. Answering
+`OnTestKeyDown` took under 10 µs on average. This is not key-to-display
+time: what the application and the compositor do after the DLL returns is
+not in it. The x64 DLL is 448 KB, the x86 DLL 376 KB, the host 671 KB
+(release builds with the workspace's settings). Each run's summary page has
+that run's numbers.
+
+**The slow first key** (90 to 113 ms in the first milestone, once per
+freshly started system) was looked for with timers inside the DLL. It is
+not the host and not the state machine (0.7 ms at most in the same run).
+It is Windows loading glyphs of a Japanese font the first time anything in
+the session uses them: in tsubame's part, measuring the text of the
+candidate list (58 ms in the slowest case of the last run; putting the
+window on screen took under 1 ms), and in the application's part, drawing
+the composition. Three things follow. tsubame now creates the candidate
+window and uses its font from a timer 200 ms after it is activated, when
+no key is waiting; that took 38 to 114 ms in the first program of a run
+and 2 to 4 ms in the later ones, which is the cost that used to land on a
+key. What remains is per glyph: candidates the warm-up did not draw are
+still loaded when they are first measured. In the last run the slowest key
+of the first program was 93 ms and of the later ones 6 and 20 ms. And it
+is a cost of a system on which nothing Japanese has been drawn yet, which
+is what a CI runner is and a Japanese user's desktop is not. It is not
+bounded further: measuring text on another thread is not available to a
+DLL that has none, and a candidate window sized without measuring would
+only move the same work to the paint that follows.
 
 Limits of that test: the runner is Windows Server 2025, not Windows 11; one
-display at 100% scaling; whatever keyboard the runner emulates; two edit
-controls in a program written for the purpose; the medium-integrity run still
-uses an administrator's token with a lowered integrity level, not a standard
-user's; the screenshots in the run's artifacts are the only look anyone has
+display at 100% scaling; whatever keyboard the runner emulates; two controls
+in a program written for the purpose; the medium-integrity run still uses an
+administrator's token with a lowered integrity level, not a standard user's;
+nobody looks at the taskbar, so that the mode item is registered and paints
+two different icons is known, and that Windows shows it next to the clock
+is not; the screenshots in the run's artifacts are the only look anyone has
 had at the composition and the candidate window.
 
 **Ran on Linux, macOS and Windows runners (unit and integration tests).** The
-state machine and the thread-free client, through real in-process hosts.
+state machine and the thread-free client, through real in-process hosts:
+every key of the table in the testing guide, a host that dies, hangs,
+restarts or speaks version 1, pushed updates, secure input, and random key
+sequences with all of those mixed in.
 
-**Only compiled.** The ARM64 DLL. Everything about the DLL that the probe does
-not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows `no_layout`
-above zero), layout-change repositioning, the private input scope, behaviour
-when an application refuses or defers edit sessions, focus changes between
-documents of different kinds, re-entrancy, the poisoned state.
+**Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
+does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
+`no_layout` above zero; it has not), layout-change repositioning, an
+application that refuses edit sessions outright (three refusals in a row
+switch to direct input; no control in the probe refuses), re-entrancy, the
+poisoned state, the cursor in an application that will not have it inside
+a composition.
 
-**Nobody has tried.** Any real application: Notepad, browsers, Office,
-terminals, games, Electron applications, elevated windows, password fields in
-real programs, UWP applications. Multiple monitors and mixed DPI. A Japanese
-keyboard (the 半角/全角 key). Sign-in start of the host. Running for more than
-a minute. Smart App Control, antivirus products, applications that only load
-signed code. The recovery steps in the testing guide.
+**What could not be automated.** Console windows and Store applications
+need tsubame to be the session's input method in a process the probe
+cannot look into; the first attempt at that is the browser step of the
+probe, which is recorded in the run's notes and never fails a run (see
+the pull request for what it showed). The taskbar. A Japanese keyboard's
+keys as a real keyboard sends them. Anything that takes more than a few
+minutes, such as the host's back-off over a minute.
+
+**Nobody has tried.** Any real application by hand: Notepad, browsers,
+Office, terminals, games, Electron applications, elevated windows, password
+fields in real programs, UWP applications. Multiple monitors and mixed DPI.
+A Japanese keyboard (the 半角/全角 key). Sign-in start of the host. Running
+for more than a few minutes. Smart App Control, antivirus products,
+applications that only load signed code. The recovery steps in the testing
+guide. Whether the widths and the Latin runs are what Microsoft IME and
+Google Japanese Input do.
 
 ## Known weaknesses of the design
 
 Stated plainly, for whoever reviews this:
 
-* **Per-segment candidates abuse `SET_READING`.** The protocol returns the
-  best segmentation but candidates only for the whole reading. To list
-  candidates for one segment the frontend sets the reading to that segment on
-  the live connection, asks, and restores the full reading before `COMMIT`.
-  It works, but it is a stateful workaround for a stateless question, it
-  costs extra round trips, and it is a trap for anything in the host that
-  watches readings (learning). The protocol should get a lookup request that
-  does not touch the composition.
-* **Segments are guessed.** The protocol has no word classes, so the frontend
-  groups the engine's words into phrases with a kana/kanji heuristic. It will
-  split wrongly on some input, and segments cannot be resized yet.
-* **No left context from the document.** The host's left context is only what
-  tsubame itself committed; it is reset when the focus moves. Reading the text
-  before the cursor is possible in an edit session and is not done.
-* **The first key after a focus change can be lost to direct input** if the
-  application defers the read lock needed to look at the field. This is the
-  price of never composing in a field that has not been checked.
-* **No mode indicator**, which is also why activation always starts in
-  Japanese input (see above), and the mode keys are handled as ordinary keys
-  rather than registered as preserved keys; some applications may not route
-  them. On a keyboard without 半角/全角 the only switch is Alt+\`.
+* **The cursor lives in the frontend, not in the host.** The host's
+  composition is append-only, so the frontend keeps what is behind the
+  cursor to itself and re-sends the part in front of it after every move.
+  It works, but there are now two owners of one reading, and everything
+  that wants the reading as the user sees it (live conversion, suggestions
+  while typing) will have to know that the host has half of it. The
+  protocol should get a cursor, or an "insert at" request.
+* **Width rules are in the frontend, in front of the romaji table.** A
+  custom table cannot give a symbol key a meaning, and macOS will need the
+  same rules again. They belong to the table or to a setting in the host.
+* **Latin runs are a guess at what people expect.** The rule (capital
+  starts, two capitals then a small letter ends) is cheap to change, but
+  it is not a setting and it was not compared with the other input
+  methods by anyone.
+* **Taking a commit back works only where the application shows its
+  text.** Applications behind the compatibility layer are left out, and
+  the check that the text is still there is the only thing between the
+  key and replacing the wrong text; it compares exactly and gives up
+  otherwise. An edit session that is granted late adds a second path
+  (the queue of pending changes) that only the state machine's tests and
+  reasoning cover.
+* **Undo is seen through keys.** Ctrl+Z, Backspaces and Ctrl+Backspace
+  right after a commit are noticed; a commit removed with the mouse or a
+  menu is not, and what it taught stays.
+* **A pushed update can replace the conversion between the user reading
+  it and pressing Enter.** Bounded to 1.5 s after Space and to
+  conversions the user has not touched, not excluded.
+* **Polling for pushed updates** uses a window timer on the application's
+  thread, 25 ms for 1.5 s after each Space. Cheap, but it is work on a
+  thread that is not ours whenever the user converts.
+* **Keys are lost when an application will not be read.** If the
+  application refuses the synchronous read needed to look at a field, the
+  first key there passes as direct input; if it refuses three edits in a
+  row, composing stops there until the focus moves, and what was typed
+  into those three is gone.
+* **A dead host is noticed at the next key**, which then waits up to
+  100 ms once. An idle connection is not watched.
+* **Two modes.** Japanese (hiragana) and direct input. The ひらがな,
+  カタカナ and 英数 keys do nothing useful, and there is no katakana or
+  full-width alphanumeric mode.
+* **The mode indicator has no menu and tsubame has no icon of its own**,
+  and that the indicator shows up on a real taskbar, in all the places
+  Windows has one, is unverified. Its icon is drawn at run time; the first
+  drawing took up to 132 ms on a cold runner (at activation, not on a
+  key).
+* **No left context from the document.** The host's left context is only
+  what tsubame itself committed; it is reset when the focus moves.
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
-  which further threads get direct input. Idle connections should be dropped.
-* **A hung host costs repeated bounded stalls** (100 ms, then 50 ms attempts
-  at growing intervals) on the thread of whichever application the user is
-  typing in. Bounded, but noticeable. The host has no watchdog.
+  which further threads get direct input. Idle connections should be
+  dropped.
+* **A hung host** costs one bounded stall (100 ms), then nothing is tried
+  for a second, doubling up to a minute; conversion comes back that much
+  later after the host recovers. The host has no watchdog.
 * **The candidate window** is not clickable, ignores dark mode, and is
   invisible to applications that want to draw candidates themselves
   (full-screen games).
-* **Uninstalling leaves the DLL loaded** in running programs until they exit,
-  because it pins itself.
+* **Uninstalling leaves the DLL loaded** in running programs until they
+  exit, because it pins itself.
 * **Hand-written COM** shifts a maintenance burden onto this repository: a
   new interface means new declarations, and the mechanical check only covers
   what the `windows` crate also has (the one `msctf.dll` function the DLL
   looks up by name is not in it).
 * **The elevated host** is started by whichever elevated program types first
   and runs from then on; it is never stopped.
+* **The probe is the only witness.** It is a program written by the same
+  AI model as the DLL, with two controls. What it shows is that the DLL
+  does what its author expected in the cases its author thought of.
