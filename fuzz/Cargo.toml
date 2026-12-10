@@ -18,6 +18,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tsubame-ipc = { path = "../crates/tsubame-ipc" }
+tsubame-core = { path = "../crates/tsubame-core" }
 
 [[bin]]
 name = "decode_request"
@@ -36,6 +37,13 @@ bench = false
 [[bin]]
 name = "frames"
 path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_file"
+path = "fuzz_targets/import_file.rs"
 test = false
 doc = false
 bench = false

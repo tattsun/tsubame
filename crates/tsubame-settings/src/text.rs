@@ -1,0 +1,539 @@
+//! Every text the settings program shows, in one place.
+//!
+//! The interface is in Japanese. Engineering terms (tsubame-host, UTF-8,
+//! Shift_JIS, …) are left as they are. To add a language, add a variant to
+//! [`Lang`] and a column to [`T::get`] and to the functions below; the
+//! compiler then lists every text that is missing.
+//!
+//! `&` in a label marks the access key (Alt + the letter), as in Win32;
+//! a window layer for a toolkit that marks it differently converts it.
+
+use tsubame_core::user::dictionary::MAX_ENTRIES;
+use tsubame_core::user::import::{ImportFile, OtherFormat, ReadError, Source};
+
+use crate::dictionary::{Column, EditError};
+use crate::host::HostError;
+use crate::import::{OpenError, Outcome};
+use crate::settings::{Action, Count, Item, Toggle};
+use crate::word::FormError;
+
+/// The language of the interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Ja,
+}
+
+/// A fixed text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum T {
+    // Window titles.
+    SettingsTitle,
+    WordTitle,
+    DictionaryTitle,
+    ImportTitle,
+    // The settings window.
+    PageGeneral,
+    GroupDictionary,
+    GroupLearning,
+    LearningToggle,
+    LearningHelp,
+    ClearLearning,
+    ClearLearningConfirm,
+    ClearLearningDone,
+    AddWord,
+    OpenDictionary,
+    ImportDictionary,
+    // Buttons and labels used in several windows.
+    Close,
+    Cancel,
+    Yes,
+    No,
+    // The word registration window.
+    WordLabel,
+    ReadingLabel,
+    PosLabel,
+    CommentLabel,
+    Register,
+    Registered,
+    AlreadyRegistered,
+    PosUnknownNote,
+    ReadingHint,
+    // The dictionary tool.
+    SearchLabel,
+    Add,
+    Edit,
+    Delete,
+    Import,
+    Export,
+    EditTitle,
+    DictionaryEmpty,
+    ExportFilter,
+    ExportFormatNote,
+    ExportDefaultName,
+    // The import window.
+    ImportIntro,
+    ImportHowMicrosoft,
+    ImportHowGoogle,
+    ImportChooseFile,
+    ImportStart,
+    ImportStop,
+    ImportFilter,
+    ImportNothing,
+    FirstRunTitle,
+    FirstRunText,
+    FirstRunLater,
+}
+
+impl T {
+    pub fn get(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::Ja => self.ja(),
+        }
+    }
+
+    fn ja(self) -> &'static str {
+        match self {
+            T::SettingsTitle => "tsubame の設定",
+            T::WordTitle => "単語の登録 - tsubame",
+            T::DictionaryTitle => "辞書ツール - tsubame",
+            T::ImportTitle => "辞書の取り込み - tsubame",
+
+            T::PageGeneral => "全般",
+            T::GroupDictionary => "ユーザー辞書",
+            T::GroupLearning => "学習",
+            T::LearningToggle => "入力を学習する(&L)",
+            T::LearningHelp => {
+                "変換で選んだ候補を覚えて、次から先に出します。オフにすると、新しく覚えることも、\
+                 覚えた内容を使うこともしません(覚えた内容は消えません)。"
+            }
+            T::ClearLearning => "学習した内容を消去(&C)...",
+            T::ClearLearningConfirm => {
+                "学習した内容をすべて消去します。元に戻すことはできません。よろしいですか?"
+            }
+            T::ClearLearningDone => "学習した内容を消去しました。",
+            T::AddWord => "単語の登録(&W)...",
+            T::OpenDictionary => "辞書ツール(&D)...",
+            T::ImportDictionary => "ほかの IME の辞書を取り込む(&I)...",
+
+            T::Close => "閉じる",
+            T::Cancel => "キャンセル",
+            T::Yes => "はい",
+            T::No => "いいえ",
+
+            T::WordLabel => "単語(&W):",
+            T::ReadingLabel => "読み(&R):",
+            T::PosLabel => "品詞(&P):",
+            T::CommentLabel => "コメント(&M):",
+            T::Register => "登録(&S)",
+            T::Registered => "登録しました。次の変換から使えます。",
+            T::AlreadyRegistered => {
+                "同じ単語・読み・品詞がすでに登録されています。コメントを更新しました。"
+            }
+            T::PosUnknownNote => "tsubame が知らない品詞です。名詞として変換します。",
+            T::ReadingHint => "読みはひらがなで入力します(カタカナはひらがなとして登録されます)。",
+
+            T::SearchLabel => "検索(&S):",
+            T::Add => "追加(&A)...",
+            T::Edit => "変更(&E)...",
+            T::Delete => "削除(&R)",
+            T::Import => "取り込み(&I)...",
+            T::Export => "書き出し(&X)...",
+            T::EditTitle => "単語の変更 - tsubame",
+            T::DictionaryEmpty => {
+                "まだ単語が登録されていません。「取り込み」で、Microsoft IME や Google 日本語入力に\
+                 登録した単語を取り込めます。"
+            }
+            T::ExportFilter => "テキスト ファイル (*.txt)",
+            T::ExportFormatNote => {
+                "Google 日本語入力と同じ形式(タブ区切り、UTF-8)で書き出します。tsubame と \
+                 Google 日本語入力で取り込めます。"
+            }
+            T::ExportDefaultName => "tsubame-辞書.txt",
+
+            T::ImportIntro => {
+                "Microsoft IME や Google 日本語入力に登録した単語を、tsubame のユーザー辞書に\
+                 取り込みます。まず、その IME の辞書ツールで単語をテキスト ファイルに書き出してください。"
+            }
+            T::ImportHowMicrosoft => {
+                "Microsoft IME: ユーザー辞書ツール(IME の設定 → 学習と辞書 → ユーザー辞書ツールを開く)で、\
+                 [ツール] → [一覧の出力] を選びます。"
+            }
+            T::ImportHowGoogle => {
+                "Google 日本語入力: 辞書ツールで [管理] → [選択した辞書をエクスポート] を選びます。"
+            }
+            T::ImportChooseFile => "ファイルを選ぶ(&F)...",
+            T::ImportStart => "取り込む(&I)",
+            T::ImportStop => "中止(&T)",
+            T::ImportFilter => "テキスト ファイル (*.txt)",
+            T::ImportNothing => "このファイルには取り込める単語がありません。",
+            T::FirstRunTitle => "tsubame へようこそ",
+            T::FirstRunText => {
+                "これまで使っていた IME(Microsoft IME、Google 日本語入力)に登録した単語を、\
+                 tsubame に取り込みますか?あとから、設定や辞書ツールの「取り込み」でもできます。"
+            }
+            T::FirstRunLater => "今はしない(&N)",
+        }
+    }
+}
+
+/// Numbers as Japanese text writes them: digits in groups of three.
+pub fn number(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The label of a settings item.
+pub fn item_label(lang: Lang, item: Item) -> &'static str {
+    let t = match item {
+        Item::Toggle(Toggle::Learning) => T::LearningToggle,
+        Item::Action(Action::ClearLearning) => T::ClearLearning,
+        Item::Action(Action::AddWord) => T::AddWord,
+        Item::Action(Action::OpenDictionary) => T::OpenDictionary,
+        Item::Action(Action::ImportDictionary) => T::ImportDictionary,
+        Item::Count(Count::Entries) | Item::Count(Count::Lessons) => return "",
+    };
+    t.get(lang)
+}
+
+/// The explanation under a settings item, if it has one.
+pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
+    match item {
+        Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
+        _ => None,
+    }
+}
+
+/// The text of a count, with its value (`None`: not known).
+pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
+    let value = value.map_or_else(|| "—".to_string(), |v| number(v as usize));
+    match (lang, count) {
+        (Lang::Ja, Count::Entries) => format!("登録されている単語: {value} 語"),
+        (Lang::Ja, Count::Lessons) => format!("学習した読みと表記の組: {value} 組"),
+    }
+}
+
+pub fn column(lang: Lang, column: Column) -> &'static str {
+    match (lang, column) {
+        (Lang::Ja, Column::Reading) => "読み",
+        (Lang::Ja, Column::Word) => "単語",
+        (Lang::Ja, Column::Pos) => "品詞",
+        (Lang::Ja, Column::Comment) => "コメント",
+    }
+}
+
+pub fn host_error(lang: Lang, error: HostError) -> &'static str {
+    match (lang, error) {
+        (Lang::Ja, HostError::NotRunning) => {
+            "tsubame のエンジン(tsubame-host)に接続できません。エンジンが動いていないか、\
+             起動中です。少し待ってからもう一度開いてください。"
+        }
+        (Lang::Ja, HostError::NoUserData) => {
+            "接続したエンジンは利用者のデータ(ユーザー辞書と学習)を扱っていません。\
+             管理者として実行しているアプリから開いた場合は、通常のアプリから開いてください。"
+        }
+        (Lang::Ja, HostError::Starting) => {
+            "エンジンが辞書を読み込んでいます。少し待ってからもう一度お試しください。"
+        }
+        (Lang::Ja, HostError::TooOld) => {
+            "動いているエンジン(tsubame-host)が古く、この操作に対応していません。\
+             サインインし直すと新しいエンジンが起動します。"
+        }
+        (Lang::Ja, HostError::Full) => "ユーザー辞書がいっぱいです(100,000 語まで)。",
+        (Lang::Ja, HostError::Refused) => "エンジンがこの単語を受け付けませんでした。",
+        (Lang::Ja, HostError::Lost) => "エンジンとの接続が切れました。もう一度お試しください。",
+        (Lang::Ja, HostError::Other) => "エンジンでエラーが起きました。もう一度お試しください。",
+    }
+}
+
+pub fn form_error(lang: Lang, error: FormError) -> &'static str {
+    match (lang, error) {
+        (Lang::Ja, FormError::NoWord) => "単語を入力してください。",
+        (Lang::Ja, FormError::NoReading) => "読みを入力してください。",
+        (Lang::Ja, FormError::TooLong) => {
+            "長すぎます。単語・読み・コメントは、それぞれ UTF-8 で 300 バイト(かな漢字でおよそ 100 文字)までです。"
+        }
+        (Lang::Ja, FormError::ControlCharacter) => "タブや改行は使えません。",
+        (Lang::Ja, FormError::ReadingNotTypable) => {
+            "読みに漢字は使えません。ひらがなで入力してください。"
+        }
+        (Lang::Ja, FormError::ReadingCommentMarker) => {
+            "読みを半角の # や ! で始めることはできません(全角の ＃ や ！ は使えます)。"
+        }
+    }
+}
+
+pub fn edit_error(lang: Lang, error: EditError) -> String {
+    match (lang, error) {
+        (Lang::Ja, EditError::Gone) => {
+            "この単語はもう辞書にありません(ほかのプログラムが削除しました)。".to_string()
+        }
+        (Lang::Ja, EditError::Host(error)) => {
+            format!(
+                "変更できませんでした。辞書は元のままです。{}",
+                host_error(lang, error)
+            )
+        }
+        (Lang::Ja, EditError::Lost(error)) => format!(
+            "変更の途中で失敗し、元の単語を戻せませんでした。一覧を確かめてください。{}",
+            host_error(lang, error)
+        ),
+    }
+}
+
+pub fn open_error(lang: Lang, error: OpenError) -> &'static str {
+    match (lang, error) {
+        (Lang::Ja, OpenError::Io(_)) => "ファイルを開けませんでした。",
+        (Lang::Ja, OpenError::Read(ReadError::TooLarge)) => {
+            "ファイルが大きすぎます(64 MB まで)。ユーザー辞書の書き出しではないようです。"
+        }
+        (Lang::Ja, OpenError::Read(ReadError::NotText)) => {
+            "テキスト ファイルとして読めません(UTF-8、UTF-16、Shift_JIS のどれでもありません)。"
+        }
+        (Lang::Ja, OpenError::Read(ReadError::Unsupported(OtherFormat::Atok))) => {
+            "ATOK の辞書の形式です。まだ取り込めません。"
+        }
+        (Lang::Ja, OpenError::Read(ReadError::Unsupported(OtherFormat::Kotoeri))) => {
+            "ことえりの辞書の形式です。まだ取り込めません。"
+        }
+    }
+}
+
+/// What a file contains, line by line, for the import window before
+/// anything is added. Counts and part-of-speech names only.
+pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
+    let Lang::Ja = lang;
+    let mut lines = Vec::new();
+    let encoding = file.encoding.map(|e| e.name()).unwrap_or("?");
+    let from = match file.source {
+        Some(Source::MicrosoftIme) => "、Microsoft IME の形式",
+        _ => "",
+    };
+    lines.push(format!(
+        "取り込める単語: {} 語({encoding}{from})",
+        number(file.entries.len())
+    ));
+    if file.beyond_limit > 0 {
+        lines.push(format!(
+            "ユーザー辞書は {} 語までのため、残りの {} 語は取り込みません。",
+            number(MAX_ENTRIES),
+            number(file.beyond_limit)
+        ));
+    }
+    if file.invalid_lines > 0 {
+        let shown: Vec<String> = file
+            .invalid_line_numbers
+            .iter()
+            .take(10)
+            .map(|n| n.to_string())
+            .collect();
+        let more = if file.invalid_lines > shown.len() {
+            " ほか"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "単語として読めない行が {} 行あり、取り込みません({} 行目{more})。",
+            number(file.invalid_lines),
+            shown.join("、")
+        ));
+    }
+    for (from, to, n) in &file.renamed {
+        lines.push(format!(
+            "品詞「{from}」は tsubame の「{to}」として登録します({} 語)。",
+            number(*n)
+        ));
+    }
+    for (name, n) in &file.unmapped {
+        lines.push(format!(
+            "品詞「{name}」は tsubame にないため、名詞として変換します({} 語)。",
+            number(*n)
+        ));
+    }
+    if file.inflected > 0 {
+        lines.push(format!(
+            "動詞・形容詞が {} 語あります。書かれた形のまま登録し、活用した形は作りません。",
+            number(file.inflected)
+        ));
+    }
+    if file.suppressions > 0 {
+        lines.push(format!(
+            "抑制単語が {} 語あります。その読みと表記の候補を出さなくなります。",
+            number(file.suppressions)
+        ));
+    }
+    if file.suggestion_only > 0 {
+        lines.push(format!(
+            "サジェストのみの単語が {} 語あります。保存しますが、今は使いません。",
+            number(file.suggestion_only)
+        ));
+    }
+    lines
+}
+
+pub fn import_progress(lang: Lang, done: usize, total: usize) -> String {
+    let Lang::Ja = lang;
+    format!(
+        "取り込んでいます... {} / {} 語",
+        number(done),
+        number(total)
+    )
+}
+
+/// What an import came to.
+pub fn import_outcome(lang: Lang, outcome: &Outcome, left: usize) -> Vec<String> {
+    let Lang::Ja = lang;
+    let mut lines = vec![format!(
+        "{} 語を追加しました。{} 語はすでに登録されていました。",
+        number(outcome.added),
+        number(outcome.already_there)
+    )];
+    if outcome.refused > 0 {
+        lines.push(format!(
+            "{} 語はエンジンが受け付けませんでした。",
+            number(outcome.refused)
+        ));
+    }
+    if outcome.full {
+        lines.push(format!(
+            "ユーザー辞書がいっぱいになったため、残りの {} 語は追加していません。",
+            number(left)
+        ));
+    }
+    if let Some(error) = outcome.failed {
+        lines.push(format!(
+            "途中で止まりました。残りの {} 語は追加していません。{}",
+            number(left),
+            host_error(lang, error)
+        ));
+    }
+    if outcome.stopped {
+        lines.push(format!(
+            "中止しました。残りの {} 語は追加していません。",
+            number(left)
+        ));
+    }
+    lines
+}
+
+/// "12 語" or, while searching, "3 / 12 語".
+pub fn rows_shown(lang: Lang, shown: usize, total: usize) -> String {
+    let Lang::Ja = lang;
+    if shown == total {
+        format!("{} 語", number(total))
+    } else {
+        format!("{} / {} 語", number(shown), number(total))
+    }
+}
+
+pub fn delete_confirm(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    if n == 1 {
+        "選んだ単語を削除します。よろしいですか?".to_string()
+    } else {
+        format!("選んだ {} 語を削除します。よろしいですか?", number(n))
+    }
+}
+
+pub fn exported(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    format!("{} 語を書き出しました。", number(n))
+}
+
+pub fn export_failed(lang: Lang) -> &'static str {
+    let Lang::Ja = lang;
+    "書き出せませんでした。保存する場所を変えてお試しください。"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_grouped() {
+        assert_eq!(number(0), "0");
+        assert_eq!(number(999), "999");
+        assert_eq!(number(1000), "1,000");
+        assert_eq!(number(100_000), "100,000");
+        assert_eq!(number(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn every_label_with_an_access_key_has_one_letter() {
+        let all = [
+            T::LearningToggle,
+            T::ClearLearning,
+            T::AddWord,
+            T::OpenDictionary,
+            T::ImportDictionary,
+            T::WordLabel,
+            T::ReadingLabel,
+            T::PosLabel,
+            T::CommentLabel,
+            T::Register,
+            T::SearchLabel,
+            T::Add,
+            T::Edit,
+            T::Delete,
+            T::Import,
+            T::Export,
+            T::ImportChooseFile,
+            T::ImportStart,
+            T::ImportStop,
+            T::FirstRunLater,
+        ];
+        let mut keys = Vec::new();
+        for t in all {
+            let text = t.get(Lang::Ja);
+            let marks: Vec<usize> = text.match_indices('&').map(|(i, _)| i).collect();
+            assert_eq!(marks.len(), 1, "{text}");
+            let key = text[marks[0] + 1..].chars().next().unwrap();
+            assert!(key.is_ascii_uppercase(), "{text}");
+            keys.push((t, key));
+        }
+        // Within one window no two controls share a key.
+        let windows: [&[T]; 4] = [
+            &[
+                T::LearningToggle,
+                T::ClearLearning,
+                T::AddWord,
+                T::OpenDictionary,
+                T::ImportDictionary,
+            ],
+            &[
+                T::WordLabel,
+                T::ReadingLabel,
+                T::PosLabel,
+                T::CommentLabel,
+                T::Register,
+                T::OpenDictionary,
+            ],
+            &[
+                T::SearchLabel,
+                T::Add,
+                T::Edit,
+                T::Delete,
+                T::Import,
+                T::Export,
+            ],
+            &[T::ImportChooseFile, T::ImportStart, T::ImportStop],
+        ];
+        for window in windows {
+            let mut used: Vec<char> = window
+                .iter()
+                .map(|t| keys.iter().find(|(k, _)| k == t).unwrap().1)
+                .collect();
+            used.sort_unstable();
+            let before = used.len();
+            used.dedup();
+            assert_eq!(used.len(), before, "{window:?}");
+        }
+    }
+}

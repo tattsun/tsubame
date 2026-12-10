@@ -1,0 +1,311 @@
+//! The model through a real engine host running in the test process: what
+//! the windows do, without the windows. Runs on every platform.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use tsubame_core::{DictionarySource, MozcSource, UserEntry, build_to_file};
+use tsubame_host::{Host, HostOptions};
+use tsubame_ipc::client::{Client, ClientOptions};
+use tsubame_ipc::proto::{EngineState, Want};
+use tsubame_ipc::transport::Endpoint;
+use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
+use tsubame_settings::host::{HostError, UserDataHost, connect};
+use tsubame_settings::import::Import;
+use tsubame_settings::settings::{Action, Count, Settings, Toggle};
+use tsubame_settings::word::{Registered, WordForm};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A host with its own endpoint, dictionary and user data directory, all in
+/// a scratch directory that is removed at the end.
+struct Rig {
+    dir: PathBuf,
+    endpoint: Endpoint,
+    _host: Host,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig::with_user_data(true)
+    }
+
+    fn with_user_data(user_data: bool) -> Rig {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let pid = std::process::id();
+        // Short: Unix socket paths are limited to about 100 bytes.
+        let dir = std::env::temp_dir().join(format!("tss{pid}x{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let endpoint = Endpoint::new()
+            .with_instance(&format!("s{pid}x{n}"))
+            .unwrap()
+            .with_base_dir(&dir);
+        let dictionary = dir.join("mini.dic");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
+        let data = MozcSource::new(fixture).load().expect("the fixture loads");
+        build_to_file(data, &dictionary).expect("the fixture compiles");
+        let mut options = HostOptions::new(endpoint.clone(), &dictionary);
+        if user_data {
+            options.user_data.dir = Some(dir.join("user"));
+            options.user_data.save_interval = Duration::from_millis(20);
+        }
+        let host = Host::start(options).expect("the host starts");
+        assert_eq!(
+            host.wait_until_warm(Duration::from_secs(30)),
+            EngineState::Ready
+        );
+        Rig {
+            dir,
+            endpoint,
+            _host: host,
+        }
+    }
+
+    fn client(&self) -> Client {
+        connect(&self.endpoint).expect("the model connects")
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {
+    UserEntry::new(reading, word, pos).unwrap()
+}
+
+fn words(host: &Client) -> Vec<(String, String, String, String)> {
+    let mut all: Vec<_> = host
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.reading, e.word, e.pos, e.comment))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn the_settings_show_and_change_what_the_host_has() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.error(), None);
+    assert_eq!(settings.toggle(Toggle::Learning), Some(true));
+    assert_eq!(settings.count(Count::Entries), Some(0));
+
+    // Teach the host something, through an ordinary connection.
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let composition = typist.set_reading("かんじ", Want::top(8)).unwrap();
+    let second = composition
+        .candidates
+        .iter()
+        .map(|c| c.text.clone())
+        .nth(1)
+        .expect("the fixture has two spellings of かんじ");
+    typist.commit(&second).unwrap();
+    settings.refresh(&host);
+    assert!(settings.count(Count::Lessons).unwrap() > 0);
+
+    settings.set(&host, Toggle::Learning, false).unwrap();
+    assert_eq!(settings.toggle(Toggle::Learning), Some(false));
+    assert!(
+        !UserDataHost::status(&host).unwrap().learning,
+        "the host has it, not only the window"
+    );
+    settings.set(&host, Toggle::Learning, true).unwrap();
+    assert_eq!(settings.toggle(Toggle::Learning), Some(true));
+
+    assert!(Settings::confirmation(Action::ClearLearning).is_some());
+    settings.run(&host, Action::ClearLearning).unwrap();
+    assert_eq!(settings.count(Count::Lessons), Some(0));
+}
+
+#[test]
+fn a_host_without_user_data_or_no_host_at_all_is_reported() {
+    let rig = Rig::with_user_data(false);
+    let host = rig.client();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.error(), Some(HostError::NoUserData));
+    assert_eq!(settings.toggle(Toggle::Learning), None);
+    let form = WordForm::from_selection("ツバメ");
+    assert!(matches!(
+        form.register(&host),
+        Err(tsubame_settings::word::RegisterError::Host(
+            HostError::NoUserData
+        ))
+    ));
+
+    let nowhere = Endpoint::new()
+        .with_instance("nobody-serves-this")
+        .unwrap()
+        .with_base_dir(rig.dir.join("empty"));
+    assert_eq!(connect(&nowhere).err(), Some(HostError::NotRunning));
+}
+
+#[test]
+fn a_word_is_registered_once() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let mut form = WordForm::from_selection("燕三条");
+    form.reading = "つばめさんじょう".to_string();
+    form.pos = "地名".to_string();
+    assert_eq!(form.register(&host), Ok(Registered::Added));
+    form.comment = "新潟".to_string();
+    assert_eq!(form.register(&host), Ok(Registered::AlreadyThere));
+    assert_eq!(
+        words(&host),
+        [(
+            "つばめさんじょう".into(),
+            "燕三条".into(),
+            "地名".into(),
+            "新潟".into()
+        )]
+    );
+    // The word converts at once, from any connection.
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let composition = typist
+        .set_reading("つばめさんじょう", Want::top(8))
+        .unwrap();
+    assert!(composition.candidates.iter().any(|c| c.text == "燕三条"));
+}
+
+#[test]
+fn the_dictionary_tool_lists_searches_sorts_edits_and_deletes() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let mut tool = DictionaryTool::new();
+    tool.load(&host).unwrap();
+    assert_eq!((tool.total(), tool.len()), (0, 0));
+
+    for e in [
+        entry("やまだ", "山田", "姓"),
+        entry("やまだ", "山田", "地名"),
+        entry("あいう", "ＡＩＵ", "名詞"),
+        entry("てすと", "Test", "名詞"),
+    ] {
+        assert!(tool.add(&host, &e).unwrap());
+    }
+    assert_eq!(tool.total(), 4);
+    // Sorted by reading, then the rest.
+    assert_eq!(tool.cell(0, Column::Reading), "あいう");
+    assert_eq!(tool.cell(3, Column::Pos), "姓");
+    tool.sort_by(Column::Reading);
+    assert_eq!(
+        tool.cell(0, Column::Reading),
+        "やまだ",
+        "the second click reverses"
+    );
+    tool.sort_by(Column::Word);
+    assert_eq!(tool.cell(0, Column::Word), "Test");
+
+    // Search: katakana finds hiragana readings, case does not matter.
+    tool.set_query("ヤマ");
+    assert_eq!(tool.len(), 2);
+    tool.set_query("test");
+    assert_eq!(tool.len(), 1);
+    tool.set_query("");
+    assert_eq!(tool.len(), 4);
+
+    // A comment alone.
+    let place = entry("やまだ", "山田", "地名");
+    let mut with_comment = place.clone();
+    with_comment.comment = "町の名前".to_string();
+    tool.edit(&host, &place, &with_comment).unwrap();
+    assert_eq!(words(&host).len(), 4);
+    let row = tool.find(&place).unwrap();
+    assert_eq!(tool.cell(row, Column::Comment), "町の名前");
+
+    // A new part of speech for one of two entries with the same reading
+    // and word: the other one stays.
+    let family = entry("やまだ", "山田", "姓");
+    let person = entry("やまだ", "山田", "人名");
+    tool.edit(&host, &family, &person).unwrap();
+    let all = words(&host);
+    assert!(all.iter().any(|w| w.2 == "人名"));
+    assert!(all.iter().any(|w| w.2 == "地名" && w.3 == "町の名前"));
+    assert!(!all.iter().any(|w| w.2 == "姓"));
+    assert_eq!(all.len(), 4);
+
+    // An entry that another program removed meanwhile.
+    host.remove("てすと", "Test").unwrap();
+    assert_eq!(
+        tool.edit(
+            &host,
+            &entry("てすと", "Test", "名詞"),
+            &entry("てすと", "TEST", "名詞")
+        ),
+        Err(EditError::Gone)
+    );
+    assert_eq!(tool.total(), 3, "the list was taken again");
+
+    // Deleting one of the two 山田 keeps the other.
+    assert_eq!(tool.delete(&host, &[person.clone()]).unwrap(), 1);
+    let all = words(&host);
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|w| w.2 == "地名" && w.3 == "町の名前"));
+
+    // Export, and the file reads back.
+    let path = rig.dir.join("export.txt");
+    assert_eq!(tool.export(&path).unwrap(), 2);
+    let back = tsubame_core::user::import::read(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.entries.len(), 2);
+    assert!(back.entries.iter().any(|e| e.comment == "町の名前"));
+}
+
+#[test]
+fn a_microsoft_ime_export_is_brought_over() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let text = "!Microsoft IME Dictionary Tool\r\n\
+                !Version:\r\n\
+                !Format:WORDLIST\r\n\
+                \r\n\
+                つばめ\t燕\t名詞\r\n\
+                てすと\tテスト\tさ変名詞\t試すこと\r\n\
+                しずか\t静か\t形容動詞\r\n\
+                ふるい\t古語\tナ変動詞\r\n";
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    let path = rig.dir.join("msime.txt");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut import = Import::open(&path).unwrap();
+    assert_eq!(import.total(), 4);
+    assert_eq!(import.file().renamed.len(), 2);
+    assert_eq!(import.file().unmapped, [("ナ変動詞".to_string(), 1)]);
+    // In steps, as the window does it.
+    assert!(!import.step(&host, 3));
+    assert_eq!(import.done(), 3);
+    assert!(import.step(&host, 3));
+    assert_eq!(import.outcome().added, 4);
+
+    let all = words(&host);
+    assert!(all.contains(&(
+        "てすと".into(),
+        "テスト".into(),
+        "名詞サ変".into(),
+        "試すこと".into()
+    )));
+    assert!(all.iter().any(|w| w.1 == "静か" && w.2 == "名詞形動"));
+    assert!(all.iter().any(|w| w.1 == "古語" && w.2 == "ナ変動詞"));
+
+    // Again: nothing new.
+    let mut again = Import::open(&path).unwrap();
+    let outcome = *again.run(&host);
+    assert_eq!((outcome.added, outcome.already_there), (0, 4));
+
+    // Stopping.
+    let mut stopped = Import::open(&path).unwrap();
+    stopped.step(&host, 1);
+    stopped.stop();
+    assert!(stopped.finished());
+    assert_eq!(stopped.left(), 3);
+    assert!(stopped.outcome().stopped);
+}
