@@ -51,6 +51,7 @@ fn main() {
 mod probe {
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
+    use std::cell::Cell;
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -59,10 +60,12 @@ mod probe {
     use tsubame_ipc::proto::UserDataStatus;
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
-        GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment, ITfCompartmentMgr,
+        ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
+        ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
         ITfInputProcessorProfileMgr, ITfLangBarItemButton, ITfLangBarItemMgr, ITfThreadMgr,
-        IUnknown, Interface, LPARAM, RECT, WPARAM, create_instance, same_guid, variant_as_i32,
-        variant_i32, wide,
+        IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, WPARAM, create_instance, new_object,
+        object_add_ref, object_data, object_query_interface, object_release, same_guid,
+        variant_as_i32, variant_i32, wide,
     };
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
@@ -100,9 +103,10 @@ mod probe {
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-        GUID_LBI_INPUTMODE, GUID_TFCAT_TIP_KEYBOARD, TF_CONVERSIONMODE_NATIVE,
-        TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE,
-        TF_IPPMF_FORPROCESS, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
+        GUID_LBI_INPUTMODE, GUID_TFCAT_TIP_KEYBOARD, TF_CONVERSIONMODE_NATIVE, TF_ES_ASYNCDONTCARE,
+        TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
+        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
+        TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -141,6 +145,7 @@ mod probe {
     const VK_OEM_2: u16 = 0xBF;
     const VK_OEM_3: u16 = 0xC0;
     const EM_GETSEL: u32 = 0x00B0;
+    const EM_SETREADONLY: u32 = 0x00CF;
 
     // Edit control styles and messages that are not in the bindings used.
     const ES_MULTILINE: u32 = 0x0004;
@@ -349,6 +354,43 @@ mod probe {
         client: u32,
     }
 
+    /// An edit session of the probe's own, which does `work` while it has
+    /// the document locked.
+    struct Busy {
+        work: fn() -> u64,
+        result: Cell<Option<u64>>,
+    }
+
+    impl ComClass for Busy {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Busy>,
+                AddRef: object_add_ref::<Busy>,
+                Release: object_release::<Busy>,
+            },
+            DoEditSession: busy_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn busy_session(this: *mut c_void, _ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let busy = unsafe { object_data::<Busy>(this) };
+        busy.result.set(Some((busy.work)()));
+        0
+    }
+
+    /// Types `neko` and Enter, and says how many edit sessions the text
+    /// service was given meanwhile.
+    fn type_while_locked() -> u64 {
+        let before = counter("edit_sessions");
+        type_text("neko");
+        press(VK_RETURN);
+        counter("edit_sessions") - before
+    }
+
     impl Framework {
         fn open() -> Result<Framework, String> {
             type GetThreadMgr = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
@@ -428,6 +470,60 @@ mod probe {
             // SAFETY: the VARIANT holds a plain integer and outlives the
             // call.
             unsafe { compartment.SetValue(self.client, &value) >= 0 }
+        }
+
+        /// The document that has the focus on this thread, as the
+        /// framework knows it.
+        fn focused_document(&self) -> Option<ITfContext> {
+            let mut raw = null_mut();
+            // SAFETY: the out-pointers are valid; what they receive comes
+            // with a reference for us.
+            unsafe {
+                if self.manager.GetFocus(&mut raw) < 0 {
+                    return None;
+                }
+                let documents = ITfDocumentMgr::from_raw(raw)?;
+                let mut raw = null_mut();
+                if documents.GetTop(&mut raw) < 0 {
+                    return None;
+                }
+                ITfContext::from_raw(raw)
+            }
+        }
+
+        /// Runs `work` inside an edit session of the probe's own on
+        /// `context`: while it runs the document is locked, as it is in an
+        /// application that is busy with it. `write` asks for the lock
+        /// that excludes everybody. Returns what `work` returns, or `None`
+        /// if the session was not granted in time.
+        fn while_locked(
+            &self,
+            context: &ITfContext,
+            write: bool,
+            work: fn() -> u64,
+        ) -> Option<u64> {
+            let session = new_object(Busy {
+                work,
+                result: Cell::new(None),
+            });
+            let mut granted = -1;
+            let flags = TF_ES_ASYNCDONTCARE | if write { TF_ES_READWRITE } else { TF_ES_READ };
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below (our reference is released after
+            // them); `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(self.client, session, flags, &mut granted);
+                if hr < 0 || granted < 0 {
+                    object_release::<Busy>(session);
+                    return None;
+                }
+                // Granted at once, or when the application gets to it.
+                let busy = object_data::<Busy>(session);
+                wait_for(Duration::from_secs(5), || busy.result.get().is_some());
+                let result = busy.result.get();
+                object_release::<Busy>(session);
+                result
+            }
         }
 
         /// The item of the thread's language bar that shows the input
@@ -1415,6 +1511,100 @@ mod probe {
             );
         }
 
+        /// An application that is busy with its document when the keys
+        /// arrive: the text service is not let in until it is done. The
+        /// probe is that application here: it holds the document's lock
+        /// (an edit session of its own) while it types.
+        fn busy_document(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            for (name, write) in [("read", false), ("write", true)] {
+                self.clear(control);
+                let context = self
+                    .framework
+                    .as_ref()
+                    .and_then(Framework::focused_document);
+                let Some(context) = context else {
+                    self.note(
+                        &format!("{kind}/busy-document"),
+                        "the framework would not say which document has the focus".into(),
+                    );
+                    return;
+                };
+                let refused = counter("edits_refused");
+                let failures = counter("edit_failures");
+                let sessions = counter("edit_sessions");
+                let during = self.framework.as_ref().and_then(|framework| {
+                    framework.while_locked(&context, write, type_while_locked)
+                });
+                let Some(during) = during else {
+                    self.note(
+                        &format!("{kind}/busy-document-{name}-lock"),
+                        "the control did not grant the probe a lock of its own".into(),
+                    );
+                    continue;
+                };
+                // Everything typed under the lock arrives once it is gone,
+                // in order, and nothing was given up on.
+                let arrived = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "ねこ" && self.phase() == "idle"
+                });
+                let got = text_of(control);
+                let after = counter("edit_sessions") - sessions;
+                let refused = counter("edits_refused") - refused;
+                let failures = counter("edit_failures") - failures;
+                self.check(
+                    &format!("{kind}/busy-document-{name}-lock"),
+                    arrived && during == 0 && after >= 1 && refused == 0 && failures == 0,
+                    format!(
+                        "edit sessions while the document was locked: {during}, afterwards: \
+                         {after}; refused: {refused}; failed: {failures}; the control has {}",
+                        code_points(&got)
+                    ),
+                );
+            }
+        }
+
+        /// A control that takes no text (read-only): nothing is composed
+        /// there and no key is taken from it.
+        fn read_only(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            // SAFETY: a message with plain numbers to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETREADONLY, 1, 0);
+            }
+            // The focus leaves and returns, as it does when a field
+            // becomes read-only in an application: the text service looks
+            // at a place when the focus arrives there.
+            let other = self.control("EDIT", 0, 2);
+            self.focus(other);
+            self.focus(control);
+            let eaten = counter("keys_eaten");
+            type_text("neko");
+            press(VK_SPACE);
+            let eaten = counter("keys_eaten") - eaten;
+            let policy = diagnostic("policy").unwrap_or_default();
+            let phase = self.phase();
+            let got = text_of(control);
+            self.check(
+                "read-only/nothing-composed",
+                eaten == 0 && phase == "idle" && got.is_empty(),
+                format!(
+                    "keys taken: {eaten}; the text service saw the control as `{policy}` and \
+                     is `{phase}`; the control has {}",
+                    code_points(&got)
+                ),
+            );
+            // SAFETY: as above; the other window is ours.
+            unsafe {
+                SendMessageW(control, EM_SETREADONLY, 0, 0);
+                DestroyWindow(other);
+            }
+            self.focus(control);
+        }
+
         /// The focus goes elsewhere in the middle of a composition: what
         /// was on screen stays in the control it was typed into, and the
         /// first key in the other control is not lost to direct input.
@@ -2376,6 +2566,9 @@ mod probe {
         probe.modes("edit", plain);
         probe.keys("edit", plain);
         probe.editing("edit", plain);
+        probe.busy_document("richedit", rich);
+        probe.busy_document("edit", plain);
+        probe.read_only(rich);
         probe.focus_changes(rich, plain);
         probe.focus_changes(plain, rich);
         probe.learning(rich);

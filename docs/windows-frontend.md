@@ -59,6 +59,14 @@ been verified and by whom. For installing and trying a build, see
   half-width katakana, full-width and half-width letters. The key table is in
   [`windows-testing.md`](windows-testing.md) and is what the state machine's
   tests assert.
+* **Widths and Latin words as people expect them from other input
+  methods**: full-width symbols and digits while typing, a full-width space,
+  a capital letter to type a Latin word inside Japanese text. See
+  [Widths and Latin words](#widths-and-latin-words).
+* **Editing inside what was typed**: ← → Home End move the cursor, keys are
+  typed and Backspace and Delete delete where it is; **Ctrl+Backspace right
+  after Enter takes the commit back** as the conversion it was. See
+  [The cursor, and taking a commit back](#the-cursor-and-taking-a-commit-back).
 * **The input mode is visible and has the standard controls**: an あ / A
   icon in the taskbar's input indicator that can be clicked; 半角/全角,
   Alt+\`, 変換 (from direct input); the framework's compartments, where
@@ -255,6 +263,78 @@ noticed, and the lesson stays.
 Against a host that only speaks protocol version 1 (an old host left running
 across an update) the state machine converts the whole reading as one phrase
 with the candidates of version 1.
+
+### Widths and Latin words
+
+What the keys type in Japanese input was changed to what a person coming
+from Microsoft IME or Google Japanese Input expects
+([parity.md](parity.md), section 1). What those two do was taken from their
+documentation and, for Google's, from the Mozc source as summarised in
+`parity.md`; **nobody compared the three side by side**, and where this text
+says what the others do, that is an AI model's reading, to be checked on the
+owner's machine.
+
+| | tsubame now | Followed |
+|---|---|---|
+| Symbols (`?` `!` `(` `)` `"` …) | full-width while typing and in what is converted (`？`); `\` is `￥`, the quotes are `’` `”` | both show full-width symbols in the composition by default |
+| `-` `,` `.` `[` `]` `/` `~` | `ー` `、` `。` `「` `」` `・` `〜`, by the host's romaji table, as before | both |
+| Digits | shown full-width while typing (`２０２４`) and committed so by Enter; **the engine is given them as typed**, so a conversion has them half-width (`2024年`) and offers the full-width form further down | both show full-width digits in the composition. For the converted form Mozc remembers the last form chosen and starts with half-width; what Microsoft IME does was not found in a document. tsubame does not remember a choice of width |
+| Space with nothing typed | full-width; Shift+Space is left to the application (half-width) | both |
+| A capital letter | starts a *Latin run*: keys go in as typed, half-width, digits and symbols included (`Windows11`, `Wi-Fi`), until the text is committed or the cursor moves | Mozc's default (Shift switches to alphanumeric for the rest of the composition). Microsoft IME: not found in a document |
+| A small letter after two or more capitals (`PC`, `USB`) | kana again: `PCwokau` is `PCを買う` | Mozc, as the AI model that wrote this remembers its behaviour; not in `parity.md`'s sources. If the others keep `PCw…` Latin, this is the line to change (one condition in `Machine::type_char`) |
+
+Not done, and different from at least one of the others as far as known: a
+comma or a full stop between digits stays `、` `。` (`１、０００`); no
+automatic Latin for `http`; the pending consonant of a syllable is shown
+half-width (`ｋ` in the others).
+
+**Where the rule lives, and why that is a compromise.** The symbols are made
+full-width by the state machine before the key is sent to the host, and the
+digits by the state machine when it displays the reading. Both rules belong
+to the romaji table or to a width setting in the host, next to the seven
+symbols the table already handles: a custom table that gives a symbol key a
+meaning (AZIK uses `;`) will never see the key as things are. They are in
+the frontend because that could be done without changing the shared core
+while two other changes are being made there; moving them is a protocol
+question (a table can already be replaced over the protocol) and is listed
+under the weaknesses.
+
+A Latin run never goes to the host key by key: the state machine appends
+the characters to its copy of the reading and sends the whole reading
+(`SET_READING`) before the next thing that needs the host. The engine
+passes Latin text through a conversion unchanged.
+
+### The cursor, and taking a commit back
+
+The host's composer appends keys at the end of the composition and its
+backspace deletes there; it has no cursor. The state machine therefore
+gives the host **only what is in front of the cursor** and keeps what is
+behind it. Moving the cursor costs one `SET_READING` with the next key
+(the keys after that are ordinary `INPUT`s again), romaji is put together
+where the cursor is, and before a conversion or a commit the whole reading
+is sent. The typed keys (which F9 and F10 write) are kept for both sides;
+they are lost only for a syllable that an insertion or a deletion splits.
+The DLL puts the application's cursor where the state machine has it, and
+at the end of the composition if the application will not have it inside.
+
+**Ctrl+Backspace as the very next key after Enter** puts the composition
+back as it was before the Enter: the same phrases, the same choices. Three
+things happen: the host is told to forget what the commit taught it
+(`UNDO_COMMIT`), the state machine restores what it had, and the DLL, in an
+edit session, checks that the committed text still stands directly in front
+of the cursor with nothing selected, and starts a composition over it.
+Nothing is deleted or replaced unless the text that is there is exactly the
+text that was committed. If it is not, or the application will not show its
+text, the commit stands, the host is told of it again, and the key has done
+nothing.
+
+That check needs the application's text. Applications that implement the
+framework themselves have it (the rich edit control in CI; Notepad,
+browsers and Office are expected to, untested). Applications that reach the
+framework through Windows' compatibility layer for the older input method
+interface do not show committed text to a text service; there the key does
+nothing. The other input methods cover those applications through that
+older interface's reconversion messages, which tsubame does not use.
 
 ### Pushed updates
 
@@ -453,9 +533,9 @@ wrong table is handled:
   method with a signature the parameter count, each parameter's ABI type and
   the return type. CI runs it on every change, against a checksum-verified
   copy of that crate that is downloaded as data and never built. Currently:
-  34 interfaces, 191 vtable slots, 98 signatures, all matching (this
-  milestone added the language bar interfaces and the preserved-key
-  methods);
+  34 interfaces, 191 vtable slots, 100 signatures, all matching (this
+  milestone added the language bar interfaces, the preserved-key methods,
+  and two methods of a range that reading back committed text needs);
 * for the interfaces tsubame *implements*, the vtable is a struct literal, so
   the compiler checks every implemented function against the declaration;
 * the end-to-end test calls through the tables in a 64-bit and a 32-bit

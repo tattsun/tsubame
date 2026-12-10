@@ -88,16 +88,21 @@ bold).
 
 | Key | Nothing being typed | Typing | Converting |
 |---|---|---|---|
-| letters, digits, punctuation | start typing | romaji → kana | commit the conversion and start typing again; digits 1–9 pick from the list when it is open |
+| small letters | start typing | romaji → kana | commit the conversion and start typing again |
+| digits | start typing | the digit, shown full-width (`１`) | 1–9 pick from the list when it is open; otherwise as letters do |
+| symbols (`?` `!` `(` …) | start typing | the full-width symbol (`？`); `-` `,` `.` `[` `]` `/` `~` give `ー` `、` `。` `「` `」` `・` `〜` | as letters do |
+| a capital letter (Shift) | start a Latin word | start a Latin word: from here on keys are typed as they are (`Windows11`), until the text is committed or the cursor moves; after two capitals or more (`PC`) a small letter is kana again | as letters do |
 | Space | a full-width space (Shift+Space: an ordinary one) | convert | next candidate (Shift+Space: previous); the second press opens the list |
 | 変換 | | convert | next candidate |
 | Tab, Shift+Tab | | | next, previous candidate |
 | ↑ ↓, PageUp, PageDown | | | move in the candidate list, a page at a time |
-| ← →, Home, End | | | move to another phrase |
+| ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
+| Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
 | Enter (Ctrl+M) | | commit what is shown | commit what is shown |
 | Esc | | discard | close the list; again: back to kana; again: discard |
-| Backspace (Ctrl+H) | | delete one | back to kana |
+| Backspace (Ctrl+H) | | delete what is in front of the cursor | back to kana |
+| Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
 | F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
 | F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
 | 無変換 | | katakana, then half-width katakana, then hiragana | the same, for the focused phrase |
@@ -125,19 +130,47 @@ milestone; nobody has seen any of it on a real machine.
    password manager's field): some applications switch the input method off
    for these. Does the indicator follow?
 
+**Typing**
+
+5. **Symbols and digits.** `?`, `!`, `(`, `)`, `"`, `1` in Japanese input:
+   full-width (`？！（）”１`). Convert `2024nen`: the digits should come out
+   half-width (`2024年`), with the full-width form further down the list. Do
+   `1,000` and `3.14` come out the way you want? (Today: `１、０００` and
+   `３。１４`; say what Microsoft IME gives you.)
+6. **A Latin word in a sentence.** `Windows` with a capital W, in the middle
+   of Japanese text: it should stay `Windows`, and convert with the rest
+   (`Windows11wotukau` Space). `PCwokau` should give `PCを買う`. Is this what
+   Microsoft IME and Google Japanese Input do for you? Where it differs,
+   which do you want?
+7. **The cursor inside what you type.** Type `nekosakana`, press ← three
+   times, type `ga`: ねこがさかな, and the cursor should be visible where
+   you type. Delete, Backspace, Home, End. Does every program show the
+   cursor in the right place?
+8. **Taking a commit back.** Convert something, press Enter, then
+   Ctrl+Backspace at once: the conversion should be back, with the phrases
+   and choices it had. Choose something else, Enter. In which programs does
+   it work? (It needs the program to let tsubame read its text; Notepad and
+   browsers should, old-style text boxes do not, and there the key does
+   nothing.)
+9. **A slow or busy program**: type fast into something that is busy (a
+   large document, a web page that is loading). Does anything arrive out of
+   order, or twice?
+10. **A read-only field**: nothing should be composed, and shortcuts should
+    work as in direct input.
+
 **Converting**
 
-5. **Phrases.** `kyouhaharedesu` Space: two phrases. → and ← move between
+11. **Phrases.** `kyouhaharedesu` Space: two phrases. → and ← move between
    them; Space on each shows its own candidates. Shift+← makes the first one
    shorter (今日 | は | …) and Shift+→ longer again. Enter commits all of it.
-6. **F6 to F10, 無変換**, while typing and on one phrase of a conversion.
+12. **F6 to F10, 無変換**, while typing and on one phrase of a conversion.
    Does F10 open the program's menu instead? (It must not while something is
    being typed.)
-7. **Esc, three times** from an open candidate list: list closes, back to
+13. **Esc, three times** from an open candidate list: list closes, back to
    kana, gone.
-8. **The space bar with nothing typed**: a full-width space. Shift+Space: an
+14. **The space bar with nothing typed**: a full-width space. Shift+Space: an
    ordinary one. Tell us if you want the ordinary one by default.
-9. **Learning.** Convert something, pick the second or third candidate,
+15. **Learning.** Convert something, pick the second or third candidate,
    commit. Type it again: your choice should come first, in every program.
    Then commit a wrong choice and press Ctrl+Z at once (or delete it with
    Backspace): the next time, the old first candidate should be back.
@@ -145,52 +178,53 @@ milestone; nobody has seen any of it on a real machine.
 
 **Places**
 
-10. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
-11. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
+16. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
+17. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
     bar, a rich editor (webmail, a document editor).
-12. **Windows Terminal** and the classic console window (`conhost`).
-13. **A password field** (a web login form, the Windows credential prompt):
+18. **Windows Terminal** and the classic console window (`conhost`).
+19. **A password field** (a web login form, the Windows credential prompt):
     typing must go in as plain letters, with no composition.
-14. **A private/InPrivate browser window**: should work normally, and
+20. **A private/InPrivate browser window**: should work normally, and
     nothing you choose there should be learned (check with `learning
     status` before and after).
-15. **The first key in a new place**: click into a text field (or Alt+Tab to
+21. **The first key in a new place**: click into a text field (or Alt+Tab to
     another program) and type at once, in Japanese input. The first letter
     must not come out as a plain letter. This was a defect; if you see it,
     say in which program.
-16. **An elevated program** (an administrator PowerShell, Registry Editor's
+22. **An elevated program** (an administrator PowerShell, Registry Editor's
     Find box). The first key may go in unconverted while a separate host for
     elevated programs starts. Nothing is learned there, and your user
     dictionary is not used.
-17. **Office**, an Electron application (VS Code, Slack), a chat program.
-18. **The candidate window**: is it next to the text? On a second monitor
+23. **Office**, an Electron application (VS Code, Slack), a chat program.
+24. **The candidate window**: is it next to the text? On a second monitor
     with a different scaling? In a program that is not DPI-aware (it will look
     blurry there; is it in the right place)?
-19. **A game or a full-screen program**: can you still type? (The candidate
+25. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
-20. **The Start menu's search box and a Store app**: these are sandboxed, and
+26. **The Start menu's search box and a Store app**: these are sandboxed, and
     tsubame is not offered there yet (it will be). What does Windows do
     instead: fall back to its own Japanese input, or something worse?
 
 **When things go wrong**
 
-21. **Killing the host**: with a composition on screen, end
+27. **Killing the host**: with a composition on screen, end
     `tsubame-host.exe` in Task Manager and keep typing. Nothing should freeze;
     what you typed should not be lost; conversion should come back within a
     few seconds.
-22. **A host that hangs** (if you want to go that far: suspend
+28. **A host that hangs** (if you want to go that far: suspend
     `tsubame-host.exe` with Process Explorer or Resource Monitor, then type).
     One key may take a tenth of a second; after that keys must go through as
     plain letters without delay, and conversion must come back within about
     a minute of resuming the host (sooner if it was suspended only briefly).
-23. **Switching away** with Win+Space in the middle of a composition, clicking
+29. **Switching away** with Win+Space in the middle of a composition, clicking
     elsewhere in the middle of a composition, Alt+Tab while the candidate
     window is open. What was on screen should stay where it was typed.
-24. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
+30. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
 Not in the build yet, so not worth reporting: the conversion appearing while
 you type (live conversion), katakana or full-width letters as modes of their
-own, clicking in the candidate window, settings of any kind.
+own, a menu on the mode indicator, clicking in the candidate window, settings
+of any kind.
 
 ## Your own words
 
