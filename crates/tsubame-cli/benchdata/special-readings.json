@@ -1,0 +1,205 @@
+[
+  {
+    "index": "s01",
+    "category": "number forms",
+    "input": "100えん",
+    "expected_output": [
+      "１００円"
+    ]
+  },
+  {
+    "index": "s02",
+    "category": "number forms",
+    "input": "12345えん",
+    "expected_output": [
+      "12,345円"
+    ]
+  },
+  {
+    "index": "s03",
+    "category": "number forms",
+    "input": "さんびゃくえん",
+    "expected_output": [
+      "300円"
+    ]
+  },
+  {
+    "index": "s04",
+    "category": "number forms",
+    "input": "にせんにじゅうろくねん",
+    "expected_output": [
+      "2026年"
+    ]
+  },
+  {
+    "index": "s05",
+    "category": "number forms",
+    "input": "2026ねん12がつ10にち",
+    "expected_output": [
+      "２０２６年１２月１０日"
+    ]
+  },
+  {
+    "index": "s06",
+    "category": "number forms",
+    "input": "3じ15ふん",
+    "expected_output": [
+      "三時十五分"
+    ]
+  },
+  {
+    "index": "s07",
+    "category": "number forms",
+    "input": "1000001",
+    "expected_output": [
+      "1,000,001"
+    ]
+  },
+  {
+    "index": "s08",
+    "category": "era",
+    "input": "へいせい20ねん",
+    "expected_output": [
+      "2008年"
+    ]
+  },
+  {
+    "index": "s09",
+    "category": "era",
+    "input": "2019ねん",
+    "expected_output": [
+      "令和元年"
+    ]
+  },
+  {
+    "index": "s10",
+    "category": "calculator",
+    "input": "(1+2)*3=",
+    "expected_output": [
+      "9"
+    ]
+  },
+  {
+    "index": "s11",
+    "category": "symbol",
+    "input": "やじるし",
+    "expected_output": [
+      "→"
+    ]
+  },
+  {
+    "index": "s12",
+    "category": "symbol",
+    "input": "まる",
+    "expected_output": [
+      "○"
+    ]
+  },
+  {
+    "index": "s13",
+    "category": "symbol",
+    "input": "こめ",
+    "expected_output": [
+      "※"
+    ]
+  },
+  {
+    "index": "s14",
+    "category": "symbol",
+    "input": "はーと",
+    "expected_output": [
+      "♥"
+    ]
+  },
+  {
+    "index": "s15",
+    "category": "emoticon",
+    "input": "かおもじ",
+    "expected_output": [
+      "(^o^)"
+    ]
+  },
+  {
+    "index": "s16",
+    "category": "emoticon",
+    "input": "ねこ",
+    "expected_output": [
+      "(=^・^=)"
+    ]
+  },
+  {
+    "index": "s17",
+    "category": "postal code",
+    "input": "100-0001",
+    "expected_output": [
+      "東京都千代田区千代田"
+    ]
+  },
+  {
+    "index": "s18",
+    "category": "date",
+    "input": "きょう",
+    "expected_output": [
+      "今日"
+    ]
+  },
+  {
+    "index": "s19",
+    "category": "date",
+    "input": "あしたは",
+    "expected_output": [
+      "明日は"
+    ]
+  },
+  {
+    "index": "s20",
+    "category": "date",
+    "input": "げつようび",
+    "expected_output": [
+      "月曜日"
+    ]
+  },
+  {
+    "index": "s21",
+    "category": "date",
+    "input": "らいねん",
+    "expected_output": [
+      "来年"
+    ]
+  },
+  {
+    "index": "s22",
+    "category": "date",
+    "input": "いま",
+    "expected_output": [
+      "今"
+    ]
+  },
+  {
+    "index": "s23",
+    "category": "number in a sentence",
+    "input": "かいひはさんぜんえんです",
+    "expected_output": [
+      "会費は3000円です",
+      "会費は三千円です",
+      "会費は3千円です"
+    ]
+  },
+  {
+    "index": "s24",
+    "category": "number in a sentence",
+    "input": "あすじゅうにおくります",
+    "expected_output": [
+      "明日中に送ります"
+    ]
+  },
+  {
+    "index": "s25",
+    "category": "number in a sentence",
+    "input": "ぜいこみ1980えんでした",
+    "expected_output": [
+      "税込1980円でした",
+      "税込み1980円でした"
+    ]
+  }
+]

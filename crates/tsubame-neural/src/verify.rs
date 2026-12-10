@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tsubame_core::live::Verification;
-use tsubame_core::{Candidate, Dictionary, Entry, Session};
+use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
 use crate::admit::{self, Admission};
 use crate::scorer::{Disagreement, ScoreError, ScoreRequest, Scorer, Usage};
@@ -464,6 +464,17 @@ impl<S: Scorer> Verifier<S> {
     /// Verifies the conversion of `request.reading` on the verifier's own
     /// session (the system dictionary alone).
     pub fn verify(&mut self, request: &VerifyRequest) -> Verified {
+        // A search for a text with digits in it is offered the numbers the
+        // reading spells (`45` for `よんじゅうご`), unless the options say
+        // that every result is to be made of dictionary words.
+        let numbers = self.options.admission.numbers;
+        if numbers != self.session.rewriter().is_on() {
+            self.session.set_rewriter(if numbers {
+                Rewriter::default()
+            } else {
+                Rewriter::off()
+            });
+        }
         self.session.set_left_context(&request.left_context);
         self.session.set_reading(&request.reading);
         run(
@@ -658,9 +669,24 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
             }
         };
 
+        // The model asked for the beginning of a number (`1`) and the
+        // search under that constraint wrote a longer one (`12`, which the
+        // reading spells): the digits the model has not asked for. Any
+        // objection to them counts, however small, because a number is
+        // right or wrong and never a matter of taste; an objection that
+        // cannot be followed takes the whole number back.
+        let unread_digits = match steps.last() {
+            Some(step) if step.constraint.len() == confirmed => {
+                confirmed..digits_end(&draft.text, confirmed)
+            }
+            _ => confirmed..confirmed,
+        };
+
         for (index, disagreement) in disagreements.iter().enumerate() {
+            let in_number = unread_digits.contains(&disagreement.at);
             // Locked text cannot move, whatever the model thinks of it.
-            if disagreement.margin < options.min_margin || disagreement.at < locked {
+            if (disagreement.margin < options.min_margin && !in_number) || disagreement.at < locked
+            {
                 continue;
             }
             // A scorer's answer is not trusted to fit the draft.
@@ -683,7 +709,19 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                 unresolved = true;
                 continue;
             }
-            let found = lattice.constrained(&constraint);
+            // A digit where the draft has none asks for a number in digits,
+            // which the search can write wherever the reading spells one
+            // (`tsubame_core::rewrite`). Such a number is accepted only
+            // where a word of the draft begins: `じゅうに` inside
+            // `あすじゅうに` (明日中に) spells twelve, and no model that wants
+            // a `1` there is to be believed. (A digit that was typed is
+            // another matter: `税込` for `税込み` before a typed `18` is a
+            // choice between two dictionary words.)
+            let cuts_a_word = is_digit_at(&disagreement.proposal, 0)
+                && !begins_word_or_continues_number(&draft, disagreement.at);
+            let found = lattice
+                .constrained(&constraint)
+                .filter(|candidate| !(cuts_a_word && spells_number_at(candidate, disagreement.at)));
             if lattice.is_stale() {
                 status = Status::Cancelled;
                 break 'passes;
@@ -719,7 +757,11 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
             // beginning of. Take those constraints back: a draft that
             // follows the model for a character and then cannot continue
             // is worse than the draft it started from.
-            let mut origin = disagreement.at;
+            let mut origin = if in_number {
+                confirmed
+            } else {
+                disagreement.at
+            };
             let mut chain = 0;
             for step in steps.iter().rev() {
                 if !options.rollback || step.constraint.len() != origin {
@@ -828,6 +870,61 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     result.confirmed = confirmed;
     result.admitted = admitted;
     result
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+/// Whether the character of `text` at byte `at` is a digit.
+fn is_digit_at(text: &str, at: usize) -> bool {
+    text.get(at..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(is_digit)
+}
+
+/// Where the number that `at` cuts through ends in `text`: `at` itself
+/// unless the character before it and the one after it are both digits.
+fn digits_end(text: &str, at: usize) -> usize {
+    if !text[..at].chars().next_back().is_some_and(is_digit) {
+        return at;
+    }
+    text[at..]
+        .char_indices()
+        .find(|&(_, c)| !is_digit(c))
+        .map_or(text.len(), |(offset, _)| at + offset)
+}
+
+/// Whether the word of `candidate` at byte `at` of its text is a number in
+/// digits that the reading spells out in kana.
+fn spells_number_at(candidate: &Candidate, at: usize) -> bool {
+    let mut start = 0;
+    for segment in &candidate.segments {
+        let end = start + segment.surface.len();
+        if at < end {
+            return segment.surface.chars().next().is_some_and(is_digit)
+                && !segment.reading.chars().next().is_some_and(is_digit);
+        }
+        start = end;
+    }
+    false
+}
+
+/// Whether a word of `draft` begins at byte `at` of its text, or `at` is
+/// inside a word that is digits only (a number the draft already has).
+fn begins_word_or_continues_number(draft: &Candidate, at: usize) -> bool {
+    let mut start = 0;
+    for segment in &draft.segments {
+        let end = start + segment.surface.len();
+        if at == start {
+            return true;
+        }
+        if at < end {
+            return segment.surface.chars().all(is_digit);
+        }
+        start = end;
+    }
+    at == start
 }
 
 /// How a request ends when the scorer gave no answer, after `passes`

@@ -7,16 +7,19 @@
 //! which a model happily turns into the far more famous `織田信長`,
 //! Oda Nobunaga). The two look the same from the model's side, so a proposed
 //! word is admitted only when its reading can be *derived*, not when it is
-//! merely plausible. Two derivations are implemented:
+//! merely plausible. One derivation is implemented here:
 //!
-//! * **Numerals.** `よんじゅうご` may be written `45` because the reading
-//!   parses as that number. Mozc's dictionary has the digits but no numbers
-//!   (Mozc rewrites those in a later step that tsubame does not have), while
-//!   the model prefers numerals.
 //! * **Sequential voicing (rendaku).** `よがけ` may be written `夜駆け` because
 //!   the dictionary has `駆け` for `かけ` and a non-initial word can be voiced.
 //!
-//! In both cases the model first writes out what it wants (a bounded greedy
+//! A second one used to be: **numerals**, `45` for `よんじゅうご`, because the
+//! reading parses as that number. That is now the engine core's business
+//! (`tsubame_core::rewrite`): a search for a text with digits in it is
+//! offered the numbers the reading spells, so the verification loop finds
+//! `45年` like any other conversion, without asking the model to write it
+//! out first. [`Admission::numbers`] says whether it may.
+//!
+//! For voicing the model first writes out what it wants (a bounded greedy
 //! completion), and the word is then added to the lattice of this request
 //! with `Session::add_word`, so the rest of the sentence is still found by
 //! the dictionary search and still judged by the model.
@@ -33,7 +36,9 @@ use crate::verify::{AdmittedWord, Lattice, VerifyRequest};
 /// Which words may be admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
-    /// Arabic numerals whose value the reading spells.
+    /// Arabic numerals whose value the reading spells. These need no
+    /// admission: the verifier's session offers them to a search for digits
+    /// (see the module documentation). Off, the session offers none.
     pub numbers: bool,
     /// Dictionary words read with a voiced first sound.
     pub rendaku: bool,
@@ -64,8 +69,9 @@ impl Admission {
         max_attempts: 0,
     };
 
+    /// Whether nothing is admitted by asking the model to write it out.
     pub fn is_off(&self) -> bool {
-        self.max_attempts == 0 || self.max_chars == 0 || !(self.numbers || self.rendaku)
+        self.max_attempts == 0 || self.max_chars == 0 || !self.rendaku
     }
 }
 
@@ -94,10 +100,9 @@ pub(crate) struct Objection<'a> {
 ///
 /// Asking the model costs forward passes, and most dead ends are simply the
 /// end of a word that is still being typed, so the model is asked only when
-/// a derivation is possible at all: the reading at that point spells a
-/// number and the model proposed a digit, or it starts with a voiced sound
-/// whose unvoiced form begins a dictionary word and the model proposed
-/// something other than kana.
+/// a derivation is possible at all: the reading at that point starts with a
+/// voiced sound whose unvoiced form begins a dictionary word and the model
+/// proposed something other than kana.
 pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
     options: &Admission,
     lattice: &mut L,
@@ -133,26 +138,11 @@ pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
     if text_at <= at || boundaries.is_empty() {
         return Ok(None);
     }
-    let mut first = boundaries.len() - 1;
-    // Digits the draft already has just before belong to the same numeral
-    // (`2` + `005`), so a numeral may start at the first of them.
-    let all_digits = |i: usize| {
-        let surface = &draft.segments[i].surface;
-        !surface.is_empty() && surface.chars().all(|c| ascii_digit(c).is_some())
-    };
-    if boundaries[first].0 == at || all_digits(first) {
-        while first > 0 && all_digits(first - 1) {
-            first -= 1;
-        }
-    }
-    let (text_start, reading_start) = boundaries[first];
+    let (text_start, reading_start) = boundaries[boundaries.len() - 1];
 
     let reading: Vec<char> = request.reading.chars().collect();
     let rest = &reading[reading_start.min(reading.len())..];
     let dict = lattice.dictionary();
-    let try_number = options.numbers
-        && ascii_digit(proposed).is_some()
-        && (1..=rest.len().min(8)).any(|n| !numerals_spelled(&rest[..n]).is_empty());
     let try_voiced = options.rendaku
         && reading_start > 0
         && !is_hiragana(char_to_hiragana(proposed))
@@ -160,7 +150,7 @@ pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
             .first()
             .and_then(|&c| unvoiced(c))
             .is_some_and(|c| dict.child_char(tsubame_core::dict::TRIE_ROOT, c).is_some());
-    if !try_number && !try_voiced {
+    if !try_voiced {
         return Ok(None);
     }
 
@@ -175,15 +165,7 @@ pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
     let mut wanted = draft.text[text_start..at].to_string();
     wanted.push_str(&completion.text);
 
-    let found = try_number
-        .then(|| numeral(&dict, rest, &wanted))
-        .flatten()
-        .or_else(|| {
-            try_voiced
-                .then(|| voiced_word(&dict, rest, &wanted))
-                .flatten()
-        });
-    let Some((length, surface, class)) = found else {
+    let Some((length, surface, class)) = voiced_word(&dict, rest, &wanted) else {
         return Ok(None);
     };
     let (start, end) = (reading_start, reading_start + length);
@@ -206,183 +188,6 @@ pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
             class,
         },
     }))
-}
-
-// --- Numerals ---------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Token {
-    Digit(u64),
-    /// 10, 100, 1000.
-    Unit(u64),
-    /// 10^4, 10^8, 10^12.
-    Myriad(u64),
-}
-
-/// Readings of the parts of a number, longest first where one is a prefix of
-/// another. The forms ending in a small っ are what the digit becomes before
-/// some units and counters (`いっせん`, `ろっぴゃく`, `じゅっぷん`).
-const NUMBER_WORDS: &[(&str, Token)] = &[
-    ("きゅう", Token::Digit(9)),
-    ("じゅう", Token::Unit(10)),
-    ("じゅっ", Token::Unit(10)),
-    ("ひゃく", Token::Unit(100)),
-    ("びゃく", Token::Unit(100)),
-    ("ぴゃく", Token::Unit(100)),
-    ("ちょう", Token::Myriad(1_000_000_000_000)),
-    ("いち", Token::Digit(1)),
-    ("いっ", Token::Digit(1)),
-    ("さん", Token::Digit(3)),
-    ("よん", Token::Digit(4)),
-    ("ろく", Token::Digit(6)),
-    ("ろっ", Token::Digit(6)),
-    ("なな", Token::Digit(7)),
-    ("しち", Token::Digit(7)),
-    ("はち", Token::Digit(8)),
-    ("はっ", Token::Digit(8)),
-    ("ぜろ", Token::Digit(0)),
-    ("れい", Token::Digit(0)),
-    ("じっ", Token::Unit(10)),
-    ("せん", Token::Unit(1000)),
-    ("ぜん", Token::Unit(1000)),
-    ("まん", Token::Myriad(10_000)),
-    ("おく", Token::Myriad(100_000_000)),
-    ("に", Token::Digit(2)),
-    ("よ", Token::Digit(4)),
-    ("し", Token::Digit(4)),
-    ("ご", Token::Digit(5)),
-    ("く", Token::Digit(9)),
-];
-
-/// The numerals that `kana` spells, as strings of ASCII digits: its value as
-/// a number (`にせんご` → `2005`) and, if it is a run of digits, the digits
-/// (`ぜろさん` → `03`). Empty if it is not entirely a number.
-pub fn numerals_spelled(kana: &[char]) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut at = 0;
-    'outer: while at < kana.len() {
-        for &(word, token) in NUMBER_WORDS {
-            let length = word.chars().count();
-            if at + length <= kana.len() && word.chars().eq(kana[at..at + length].iter().copied()) {
-                tokens.push(token);
-                at += length;
-                continue 'outer;
-            }
-        }
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    if let Some(value) = positional_value(&tokens) {
-        out.push(value.to_string());
-    }
-    if tokens.len() >= 2 && tokens.iter().all(|t| matches!(t, Token::Digit(_))) {
-        out.push(
-            tokens
-                .iter()
-                .map(|t| match t {
-                    Token::Digit(d) => char::from(b'0' + *d as u8),
-                    _ => unreachable!("checked above"),
-                })
-                .collect(),
-        );
-    }
-    out
-}
-
-/// Value of a number written the Japanese way: groups of up to four digits
-/// (thousands, hundreds, tens, ones), each followed by its power of 10^4, in
-/// descending order.
-fn positional_value(tokens: &[Token]) -> Option<u64> {
-    if tokens.is_empty() {
-        return None;
-    }
-    if tokens == [Token::Digit(0)] {
-        return Some(0);
-    }
-    let mut total: u64 = 0;
-    let mut group: u64 = 0;
-    let mut digit: Option<u64> = None;
-    // The next unit and myriad must be smaller than these.
-    let mut unit_bound = u64::MAX;
-    let mut myriad_bound = u64::MAX;
-    for &token in tokens {
-        match token {
-            Token::Digit(d) => {
-                if digit.is_some() || d == 0 {
-                    return None;
-                }
-                digit = Some(d);
-            }
-            Token::Unit(unit) => {
-                if unit >= unit_bound {
-                    return None;
-                }
-                group += digit.take().unwrap_or(1) * unit;
-                unit_bound = unit;
-            }
-            Token::Myriad(myriad) => {
-                if myriad >= myriad_bound {
-                    return None;
-                }
-                group += digit.take().unwrap_or(0);
-                if group == 0 {
-                    return None;
-                }
-                total = total.checked_add(group.checked_mul(myriad)?)?;
-                group = 0;
-                unit_bound = u64::MAX;
-                myriad_bound = myriad;
-            }
-        }
-    }
-    total.checked_add(group + digit.unwrap_or(0))
-}
-
-fn ascii_digit(c: char) -> Option<char> {
-    match c {
-        '0'..='9' => Some(c),
-        '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
-        _ => None,
-    }
-}
-
-/// If `wanted` starts with a numeral that the start of `reading` spells:
-/// (length of that reading, the numeral as the model wrote it, a class).
-fn numeral(dict: &Dictionary, reading: &[char], wanted: &str) -> Option<(usize, String, Entry)> {
-    let surface: String = wanted
-        .chars()
-        .take_while(|&c| ascii_digit(c).is_some())
-        .collect();
-    let digits: String = surface.chars().filter_map(ascii_digit).collect();
-    if digits.is_empty() || digits.len() > 16 {
-        return None;
-    }
-    // One style of digit only.
-    let wide = surface.chars().filter(|c| !c.is_ascii()).count();
-    if wide != 0 && wide != digits.len() {
-        return None;
-    }
-    let class = numeral_class(dict)?;
-    let longest = reading.len().min(40);
-    (1..=longest)
-        .rev()
-        .find(|&length| numerals_spelled(&reading[..length]).contains(&digits))
-        .map(|length| (length, surface, class))
-}
-
-/// The context ids and cost the dictionary gives a single written digit.
-fn numeral_class(dict: &Dictionary) -> Option<Entry> {
-    for reading in ["いち", "に", "さん", "ご", "ろく"] {
-        for id in dict.lookup(reading) {
-            let mut chars = dict.surface(id).chars();
-            if let (Some(c), None) = (chars.next(), chars.next())
-                && ascii_digit(c).is_some()
-            {
-                return Some(dict.entry(id));
-            }
-        }
-    }
-    None
 }
 
 // --- Sequential voicing -----------------------------------------------------
@@ -461,69 +266,6 @@ fn voiced_word(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn spelled(kana: &str) -> Vec<String> {
-        numerals_spelled(&kana.chars().collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn parses_numbers() {
-        for (kana, value) in [
-            ("ぜろ", "0"),
-            ("いち", "1"),
-            ("じゅう", "10"),
-            ("じゅうご", "15"),
-            ("よんじゅうご", "45"),
-            ("ごじゅう", "50"),
-            ("ひゃく", "100"),
-            ("さんびゃく", "300"),
-            ("ろっぴゃくよんじゅう", "640"),
-            ("せんきゅうひゃくきゅうじゅうきゅう", "1999"),
-            ("にせんご", "2005"),
-            ("はっせん", "8000"),
-            ("いちまん", "10000"),
-            ("さんまんごせん", "35000"),
-            ("いちおくにせんまん", "120000000"),
-            ("いっちょう", "1000000000000"),
-            ("じゅっ", "10"),
-            ("にじゅうろく", "26"),
-            ("く", "9"),
-        ] {
-            assert_eq!(
-                spelled(kana).first().map(String::as_str),
-                Some(value),
-                "{kana}"
-            );
-        }
-    }
-
-    #[test]
-    fn digit_runs_are_read_digit_by_digit() {
-        assert_eq!(spelled("ぜろさん"), ["03"]);
-        assert_eq!(spelled("にぜろぜろご"), ["2005"]);
-        // Both a number and nothing else.
-        assert_eq!(spelled("にじゅう"), ["20"]);
-    }
-
-    #[test]
-    fn rejects_what_is_not_a_number() {
-        for kana in [
-            "",
-            "ねこ",
-            "いちねこ",
-            "じゅうひゃく",
-            "ひゃくせん",
-            "まん",
-            "いちまんいちおく",
-            "ごじゅうひゃく",
-            "じゅうじゅう",
-        ] {
-            assert!(spelled(kana).is_empty(), "{kana}: {:?}", spelled(kana));
-        }
-        // Two digits in a row are a digit run, never a value.
-        assert_eq!(spelled("にさん"), ["23"]);
-        assert_eq!(spelled("ごぜろ"), ["50"]);
-    }
 
     #[test]
     fn voicing_table() {
