@@ -827,8 +827,9 @@ fn without_an_inference_program_the_host_converts_and_says_so() {
 fn a_machine_too_slow_for_the_model_runs_without_it() {
     let fixture = Fixture::new();
     let mut lane = lane(&fixture, "too-slow");
+    lane.recheck = Duration::from_secs(3600);
     lane.slow_recheck = Duration::from_secs(3600);
-    let _host = host_with_lane(&fixture, lane);
+    let host = host_with_lane(&fixture, lane);
     let client = listening_client(&fixture);
     let off = wait_for_state(&client, NeuralState::TooSlow);
     assert_eq!(off.warm_micros, 30_000_000, "what was measured is reported");
@@ -838,6 +839,39 @@ fn a_machine_too_slow_for_the_model_runs_without_it() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(client.take_update().is_none());
     assert_eq!(status(&client).starts, 1);
+    drop(client);
+    host.shutdown();
+
+    // One measurement may have been taken at a bad moment: the machine is
+    // measured again soon, and less and less often while the answer stays
+    // the same. Only while somebody types.
+    let fixture = Fixture::new();
+    let mut lane = self::lane(&fixture, "too-slow");
+    lane.recheck = Duration::from_millis(100);
+    lane.slow_recheck = Duration::from_secs(3600);
+    let _host = host_with_lane(&fixture, lane);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::TooSlow);
+    let began = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(status(&client).starts, 1, "nobody typed");
+    assert!(
+        wait_for(WAIT, || {
+            typed(&client, "a");
+            client.cancel().unwrap();
+            status(&client).starts >= 4
+        }),
+        "the machine was not measured again"
+    );
+    // Three more measurements: after 100, 200 and 400 ms of being off.
+    assert!(
+        began.elapsed() >= Duration::from_millis(690),
+        "measured again after {:?}: the waits did not grow",
+        began.elapsed()
+    );
+    // And it is still without the model, whatever was being measured
+    // when the typing stopped.
+    wait_for_state(&client, NeuralState::TooSlow);
 }
 
 fn verifications_that_run_out_of_time_make_the_lane_rest() {

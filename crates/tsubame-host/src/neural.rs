@@ -45,7 +45,7 @@
 //! | the process crashes or is killed | noticed at the next request to it (or the next status request); restarted |
 //! | the process hangs | the request times out, the process is killed and restarted |
 //! | it keeps failing | restarts wait longer each time (and from the second on, until someone types); after a few failed starts in a row the lane is off |
-//! | the machine is too slow for the model | measured once at start; the lane is off, and tried again much later |
+//! | the machine is too slow for the model | measured at every start of the process (one pass over a long sentence must fit the time a verification gets); the lane is off, and the machine is measured again soon, in case that was a bad moment, then at growing intervals |
 //! | the machine is busy right now | a verification is abandoned when its time is up; after a few in a row the lane rests |
 //!
 //! In every case the dictionary lane is untouched: it never waits for this
@@ -133,8 +133,12 @@ pub struct NeuralOptions {
     /// While there is no usable model file: how often, at most, the file is
     /// looked at again (and only when a key was pressed).
     pub recheck: Duration,
-    /// While the machine was found too slow: how long until it is measured
-    /// again (and only when a key was pressed).
+    /// While the machine was found too slow: the longest time until it is
+    /// measured again (and only when a key was pressed). The first time it
+    /// is measured again after `recheck`, since one measurement may have
+    /// been taken at a bad moment (everything starts at once when the user
+    /// signs in); each time it is found too slow again the wait doubles,
+    /// up to this.
     pub slow_recheck: Duration,
     /// A verified conversion counts as *seen by the user* once the frontend
     /// has had it for this long. A commit of something else is then a
@@ -576,10 +580,17 @@ impl NeuralLane {
 
     /// Waits until trying again may help. False if the host stopped
     /// meanwhile, or if nothing but a restart of the host will help.
-    fn wait_while_off(&self, state: NeuralState) -> bool {
+    ///
+    /// `slow_in_a_row`: how many times in a row the machine has now been
+    /// found too slow for the model.
+    fn wait_while_off(&self, state: NeuralState, slow_in_a_row: u32) -> bool {
         let interval = match state {
             NeuralState::NoModel | NeuralState::WrongModel => self.options.recheck,
-            NeuralState::TooSlow => self.options.slow_recheck,
+            NeuralState::TooSlow => self
+                .options
+                .recheck
+                .saturating_mul(1u32 << slow_in_a_row.saturating_sub(1).min(16))
+                .min(self.options.slow_recheck),
             _ => {
                 let mut inner = lock(&self.inner);
                 while !self.stopped() {
@@ -883,9 +894,15 @@ pub(crate) fn run(shared: &Shared) {
     };
     let mut delay = lane.options.restart_delay;
     let mut failures = 0u32;
+    let mut slow_in_a_row = 0u32;
     while !lane.stopped() {
         let end = lane.session(shared);
         lane.retire();
+        if matches!(end, End::Off(NeuralState::TooSlow)) {
+            slow_in_a_row = slow_in_a_row.saturating_add(1);
+        } else {
+            slow_in_a_row = 0;
+        }
         if lane.stopped() {
             // Whatever the process did at the end, it did because the host
             // is stopping.
@@ -898,7 +915,7 @@ pub(crate) fn run(shared: &Shared) {
                 shared.emit(&Event::NeuralOff { state });
                 failures = 0;
                 delay = lane.options.restart_delay;
-                if !lane.wait_while_off(state) {
+                if !lane.wait_while_off(state, slow_in_a_row) {
                     break;
                 }
             }
@@ -918,7 +935,7 @@ pub(crate) fn run(shared: &Shared) {
                     shared.emit(&Event::NeuralOff {
                         state: NeuralState::Failed,
                     });
-                    lane.wait_while_off(NeuralState::Failed);
+                    lane.wait_while_off(NeuralState::Failed, 0);
                     break;
                 }
                 lane.enter(Phase::Restarting);
