@@ -790,6 +790,143 @@ After the last key 49 of the 60 sentences were correct, against 30 for the
 dictionary lane. The benchmark measures the mechanics; when a change should
 be shown at all is a decision for the frontends.
 
+### Through the engine host
+
+Everything above this section about the neural lane was measured with the
+model in the benchmark's own process. A frontend gets it through the engine
+host, and the host gets it from the inference process, so the same things
+are measured again across both boundaries: the benchmark starts
+`tsubame-host`, which starts `tsubame-infer`, and types as a frontend does.
+
+```sh
+target/release/tsubame bench typing   --data data/ajimee/evaluation_items.json --through-host
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --through-host
+target/release/tsubame bench learning --data data/eval/knbc-dev.json --through-host
+```
+
+The numbers are from the `neural lane through the engine host` job of the
+pull request that put the lane into the host: two runs, on shared runners
+with four logical cores and no GPU that reported an `AMD EPYC 7763` and an
+`Intel Xeon 6975P-C`; llama.cpp built for `x86-64-v3`; host defaults (two
+inference threads, 500 ms per verification). The first run was cancelled
+by a newer push after its typing part, so accuracy, learning and whatever
+else stands as one number are from the second. Two runs on two processors
+are a range, not a distribution.
+
+**Start-up** (three starts per run). The host accepts connections after
+1.0 to 1.8 ms and converts with the dictionary after 89 to 124 ms, as
+before; it does not wait for the model. Conversions are also verified after
+484 to 640 ms: 270 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
+14 ms loading it, 87 to 101 ms one pass over a long sentence, which the
+inference process runs to tell the host how fast the machine is. The hash
+is computed on every start and was left that way: it is off the path of any
+key, and a cache of "this file was fine" would be one more thing to get
+wrong. On the macOS runner (`Apple M1 (Virtual)`, three cores) the model
+was ready after 1.2 to 1.3 s (hash 620 ms), on the Windows runner after 0.5
+to 0.7 s.
+
+**Memory.** Engine host 60 to 61 MiB resident with the full dictionary
+mapped (it was the same before the lane); inference process 109 MiB when
+ready, 114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
+
+**Key to verified result**, 60 AJIMEE-Bench sentences typed key by key,
+each key waiting for its update (1,814 verifications):
+
+| | p50 | p95 | max |
+| --- | --- | --- | --- |
+| `AMD EPYC 7763` | 38.1 ms | 73.3 ms | 130.5 ms |
+| `Intel Xeon 6975P-C` | 33.0 ms | 63.6 ms | 108.7 ms |
+| the same run, 1 inference thread (20 sentences) | 64.2 ms | 122.0 ms | 164.2 ms |
+| the same run, 4 inference threads (20 sentences) | 34.2 ms | 69.7 ms | 188.4 ms |
+
+These are in the range of the in-process numbers
+([Time to a verified result](#time-to-a-verified-result): p50 21.6 to
+35.1 ms on three other processors), and that is all that can be said: the
+cost of the two process boundaries was not isolated on one machine. A round
+trip through one of them costs tens of microseconds
+([Latency through the engine host](#latency-through-the-engine-host)).
+Four threads are no faster than two on four cores. From the Windows package
+as installed (another `AMD EPYC`, ten sentences): p50 42.0 ms, p95 79.3 ms.
+
+**The keystroke path while the model works.** One key through the host and
+its best candidate back, on a connection that gets updates, against the
+same keys on one that does not:
+
+| | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- |
+| lane idle | 38.5 to 49.5 µs | 48.6 to 65.3 µs | 55.9 to 77.1 µs | 98 to 113 µs |
+| lane verifying | 76.2 to 81.0 µs | 162 to 177 µs | 202 to 228 µs | 280 to 597 µs |
+
+A key costs about 40 µs more while the lane is busy (the request for the
+verification is handed over, and two more threads are awake), and never
+waits for the model.
+
+**When the processor is wanted elsewhere.** Sentences typed at one key
+every 120 ms, with busy threads of ordinary priority beside the lane, on
+four cores:
+
+| Busy threads | Keys whose verified result arrived before the next key | Key to verified result, p50 / p95 | Keystroke path, p50 / p99 / max |
+| --- | --- | --- | --- |
+| 0 | 100% | 35.0 to 41.3 ms / 63.0 to 80.7 ms | 143 to 278 µs / 265 to 584 µs / 0.65 to 2.1 ms |
+| 2 | 93.6 to 98.3% | 55.5 to 70.3 ms / 108 to 137 ms | 119 to 120 µs / 1.5 to 1.7 ms / 2.5 to 3.8 ms |
+| 3 | 3.7% | 204 ms / 334 ms | 130 µs / 3.0 ms / 4.0 ms |
+| 4 | 0% | none | 83 to 114 µs / 3.0 ms / 4.8 to 5.7 ms |
+
+The lane gives way completely, which is what lowering its priority asks
+for, and more abruptly than one would wish: as soon as there are more busy
+threads than free cores, the inference threads (nice 10 on Linux) get so
+little time that a 35 ms verification no longer fits between two keys.
+After a few verifications in a row that ran out of time the lane rests
+(`paused after repeated time-outs`) and tries again later. The keystroke
+path stays in the low milliseconds at worst. The longest verification in
+any of this was 573 to 649 ms against the 500 ms it is given: the limit is
+enforced by telling the inference process to stop, and under this load it
+took up to 166 ms to do so. (The lane's first version had a 17.5 s outlier
+while a build was running.) The other systems lower the priority less
+harshly: with four busy threads the macOS runner still verified every key
+of the smoke run, the Windows runner 34% (package) and 88% (smoke run).
+
+**Accuracy through the host** is the accuracy in one process:
+
+| | In one process | Through the host | Sentences whose first candidate differs |
+| --- | --- | --- | --- |
+| AJIMEE-Bench (200) | 86.5% (173) | 86.5% (173) | 0 |
+| KNB corpus, dev set (2,167) | 57.4% (1243) | 57.4% (1243) | 0 |
+
+CI compares the two sentence by sentence and fails on any difference. The
+top-10 figure is a little lower through the host (dev set 78.6% against
+79.0%, 7 sentences; AJIMEE-Bench 91.0% against 91.5%, one sentence): when
+the model has been granted a word
+the dictionary lacks (digits for a spelled-out number), the host puts that
+word into the connection's lattice, so that the result can be reproduced
+and committed, and the candidates that follow the verified one then
+contain it too, displacing others. Typed key by key instead of set at
+once, 52 of the 60 sentences end as the same text; the others differ
+because a verification that starts from what the previous one confirmed
+can end elsewhere ([Churn](#churn)).
+
+**Learning and verification together** (dev set, each author's sentences
+in order through one host, commits teaching it; one inference thread):
+
+| | Top-1 | Against | Fixed | Broken | Net |
+| --- | --- | --- | --- | --- | --- |
+| Dictionary alone | 46.3% (1004) | | | | |
+| Learning | 49.6% (1075) | dictionary alone | 105 | 34 | +3.3 points |
+| Verification | 57.4% (1243) | dictionary alone | 285 | 46 | +11.0 points |
+| Verification and learning | 58.4% (1266) | verification | 81 | 58 | +1.1 points (sign test p = 0.06) |
+| The same, the model free to overrule what the user taught | 58.6% (1270) | with the guard | 54 | 50 | +0.2 points (p = 0.77) |
+
+Verification does not undo learning: the two together are better than
+either. But most of what learning fixes the model fixes too, so on top of
+verification learning adds a point that this sample cannot tell from
+noise. And the rule that the model may not overrule a word the user taught
+buys nothing measurable here: the simulated user never disagrees with the
+reference, so the cases where the rule matters (a user who wants their
+spelling whatever the model thinks) are not in the data. It is kept for
+them. [`docs/learning.md`](docs/learning.md#with-the-neural-lane) has the
+details. The host's answers without the lane were compared with the
+in-process simulation of the same commits: 0 of 2,167 differ.
+
 ## How it works
 
 **Dictionary.** One little-endian file, mapped read-only. Opening it reads a
