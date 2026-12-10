@@ -54,6 +54,7 @@ USAGE:
     tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>
     tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run]
     tsubame keys export | reset
+    tsubame romaji show | import <FILE> [--dry-run] | export | reset
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -116,8 +117,9 @@ userdict, learning: the user's own words, and what commits have taught.
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
 
-settings, keys: the user's settings, also kept by the host and read from it
-    by the text service. docs/user-data.md lists them, with their values.
+settings, keys, romaji: the user's settings, also kept by the host and read
+    from it by the text service. docs/user-data.md lists them, with their
+    values.
   settings list       Every setting, its value, and the values it takes
   settings get        Print a setting's value
   settings set        Change a setting
@@ -133,6 +135,14 @@ settings, keys: the user's settings, also kept by the host and read from it
         --dry-run     Only report what the file does
   keys export         Print the user's own lines, in the format `import` reads
   keys reset          Back to the ms-ime preset with no lines of the user's
+  romaji show         Say which romaji table is in use: the user's or the
+                      built-in one
+  romaji import       Use a romaji table, in the format Google Japanese Input
+                      exports (input, output, next input), in the place of
+                      the built-in one; report what is wrong with it
+        --dry-run     Only report what the file does
+  romaji export       Print the table in use, in the format `import` reads
+  romaji reset        Back to the built-in table
         --instance, --runtime-dir as above
 
 bench accuracy: top-1 accuracy and character error rate, with 95% intervals
@@ -276,6 +286,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("learning"), _) => userdata::learning(&raw[1..]),
         (Some("settings"), _) => settings::settings(&raw[1..]),
         (Some("keys"), _) => settings::keys(&raw[1..]),
+        (Some("romaji"), _) => settings::romaji(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),

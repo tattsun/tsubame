@@ -27,7 +27,7 @@ const DEFAULT_TABLE: &str = include_str!("romaji_default.tsv");
 /// An error in a romaji table definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableError {
-    /// 1-based line number.
+    /// 1-based line number; 0 for the table as a whole.
     pub line: usize,
     /// What is wrong with the line.
     pub message: String,
@@ -35,7 +35,11 @@ pub struct TableError {
 
 impl fmt::Display for TableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "romaji table line {}: {}", self.line, self.message)
+        if self.line == 0 {
+            write!(f, "romaji table: {}", self.message)
+        } else {
+            write!(f, "romaji table line {}: {}", self.line, self.message)
+        }
     }
 }
 
@@ -105,9 +109,16 @@ impl RomajiTable {
     ///
     /// `pending` is put back into the input buffer after `output` is emitted;
     /// it must be shorter than `input` so that composition always terminates.
+    /// `input` is at most [`MAX_USER_INPUT_CHARS`] long, in every table, so
+    /// that what a key may cost is bounded whoever wrote the table.
     pub fn insert(&mut self, input: &str, output: &str, pending: &str) -> Result<(), String> {
         if input.is_empty() {
             return Err("rule input is empty".to_string());
+        }
+        if input.chars().count() > MAX_USER_INPUT_CHARS {
+            return Err(format!(
+                "the input is longer than {MAX_USER_INPUT_CHARS} characters"
+            ));
         }
         if pending.chars().count() >= input.chars().count() {
             return Err(format!(
@@ -146,7 +157,134 @@ impl RomajiTable {
             .iter()
             .map(|(input, rule)| (input.as_str(), rule.output.as_str(), rule.pending.as_str()))
     }
+
+    /// The rules in the order they were defined, a later rule for the same
+    /// input in the place of the earlier one.
+    fn ordered(&self) -> Vec<(&str, &Rule)> {
+        let mut rules: Vec<(&str, &Rule)> = self
+            .rules
+            .iter()
+            .map(|(input, rule)| (input.as_str(), rule))
+            .collect();
+        rules.sort_by_key(|(_, rule)| rule.order);
+        rules
+    }
+
+    /// Reads a user's table in Google Japanese Input's format: what its
+    /// romaji table editor exports and imports. That is
+    /// `input<TAB>output[<TAB>next input]` per line, UTF-8, with no header
+    /// and no comments. As there, an empty line, a line without a tab, a
+    /// field after the third and a rule with no input, or with neither an
+    /// output nor a next input, are left out; the number of lines left out
+    /// is returned with the table.
+    ///
+    /// A user's table is untrusted input, so it is bounded where Google
+    /// Japanese Input's is not: see [`MAX_USER_RULES`],
+    /// [`MAX_USER_INPUT_CHARS`] and [`MAX_USER_OUTPUT_CHARS`]. The next
+    /// input must be shorter than the input, as in every table here. A
+    /// table with no rules is refused, as Google Japanese Input refuses it.
+    /// Every problem found is returned, up to [`MAX_REPORTED_PROBLEMS`].
+    pub fn from_user_tsv(text: &str) -> Result<(Self, usize), Vec<TableError>> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut table = Self::new();
+        let mut skipped = 0;
+        let mut problems = Vec::new();
+        let mut problem = |line: usize, message: String| {
+            if problems.len() < MAX_REPORTED_PROBLEMS {
+                problems.push(TableError { line, message });
+            }
+        };
+        let mut rows = 0usize;
+        for (n, line) in text.split('\n').enumerate() {
+            let line = line.trim_end_matches(['\r', '\n']);
+            let mut fields = line.split('\t');
+            let input = fields.next().unwrap_or("");
+            let Some(output) = fields.next() else {
+                if !line.is_empty() {
+                    skipped += 1;
+                }
+                continue;
+            };
+            let pending = fields.next().unwrap_or("");
+            if input.is_empty() || (output.is_empty() && pending.is_empty()) {
+                skipped += 1;
+                continue;
+            }
+            rows += 1;
+            if rows > MAX_USER_RULES {
+                problem(
+                    n + 1,
+                    format!("more than {MAX_USER_RULES} rules (Google Japanese Input's limit too)"),
+                );
+                break;
+            }
+            if output.chars().count() > MAX_USER_OUTPUT_CHARS {
+                problem(
+                    n + 1,
+                    format!("the output is longer than {MAX_USER_OUTPUT_CHARS} characters"),
+                );
+                continue;
+            }
+            if let Err(message) = table.insert(input, output, pending) {
+                problem(n + 1, message);
+            }
+        }
+        if problems.is_empty() && table.is_empty() {
+            problems.push(TableError {
+                line: 0,
+                message: "the table has no rules".to_string(),
+            });
+        }
+        if problems.is_empty() {
+            Ok((table, skipped))
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The table in Google Japanese Input's format, the rules in the order
+    /// they were defined: what [`RomajiTable::from_user_tsv`] reads back.
+    pub fn to_user_tsv(&self) -> String {
+        let mut text = String::new();
+        for (input, rule) in self.ordered() {
+            text.push_str(input);
+            text.push('\t');
+            text.push_str(&rule.output);
+            if !rule.pending.is_empty() {
+                text.push('\t');
+                text.push_str(&rule.pending);
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The same table with every key of its rules (each character of an
+    /// input, and of what a rule puts back) as `key` makes it: how a table
+    /// written with the keys a user presses is made to read the characters
+    /// a frontend sends for them.
+    pub fn map_keys(&self, key: impl Fn(char) -> char) -> Self {
+        let mut mapped = Self::new();
+        for (input, rule) in self.ordered() {
+            let input: String = input.chars().map(&key).collect();
+            let pending: String = rule.pending.chars().map(&key).collect();
+            // Characters for characters: the rule stays as valid as it was.
+            let _ = mapped.insert(&input, &rule.output, &pending);
+        }
+        mapped
+    }
 }
+
+/// Most rules a user's table may have: Google Japanese Input's limit.
+pub const MAX_USER_RULES: usize = 10_000;
+/// Longest input of a rule, in characters, in a user's table and in any
+/// other. Each key typed may look up every part of what is pending, so
+/// this bounds the work of a key press.
+pub const MAX_USER_INPUT_CHARS: usize = 16;
+/// Longest output of a rule in a user's table, in characters.
+pub const MAX_USER_OUTPUT_CHARS: usize = 64;
+/// Most problems [`RomajiTable::from_user_tsv`] reports.
+pub const MAX_REPORTED_PROBLEMS: usize = 20;
 
 /// Incremental romaji-to-kana state machine.
 #[derive(Debug, Clone)]
@@ -604,5 +742,141 @@ mod tests {
         assert_eq!(kana_to_romaji(&table, "しんぶん"), "sinbunn");
         assert_eq!(kana_to_romaji(&table, "こんにゃく"), "konnnyaku");
         assert_eq!(kana_to_romaji(&table, "まっちゃ、abc"), "mattya,abc");
+    }
+
+    fn user(text: &str) -> (RomajiTable, usize) {
+        RomajiTable::from_user_tsv(text).expect("a valid table")
+    }
+
+    fn problems(text: &str) -> Vec<String> {
+        RomajiTable::from_user_tsv(text)
+            .expect_err("an invalid table")
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_users_table_is_read_as_google_japanese_input_reads_it() {
+        // A byte order mark, CRLF, an empty line, a line without a tab, a
+        // fourth field, a rule with no input and one with nothing to type:
+        // what Google Japanese Input's editor leaves out, or ignores.
+        let text = "\u{feff}ka\tか\r\n\nnote without a tab\r\nkk\tっ\tk\textra\n\tな\nq\t\t\n#\t＃\nnn\tん";
+        let (table, skipped) = user(text);
+        assert_eq!(skipped, 3);
+        assert_eq!(table.len(), 4);
+        let mut c = Composer::with_table(Arc::new(table.clone()));
+        c.push_str("kka#q");
+        assert_eq!(c.kana(), "っか＃q");
+        // `#` is a key like any other: no comments in this format.
+        assert_eq!(table.to_user_tsv(), "ka\tか\nkk\tっ\tk\n#\t＃\nnn\tん\n");
+        // What it writes, it reads back.
+        let (again, skipped) = user(&table.to_user_tsv());
+        assert_eq!((again.to_user_tsv(), skipped), (table.to_user_tsv(), 0));
+    }
+
+    #[test]
+    fn the_built_in_table_survives_the_users_format() {
+        let builtin = RomajiTable::default_table();
+        let (table, skipped) = user(&builtin.to_user_tsv());
+        assert_eq!((table.len(), skipped), (builtin.len(), 0));
+        for keys in ["kyouhatenkidesune", "shinnbunn", "mattya", "z/z.-"] {
+            let mut a = Composer::with_table(Arc::new(builtin.clone()));
+            let mut b = Composer::with_table(Arc::new(table.clone()));
+            a.push_str(keys);
+            b.push_str(keys);
+            assert_eq!(a.preedit(), b.preedit(), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_users_table_is_bounded() {
+        assert_eq!(problems(""), ["romaji table: the table has no rules"]);
+        assert_eq!(
+            problems("\n\nno tab\n\tx\n"),
+            ["romaji table: the table has no rules"]
+        );
+        let long_input = format!("{}\tx\n", "a".repeat(MAX_USER_INPUT_CHARS + 1));
+        assert_eq!(
+            problems(&format!("ka\tか\n{long_input}")),
+            ["romaji table line 2: the input is longer than 16 characters"]
+        );
+        let long_output = format!("a\t{}\n", "あ".repeat(MAX_USER_OUTPUT_CHARS + 1));
+        assert_eq!(
+            problems(&long_output),
+            ["romaji table line 1: the output is longer than 64 characters"]
+        );
+        // What a rule puts back must be shorter than what it takes, or a
+        // key could go round for ever.
+        assert_eq!(
+            problems("ab\tx\tab\nka\tか\nc\t\tc"),
+            [
+                "romaji table line 1: pending `ab` must be shorter than input `ab`",
+                "romaji table line 3: pending `c` must be shorter than input `c`",
+            ]
+        );
+        let many: String = (0..=MAX_USER_RULES).map(|i| format!("{i}\tx\n")).collect();
+        assert_eq!(
+            problems(&many),
+            ["romaji table line 10001: more than 10000 rules (Google Japanese Input's limit too)"]
+        );
+        let reported: String = (0..50).map(|_| "aa\tx\taa\n").collect();
+        assert_eq!(problems(&reported).len(), MAX_REPORTED_PROBLEMS);
+        // As long as an input may be: fine.
+        let longest = format!("{}\tx\n", "a".repeat(MAX_USER_INPUT_CHARS));
+        assert_eq!(user(&longest).0.len(), 1);
+    }
+
+    #[test]
+    fn every_table_bounds_its_inputs() {
+        let long = format!("{}\tx\n", "a".repeat(MAX_USER_INPUT_CHARS + 1));
+        let error = RomajiTable::from_tsv(&long).unwrap_err();
+        assert_eq!(error.line, 1);
+        assert!(error.message.contains("longer than 16"));
+        assert!(RomajiTable::new().insert(&"a".repeat(16), "x", "").is_ok());
+    }
+
+    #[test]
+    fn keys_can_be_mapped() {
+        let (table, _) = user("t'i\tてぃ\nn'\tん\ntch\tっ\tch\nch\tち\na\tあ\n");
+        let wide = |c: char| if c == '\'' { '’' } else { c };
+        let mapped = table.map_keys(wide);
+        assert_eq!(
+            mapped.to_user_tsv(),
+            "t’i\tてぃ\nn’\tん\ntch\tっ\tch\nch\tち\na\tあ\n"
+        );
+        let mut c = Composer::with_table(Arc::new(mapped));
+        c.push_str("t’in’tcha");
+        assert_eq!(c.kana(), "てぃんっちあ");
+    }
+
+    #[test]
+    fn random_tables_never_hang_or_grow_without_bound() {
+        // A small alphabet, so that rules overlap, wait for each other and
+        // put keys back; tabs and line ends among the characters, so that
+        // lines and fields come out every way.
+        const ALPHABET: &[char] = &['a', 'b', 'c', '\t', '\n', 'か', '゛', '\r'];
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut usable = 0;
+        for _ in 0..3000 {
+            let len = next(200);
+            let text: String = (0..len).map(|_| ALPHABET[next(ALPHABET.len())]).collect();
+            let Ok((table, _)) = RomajiTable::from_user_tsv(&text) else {
+                continue;
+            };
+            usable += 1;
+            let mut composer = Composer::with_table(Arc::new(table));
+            for _ in 0..64 {
+                composer.push(['a', 'b', 'c', 'か', '゛'][next(5)]);
+                assert!(composer.pending().chars().count() < MAX_USER_INPUT_CHARS);
+            }
+        }
+        assert!(usable > 100, "only {usable} usable tables");
     }
 }

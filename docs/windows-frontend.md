@@ -84,6 +84,10 @@ been verified and by whom. For installing and trying a build, see
   romaji, as the keyboard layout says (the ろ and ¥ keys told apart), with
   the sound marks joining the kana before them; a setting, switched with
   Alt+ImeOn too. See [Kana input](#kana-input).
+* **The user's romaji table**, in the place of the built-in one: a
+  setting kept by the host, imported from Google Japanese Input's export
+  format with the command-line tool. See
+  [user-data.md](user-data.md#the-romaji-table).
 * **Phrases come from the host** (`PHRASES`, `PHRASE_CANDIDATES` of protocol
   version 2) instead of being guessed, and choosing or resizing does not
   touch the reading on the connection.
@@ -101,7 +105,7 @@ been verified and by whom. For installing and trying a build, see
 
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), a menu on the mode
-indicator, clicking in the candidate window, a user's romaji table, drawing
+indicator, clicking in the candidate window, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -308,8 +312,14 @@ half-width (`ｋ` in the others).
 full-width by the state machine before the key is sent to the host, and the
 digits by the state machine when it displays the reading. Both rules belong
 to the romaji table or to a width setting in the host, next to the seven
-symbols the table already handles: a custom table that gives a symbol key a
-meaning (AZIK uses `;`) will never see the key as things are. They are in
+symbols the table already handles. A user's romaji table that gives a
+symbol key a meaning (AZIK uses `;`, Google's table has `t'i`) works all
+the same: the host reads every table it types with through the rule the
+state machine sends keys by (`tsubame_ipc::proto::input_symbol`), so a rule
+for `;` is one for `；` ([user-data.md](user-data.md#the-romaji-table)).
+That also makes the built-in table's `n'` (ん) work, which it did not while
+the apostrophe arrived as `’`. What a table cannot change is the width of
+a symbol no rule takes: it is full-width. They are in
 the frontend because that could be done without changing the shared core
 while two other changes are being made there; moving them is a protocol
 question (a table can already be replaced over the protocol) and is listed
@@ -1176,7 +1186,8 @@ in a way that assumes they will not come:
   cover are written down where they are made (the starting mode, the space
   bar's full-width space). A window, opened from the indicator's menu, will
   change the same settings the same way.
-* **The user's romaji table**.
+* **Editors for the key table and the romaji table** in the settings
+  window; today they are files imported with the command-line tool.
 * **An installer with a user interface**, and an updater that does not need
   the network from inside the product. Today: two PowerShell scripts.
 * **Code signing.** Without it Smart App Control and some applications will
@@ -1416,9 +1427,15 @@ Stated plainly, for whoever reviews this:
   that wants the reading as the user sees it (live conversion, suggestions
   while typing) will have to know that the host has half of it. The
   protocol should get a cursor, or an "insert at" request.
-* **Width rules are in the frontend, in front of the romaji table.** A
-  custom table cannot give a symbol key a meaning, and macOS will need the
-  same rules again. They belong to the table or to a setting in the host.
+* **Width rules are in the frontend, in front of the romaji table.** The
+  host reads a user's table through the same rule so that symbol keys in
+  it work, but the rule is fixed (a symbol no rule takes is full-width),
+  and macOS will need it again. It belongs to the table or to a setting in
+  the host.
+* **A rule of the user's romaji table with a capital letter is never
+  used.** A capital starts a Latin word in the state machine before the
+  host sees the key; Google Japanese Input instead gives up its Shift
+  switching for such a table. `tsubame romaji import` warns.
 * **Latin runs are a guess at what people expect.** The rule (capital
   starts, two capitals then a small letter ends) is cheap to change, but
   it is not a setting and it was not compared with the other input

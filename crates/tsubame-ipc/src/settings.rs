@@ -7,9 +7,11 @@
 //! that serves elevated programs on Windows, answers every setting with
 //! its default and changes none.
 //!
-//! A value is checked where it arrives (the host, against [`Spec::check`])
-//! and again where it is used (the frontend, which parses a table with its
-//! own bounds): a user's table is untrusted input to both.
+//! A value is checked where it arrives (the host, against [`Spec::check`],
+//! and a romaji table against the rules of the table itself) and again
+//! where it is used (the frontend, which parses a key table with its own
+//! bounds; the host, which reads a romaji table it loads again): a user's
+//! table is untrusted input to both.
 
 use std::fmt;
 
@@ -24,6 +26,11 @@ pub const MAX_KEY_TABLE_BYTES: usize = 32 * 1024;
 /// default) or `kana`, the kana printed on the keys of a Japanese
 /// keyboard.
 pub const INPUT_METHOD: &str = "input.method";
+/// Name of the setting that holds the user's romaji table, in Google
+/// Japanese Input's format, in the place of the built-in one.
+pub const ROMAJI_TABLE: &str = "romaji.table";
+/// Longest romaji table, in bytes: what `CONFIGURE` takes too.
+pub const MAX_ROMAJI_TABLE_BYTES: usize = crate::proto::MAX_ROMAJI_TABLE_BYTES;
 
 /// What values a setting takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +83,15 @@ pub const ALL: &[Spec] = &[
         kind: Kind::Choice(&["romaji", "kana"]),
         default: "romaji",
         summary: "how keys type kana: spelled in romaji, or the kana printed on a Japanese keyboard",
+    },
+    Spec {
+        name: ROMAJI_TABLE,
+        kind: Kind::Table {
+            max_bytes: MAX_ROMAJI_TABLE_BYTES,
+            file: "romaji.tsv",
+        },
+        default: "",
+        summary: "the user's romaji table, in Google Japanese Input's format, in the place of the built-in one",
     },
 ];
 

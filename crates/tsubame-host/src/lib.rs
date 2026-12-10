@@ -40,6 +40,7 @@ mod conn;
 pub mod event;
 pub mod late;
 pub mod neural;
+mod romaji;
 pub mod settings;
 pub mod userdata;
 
@@ -52,7 +53,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{Dictionary, Request, RomajiTable, Session};
+use tsubame_core::{Dictionary, Request, Session};
 use tsubame_ipc::proto::EngineState;
 use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
 
@@ -208,7 +209,8 @@ pub(crate) struct Shared {
     pub(crate) late: Option<LateLane>,
     pub(crate) neural: Option<NeuralLane>,
     pub(crate) timeouts: Timeouts,
-    pub(crate) default_table: Arc<RomajiTable>,
+    /// The romaji table connections type with.
+    pub(crate) romaji: romaji::Tables,
     max_connections: usize,
     events: Option<EventSink>,
     stopping: AtomicBool,
@@ -347,7 +349,7 @@ impl Host {
             late: options.late_source.map(LateLane::new),
             neural: options.neural.map(NeuralLane::new),
             timeouts: options.timeouts,
-            default_table: Arc::new(RomajiTable::default_table()),
+            romaji: romaji::Tables::new(),
             max_connections: options.max_connections,
             events: options.events,
             stopping: AtomicBool::new(false),
@@ -594,7 +596,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
                 shared.emit(&Event::ConnectionLimit);
                 continue;
             }
-            let conn = Arc::new(Conn::new(id, connection, Arc::clone(&shared.default_table)));
+            let conn = Arc::new(Conn::new(id, connection, shared.romaji.current()));
             connections.insert(id, Arc::clone(&conn));
             conn
         };
