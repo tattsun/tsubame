@@ -243,7 +243,20 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
-          & "$env:ProgramFiles\tsubame\diagnose.ps1" | Tee-Object -FilePath evidence\diagnose.txt
+          # The script reports problems it finds as text; an error record in
+          # its output is a bug in the script itself.
+          $output = & "$env:ProgramFiles\tsubame\diagnose.ps1" 2>&1
+          $output | Out-String -Stream | Tee-Object -FilePath evidence\diagnose.txt
+          if ($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) {
+            Write-Host 'diagnose.ps1 raised an error'
+            exit 1
+          }
+          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame') {
+            if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
+              Write-Host "diagnose.ps1 did not print: $expected"
+              exit 1
+            }
+          }
       - name: Screenshots as PNG
         if: ${{ !cancelled() }}
         shell: powershell
@@ -262,15 +275,19 @@ jobs:
         run: |
           & "$env:ProgramFiles\tsubame\uninstall.ps1"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Through cmd: Windows PowerShell turns what a program writes to
+          # its standard error into an error of its own, and here "not found"
+          # is the answer hoped for.
           foreach ($view in '64', '32') {
-            reg query "HKLM\SOFTWARE\Classes\CLSID\$env:TSUBAME_CLSID" /reg:$view 2>$null | Out-Null
+            cmd /c "reg query `"HKLM\SOFTWARE\Classes\CLSID\$env:TSUBAME_CLSID`" /reg:$view >nul 2>&1"
             if (-not $LASTEXITCODE) { Write-Host "class still registered in the $view-bit view"; exit 1 }
-            reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID" /reg:$view 2>$null | Out-Null
+            cmd /c "reg query `"HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID`" /reg:$view >nul 2>&1"
             if (-not $LASTEXITCODE) { Write-Host "profile still registered in the $view-bit view"; exit 1 }
           }
           $run = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'tsubame-host' -ErrorAction SilentlyContinue
           if ($run) { Write-Host 'the sign-in entry is still there'; exit 1 }
           if (Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue) { Write-Host 'a host is still running'; exit 1 }
+          if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\tsubame-host.exe") { Write-Host 'the host program is still installed'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0
 

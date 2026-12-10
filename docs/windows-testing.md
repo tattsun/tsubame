@@ -73,7 +73,9 @@ The build is **not signed**. Code signing is a later decision.
    the script; only use it if that is the account you will test with.)
 5. Sign out and in again, or at least restart the programs you want to test
    in. Programs that were already running may not see a new keyboard.
-6. Select tsubame with **Win+Space**.
+6. Select tsubame with **Win+Space**. It starts in Japanese input in every
+   program, and nothing on screen shows the mode yet: if plain letters come
+   out, press 半角/全角 (or Alt+\`) once.
 
 ## What to try
 
@@ -197,4 +199,5 @@ account that runs it, and deletes `C:\Program Files\tsubame`. Programs that
 are running keep the DLL loaded until they are restarted; files they hold are
 deleted at the next restart of Windows. Other accounts that had added the
 keyboard keep a dead entry in their keyboard list, which Windows ignores; it
-can be removed in Settings.
+can be removed in Settings. If `-AddToLanguageList` had to add Japanese as a
+language, the language stays, with Microsoft's input method.

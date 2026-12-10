@@ -62,7 +62,11 @@ foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path
         $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.Substring(0, 16)
-        $signature = (Get-AuthenticodeSignature -LiteralPath $path).Status
+        # Only programs can be signed; the dictionary is data.
+        $signature = 'n/a'
+        if ($file -like '*.exe' -or $file -like '*.dll') {
+            $signature = (Get-AuthenticodeSignature -LiteralPath $path).Status
+        }
         Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f $file, $item.Length, $hash, $signature)
     } else {
         Write-Output ("{0,-22} MISSING" -f $file)
@@ -84,7 +88,10 @@ foreach ($view in @(@('64-bit', 'HKLM:\SOFTWARE'), @('32-bit', 'HKLM:\SOFTWARE\W
 
 Section 'Keyboards of the current user'
 try {
-    foreach ($language in Get-WinUserLanguageList) {
+    # Into a variable first: the list arrives as one object, and a foreach
+    # over the command itself would see it as a single item.
+    $languages = Get-WinUserLanguageList
+    foreach ($language in $languages) {
         foreach ($tip in $language.InputMethodTips) {
             $mark = ''
             if ($tip -like "*$Clsid*") { $mark = '   <- tsubame' }
@@ -128,5 +135,6 @@ if (Test-Path -LiteralPath $hostExe) {
 }
 
 Section 'Trace'
-$trace = Get-ItemProperty -Path 'HKLM:\SOFTWARE\tsubame' -Name 'Trace' -ErrorAction SilentlyContinue
-if ($trace -and $trace.Trace -eq 1) { Write-Output 'debug output: on' } else { Write-Output 'debug output: off' }
+# Not named $trace: variable names ignore case, and $Trace is the parameter.
+$setting = Get-ItemProperty -Path 'HKLM:\SOFTWARE\tsubame' -Name 'Trace' -ErrorAction SilentlyContinue
+if ($setting -and $setting.Trace -eq 1) { Write-Output 'debug output: on' } else { Write-Output 'debug output: off' }

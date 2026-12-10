@@ -81,7 +81,9 @@ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame') {
 }
 
 Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object {
-    try { $_ | Stop-Process -Force } catch { }
+    # Wait until it is really gone: its program file cannot be deleted
+    # before that.
+    try { $_ | Stop-Process -Force; [void]$_.WaitForExit(5000) } catch { }
 }
 Start-Sleep -Milliseconds 300
 
