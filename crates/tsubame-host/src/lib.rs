@@ -35,7 +35,7 @@
 //!   menu's search, Settings, browser sandboxes) through a second endpoint.
 //!   Those connections are untrusted: an allow-list of requests, no
 //!   teaching, nothing passed to another process, and limits of their own
-//!   ([`sandbox`]).
+//!   (`src/sandbox.rs`; the reasons are in `docs/ipc-security.md`).
 //!
 //! Other asynchronous sources plug in through [`late::LateSource`].
 

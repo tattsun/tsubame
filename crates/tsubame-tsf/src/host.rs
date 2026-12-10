@@ -28,6 +28,13 @@
 //! key event, so the request is handed to the process's thread pool: the
 //! DLL still owns no thread, and the key that found no host passes through
 //! as direct input.
+//!
+//! A DLL in a sandboxed process (an AppContainer or low integrity: a Store
+//! application, the Start menu's search box) never starts the host. The
+//! program would run in the same sandbox, which is not a host anyone should
+//! use, and an AppContainer may not start it anyway. Such a DLL waits for
+//! the ordinary host, which serves sandboxed processes through its
+//! sandboxed endpoint.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -39,7 +46,7 @@ use std::time::Duration;
 use core::ffi::c_void;
 use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
-use tsubame_ipc::transport::{Endpoint, spawn_host};
+use tsubame_ipc::transport::{Endpoint, IntegrityClass, integrity_class, spawn_host};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
 
@@ -115,7 +122,11 @@ pub fn link_options() -> LinkOptions {
     // are pushed to this connection; the state machine decides whether one
     // may still replace what is on screen.
     options.settings = vec![HostEngine::update_setting()];
-    options.start_host = Some(Box::new(request_start));
+    // In a sandboxed process `Endpoint::new()` is the sandboxed endpoint,
+    // and the host is not started from here (see the module's notes).
+    if !matches!(integrity_class(), Ok(IntegrityClass::Sandboxed)) {
+        options.start_host = Some(Box::new(request_start));
+    }
     options
 }
 
