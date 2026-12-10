@@ -23,6 +23,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{ErrorCode, Setting, UserEntry, Want};
+use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
 use tsubame_ipc::transport::Endpoint;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -292,6 +293,59 @@ fn a_sandboxed_client_may_reconvert_and_teaches_nothing_by_it() {
     ordinary.cancel().unwrap();
     // The connection still converts.
     assert_eq!(client.input("neko", Want::BEST).unwrap().reading, "ねこ");
+}
+
+/// The key table's settings (protocol 5) can be read, so that a sandboxed
+/// text service treats keys as it does everywhere else. No setting can be
+/// changed: a change holds for every application.
+#[test]
+fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
+    const TABLE: &str = "# the user's own keys\nComposition\tCtrl k\tCommit\n";
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let tool = fixture.client();
+    tool.set_setting(KEYS_PRESET, "atok").unwrap();
+    tool.set_setting(KEYS_TABLE, TABLE).unwrap();
+    let before: Vec<_> = [KEYS_PRESET, KEYS_TABLE]
+        .iter()
+        .map(|name| tool.setting(name).unwrap())
+        .collect();
+    assert!(before.iter().all(|setting| setting.user_set));
+
+    let client = sandboxed(&fixture);
+    assert!(client.protocol_version() >= 5);
+    // Read: what any other connection reads.
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+        assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
+    }
+    assert_eq!(client.setting(KEYS_TABLE).unwrap().value, TABLE);
+    // A name that is no setting is refused like a write, not told apart.
+    assert!(refused(client.setting("no.such.setting")));
+    assert_eq!(best(&client, "ねこ"), "猫");
+    client.cancel().unwrap();
+
+    // Write: refused, whatever the setting and the value, valid or not.
+    for (name, value) in [
+        (KEYS_PRESET, "ms-ime"),
+        (KEYS_PRESET, ""),
+        (KEYS_PRESET, "emacs"),
+        (KEYS_TABLE, ""),
+        (KEYS_TABLE, "Composition\tCtrl k\tCancel\n"),
+        ("no.such.setting", "x"),
+    ] {
+        assert!(refused(client.set_setting(name, value)), "{name} {value:?}");
+        assert_eq!(best(&client, "ねこ"), "猫", "the connection stays usable");
+        client.cancel().unwrap();
+    }
+
+    // Nothing changed, not even the count of changes.
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+        assert_eq!(&tool.setting(name).unwrap(), expected, "{name}");
+        assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
+    }
+    // The ordinary connection still may.
+    tool.set_setting(KEYS_PRESET, "").unwrap();
+    assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
 }
 
 #[test]

@@ -425,6 +425,10 @@ milestone; nobody has seen any of it on a real machine.
       press 変換 (or Windows key + /). The candidates should open as in
       Notepad; pick another one and Enter. Notepad should not have learned
       that either.
+    * **Your key table there**: choose another preset (`keys preset atok`,
+      see [Other key tables](#other-key-tables)), click into the search box,
+      type `nihongo` and press Ctrl+Space: with ATOK's keys it converts, as
+      in Notepad (with Microsoft IME's it does nothing). Then `keys reset`.
     * **Without a host running**: end `tsubame-host.exe` in Task Manager and
       type in the search box. Keys should go through as plain letters, with
       no delay, and no host should start; type in Notepad (which starts

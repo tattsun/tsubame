@@ -4213,7 +4213,13 @@ mod probe {
                     pos: "名詞".to_string(),
                     comment: String::new(),
                 };
-                let attempts: [(&str, Result<(), ClientError>); 8] = [
+                // The key table's settings can be read, as the text service
+                // reads them; no setting can be changed.
+                let settings = |client: &Client| {
+                    [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).ok())
+                };
+                let settings_before = settings(&client);
+                let attempts: [(&str, Result<(), ClientError>); 10] = [
                     ("list-entries", client.list_entries(0).map(|_| ())),
                     ("user-data", client.user_data().map(|_| ())),
                     ("add-entry", client.add_entry(&entry).map(|_| ())),
@@ -4228,6 +4234,8 @@ mod probe {
                         client.configure(Setting::RomajiTable(String::new())),
                     ),
                     ("neural-status", client.neural_status().map(|_| ())),
+                    ("set-key-preset", client.set_setting(KEYS_PRESET, "atok")),
+                    ("set-key-table", client.set_setting(KEYS_TABLE, "")),
                 ];
                 for (name, result) in attempts {
                     let refused = matches!(result, Err(ClientError::Host(ErrorCode::NotPermitted)));
@@ -4238,6 +4246,16 @@ mod probe {
                         format!("refused: {refused}; the connection still converts: {usable}"),
                     );
                 }
+                let readable = settings_before.iter().all(Option::is_some);
+                let unchanged = settings(&client) == settings_before;
+                probe.check(
+                    &format!("{prefix}/settings"),
+                    readable && unchanged,
+                    format!(
+                        "the key table's settings are read: {readable}; and are as they were \
+                         after the refused changes: {unchanged}"
+                    ),
+                );
                 let status = client.status();
                 probe.check(
                     &format!("{prefix}/status"),

@@ -962,10 +962,10 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
 4. *The host serves it under a stricter contract:* conversions with the
    user's dictionary and lessons, nothing taught, no way to read or change
    the user's data, no neural lane, limits of its own. A sandboxed DLL
-   asks for nothing that is refused there but the key table, which it
-   reads when the focus moves: it types, converts, reconverts, commits and
-   takes a commit back. (Until the host lets it read the key table, keys
-   there are Microsoft IME's.)
+   asks for nothing that is refused there: it types, converts, reconverts,
+   commits, takes a commit back and reads the key table's two settings, so
+   keys do what they do in every other application. It changes no setting
+   (the command-line tool does that, outside any sandbox).
 
 **Differences the user can notice:**
 

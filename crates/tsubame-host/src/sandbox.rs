@@ -9,12 +9,13 @@
 //! and nothing else.
 //!
 //! * **Requests: an allow-list** ([`may`]). Typing, converting, committing
-//!   and taking a commit back, plus the handshake and a reduced status.
-//!   Everything else is refused with `NotPermitted`, the connection staying
-//!   usable: the user dictionary and the learning data can be neither read
-//!   as lists nor changed, learning cannot be switched or cleared, no
-//!   romaji table can be set, the neural lane's status is not told. A
-//!   request added to the protocol later is refused until it is added here,
+//!   and taking a commit back, reconverting, reading the key table's
+//!   settings, plus the handshake and a reduced status. Everything else is
+//!   refused with `NotPermitted`, the connection staying usable: the user
+//!   dictionary and the learning data can be neither read as lists nor
+//!   changed, learning cannot be switched or cleared, no setting can be
+//!   changed and no romaji table set, the neural lane's status is not told.
+//!   A request or a setting added later is refused until it is added here,
 //!   with a test.
 //! * **No teaching.** A sandboxed connection's commits teach nothing and
 //!   renew nothing (see `docs/learning.md`); its left context is kept, for
@@ -33,6 +34,7 @@
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::proto::{Request, Setting};
+use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
 
 /// Whether a sandboxed connection may make `request`.
 ///
@@ -47,7 +49,13 @@ use tsubame_ipc::proto::{Request, Setting};
 /// what a conversion tells, one guessed text at a time, under the same
 /// budget. A commit after it teaches nothing, like any commit here, and its
 /// reading is held to [`MAX_READING_BYTES`].
+///
+/// `GetSetting` (protocol 5) is allowed for the settings in
+/// [`READABLE_SETTINGS`] only; `SetSetting` never is.
 pub(crate) fn may(request: &Request) -> bool {
+    if let Request::GetSetting { name } = request {
+        return READABLE_SETTINGS.contains(&name.as_str());
+    }
     matches!(
         request,
         Request::Hello { .. }
@@ -66,6 +74,14 @@ pub(crate) fn may(request: &Request) -> bool {
             | Request::Configure(Setting::LateUpdates(_) | Setting::SecureInput(_))
     )
 }
+
+/// The user's settings a sandboxed connection may read: the key table's,
+/// which a text service needs to treat keys as it does in every other
+/// application. What they tell is which keys do what for this user. A
+/// setting added later is not readable from a sandbox until it is named
+/// here, with a test. No setting can be changed from a sandbox: a change
+/// holds for every application.
+pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE];
 
 /// Most sandboxed connections open at once, in addition to the ordinary
 /// ones (which they cannot take the place of).
@@ -197,7 +213,6 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -290,11 +305,17 @@ mod tests {
                 Request::GetSetting {
                     name: KEYS_PRESET.into(),
                 },
-                false,
+                true,
             ),
             (
                 Request::GetSetting {
                     name: KEYS_TABLE.into(),
+                },
+                true,
+            ),
+            (
+                Request::GetSetting {
+                    name: "no.such.setting".into(),
                 },
                 false,
             ),
@@ -302,6 +323,13 @@ mod tests {
                 Request::SetSetting {
                     name: KEYS_PRESET.into(),
                     value: "atok".into(),
+                },
+                false,
+            ),
+            (
+                Request::SetSetting {
+                    name: KEYS_TABLE.into(),
+                    value: String::new(),
                 },
                 false,
             ),
@@ -354,6 +382,32 @@ mod tests {
         }
         let missing: Vec<usize> = (0..KINDS).filter(|&k| !listed[k]).collect();
         assert!(missing.is_empty(), "kinds not classified: {missing:?}");
+    }
+
+    /// Every setting there is, with whether a sandboxed connection may
+    /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
+    /// test below until it is listed here.
+    const SETTINGS: &[(&str, bool)] = &[(KEYS_PRESET, true), (KEYS_TABLE, true)];
+
+    #[test]
+    fn every_setting_is_classified_and_none_can_be_changed() {
+        for spec in tsubame_ipc::settings::ALL {
+            let Some(&(_, readable)) = SETTINGS.iter().find(|(name, _)| *name == spec.name) else {
+                panic!(
+                    "setting {} is not classified for sandboxed clients",
+                    spec.name
+                );
+            };
+            let name = spec.name.to_string();
+            assert_eq!(
+                may(&Request::GetSetting { name: name.clone() }),
+                readable,
+                "{name}"
+            );
+            let value = spec.default.to_string();
+            assert!(!may(&Request::SetSetting { name, value }), "{}", spec.name);
+        }
+        assert_eq!(SETTINGS.len(), tsubame_ipc::settings::ALL.len());
     }
 
     #[test]

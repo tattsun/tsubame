@@ -672,15 +672,19 @@ is the same, every version included; what differs is what the host does:
 
 * **Requests.** `HELLO`, `STATUS`, `INPUT`, `BACKSPACE`, `SET_READING`,
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
-  `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4), and
+  `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
+  `GET_SETTING` (version 5) for `keys.preset` and `keys.table` only, and
   `CONFIGURE` with late updates or secure input. Any other request,
-  including any added in a later version, is answered with
+  including any added in a later version, and `GET_SETTING` for any other
+  name, including a setting added later, is answered with
   `ERROR NotPermitted` and the connection stays open. In particular
-  nothing reads or changes the user dictionary or the learning, and no
-  romaji table can be set. `RECONVERT` is allowed because the text it
-  sends is the application's own document, which the user is editing: it
-  is part of typing, and its reply tells no more than a conversion of the
-  reading it finds would.
+  nothing reads or changes the user dictionary or the learning, no
+  setting can be changed (`SET_SETTING`), and no romaji table can be set.
+  `RECONVERT` is allowed because the text it sends is the application's
+  own document, which the user is editing: it is part of typing, and its
+  reply tells no more than a conversion of the reading it finds would.
+  The key table's settings are readable so that a text service in a
+  sandbox treats keys as it does everywhere else.
 * **Learning.** Conversions use the user dictionary and what was learned,
   as on any connection. Commits teach nothing and renew nothing, a commit
   after `RECONVERT` included; the left context they leave is the

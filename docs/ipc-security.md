@@ -391,18 +391,35 @@ others:
   `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
   `UNDO_COMMIT`;
 * reconverting: `RECONVERT` (protocol version 4);
+* reading the key table: `GET_SETTING` (protocol version 5) for
+  `keys.preset` and `keys.table`, and no other name;
 * its own settings: `CONFIGURE` late updates and secure input.
 
 Everything else is answered with error 12, `NotPermitted`, and the
 connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
-`REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`, and
-`CONFIGURE` romaji table (a user's own table is meant to be applied by the
-host, for every application, not sent from inside a sandbox). **A request
-added to the protocol later is refused** until someone adds it to the list,
-with a test: the list names what is allowed, not what is forbidden. The
-host's unit test classifies every request by a `match` without a catch-all,
-so a new request does not compile there until somebody has decided which
+`REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`,
+`SET_SETTING`, `GET_SETTING` for any other name, and `CONFIGURE` romaji
+table (a user's own table is meant to be applied by the host, for every
+application, not sent from inside a sandbox). **A request or a setting
+added later is refused** until someone adds it to the list, with a test:
+the list names what is allowed, not what is forbidden. The host's unit
+tests classify every request by a `match` without a catch-all, and every
+setting the protocol knows by name, so a new request does not compile
+there, and a new setting fails a test, until somebody has decided which
 side of the list it is on.
+
+**The key table can be read, and no setting changed.** A text service
+asks the host for the key table when the focus moves; in a sandbox it
+needs the same answer, or keys would do something else in the Start
+menu's search box than in every other application. What it tells a
+sandbox is which keys do what for this user: the preset's name, and the
+user's own table as they wrote or imported it, comment lines included.
+That is a preference, not text the user typed, and it is not the user
+dictionary or the learning. A change of a setting, by contrast, holds
+for every application, so `SET_SETTING` is refused whatever its name and
+value (the command-line tool changes settings, outside any sandbox). A
+name that is not readable is refused the same way whether or not such a
+setting exists.
 
 **Reconversion is allowed.** `RECONVERT` hands the host text from the
 application's own document (the selection, or the text around the caret)
@@ -539,8 +556,10 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
   the user's word and lessons and nothing taught (commit, a new word,
   undo), reconversion answered as on an ordinary connection with nothing
   taught by the commit after it, and a text whose reading is over the
-  sandboxed limit refused, every refused request refused with the
-  connection still usable,
+  sandboxed limit refused, the key table's settings read as an ordinary
+  connection reads them and every change of a setting refused with
+  nothing changed, every refused request refused with the connection
+  still usable,
   a reduced status and no late updates, the reading limit, four
   connections per application and the ordinary room kept separate, accept
   pacing (`tests/sandboxed.rs`);
@@ -558,14 +577,16 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 * the real thing on the Windows runner: the installed probe, as an ordinary
   program, teaches the user's host a word and a lesson, then starts itself
   in an AppContainer and at low integrity. Inside, it checks the endpoint,
-  the word and the lesson, that a commit teaches nothing, every refusal,
-  the reduced status and the reading limit, and types through the text
+  the word and the lesson, that a commit and a reconversion teach nothing,
+  every refusal (changing a setting included), that the key table's
+  settings can be read, the reduced status and the reading limit, and
+  types through the text
   service in a rich edit control. Outside again it checks that nothing was
   learned or changed, and cleans up.
 
 Not tested by anyone: a real Store application, the Start menu's search
 box, Settings, a browser's sandbox (the testing guide asks a person,
-[item 31](windows-testing.md)); LPAC processes; the candidate window over an
+[item 33](windows-testing.md)); LPAC processes; the candidate window over an
 immersive application; another sandbox adding instances to the pipe (the
 client-side check that refuses them is tested with a sandboxed pipe created
 by a low-integrity process); the limits under a real flood on Windows; the
