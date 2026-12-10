@@ -1,7 +1,8 @@
 //! `tsubame`: command-line front end to the tsubame core.
 //!
 //! Converts readings, builds dictionaries, runs the benchmarks, and edits
-//! the user dictionary and the learning data of the running engine host.
+//! the user dictionary, the learning data and the suggestion settings of the
+//! running engine host.
 
 #![forbid(unsafe_code)]
 
@@ -49,6 +50,10 @@ USAGE:
     tsubame userdict remove <READING> <WORD>
     tsubame userdict list
     tsubame learning status|on|off|clear
+    tsubame suggest status|on|off|clear
+    tsubame suggest set [--count <N>] [--min-chars <N>] [--history on|off]
+                        [--dictionary on|off]
+    tsubame suggest forget <READING> <TEXT>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -78,8 +83,9 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning: the user's own words, and what commits have taught.
-    Both are kept by the running engine host (tsubame-host); these commands
+userdict, learning, suggest: the user's own words, what commits have taught,
+    and the suggestions while typing.
+    All are kept by the running engine host (tsubame-host); these commands
     talk to it. docs/user-data.md says where the files are.
   userdict import     Add the entries of a file exported by Google Japanese
                       Input or Mozc (tab-separated: reading, word, part of
@@ -93,7 +99,15 @@ userdict, learning: the user's own words, and what commits have taught.
   learning status     Whether learning is on, and how much was learned
   learning on|off     Off: nothing is learned and nothing learned is applied;
                       what was learned is kept
-  learning clear      Forget everything that was learned
+  learning clear      Forget everything that was learned, and the input
+                      history suggestions come from
+  suggest status      The suggestion settings, and the size of the input history
+  suggest on|off      Show suggestions while typing, or not
+  suggest set         Change the settings: --count <N> at most (1-9, default
+                      5), --min-chars <N> typed first (default 1), --history
+                      on|off, --dictionary on|off (both on by default)
+  suggest clear       Forget the input history
+  suggest forget      Remove one entry, as Ctrl+Delete on it does
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
 
@@ -225,6 +239,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("userdict"), _) => userdata::userdict(&raw[1..]),
         (Some("learning"), _) => userdata::learning(&raw[1..]),
+        (Some("suggest"), _) => userdata::suggest(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),

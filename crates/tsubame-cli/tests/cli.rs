@@ -735,4 +735,45 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert!(stdout(&run(&["learning", "clear"])).contains("forgot 0 learned"));
     assert!(!run(&["learning"]).status.success());
     assert!(!run(&["learning", "status", "extra"]).status.success());
+
+    // The suggestion settings: shown, changed, kept in the directory.
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("suggestions         on"), "{status}");
+    assert!(status.contains("at most             5"), "{status}");
+    assert!(status.contains("history entries     0"), "{status}");
+    assert!(stdout(&run(&["suggest", "off"])).contains("suggestions are off"));
+    let set = stdout(&run(&[
+        "suggest",
+        "set",
+        "--count",
+        "3",
+        "--min-chars",
+        "2",
+        "--dictionary",
+        "off",
+    ]));
+    assert!(set.contains("at most 3, from 2 characters"), "{set}");
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("suggestions         off"), "{status}");
+    assert!(status.contains("system dictionary   off"), "{status}");
+    for bad in [
+        &["suggest", "set", "--count", "10"][..],
+        &["suggest", "set", "--count", "0"],
+        &["suggest", "set", "--history", "maybe"],
+        &["suggest", "forget", "ひとつだけ"],
+        &["suggest"],
+    ] {
+        assert!(!run(bad).status.success(), "{bad:?}");
+    }
+    assert!(stdout(&run(&["suggest", "forget", "つばめ", "燕"])).contains("removed 0"));
+    assert!(stdout(&run(&["suggest", "clear"])).contains("forgot 0 entries"));
+    let saved = user_dir.join("suggestions.txt");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("dictionary=0")) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the settings were not saved"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

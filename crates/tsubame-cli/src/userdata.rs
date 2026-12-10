@@ -1,5 +1,6 @@
-//! `tsubame userdict` and `tsubame learning`: the user's dictionary and what
-//! was learned from their commits.
+//! `tsubame userdict`, `tsubame learning` and `tsubame suggest`: the user's
+//! dictionary, what was learned from their commits, and the suggestions
+//! while typing with the input history they come from.
 //!
 //! Both are kept by the engine host, which holds them in memory and writes
 //! them to disk; these commands talk to the running host instead of editing
@@ -338,11 +339,135 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
         Some("clear") => {
             let client = connect(&args)?;
             let before = client.user_data().map_err(explain)?.lessons;
+            let history = suggestions_of(&client).map_or(0, |status| status.history);
             client.clear_learning().map_err(explain)?;
-            println!("forgot {before} learned reading-spelling pairs");
+            println!(
+                "forgot {before} learned reading-spelling pairs and {history} entries of the input \
+                 history"
+            );
             Ok(())
         }
         _ => Err("usage: tsubame learning status|on|off|clear".to_string()),
+    }
+}
+
+/// The suggestion settings of a host that has them.
+fn suggestions_of(client: &Client) -> Option<proto::SuggestionStatus> {
+    if client.protocol_version() < 4 {
+        return None;
+    }
+    client.suggestion_settings().ok()
+}
+
+const SUGGEST_USAGE: &str = "usage: tsubame suggest status|on|off|clear\n       \
+     tsubame suggest set [--count <N>] [--min-chars <N>] [--history on|off] \
+     [--dictionary on|off]\n       tsubame suggest forget <READING> <TEXT>";
+
+fn on_off(value: &str, name: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("--{name} is `on` or `off`")),
+    }
+}
+
+fn number(value: &str, name: &str, max: u8) -> Result<u8, String> {
+    match value.parse::<u8>() {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(format!("--{name} is a number from 1 to {max}")),
+    }
+}
+
+/// `tsubame suggest`: the suggestions while typing, and the input history.
+pub fn suggest(raw: &[String]) -> Result<(), String> {
+    let command = raw.first().map(String::as_str);
+    let args = Args::parse(
+        raw.get(1..).unwrap_or(&[]),
+        &spec(&[
+            value("count", None),
+            value("min-chars", None),
+            value("history", None),
+            value("dictionary", None),
+        ]),
+    )?;
+    let positional = args.positional.len();
+    let client = || -> Result<Client, String> {
+        let client = connect(&args)?;
+        if client.protocol_version() < 4 {
+            return Err("the running tsubame-host is too old to suggest while typing".to_string());
+        }
+        Ok(client)
+    };
+    match (command, positional) {
+        (Some("status"), 0) => {
+            let status = client()?.suggestion_settings().map_err(explain)?;
+            let settings = status.settings;
+            let on = |b: bool| if b { "on" } else { "off" };
+            println!("suggestions         {}", on(settings.on));
+            println!("at most             {}", settings.count);
+            println!("from                {} characters", settings.min_chars);
+            println!("input history       {}", on(settings.history));
+            println!("system dictionary   {}", on(settings.dictionary));
+            if status.stored {
+                println!("history entries     {}", status.history);
+            } else {
+                println!(
+                    "the running tsubame-host keeps no user data: no input history, and these \
+                     settings last until it stops"
+                );
+            }
+            Ok(())
+        }
+        (Some(switch @ ("on" | "off")), 0) => {
+            let client = client()?;
+            let mut settings = client.suggestion_settings().map_err(explain)?.settings;
+            settings.on = switch == "on";
+            client.set_suggestion_settings(settings).map_err(explain)?;
+            println!("suggestions are {switch}");
+            Ok(())
+        }
+        (Some("set"), 0) => {
+            let client = client()?;
+            let mut settings = client.suggestion_settings().map_err(explain)?.settings;
+            if let Some(count) = args.get("count") {
+                settings.count = number(count, "count", proto::SuggestionSettings::MAX_COUNT)?;
+            }
+            if let Some(chars) = args.get("min-chars") {
+                settings.min_chars =
+                    number(chars, "min-chars", proto::SuggestionSettings::MAX_MIN_CHARS)?;
+            }
+            if let Some(history) = args.get("history") {
+                settings.history = on_off(history, "history")?;
+            }
+            if let Some(dictionary) = args.get("dictionary") {
+                settings.dictionary = on_off(dictionary, "dictionary")?;
+            }
+            client.set_suggestion_settings(settings).map_err(explain)?;
+            println!(
+                "suggestions: at most {}, from {} characters, input history {}, system \
+                 dictionary {}",
+                settings.count,
+                settings.min_chars,
+                if settings.history { "on" } else { "off" },
+                if settings.dictionary { "on" } else { "off" },
+            );
+            Ok(())
+        }
+        (Some("clear"), 0) => {
+            let client = client()?;
+            let before = client.suggestion_settings().map_err(explain)?.history;
+            client.clear_history().map_err(explain)?;
+            println!("forgot {before} entries of the input history");
+            Ok(())
+        }
+        (Some("forget"), 2) => {
+            let removed = client()?
+                .forget_suggestion(&args.positional[0], &args.positional[1])
+                .map_err(explain)?;
+            println!("removed {removed} entries from the input history");
+            Ok(())
+        }
+        _ => Err(SUGGEST_USAGE.to_string()),
     }
 }
 
