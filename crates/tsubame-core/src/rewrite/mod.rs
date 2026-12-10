@@ -68,7 +68,7 @@
 //! # Committing a special candidate
 //!
 //! A special candidate is not a path through the lattice, so a commit of its
-//! text would not be recognised. For that, [`Rewriter::words`] turns the
+//! text would not be recognised. For that, the stage turns the
 //! reading into *special words*: lattice words that only a search for a given
 //! text may use (`ExtraWord::special` in the lattice). The unconstrained
 //! search never sees them, which is what keeps rule 1.

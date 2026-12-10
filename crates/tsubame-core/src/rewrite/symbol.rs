@@ -3,7 +3,7 @@
 //! This table is part of the program, written for tsubame, and needs no data
 //! file: the readings people commonly use for the symbols of JIS X 0208 and
 //! JIS X 0213 and a few beyond. A dictionary built with a symbol file adds
-//! to it (see [`super::table`]).
+//! to it (the dictionary's table of special entries).
 //!
 //! Each line is a reading and the symbols offered for it, in the order they
 //! are listed, separated by spaces.
