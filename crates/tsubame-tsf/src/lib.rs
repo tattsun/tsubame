@@ -47,9 +47,13 @@ pub mod host;
 #[cfg(windows)]
 pub mod keys;
 #[cfg(windows)]
+pub mod modebar;
+#[cfg(windows)]
 pub mod register;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+pub mod ticker;
 #[cfg(windows)]
 pub mod trace;
 #[cfg(windows)]

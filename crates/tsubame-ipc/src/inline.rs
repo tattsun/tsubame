@@ -778,9 +778,7 @@ impl Link {
         let mut options = self.options.client;
         if self.probation {
             options.call_timeout = options.call_timeout.min(self.options.probation_timeout);
-            options.connect_timeout = options
-                .connect_timeout
-                .min(self.options.probation_timeout);
+            options.connect_timeout = options.connect_timeout.min(self.options.probation_timeout);
         }
         let attempt =
             InlineClient::connect(&self.options.endpoint, options).and_then(|mut client| {

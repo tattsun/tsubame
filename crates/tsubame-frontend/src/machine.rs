@@ -668,6 +668,9 @@ impl Machine {
         match event.key {
             Key::Modifier | Key::Other => return false,
             Key::ToggleMode | Key::ModeOn | Key::ModeOff => return true,
+            // 変換 in direct input switches Japanese input on: the key has
+            // no other use there, and it is where the thumb already is.
+            Key::Convert if !self.open => return !event.ctrl && !event.alt,
             _ => {}
         }
         if !self.open || event.alt {
@@ -706,6 +709,7 @@ impl Machine {
             Key::ToggleMode => self.switch_mode(!self.open, engine, &mut out),
             Key::ModeOn => self.switch_mode(true, engine, &mut out),
             Key::ModeOff => self.switch_mode(false, engine, &mut out),
+            Key::Convert if !self.open => self.switch_mode(true, engine, &mut out),
             _ => {
                 self.state = match std::mem::replace(&mut self.state, State::Idle) {
                     State::Idle => self.key_idle(event, engine, &mut out),

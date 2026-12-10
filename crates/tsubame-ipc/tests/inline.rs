@@ -15,8 +15,8 @@ use tsubame_ipc::inline::{InlineClient, InlineOptions, Link, LinkOptions};
 use tsubame_ipc::proto::codec::EncodeError;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MAX_FRAME_LEN,
-    MAX_READING_BYTES, Phrase, PhraseList, Reply, Request, Setting, TextList, Update,
-    UpdateSource, UserDataStatus, Want,
+    MAX_READING_BYTES, Phrase, PhraseList, Reply, Request, Setting, TextList, Update, UpdateSource,
+    UserDataStatus, Want,
 };
 use tsubame_ipc::transport::{Connection, Listener, TransportError};
 

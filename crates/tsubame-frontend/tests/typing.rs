@@ -383,6 +383,19 @@ fn switching_between_japanese_and_direct_input() {
     rig.type_keys("neko");
     assert_eq!(rig.preedit(), "ねこ");
 
+    // 変換 switches Japanese input on from direct input, and converts
+    // otherwise.
+    rig.key(Key::Enter);
+    rig.key(Key::ModeOff);
+    assert!(!rig.machine.is_open());
+    let out = rig.key(Key::Convert);
+    assert!(out.eaten && out.mode_changed);
+    assert!(rig.machine.is_open());
+    assert!(!rig.key(Key::Convert).eaten, "nothing to convert");
+    rig.document.clear();
+    rig.document.push_str("neko ");
+    rig.type_keys("neko");
+
     // Switching in the middle of a composition commits it first.
     let out = rig.key(Key::ToggleMode);
     assert!(out.mode_changed);
