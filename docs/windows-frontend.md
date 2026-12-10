@@ -10,8 +10,9 @@ been verified and by whom. For installing and trying a build, see
 > **Status.** Second milestone. It was written by an AI model without access
 > to a Windows machine. It has been compiled, and exercised end to end on
 > GitHub's Windows runner by a test program that types into edit controls of
-> its own. **No person has used it, and it has not run inside any real
-> application.** See [What has been verified](#what-has-been-verified).
+> its own. **One person has installed it and typed with it, on one machine;
+> nothing more has been reported.** See
+> [What has been verified](#what-has-been-verified).
 
 ## Shape
 
@@ -510,7 +511,7 @@ does not load tsubame there:
 ## The C runtime, and what the package may depend on
 
 **What went wrong.** The first package a person tried, on a freshly
-installed Windows 11, did not install: `regsvr32` exit code 3, which means
+installed Windows, did not install: `regsvr32` exit code 3, which means
 Windows could not load `x64\tsubame_tsf.dll` at all. Rust's MSVC targets
 link the C runtime dynamically unless told otherwise, so every program in
 the package (both DLLs, the host, the tools) imported `VCRUNTIME140.dll`
@@ -625,7 +626,12 @@ package, so on the files a tester gets):
 * The registry value read for Smart App Control's state
   (`VerifiedAndReputablePolicyState`) is not a documented interface; the
   script prints the raw number next to its reading of it.
-* No person has confirmed the fix yet on the machine where it failed.
+* One person has confirmed the fix, on the machine where the first package
+  failed: the package built from the fix installed there and typing works.
+  That is one freshly installed x64 Windows, with the Visual C++ runtime
+  absent. It says nothing about the paths above that the machine did not
+  take: Smart App Control and the other policies, the installer's other
+  failure messages, a failed registration being taken back.
 
 ## COM bindings: hand-written vtables
 
@@ -832,12 +838,17 @@ in a way that assumes they will not come:
 
 ## What has been verified
 
-Three levels, and nothing should be read as more than its level. All of it
-was done by an AI model and by automation; **no person has typed through
-this build**. One person has tried to: the package of the previous
-milestone could not be installed on their freshly installed Windows 11 (see
-[The C runtime](#the-c-runtime-and-what-the-package-may-depend-on)), which
-is how far any real machine has got.
+Several levels, and nothing should be read as more than its level. Everything
+except the first paragraph below was done by an AI model and by automation.
+
+**Tried by a person, once.** The first package a person tried could not be
+installed on their freshly installed Windows (see
+[The C runtime](#the-c-runtime-and-what-the-package-may-depend-on)). The
+package built from the fix (workflow run 48571112366) installed on that
+same machine, and the tester reports that typing works. That is all that is
+known from a real machine: one x64 virtual machine, installation and basic
+typing. Which programs and keys were tried was not reported, and none of
+the items in the testing guide's list has been reported on.
 
 **Ran on GitHub's Windows runner (automation, not a person).** The *Windows
 frontend* workflow builds the DLL for x64 and x86, stages the package, runs
@@ -981,14 +992,14 @@ tsubame at all yet. A control that refuses or delays edit sessions *by
 its own choice*: the probe gets delay by holding the lock itself, which
 is the framework's queue and not an application's.
 
-**Nobody has tried.** Any real application by hand: Notepad, browsers,
+**Nobody has tried, or nobody has reported on.** Real applications by hand,
+one by one: Notepad, browsers,
 Office, terminals, games, Electron applications, elevated windows, password
 fields in real programs, UWP applications. Multiple monitors and mixed DPI.
 A Japanese keyboard (the 半角/全角 key). Sign-in start of the host. Running
 for more than a few minutes. Smart App Control, antivirus products,
-applications that only load signed code. Installing the fixed package on a
-freshly installed Windows. The recovery steps in the testing
-guide. Whether the widths and the Latin runs are what Microsoft IME and
+applications that only load signed code. A second machine. The recovery
+steps in the testing guide. Whether the widths and the Latin runs are what Microsoft IME and
 Google Japanese Input do.
 
 ## Known weaknesses of the design
@@ -1062,9 +1073,9 @@ Stated plainly, for whoever reviews this:
   and runs from then on; it is never stopped.
 * **"Runs on a fresh Windows" is checked by subtraction.** CI takes the
   Visual C++ runtime away from a machine that has everything, and lists
-  what the programs import. Nothing installs the package on a Windows that
-  was never anything else, so a dependency of a kind nobody thought of
-  would again be found by a tester.
+  what the programs import. Nothing in CI installs the package on a Windows
+  that was never anything else (one tester has, once), so a dependency of
+  a kind nobody thought of would again be found by a tester.
 * **The install script takes a failed upgrade back to nothing**, not to
   the version that was installed before: it does not keep the old files.
 * **The probe is the only witness.** It is a program written by the same
