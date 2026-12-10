@@ -193,7 +193,7 @@ struct Word {
     shown: bool,
     /// When it began to be displayed the way it is.
     since: Duration,
-    /// How long the reading was when the draft first contained this word.
+    /// How long the reading was when a word first had these boundaries.
     born: usize,
     /// Since when the word could have been shown as a draft: nothing but
     /// the wait for a verification keeps it in kana.
@@ -903,29 +903,29 @@ impl Live {
             }
         }
 
-        // A word that was in the draft before has been there since then.
-        for word in &mut plan[kept..] {
-            if let Some(old) = self
+        // A word whose boundaries were there before has been a word since
+        // then, whatever it is written as and whoever says so.
+        for word in &mut plan {
+            word.born = self
                 .shown
                 .iter()
-                .find(|old| old.start == word.start && old.end == word.end && old.text == word.text)
-            {
-                word.born = old.born;
-            }
+                .find(|old| old.start == word.start && old.end == word.end)
+                .map_or(n, |old| old.born);
         }
 
         // Which words are displayed converted.
         let words = plan.len();
         for (index, word) in plan.iter_mut().enumerate() {
             let inherited = self.converted[word.start..word.end].iter().any(|c| *c);
-            // Among the words at the cursor that are held back.
+            // Among the words at the cursor that are held back, or too new
+            // to be trusted to stay a word.
             let last = words - index <= self.config.hold;
+            let young = n.saturating_sub(word.born) < self.config.settle;
             word.shown = if index < self.manual.len() + self.frozen.len() {
                 true
             } else if index < kept {
-                inherited || !(too_short || (typing && last))
+                inherited || !(too_short || (typing && (last || young)))
             } else {
-                let young = n.saturating_sub(word.born) < self.config.settle;
                 let held_back = typing && (last || young);
                 let offered = match self.config.tail {
                     Tail::Draft => true,

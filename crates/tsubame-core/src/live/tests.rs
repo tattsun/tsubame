@@ -528,6 +528,21 @@ fn a_draft_can_be_made_to_prove_itself_first() {
 }
 
 #[test]
+fn a_verified_word_has_to_prove_itself_as_well() {
+    let mut desk = Desk::new("held,settle=2,pause=350");
+    desk.kana("きょうは");
+    desk.verify(&["きょう/今日", "は/は"]);
+    // The model agrees, but きょう has only been a word for one more kana:
+    // it could still be the start of a longer one.
+    assert_eq!(desk.marked(), "きょう- は-");
+    desk.kana("い");
+    assert_eq!(desk.marked(), "今日+ は- い-");
+    // A pause shows everything, as always.
+    desk.wait(ms(350));
+    assert_eq!(desk.marked(), "今日+ は? 胃?");
+}
+
+#[test]
 fn a_single_character_is_left_alone() {
     let mut desk = Desk::with(Config::parse("held,min=2").unwrap(), false);
     desk.kana("は");

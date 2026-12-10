@@ -60,11 +60,11 @@ pub struct Config {
     ///
     /// [`Live::flush`]: super::Live::flush
     pub hold: usize,
-    /// An unverified word is shown converted only after it has stayed the
-    /// dictionary lane's choice while this many more kana were typed: the
-    /// draft of a half-typed word is often a different word, or two. 0
-    /// shows drafts at once. Like `hold`, it lapses when the user pauses.
-    /// `settle=<n>`.
+    /// A word is shown converted only after its boundaries have stood while
+    /// this many more kana were typed: what looks like a word and the start
+    /// of the next is often one longer word, half typed (`へい|め` on the way
+    /// to `へいめん`). 0 shows words as soon as the other rules allow. Like
+    /// `hold`, it lapses when the user pauses. `settle=<n>`.
     pub settle: usize,
     /// The user counts as having paused after this long without a key.
     /// `pause=<ms>`.
