@@ -33,14 +33,16 @@
 //!    between two of them; none is removed, and none overtakes another.
 //! 3. **A text is listed once**, at the earlier of the places it would have.
 //! 4. **Number forms follow the candidate they are forms of.** They are
-//!    made for the first of the top [`NUMBER_REACH`] ordinary candidates
-//!    that writes a number. If the conversion is a single phrase
-//!    (`100えん`), the everyday forms (`１００円`, `百円`) come directly after
-//!    that candidate and the others (`一〇〇円`, `壱百円`) after the first
-//!    [`FLOOR`] ordinary candidates. In a sentence, where the next ordinary
-//!    candidates are more likely to be what is wanted, only the
-//!    [`NUMBER_FORMS_IN_SENTENCE`] commonest forms are offered, after the
-//!    first [`FLOOR`] ordinary candidates.
+//!    made for the first of the top [`NUMBER_REACH`] ordinary candidates in
+//!    which every phrase (文節) has a number: `100えん`, `3じ15ふん`,
+//!    `2026ねん12がつ10にち`. The everyday forms (`１００円`, `百円`) come
+//!    directly after that candidate and the others (`一〇〇円`, `壱百円`)
+//!    after the first [`FLOOR`] ordinary candidates; several numbers are
+//!    written alike. A longer conversion gets none: its candidates are
+//!    whole sentences, of which a form of one number would push another
+//!    reading of the sentence out of sight. There each phrase has its own
+//!    list ([`Session::phrase_candidates`](crate::Session::phrase_candidates)),
+//!    and the forms of its number are in it.
 //! 5. **Everything else is triggered by the whole reading** (or the whole
 //!    phrase), apart from the particles that end it: `きょうは` offers
 //!    `2026/12/10は`, and `きょうはあめ` offers no date.
@@ -160,8 +162,6 @@ pub const FLOOR: usize = 3;
 pub const EMOJI_FLOOR: usize = 6;
 /// Number forms are made for a candidate among the first this many.
 pub const NUMBER_REACH: usize = 3;
-/// Number forms offered when the conversion is more than one phrase.
-pub const NUMBER_FORMS_IN_SENTENCE: usize = 2;
 /// Ordinary candidates the rules look at; a list is built from at least
 /// this many so that it does not depend on how many were asked for.
 pub(crate) const LOOKAHEAD: usize = EMOJI_FLOOR + 1;
@@ -585,48 +585,67 @@ impl Rewriter {
     /// The other forms of the numbers in `draft`, as candidates, in the
     /// order they are offered, each with whether it is an everyday form.
     ///
-    /// The second value is whether the candidate is a single phrase (文節),
-    /// not counting the phrases a number is passed through in (`1、234`).
-    fn number_forms(scene: &Scene<'_>, draft: &Draft) -> (Vec<(Offer, bool)>, bool) {
+    /// Empty unless every phrase (文節) of the candidate has a number: a
+    /// number passed through piece by piece (`1、234`) counts as one phrase.
+    fn number_forms(scene: &Scene<'_>, draft: &Draft) -> Vec<(Offer, bool)> {
         let Some(runs) = Self::runs(scene, draft) else {
-            return (Vec::new(), false);
+            return Vec::new();
         };
         let Some(first) = runs.first() else {
-            return (Vec::new(), false);
+            return Vec::new();
         };
-        let single_phrase = draft
-            .pieces
-            .iter()
-            .enumerate()
-            .skip(1)
-            .all(|(index, piece)| {
-                !piece.starts_phrase || runs.iter().any(|run| run.from < index && index < run.to)
-            });
         let pieces = &draft.pieces;
-        let text = draft.text();
-        // What follows the first number decides which forms make sense.
-        let after: String = match &first.rest {
-            Some((_, rest)) => rest.clone(),
-            None if !first.counter.is_empty() => first.counter.to_string(),
-            None => pieces
-                .get(first.to)
-                .map_or(String::new(), |p| p.surface.clone()),
+        // The pieces a run stands for: its numerals, and the word that
+        // holds its counter if it is part of one.
+        let covers = |run: &Run, index: usize| {
+            let fused = run.rest.is_some() || !run.counter.is_empty();
+            (run.from..run.to + usize::from(fused)).contains(&index)
         };
+        let mut numbered = false;
+        for (index, piece) in pieces.iter().enumerate() {
+            let inside = runs
+                .iter()
+                .any(|run| run.from < index && covers(run, index));
+            if index > 0 && piece.starts_phrase && !inside {
+                if !numbered {
+                    return Vec::new();
+                }
+                numbered = false;
+            }
+            numbered |= runs.iter().any(|run| covers(run, index));
+        }
+        if !numbered {
+            return Vec::new();
+        }
+
+        let text = draft.text();
+        // What follows a number decides which forms make sense.
+        let after = |run: &Run| -> String {
+            match &run.rest {
+                Some((_, rest)) => rest.clone(),
+                None if !run.counter.is_empty() => run.counter.to_string(),
+                None => pieces
+                    .get(run.to)
+                    .map_or(String::new(), |p| p.surface.clone()),
+            }
+        };
+        let year = |run: &Run| after(run).starts_with('年');
         let setting = Setting {
             alone: runs.len() == 1
                 && first.from == 0
                 && first.rest.is_none()
                 && first.counter.is_empty()
                 && first.to == pieces.len(),
-            year: after.starts_with('年'),
-            money: after.starts_with('円'),
+            year: year(first),
+            money: after(first).starts_with('円'),
             typed: first.typed,
         };
         let styles: &[Style] = if runs.len() == 1 {
             setting.styles()
         } else {
-            // Several numbers are written alike, in the styles all can take.
-            &[Style::Half, Style::Full, Style::Kanji, Style::Positional]
+            // Several numbers are written alike: all in digits of one
+            // width, or all in kanji.
+            &[Style::Half, Style::Full, Style::Kanji]
         };
 
         let mut offers: Vec<(Offer, bool)> = Vec::new();
@@ -638,6 +657,11 @@ impl Rewriter {
                 for piece in &pieces[at..run.from] {
                     words.push((piece.start, piece.end, piece.surface.clone(), piece.listed));
                 }
+                // Among several numbers, a year in kanji is `二〇二六`.
+                let style = match style {
+                    Style::Kanji if runs.len() > 1 && year(run) => Style::Positional,
+                    style => style,
+                };
                 let Some(mut form) = run.number.write(style) else {
                     written = false;
                     break;
@@ -670,10 +694,10 @@ impl Rewriter {
                     words,
                     kind: Some(Kind::Number),
                 };
-                offers.push((offer, setting.is_common(style)));
+                offers.push((offer, runs.len() > 1 || setting.is_common(style)));
             }
         }
-        (offers, single_phrase)
+        offers
     }
 
     /// The finished list for the stretch `start..end` of the reading: the
@@ -800,17 +824,12 @@ impl Rewriter {
             .take(if calculation { 0 } else { NUMBER_REACH })
             .enumerate()
             .find_map(|(index, draft)| {
-                let (forms, single_phrase) = Self::number_forms(scene, draft);
-                (!forms.is_empty()).then_some((index, single_phrase, forms))
+                let forms = Self::number_forms(scene, draft);
+                (!forms.is_empty()).then_some((index, forms))
             });
-        if let Some((index, single_phrase, forms)) = base {
+        if let Some((index, forms)) = base {
             let below = (index + 1).max(FLOOR.min(drafts.len()));
-            let (mut near, mut far): (Vec<_>, Vec<_>) =
-                forms.into_iter().partition(|(_, common)| *common);
-            if !single_phrase {
-                near.truncate(NUMBER_FORMS_IN_SENTENCE);
-                far = std::mem::take(&mut near);
-            }
+            let (near, far): (Vec<_>, Vec<_>) = forms.into_iter().partition(|(_, common)| *common);
             for (position, forms) in [(index + 1, near), (below, far)] {
                 let cost = drafts[position - 1].cost;
                 let forms = forms

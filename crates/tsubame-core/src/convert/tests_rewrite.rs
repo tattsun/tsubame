@@ -11,7 +11,7 @@ use crate::dict::source::RawEntry;
 use crate::dict::special::{Extras, PostalEntry, SpecialEntry};
 use crate::dict::{Dictionary, class};
 use crate::rewrite::date::{DateTime, FixedClock};
-use crate::rewrite::{EMOJI_FLOOR, FLOOR, Kind, NUMBER_FORMS_IN_SENTENCE, PROMOTED, Rewriter};
+use crate::rewrite::{EMOJI_FLOOR, FLOOR, Kind, PROMOTED, Rewriter};
 use crate::testutil::{BOS, NOUN, NUM_CLASSES, PARTICLE, VERB, connection, mini_source};
 use crate::user::UserData;
 use crate::user::dictionary::UserEntry;
@@ -84,6 +84,7 @@ fn source() -> crate::dict::source::SourceData {
         ("ふたり", "二人", NOUN, 3000),
         ("さんじ", "惨事", NOUN, 5500),
         ("あう", "会う", VERB, 3000),
+        ("で", "で", PARTICLE, 400),
         ("へいせい", "平成", NOUN, 3000),
         ("いま", "今", NOUN, 3000),
         ("いま", "居間", NOUN, 4500),
@@ -252,7 +253,7 @@ fn rule_2_ordinary_candidates_keep_their_order() {
         // And none overtakes another, unless it is also a special candidate
         // and stands where that one goes (rule 3; `三時` below).
         let kept: Vec<&String> = on.iter().filter(|text| off.contains(text)).collect();
-        if !matches!(*reading, "さんじ" | "さんじにあう" | "さんにんで100えん") {
+        if !matches!(*reading, "さんじ" | "さんにんで100えん") {
             assert_eq!(kept, off.iter().collect::<Vec<_>>(), "{reading}");
         }
         assert_eq!(kept.len(), off.len(), "{reading}");
@@ -354,20 +355,34 @@ fn rule_4_number_forms_follow_the_candidate_they_are_forms_of() {
         );
     }
 
-    // In a sentence: the commonest forms only, after FLOOR ordinary
-    // candidates, with every number written alike.
-    let sentence = list(&mut session, "さんにんで100えん", 6);
+    // Several numbers are written alike, and the conversion counts as one
+    // expression as long as every phrase has a number.
     assert_eq!(
-        sentence[..FLOOR],
-        plain(&dict, "さんにんで100えん", FLOOR)[..]
+        strs(&list(&mut session, "さんにんで100えん", 4)),
+        ["3人で100円", "３人で１００円", "三人で百円", "三人で100円"]
     );
-    assert_eq!(
-        strs(&sentence[FLOOR..FLOOR + NUMBER_FORMS_IN_SENTENCE]),
-        ["３人で１００円", "三人で百円"]
-    );
-    assert!(!sentence.contains(&"三人で一〇〇円".to_string()));
-    let all = list(&mut session, "さんにんで100えん", 600);
-    assert!(!all.iter().any(|text| text.contains('壱')), "{all:?}");
+    // A year among them is written the way years are.
+    let date = list(&mut session, "2026ねん10にん", 3);
+    assert_eq!(strs(&date[1..]), ["２０２６年１０人", "二〇二六年十人"]);
+}
+
+#[test]
+fn rule_4_a_sentence_gets_no_number_forms() {
+    let dict = dict();
+    let mut session = session(&dict);
+    // A phrase without a number: the candidates are whole sentences, and
+    // all of them are the search's.
+    for reading in ["さんじにあう", "きょうは100えん", "100えんのとり"] {
+        assert_eq!(
+            list(&mut session, reading, 600),
+            plain(&dict, reading, 600),
+            "{reading}"
+        );
+    }
+    // The forms are in the list of the phrase that has the number.
+    session.set_reading("さんじにあう");
+    let ways = session.phrase_candidates(&[fixed(4, None)], 8);
+    assert_eq!(strs(&ways[..4]), ["3時に", "３時に", "三時に", "惨事に"]);
 }
 
 #[test]
@@ -488,7 +503,8 @@ fn rule_7_a_kind_has_a_limited_number_of_promoted_candidates() {
     let towns = list(&mut session, "452-0961", 600);
     assert_eq!(towns[1], "愛知県清須市春日0");
     assert_eq!(towns[PROMOTED], "愛知県清須市春日7");
-    assert!(position(&towns, "愛知県清須市春日8") > PROMOTED + 1);
+    // The reading has one ordinary candidate, so the rest follows at once.
+    assert_eq!(towns[PROMOTED + 1], "愛知県清須市春日8");
     assert!(towns.contains(&"〒452-0961 愛知県清須市春日9".to_string()));
 }
 
