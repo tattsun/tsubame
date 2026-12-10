@@ -43,6 +43,24 @@ committed. Learned words have the class of unknown words and a fixed cost.
 They are stored with the lessons, and dropped when they have not been used
 for four half-lives (below).
 
+**Special conversions.** A candidate that the rewriting stage added
+([special-conversions.md](special-conversions.md)) is not a path through
+the dictionary either. What committing one teaches depends on its kind:
+
+* A form of a number (`２０２６年`, `百円`) or an era year is added as a
+  learned word, like the words above, and then learned about like any
+  other: chosen twice, it is the first candidate, in sentences too. What is
+  learned is that spelling of that number, not a style for all numbers.
+  Numbers of more than eight digits are not learned, so that telephone and
+  card numbers stay out of the file.
+* A symbol, a 顔文字 or an emoji is remembered as a preference for its
+  reading: a lesson without a word. It moves the candidate to directly
+  after the first one for that reading and has no effect on the search, so
+  `🐱` chosen for `ねこ` does not turn up in `猫がいる`.
+* A date, a time, the answer to a calculation and an address for a postal
+  code teach nothing: the first three would be wrong the next time, and
+  the last would write an address into the file.
+
 **What carries no lesson.** Particles and auxiliaries written in kana (`は`,
 `の`, `です`): they are in nearly every sentence, and one correction in which
 `は` lost to `歯` must not make every later `は` dearer. The word chosen

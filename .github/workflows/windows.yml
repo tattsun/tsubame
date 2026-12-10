@@ -147,6 +147,7 @@ jobs:
         with:
           path: |
             data/mozc
+            data/postal
             data/ajimee
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
@@ -155,7 +156,10 @@ jobs:
       - name: Build the dictionary
         run: |
           tsubame=target/x86_64-pc-windows-msvc/release/tsubame.exe
-          "$tsubame" dict build --mozc data/mozc --output data/tsubame.dic
+          # The postal code file is named so that a package without postal
+          # codes cannot be built by accident.
+          "$tsubame" dict build --mozc data/mozc \
+            --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
           "$tsubame" dict info data/tsubame.dic --verify
 
       # The package is what a tester installs: the same files in the same
@@ -181,9 +185,9 @@ jobs:
           cp "$x64/tsubame-tsf-probe.exe" "$x64/tsubame.exe" "$out/tools/"
           cp "$x86/tsubame-tsf-probe.exe" "$out/tools/x86/"
           cp packaging/windows/*.ps1 packaging/windows/README.txt "$out/"
-          # The dictionary is compiled from Mozc's data: its notices travel
-          # with it (THIRD_PARTY_NOTICES reproduces them; the upstream files
-          # are included as well).
+          # The dictionary is compiled from Mozc's data and Japan Post's
+          # postal codes: their notices travel with it (THIRD_PARTY_NOTICES
+          # reproduces them; Mozc's upstream files are included as well).
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
           cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
           cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
@@ -194,6 +198,7 @@ jobs:
             echo "commit $COMMIT"
             echo "workflow run $GITHUB_RUN_ID"
             echo "built by GitHub Actions on a hosted runner; unsigned"
+            echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
           } > "$out/BUILD-INFO.txt"
           if find "$out" -iname '*.gguf' | grep -q .; then
             echo "error: a model file is in the package" >&2

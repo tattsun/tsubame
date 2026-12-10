@@ -161,7 +161,8 @@ fn a_word_that_does_not_fit_the_reading_is_refused() {
 #[test]
 fn a_dead_end_takes_back_the_constraints_that_led_to_it() {
     // The model wants `45`. The lattice has `4` for よん, so the first
-    // character can be granted, but then nothing can follow as `5`.
+    // character can be granted, but then nothing can follow as `5`: with
+    // numbers off, every result is made of dictionary words.
     let oracle = OracleScorer::new().with("よんじゅうごねん", "45年");
     let mut verifier = Verifier::new(
         dictionary(),
@@ -183,33 +184,53 @@ fn a_dead_end_takes_back_the_constraints_that_led_to_it() {
         .map(|r| r.draft.as_str())
         .collect();
     assert_eq!(drafts, ["四十五年", "4十五年"]);
+
+    // The same with numbers on, for a number the reading does not spell:
+    // `4` is the start of `45`, and `46` leads nowhere.
+    let oracle = OracleScorer::new().with("よんじゅうごねん", "46年");
+    let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よんじゅうごねん"));
+    assert_eq!(result.text(), "四十五年");
+    assert_eq!(result.status, Status::Unresolved);
+    assert!(result.admitted.is_empty());
 }
 
 #[test]
-fn a_numeral_the_reading_spells_is_admitted() {
-    let result = verify(
-        OracleScorer::new().with("よんじゅうごねん", "45年"),
-        "よんじゅうごねん",
-    );
+fn a_numeral_the_reading_spells_is_found_without_admission() {
+    let oracle = OracleScorer::new().with("よんじゅうごねん", "45年");
+    let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よんじゅうごねん"));
     assert_eq!(result.text(), "45年");
     assert_eq!(result.status, Status::Agreed);
-    assert_eq!(result.admitted.len(), 1);
-    let word = &result.admitted[0];
-    assert_eq!((word.start, word.end), (0, 6));
-    assert_eq!(
-        (word.reading.as_str(), word.surface.as_str()),
-        ("よんじゅうご", "45")
-    );
+    // The engine core offers the number to a search for digits: no word is
+    // admitted.
+    assert!(result.admitted.is_empty());
     let candidate = result.candidate.unwrap();
-    let segment = &candidate.segments[0];
-    assert_eq!((segment.surface.as_str(), segment.known), ("45", false));
+    let words: Vec<(&str, &str, bool)> = candidate
+        .segments
+        .iter()
+        .map(|s| (s.reading.as_str(), s.surface.as_str(), s.known))
+        .collect();
+    assert_eq!(words[0], ("よんじゅうご", "45", true));
+    // The draft the model saw on the way is a number, not `4十五年`.
+    let drafts: Vec<&str> = verifier
+        .scorer()
+        .seen
+        .iter()
+        .map(|r| r.draft.as_str())
+        .collect();
+    assert_eq!(drafts, ["四十五年", "45年"]);
 
-    // Full-width digits are admitted as the model writes them.
+    // Full-width digits are written as the model writes them.
     let wide = verify(
         OracleScorer::new().with("よんじゅうごねん", "４５年"),
         "よんじゅうごねん",
     );
     assert_eq!(wide.text(), "４５年");
+
+    // The dictionary lane's own draft is what it was: the number is only
+    // found by a search that asks for digits.
+    assert_eq!(result.draft, "四十五年");
 }
 
 #[test]
@@ -808,19 +829,168 @@ fn a_result_is_handed_to_the_display_policy_as_it_is() {
 
 #[test]
 fn admitted_words_can_be_given_to_the_session_that_displays_them() {
+    let result = verify(OracleScorer::new().with("よがけ", "夜駆け"), "よがけ");
+    assert_eq!(result.text(), "夜駆け");
+    assert!(!result.admitted.is_empty());
+    let mut session = tsubame_core::Session::new(dictionary());
+    session.set_reading("よがけ");
+    assert!(session.candidates_with_prefix("夜駆", 1).is_empty());
+    assert_eq!(result.admit_into(&mut session), result.admitted.len());
+    // The display policy can now ask for drafts that keep to the result.
+    let best = session.candidates_with_prefix("夜駆", 1);
+    assert_eq!(best.first().map(|c| c.text.as_str()), Some("夜駆け"));
+
+    // A number needs none of this: the core's own search finds the digits
+    // that a reading spells, in the verifier's session and in any other.
     let result = verify(
         OracleScorer::new().with("よんじゅうごねん", "45年"),
         "よんじゅうごねん",
     );
     assert_eq!(result.text(), "45年");
-    assert!(!result.admitted.is_empty());
+    assert!(result.admitted.is_empty());
     let mut session = tsubame_core::Session::new(dictionary());
     session.set_reading("よんじゅうごねん");
-    assert!(session.candidates_with_prefix("45", 1).is_empty());
-    assert_eq!(result.admit_into(&mut session), result.admitted.len());
-    // The display policy can now ask for drafts that keep to the result.
     let best = session.candidates_with_prefix("45", 1);
     assert_eq!(best.first().map(|c| c.text.as_str()), Some("45年"));
+}
+
+/// A model that wants a number to begin with `4` and, shown `45`, would
+/// have written another digit after it, by a margin too small to act on
+/// anywhere else.
+struct AnotherNumber {
+    second_thoughts: bool,
+}
+
+impl Scorer for AnotherNumber {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        let mut score = Score::default();
+        let objection = if !request.draft.starts_with('4') {
+            Some((0, "4", 10.0))
+        } else if self.second_thoughts && request.draft.starts_with("45") {
+            Some((1, "6", 0.1))
+        } else {
+            None
+        };
+        if let Some((at, proposal, margin)) = objection {
+            score.disagreements.push(crate::scorer::Disagreement {
+                at,
+                proposal: proposal.to_string(),
+                margin,
+            });
+        }
+        Ok(score)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Ok(Completion::default())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::default()
+    }
+}
+
+#[test]
+fn a_number_the_model_only_began_is_kept_only_if_it_agrees_with_all_of_it() {
+    let verify = |second_thoughts| {
+        Verifier::new(
+            dictionary(),
+            AnotherNumber { second_thoughts },
+            VerifyOptions::default(),
+        )
+        .verify(&request(1, "よんじゅうごねん"))
+    };
+    // The model asked for `4`; the reading spells 45, and the model reads
+    // the `5` without objection.
+    let agreed = verify(false);
+    assert_eq!(agreed.text(), "45年");
+    assert_eq!(agreed.status, Status::Agreed);
+    // The model asked for `4` and had another number in mind (`46`). The
+    // reading does not spell that one, so the draft it started from stays:
+    // `45` was the search's guess at what the model meant, not the model's.
+    let refused = verify(true);
+    assert_eq!(refused.text(), refused.draft);
+    assert!(!refused.text().contains('4'), "{}", refused.text());
+    assert_eq!(refused.status, Status::Unresolved);
+}
+
+/// A model that wants a digit in the middle of a word of the draft.
+struct DigitInAWord;
+
+impl Scorer for DigitInAWord {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        let mut score = Score::default();
+        for (draft, at) in [("夜市", "夜".len()), ("税込み1", "税込".len())] {
+            if request.draft == draft {
+                score.disagreements.push(crate::scorer::Disagreement {
+                    at,
+                    proposal: "1".to_string(),
+                    margin: 10.0,
+                });
+            }
+        }
+        Ok(score)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Ok(Completion::default())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::default()
+    }
+}
+
+/// The engine host verifies on a lattice of its own making
+/// ([`Verifier::verify_on`]). The digits come from that session's search and
+/// the guards are the loop's, so nothing about numbers depends on whose
+/// lattice it is.
+#[test]
+fn numbers_and_their_guards_are_the_same_on_a_callers_lattice() {
+    fn on_a_session<S: Scorer>(scorer: S, reading: &str) -> Verified {
+        let user = tsubame_core::UserData::new(dictionary());
+        let mut session = tsubame_core::Session::with_user_data(user);
+        session.set_reading(reading);
+        Verifier::new(dictionary(), scorer, VerifyOptions::default())
+            .verify_on(&mut session, &request(1, reading))
+    }
+    let second_thoughts = false;
+    let agreed = on_a_session(AnotherNumber { second_thoughts }, "よんじゅうごねん");
+    assert_eq!((agreed.text(), &agreed.status), ("45年", &Status::Agreed));
+    assert!(agreed.admitted.is_empty());
+    let second_thoughts = true;
+    let refused = on_a_session(AnotherNumber { second_thoughts }, "よんじゅうごねん");
+    assert_eq!(refused.text(), refused.draft);
+    assert_eq!(refused.status, Status::Unresolved);
+
+    let cut = on_a_session(DigitInAWord, "よいち");
+    assert_eq!((cut.text(), &cut.status), ("夜市", &Status::Unresolved));
+    let typed = on_a_session(DigitInAWord, "ぜいこみ1");
+    assert_eq!((typed.text(), &typed.status), ("税込1", &Status::Agreed));
+}
+
+#[test]
+fn a_number_is_not_cut_out_of_a_word_of_the_draft() {
+    // `いち` inside `よいち` spells one, and the search could write `夜1`
+    // if asked to. A number the reading spells is accepted only where a
+    // word of the draft begins.
+    let mut session = tsubame_core::Session::new(dictionary());
+    session.set_reading("よいち");
+    let forced = session.candidates_with_prefix("夜1", 1);
+    assert_eq!(forced.first().map(|c| c.text.as_str()), Some("夜1"));
+
+    let mut verifier = Verifier::new(dictionary(), DigitInAWord, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "よいち"));
+    assert_eq!(result.draft, "夜市");
+    assert_eq!(result.text(), "夜市");
+    assert_eq!(result.status, Status::Unresolved);
+
+    // A digit that was typed is not such a number: the model's `1` after
+    // `税込` chooses between two dictionary words for `ぜいこみ`.
+    let result = verifier.verify(&request(2, "ぜいこみ1"));
+    assert_eq!(result.draft, "税込み1");
+    assert_eq!(result.text(), "税込1");
+    assert_eq!(result.status, Status::Agreed);
 }
 
 #[test]

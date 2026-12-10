@@ -140,6 +140,57 @@ fn a_committed_choice_comes_first_next_time_and_can_be_taken_back() {
     host.shutdown();
 }
 
+/// Committing a candidate of the rewriting stage through the host does what
+/// it does in one process (`docs/special-conversions.md`, "Learning"): a
+/// number form is learned as a word, a symbol is remembered for its reading,
+/// the answer to a calculation teaches nothing. After every commit the host's
+/// list is the list of a session that was given the same commits.
+#[test]
+fn special_candidates_are_committed_and_learned_as_in_one_process() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = fixture.client();
+    let user = tsubame_core::UserData::new(fixture.core_dictionary());
+    let mut session = tsubame_core::Session::with_user_data(user);
+    let want = Want::top(10);
+
+    let mut step = |reading: &str, text: &str| -> Vec<String> {
+        let composition = client.set_reading(reading, want).unwrap();
+        session.set_reading(reading);
+        let core: Vec<String> = session.candidates(10).into_iter().map(|c| c.text).collect();
+        let got: Vec<String> = composition.candidates.into_iter().map(|c| c.text).collect();
+        assert_eq!(got, core, "{reading} before committing {text}");
+        assert!(core.iter().any(|c| c == text), "{reading}: no {text}");
+        client.commit(text).unwrap();
+        session.commit(text);
+        core
+    };
+
+    // `ご` is `五` in the fixture; `５` is one of its forms.
+    assert_eq!(step("ご", "５")[0], "五");
+    step("ご", "５");
+    assert_eq!(
+        step("ご", "５")[0],
+        "５",
+        "chosen twice, first from then on"
+    );
+    // A symbol moves up in the list of its reading and stays a symbol.
+    let before = step("やじるし", "↑");
+    let after = step("やじるし", "↑");
+    let place = |list: &[String]| list.iter().position(|c| c == "↑").unwrap();
+    assert!(place(&after) < place(&before), "{before:?} then {after:?}");
+    // The answer to a calculation is not a lesson.
+    let lessons = client.user_data().unwrap().lessons;
+    step("1+1=", "2");
+    assert_eq!(client.user_data().unwrap().lessons, lessons);
+    step("1+1=", "2");
+    // What was learned shows in a sentence too, the same on both sides.
+    step("ねこがご", "猫が５");
+
+    drop(client);
+    host.shutdown();
+}
+
 /// A frontend that speaks version 1 of the protocol (the first Windows text
 /// service did; here the thread-free client is held to it) needs none of
 /// version 2 to be learned from: its commits teach like anyone's, and a
