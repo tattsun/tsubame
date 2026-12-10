@@ -292,7 +292,10 @@ mod tests {
             assert!(pair[0].score <= pair[1].score, "best first");
         }
         assert_eq!(dict.predict("と", None, 2).len(), 2);
-        assert_eq!(words(&dict, "きょう", None), ["きょうと/京都", "きょうは/教派"]);
+        assert_eq!(
+            words(&dict, "きょう", None),
+            ["きょうと/京都", "きょうは/教派"]
+        );
         // Readings outside the Basic Multilingual Plane.
         assert_eq!(words(&dict, "\u{1b001}", None), ["\u{1b001}き/駅"]);
         assert!(dict.predict("", None, 3).is_empty());

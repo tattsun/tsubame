@@ -28,6 +28,7 @@ fn composition(revision: u32, text: &str) -> Reply {
         reading: "か".to_string(),
         candidates: vec![candidate(text)],
         truncated: false,
+        suggestions: Vec::new(),
     })
 }
 

@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 3: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -65,6 +65,10 @@ pub const MAX_ENTRY_FIELD_BYTES: usize = 300;
 pub const MAX_ENTRY_POS_BYTES: usize = 64;
 /// Most user-dictionary entries in one message.
 pub const MAX_ENTRIES_PER_MESSAGE: usize = 1024;
+/// Most suggestions in one message (protocol 4).
+pub const MAX_SUGGESTIONS: usize = 16;
+/// Longest reading or text of a suggestion, in bytes (protocol 4).
+pub const MAX_SUGGESTION_BYTES: usize = 1024;
 
 /// Sequence number of messages the host sends without being asked.
 pub const PUSH_SEQ: u32 = 0;
@@ -121,6 +125,11 @@ pub enum Setting {
     /// nothing committed on this connection is learned from, and the host
     /// keeps nothing of it. Off by default.
     SecureInput(bool),
+    /// Protocol 4. How many suggestions this frontend can show while the
+    /// user types, at most [`MAX_SUGGESTIONS`]; 0 (the default) for none.
+    /// The host sends at most this many, and fewer, or none, as the user's
+    /// [`SuggestionSettings`] say.
+    Suggestions(u8),
 }
 
 impl fmt::Debug for Setting {
@@ -131,6 +140,7 @@ impl fmt::Debug for Setting {
                 f.debug_tuple("RomajiTable").field(&Size(table)).finish()
             }
             Setting::SecureInput(on) => f.debug_tuple("SecureInput").field(on).finish(),
+            Setting::Suggestions(count) => f.debug_tuple("Suggestions").field(count).finish(),
         }
     }
 }
@@ -243,6 +253,24 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
+    /// Protocol 4. Forgets a suggestion: removes `text` for `reading` from
+    /// the user's input history (Ctrl+Delete on a suggestion). Replied to
+    /// with [`Reply::Count`]: how many entries went, 0 or 1.
+    ForgetSuggestion {
+        /// The suggestion's reading.
+        reading: String,
+        /// The suggestion's text.
+        text: String,
+    },
+    /// Protocol 4. Asks for the user's suggestion settings and the size of
+    /// the input history. Replied to with [`Reply::Suggestions`].
+    SuggestionSettings,
+    /// Protocol 4. Changes the user's suggestion settings, for every
+    /// connection. Replied to with [`Reply::Ack`].
+    SetSuggestionSettings(SuggestionSettings),
+    /// Protocol 4. Forgets the whole input history, in memory and on disk.
+    /// Replied to with [`Reply::Ack`].
+    ClearHistory,
 }
 
 impl Request {
@@ -284,6 +312,11 @@ impl Request {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
+            Request::Configure(Setting::Suggestions(_))
+            | Request::ForgetSuggestion { .. }
+            | Request::SuggestionSettings
+            | Request::SetSuggestionSettings(_)
+            | Request::ClearHistory => 4,
         }
     }
 }
@@ -345,6 +378,17 @@ impl fmt::Debug for Request {
             Request::ListEntries { start } => {
                 f.debug_struct("ListEntries").field("start", start).finish()
             }
+            Request::ForgetSuggestion { reading, text } => f
+                .debug_struct("ForgetSuggestion")
+                .field("reading", &Size(reading))
+                .field("text", &Size(text))
+                .finish(),
+            Request::SuggestionSettings => f.write_str("SuggestionSettings"),
+            Request::SetSuggestionSettings(settings) => f
+                .debug_tuple("SetSuggestionSettings")
+                .field(settings)
+                .finish(),
+            Request::ClearHistory => f.write_str("ClearHistory"),
         }
     }
 }
@@ -508,6 +552,123 @@ pub struct UserDataStatus {
     pub entries: u32,
     /// (reading, spelling) pairs learned.
     pub lessons: u32,
+}
+
+/// The user's settings for suggestions while typing (protocol 4). They
+/// belong to the user, not to a connection: the host keeps them with the
+/// user's data, and a frontend says only how many it can show
+/// ([`Setting::Suggestions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuggestionSettings {
+    /// Whether suggestions are shown at all.
+    pub on: bool,
+    /// At most this many, 1 to [`SuggestionSettings::MAX_COUNT`].
+    pub count: u8,
+    /// Nothing until the reading typed has this many characters, 1 to 32.
+    pub min_chars: u8,
+    /// Suggest what the user committed before (and their own words).
+    pub history: bool,
+    /// Suggest from the system dictionary.
+    pub dictionary: bool,
+}
+
+impl Default for SuggestionSettings {
+    /// As Microsoft IME starts: on, from the first character, from the
+    /// input history and the system dictionary; five at a time.
+    fn default() -> Self {
+        SuggestionSettings {
+            on: true,
+            count: 5,
+            min_chars: 1,
+            history: true,
+            dictionary: true,
+        }
+    }
+}
+
+impl SuggestionSettings {
+    /// Largest [`SuggestionSettings::count`]: one per number key, as in
+    /// Microsoft IME's list and Google Japanese Input's setting.
+    pub const MAX_COUNT: u8 = 9;
+    /// Largest [`SuggestionSettings::min_chars`].
+    pub const MAX_MIN_CHARS: u8 = 32;
+
+    /// Whether the values are within their ranges.
+    pub fn is_valid(&self) -> bool {
+        (1..=Self::MAX_COUNT).contains(&self.count)
+            && (1..=Self::MAX_MIN_CHARS).contains(&self.min_chars)
+    }
+}
+
+/// The reply to [`Request::SuggestionSettings`] (protocol 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuggestionStatus {
+    /// The settings in effect.
+    pub settings: SuggestionSettings,
+    /// Whether the host keeps user data: without, the settings last until
+    /// it stops, and there is no history.
+    pub stored: bool,
+    /// Whether this connection is in secure input, where nothing is
+    /// suggested.
+    pub secure_input: bool,
+    /// (reading, text) pairs in the input history.
+    pub history: u32,
+}
+
+/// Where a [`Suggestion`] comes from (protocol 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionSource {
+    /// What the user committed before: it can be forgotten
+    /// ([`Request::ForgetSuggestion`]).
+    History,
+    /// The user's own dictionary.
+    UserDictionary,
+    /// The system dictionary.
+    Dictionary,
+    /// A source this build does not know by name.
+    Other(u8),
+}
+
+impl SuggestionSource {
+    pub(crate) fn to_wire(self) -> u8 {
+        match self {
+            SuggestionSource::History => 1,
+            SuggestionSource::UserDictionary => 2,
+            SuggestionSource::Dictionary => 3,
+            SuggestionSource::Other(value) => value,
+        }
+    }
+
+    pub(crate) fn from_wire(value: u8) -> Self {
+        match value {
+            1 => SuggestionSource::History,
+            2 => SuggestionSource::UserDictionary,
+            3 => SuggestionSource::Dictionary,
+            other => SuggestionSource::Other(other),
+        }
+    }
+}
+
+/// Something the user may be about to type, offered while they type it
+/// (protocol 4).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The text to commit.
+    pub text: String,
+    /// Its whole reading, which begins with the kana typed.
+    pub reading: String,
+    /// Where it comes from.
+    pub source: SuggestionSource,
+}
+
+impl fmt::Debug for Suggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Suggestion")
+            .field("text", &Size(&self.text))
+            .field("reading", &Size(&self.reading))
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 /// What the host's neural lane is doing, in a [`NeuralStatus`].
@@ -687,6 +848,9 @@ pub struct Composition {
     /// True if fewer candidates than available were sent because the frame
     /// would have been too large.
     pub truncated: bool,
+    /// Protocol 4: what the user may be about to type, best first. Empty
+    /// unless the connection asked for suggestions ([`Setting::Suggestions`]).
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl fmt::Debug for Composition {
@@ -698,6 +862,7 @@ impl fmt::Debug for Composition {
             .field("reading", &Size(&self.reading))
             .field("candidates", &self.candidates.len())
             .field("truncated", &self.truncated)
+            .field("suggestions", &self.suggestions.len())
             .finish()
     }
 }
@@ -932,7 +1097,8 @@ pub enum Reply {
     /// Reply to [`Request::Status`].
     Status(Status),
     /// Reply to [`Request::Input`], [`Request::Backspace`] and
-    /// [`Request::SetReading`].
+    /// [`Request::SetReading`]. With suggestions (protocol 4) it travels as
+    /// a message type of its own.
     Composition(Composition),
     /// Reply to [`Request::Candidates`].
     Candidates(CandidateList),
@@ -961,6 +1127,8 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
+    /// Protocol 4. Reply to [`Request::SuggestionSettings`].
+    Suggestions(SuggestionStatus),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -984,6 +1152,7 @@ impl fmt::Debug for Reply {
             Reply::Entries(list) => list.fmt(f),
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
+            Reply::Suggestions(status) => status.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1067,6 +1236,10 @@ mod tests {
                 reading: SECRET.to_string(),
                 word: SECRET.to_string(),
             },
+            Request::ForgetSuggestion {
+                reading: SECRET.to_string(),
+                text: SECRET.to_string(),
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1076,6 +1249,11 @@ mod tests {
                 reading: SECRET.to_string(),
                 candidates: vec![candidate()],
                 truncated: false,
+                suggestions: vec![Suggestion {
+                    text: SECRET.to_string(),
+                    reading: SECRET.to_string(),
+                    source: SuggestionSource::History,
+                }],
             }),
             Reply::Candidates(CandidateList {
                 revision: 7,

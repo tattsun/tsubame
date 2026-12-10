@@ -16,6 +16,12 @@
 //! * `learning.off`: an empty file that is there while learning is switched
 //!   off, so that the switch survives a restart. (Creating it by hand works
 //!   too.)
+//! * `input-history.tsv`: what was committed, for suggestions while typing.
+//!   It ends in a checksum and is handled like `learning.tsv`
+//!   (`input-history.tsv.damaged`). It is not there while it is empty.
+//! * `suggestions.txt`: the suggestion settings, `key=value` lines. A line
+//!   that is not understood is passed over and that setting keeps its
+//!   default. It is not there until a setting is changed.
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -32,8 +38,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use tsubame_core::user::{dictionary, learning};
+use tsubame_core::user::{dictionary, history, learning};
 use tsubame_core::{Dictionary, UserData};
+use tsubame_ipc::proto::SuggestionSettings;
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
@@ -51,6 +58,81 @@ pub const DAMAGED_LEARNING_FILE: &str = "learning.tsv.damaged";
 pub const DAMAGED_DICTIONARY_FILE: &str = "user-dictionary.tsv.damaged";
 /// The copy kept of a dictionary file with unreadable lines.
 pub const UNREPAIRED_DICTIONARY_FILE: &str = "user-dictionary.tsv.before-repair";
+/// File of the input history that suggestions come from.
+pub const HISTORY_FILE: &str = "input-history.tsv";
+/// Where a history file that could not be used is moved.
+pub const DAMAGED_HISTORY_FILE: &str = "input-history.tsv.damaged";
+/// File of the suggestion settings.
+pub const SUGGESTIONS_FILE: &str = "suggestions.txt";
+/// Largest settings file read.
+const MAX_SETTINGS_BYTES: usize = 4096;
+
+/// The suggestion settings as `suggestions.txt` holds them.
+fn settings_file(settings: &SuggestionSettings) -> String {
+    format!(
+        "# tsubame: suggestions while typing\non={}\ncount={}\nmin_chars={}\nhistory={}\ndictionary={}\n",
+        u8::from(settings.on),
+        settings.count,
+        settings.min_chars,
+        u8::from(settings.history),
+        u8::from(settings.dictionary),
+    )
+}
+
+/// Reads `suggestions.txt`. Every setting the file gets right is taken; any
+/// other keeps its default. Returns the settings and whether every line was
+/// understood.
+pub(crate) fn parse_settings(text: &str) -> (SuggestionSettings, bool) {
+    let mut settings = SuggestionSettings::default();
+    let mut clean = true;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            clean = false;
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let flag = match value {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        let number = value.parse::<u8>().ok();
+        let mut next = settings;
+        let known = match (key, flag, number) {
+            ("on", Some(on), _) => {
+                next.on = on;
+                true
+            }
+            ("history", Some(on), _) => {
+                next.history = on;
+                true
+            }
+            ("dictionary", Some(on), _) => {
+                next.dictionary = on;
+                true
+            }
+            ("count", _, Some(count)) => {
+                next.count = count;
+                true
+            }
+            ("min_chars", _, Some(chars)) => {
+                next.min_chars = chars;
+                true
+            }
+            _ => false,
+        };
+        if known && next.is_valid() {
+            settings = next;
+        } else {
+            clean = false;
+        }
+    }
+    (settings, clean)
+}
 
 /// Whether, and where, the host keeps user data.
 #[derive(Debug, Clone)]
@@ -95,6 +177,8 @@ struct Saved {
     dictionary: u64,
     learning: u64,
     learning_on: bool,
+    history: u64,
+    suggestions: u64,
 }
 
 fn reason(error: &StoreError) -> &'static str {
@@ -180,6 +264,36 @@ impl Store {
             }
         }
 
+        match dir.read(HISTORY_FILE, history::MAX_FILE_BYTES) {
+            Ok(None) => {}
+            Ok(Some(bytes)) => {
+                let loaded = std::str::from_utf8(&bytes)
+                    .ok()
+                    .is_some_and(|text| user.load_history(text).is_ok());
+                if !loaded {
+                    let kept = dir
+                        .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
+                        .unwrap_or(false);
+                    shared.emit(&Event::UserDataDamaged {
+                        file: HISTORY_FILE,
+                        set_aside: kept,
+                    });
+                }
+            }
+            Err(e) => {
+                shared.emit(&Event::UserDataUnavailable { reason: reason(&e) });
+                return None;
+            }
+        }
+
+        // A settings file that cannot be read leaves the defaults: it holds
+        // nothing private, and suggestions are on by default anyway.
+        if let Ok(Some(bytes)) = dir.read(SUGGESTIONS_FILE, MAX_SETTINGS_BYTES)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            *lock(&shared.suggestions) = parse_settings(text).0;
+        }
+
         // Anything there, readable or not, means off: when in doubt, do not
         // learn.
         let learning_on = matches!(dir.read(LEARNING_OFF_FILE, 0), Ok(None));
@@ -195,6 +309,8 @@ impl Store {
                 dictionary: user.dictionary_revision(),
                 learning: user.learning_revision(),
                 learning_on,
+                history: user.history_revision(),
+                suggestions: shared.suggestions_revision.load(Ordering::SeqCst),
             }),
             user,
             dir,
@@ -255,6 +371,30 @@ impl Store {
                 Err(e) => failed = Some((LEARNING_FILE, reason(&e))),
             }
         }
+        let revision = self.user.history_revision();
+        if revision != saved.history {
+            let result = if self.user.history_count() == 0 {
+                self.dir.remove(HISTORY_FILE).map(|_| ())
+            } else {
+                self.dir
+                    .write(HISTORY_FILE, self.user.history_file().as_bytes())
+            };
+            match result {
+                Ok(()) => saved.history = revision,
+                Err(e) => failed = Some((HISTORY_FILE, reason(&e))),
+            }
+        }
+        let revision = shared.suggestions_revision.load(Ordering::SeqCst);
+        if revision != saved.suggestions {
+            let settings = *lock(&shared.suggestions);
+            match self
+                .dir
+                .write(SUGGESTIONS_FILE, settings_file(&settings).as_bytes())
+            {
+                Ok(()) => saved.suggestions = revision,
+                Err(e) => failed = Some((SUGGESTIONS_FILE, reason(&e))),
+            }
+        }
         match failed {
             Some((file, reason)) => {
                 if !self.failing.swap(true, Ordering::SeqCst) {
@@ -290,5 +430,34 @@ pub(crate) fn run(shared: &Shared, interval: Duration) {
                 .0;
         }
         *hurry = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_files_round_trip_and_bad_lines_keep_defaults() {
+        let changed = SuggestionSettings {
+            on: false,
+            count: 9,
+            min_chars: 3,
+            history: false,
+            dictionary: true,
+        };
+        assert_eq!(parse_settings(&settings_file(&changed)), (changed, true));
+        let defaults = SuggestionSettings::default();
+        assert_eq!(parse_settings(""), (defaults, true));
+        let (settings, clean) =
+            parse_settings("count=0\nmin_chars=x\non=2\nunknown=1\nno equals sign\ncount=7\n");
+        assert!(!clean);
+        assert_eq!(
+            settings,
+            SuggestionSettings {
+                count: 7,
+                ..defaults
+            }
+        );
     }
 }

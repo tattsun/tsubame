@@ -508,7 +508,10 @@ mod tests {
             ["おせち", "お世話", "お世話になっております"],
             "the newer first at equal weight, then the shorter, then by text"
         );
-        assert_eq!(texts(&h.predict("おせわに", None, 10)), ["お世話になっております"]);
+        assert_eq!(
+            texts(&h.predict("おせわに", None, 10)),
+            ["お世話になっております"]
+        );
         assert!(h.predict("か", None, 10).is_empty());
         assert!(h.predict("", None, 10).is_empty(), "nothing typed, nothing");
         assert_eq!(h.predict("おせ", None, 1).len(), 1);
@@ -550,10 +553,7 @@ mod tests {
         h.revert(&changes);
         assert_eq!(h.len(), 1);
         // The clock moved; the pairs are as they were.
-        assert_eq!(
-            before.lines().skip(2).next(),
-            h.file().lines().skip(2).next()
-        );
+        assert_eq!(before.lines().nth(2), h.file().lines().nth(2));
     }
 
     #[test]

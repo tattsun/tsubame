@@ -74,9 +74,12 @@ pub struct SuggestOptions {
 }
 
 impl Default for SuggestOptions {
+    /// Five, from the first character, from every source; the system
+    /// dictionary from the second. (Microsoft IME shows five; Google
+    /// Japanese Input three, with the system dictionary from the third.)
     fn default() -> Self {
         SuggestOptions {
-            count: 3,
+            count: 5,
             min_chars: 1,
             history: true,
             dictionary: true,
@@ -119,7 +122,12 @@ impl Session {
             && let Some(user) = self.user.as_ref().filter(|user| user.learning_enabled())
         {
             for found in user.suggest_history(typed, next, options.count) {
-                offer(&mut out, found.reading, found.text, SuggestionSource::History);
+                offer(
+                    &mut out,
+                    found.reading,
+                    found.text,
+                    SuggestionSource::History,
+                );
             }
             if out.len() < options.count {
                 for (reading, word, _) in user.suggest_entries(typed, next, options.count) {

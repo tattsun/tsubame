@@ -39,7 +39,8 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request,
-    Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
+    Setting, Status, SuggestionSettings, SuggestionStatus, TextList, Update, UserDataStatus,
+    UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -485,6 +486,41 @@ impl Client {
         })
     }
 
+    /// Protocol 4. How many suggestions this connection can show with each
+    /// composition: 0 (the default) for none.
+    pub fn set_suggestions(&self, count: u8) -> Result<(), ClientError> {
+        self.configure(Setting::Suggestions(count))
+    }
+
+    /// Protocol 4. The user's suggestion settings and the size of the input
+    /// history.
+    pub fn suggestion_settings(&self) -> Result<SuggestionStatus, ClientError> {
+        match self.call(&Request::SuggestionSettings)? {
+            Reply::Suggestions(status) => Ok(status),
+            _ => Err(self.protocol_error("unexpected reply to a suggestion settings request")),
+        }
+    }
+
+    /// Protocol 4. Changes the user's suggestion settings, for every
+    /// connection.
+    pub fn set_suggestion_settings(&self, settings: SuggestionSettings) -> Result<(), ClientError> {
+        self.ack(&Request::SetSuggestionSettings(settings))
+    }
+
+    /// Protocol 4. Removes `text` for `reading` from the input history.
+    /// Returns how many entries went: 0 or 1.
+    pub fn forget_suggestion(&self, reading: &str, text: &str) -> Result<u32, ClientError> {
+        self.count(&Request::ForgetSuggestion {
+            reading: reading.to_string(),
+            text: text.to_string(),
+        })
+    }
+
+    /// Protocol 4. Forgets the whole input history.
+    pub fn clear_history(&self) -> Result<(), ClientError> {
+        self.ack(&Request::ClearHistory)
+    }
+
     /// One frame's worth of the user dictionary, from entry `start` on.
     pub fn list_entries(&self, start: u32) -> Result<EntryList, ClientError> {
         match self.call(&Request::ListEntries { start })? {
@@ -735,6 +771,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::Entries(_)
         | Reply::UserData(_)
         | Reply::NeuralStatus(_)
+        | Reply::Suggestions(_)
         | Reply::Error(_) => {}
     }
     state.reply = Some(reply);

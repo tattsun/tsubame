@@ -1060,7 +1060,8 @@ impl Session {
             if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
                 let group = &words[start..index];
                 let content = group.iter().any(|word| {
-                    is_fallback(word.id) || self.dict.class_flags(word.left_id) & class::FUNCTION == 0
+                    is_fallback(word.id)
+                        || self.dict.class_flags(word.left_id) & class::FUNCTION == 0
                 });
                 phrases.push((
                     group.iter().map(|word| self.reading_of(word)).collect(),

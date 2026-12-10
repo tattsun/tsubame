@@ -497,12 +497,13 @@ impl InlineClient {
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
                 | Reply::Error(_)
-                | Reply::UserData(_) => {}
-                // The user dictionary and the state of the neural lane are
-                // not a frontend's business: this client asks for none of
-                // them, and the call that receives one refuses it as
-                // unexpected.
-                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
+                | Reply::UserData(_)
+                | Reply::Count { .. } => {}
+                // The user dictionary, the state of the neural lane and the
+                // user's suggestion settings are not a frontend's business:
+                // this client asks for none of them, and the call that
+                // receives one refuses it as unexpected.
+                Reply::Entries(_) | Reply::NeuralStatus(_) | Reply::Suggestions(_) => {}
             }
             return Ok(Some(reply));
         }

@@ -18,9 +18,10 @@ use super::{
     FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
     MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
     MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
-    MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES,
-    NeuralState, NeuralStatus, Phrase, PhraseList, Reply, Request, Segment, Setting, Status,
-    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS,
+    MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, Reply,
+    Request, Segment, Setting, Status, Suggestion, SuggestionSettings, SuggestionSource,
+    SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -46,6 +47,11 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
+// Protocol 4.
+const T_FORGET_SUGGESTION: u8 = 0x30;
+const T_SUGGESTION_SETTINGS: u8 = 0x31;
+const T_SET_SUGGESTION_SETTINGS: u8 = 0x32;
+const T_CLEAR_HISTORY: u8 = 0x33;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -62,12 +68,17 @@ const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 const T_UPDATE: u8 = 0xa0;
+// Protocol 4.
+const T_SUGGESTED: u8 = 0xb0;
+const T_SUGGESTION_STATUS: u8 = 0xb1;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.
 const S_LATE_UPDATES: u8 = 1;
 const S_ROMAJI_TABLE: u8 = 2;
 const S_SECURE_INPUT: u8 = 3;
+// Protocol 4. Ids 4 to 7 are left to work in flight elsewhere.
+const S_SUGGESTIONS: u8 = 8;
 
 const FLAG_SEGMENTS: u8 = 0x01;
 const FLAG_TRUNCATED: u8 = 0x01;
@@ -77,6 +88,11 @@ const FLAG_FOUND: u8 = 0x01;
 const FLAG_AVAILABLE: u8 = 0x01;
 const FLAG_LEARNING: u8 = 0x02;
 const FLAG_SECURE: u8 = 0x04;
+const FLAG_SUGGEST_ON: u8 = 0x01;
+const FLAG_SUGGEST_HISTORY: u8 = 0x02;
+const FLAG_SUGGEST_DICTIONARY: u8 = 0x04;
+const FLAG_SUGGEST_STORED: u8 = 0x08;
+const FLAG_SUGGEST_SECURE: u8 = 0x10;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -253,6 +269,67 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn composition(&mut self, composition: &Composition) -> Result<(), EncodeError> {
+        self.u32(composition.revision);
+        self.u8(if composition.truncated {
+            FLAG_TRUNCATED
+        } else {
+            0
+        });
+        self.string("kana", &composition.kana, MAX_TEXT_BYTES)?;
+        self.string("pending", &composition.pending, MAX_TEXT_BYTES)?;
+        self.string("reading", &composition.reading, MAX_TEXT_BYTES)?;
+        self.candidates(&composition.candidates)?;
+        if !composition.suggestions.is_empty() {
+            self.suggestions(&composition.suggestions)?;
+        }
+        Ok(())
+    }
+
+    fn suggestions(&mut self, suggestions: &[Suggestion]) -> Result<(), EncodeError> {
+        if suggestions.len() > MAX_SUGGESTIONS {
+            return Err(EncodeError::FieldTooLong("suggestions"));
+        }
+        self.u8(suggestions.len() as u8);
+        for suggestion in suggestions {
+            if suggestion.text.is_empty() || suggestion.reading.is_empty() {
+                return Err(EncodeError::InvalidValue("suggestion"));
+            }
+            self.string("suggestion.text", &suggestion.text, MAX_SUGGESTION_BYTES)?;
+            self.string(
+                "suggestion.reading",
+                &suggestion.reading,
+                MAX_SUGGESTION_BYTES,
+            )?;
+            self.u8(suggestion.source.to_wire());
+        }
+        Ok(())
+    }
+
+    fn suggestion_settings(
+        &mut self,
+        settings: &SuggestionSettings,
+        extra: u8,
+    ) -> Result<(), EncodeError> {
+        if !settings.is_valid() {
+            return Err(EncodeError::InvalidValue("suggestion settings"));
+        }
+        let mut flags = extra;
+        if settings.on {
+            flags |= FLAG_SUGGEST_ON;
+        }
+        if settings.history {
+            flags |= FLAG_SUGGEST_HISTORY;
+        }
+        if settings.dictionary {
+            flags |= FLAG_SUGGEST_DICTIONARY;
+        }
+        self.u8(flags);
+        self.u8(settings.count);
+        self.u8(settings.min_chars);
+        Ok(())
+    }
+
     fn entry(&mut self, entry: &UserEntry) -> Result<(), EncodeError> {
         if !entry.is_valid() {
             return Err(EncodeError::InvalidValue("entry"));
@@ -345,6 +422,14 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
                 w.u8(u8::from(*on));
                 Ok(())
             }
+            Setting::Suggestions(count) => {
+                if usize::from(*count) > MAX_SUGGESTIONS {
+                    return Err(EncodeError::FieldTooLong("suggestions"));
+                }
+                w.u8(S_SUGGESTIONS);
+                w.u8(*count);
+                Ok(())
+            }
         }),
         Request::UndoCommit => framed(out, T_UNDO_COMMIT, seq, |_| Ok(())),
         Request::Phrases { fixed } => framed(out, T_PHRASES, seq, |w| w.fixed(fixed)),
@@ -371,6 +456,20 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.u32(*start);
             Ok(())
         }),
+        Request::ForgetSuggestion { reading, text } => framed(out, T_FORGET_SUGGESTION, seq, |w| {
+            if reading.is_empty() || text.is_empty() {
+                return Err(EncodeError::InvalidValue("suggestion"));
+            }
+            w.string("reading", reading, MAX_SUGGESTION_BYTES)?;
+            w.string("text", text, MAX_SUGGESTION_BYTES)
+        }),
+        Request::SuggestionSettings => framed(out, T_SUGGESTION_SETTINGS, seq, |_| Ok(())),
+        Request::SetSuggestionSettings(settings) => {
+            framed(out, T_SET_SUGGESTION_SETTINGS, seq, |w| {
+                w.suggestion_settings(settings, 0)
+            })
+        }
+        Request::ClearHistory => framed(out, T_CLEAR_HISTORY, seq, |_| Ok(())),
     }
 }
 
@@ -393,17 +492,28 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u8(u8::from(status.late_updates_available));
             w.string("host version", &status.host_version, MAX_VERSION_BYTES)
         }),
-        Reply::Composition(composition) => framed(out, T_COMPOSITION, seq, |w| {
-            w.u32(composition.revision);
-            w.u8(if composition.truncated {
-                FLAG_TRUNCATED
+        Reply::Composition(composition) => {
+            // Without suggestions a composition is exactly what protocols 1
+            // to 3 send; with them it is a message type of its own, so that
+            // the older type never changes shape.
+            let message_type = if composition.suggestions.is_empty() {
+                T_COMPOSITION
             } else {
-                0
-            });
-            w.string("kana", &composition.kana, MAX_TEXT_BYTES)?;
-            w.string("pending", &composition.pending, MAX_TEXT_BYTES)?;
-            w.string("reading", &composition.reading, MAX_TEXT_BYTES)?;
-            w.candidates(&composition.candidates)
+                T_SUGGESTED
+            };
+            framed(out, message_type, seq, |w| w.composition(composition))
+        }
+        Reply::Suggestions(status) => framed(out, T_SUGGESTION_STATUS, seq, |w| {
+            let mut extra = 0;
+            if status.stored {
+                extra |= FLAG_SUGGEST_STORED;
+            }
+            if status.secure_input {
+                extra |= FLAG_SUGGEST_SECURE;
+            }
+            w.suggestion_settings(&status.settings, extra)?;
+            w.u32(status.history);
+            Ok(())
         }),
         Reply::Candidates(list) => framed(out, T_CANDIDATE_LIST, seq, |w| {
             w.u32(list.revision);
@@ -611,7 +721,8 @@ pub const LIST_OVERHEAD: usize = 5 + 4 + 1;
 /// Body bytes of a [`Reply::Update`] besides its candidates.
 pub const UPDATE_OVERHEAD: usize = 5 + 4 + 1 + 1;
 
-/// Body bytes of a [`Reply::Composition`] besides its candidates.
+/// Body bytes of a [`Reply::Composition`] besides its candidates: its
+/// suggestions included.
 pub fn composition_overhead(composition: &Composition) -> usize {
     5 + 4
         + 1
@@ -621,6 +732,19 @@ pub fn composition_overhead(composition: &Composition) -> usize {
         + composition.pending.len()
         + 2
         + composition.reading.len()
+        + suggestions_len(&composition.suggestions)
+}
+
+/// Encoded size of the suggestions of a [`Reply::Composition`]: nothing when
+/// there are none.
+fn suggestions_len(suggestions: &[Suggestion]) -> usize {
+    if suggestions.is_empty() {
+        return 0;
+    }
+    1 + suggestions
+        .iter()
+        .map(|s| 2 + s.text.len() + 2 + s.reading.len() + 1)
+        .sum::<usize>()
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +892,49 @@ impl<'a> Reader<'a> {
         Ok(fixed)
     }
 
+    fn suggestions(&mut self) -> Result<Vec<Suggestion>, DecodeError> {
+        let count = usize::from(self.u8()?);
+        // An empty list is sent as a plain composition, so here it is an
+        // error: every message has one encoding.
+        if count == 0 {
+            return Err(DecodeError::InvalidValue);
+        }
+        if count > MAX_SUGGESTIONS {
+            return Err(DecodeError::TooLong);
+        }
+        let mut suggestions = Vec::with_capacity(count);
+        for _ in 0..count {
+            let text = self.string(MAX_SUGGESTION_BYTES)?;
+            let reading = self.string(MAX_SUGGESTION_BYTES)?;
+            if text.is_empty() || reading.is_empty() {
+                return Err(DecodeError::InvalidValue);
+            }
+            suggestions.push(Suggestion {
+                text,
+                reading,
+                source: SuggestionSource::from_wire(self.u8()?),
+            });
+        }
+        Ok(suggestions)
+    }
+
+    /// Suggestion settings, and the flags besides theirs that `extra` allows.
+    fn suggestion_settings(&mut self, extra: u8) -> Result<(SuggestionSettings, u8), DecodeError> {
+        let flags =
+            self.flags(FLAG_SUGGEST_ON | FLAG_SUGGEST_HISTORY | FLAG_SUGGEST_DICTIONARY | extra)?;
+        let settings = SuggestionSettings {
+            on: flags & FLAG_SUGGEST_ON != 0,
+            history: flags & FLAG_SUGGEST_HISTORY != 0,
+            dictionary: flags & FLAG_SUGGEST_DICTIONARY != 0,
+            count: self.u8()?,
+            min_chars: self.u8()?,
+        };
+        if !settings.is_valid() {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok((settings, flags))
+    }
+
     fn entry(&mut self) -> Result<UserEntry, DecodeError> {
         let entry = UserEntry {
             reading: self.string(MAX_ENTRY_FIELD_BYTES)?,
@@ -856,6 +1023,13 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
                 Request::Configure(Setting::RomajiTable(r.string(MAX_ROMAJI_TABLE_BYTES)?))
             }
             S_SECURE_INPUT => Request::Configure(Setting::SecureInput(r.boolean()?)),
+            S_SUGGESTIONS => {
+                let count = r.u8()?;
+                if usize::from(count) > MAX_SUGGESTIONS {
+                    return Err(DecodeError::TooLong);
+                }
+                Request::Configure(Setting::Suggestions(count))
+            }
             _ => return Err(DecodeError::UnknownSetting { seq }),
         },
         T_UNDO_COMMIT => Request::UndoCommit,
@@ -880,6 +1054,17 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             word: r.string(MAX_ENTRY_FIELD_BYTES)?,
         },
         T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
+        T_FORGET_SUGGESTION => {
+            let reading = r.string(MAX_SUGGESTION_BYTES)?;
+            let text = r.string(MAX_SUGGESTION_BYTES)?;
+            if reading.is_empty() || text.is_empty() {
+                return Err(DecodeError::InvalidValue);
+            }
+            Request::ForgetSuggestion { reading, text }
+        }
+        T_SUGGESTION_SETTINGS => Request::SuggestionSettings,
+        T_SET_SUGGESTION_SETTINGS => Request::SetSuggestionSettings(r.suggestion_settings(0)?.0),
+        T_CLEAR_HISTORY => Request::ClearHistory,
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -903,17 +1088,22 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             late_updates_available: r.boolean()?,
             host_version: r.string(MAX_VERSION_BYTES)?,
         }),
-        T_COMPOSITION => {
+        T_COMPOSITION | T_SUGGESTED => {
             let revision = r.u32()?;
             let flags = r.flags(FLAG_TRUNCATED)?;
-            Reply::Composition(Composition {
+            let mut composition = Composition {
                 revision,
                 truncated: flags & FLAG_TRUNCATED != 0,
                 kana: r.string(MAX_TEXT_BYTES)?,
                 pending: r.string(MAX_TEXT_BYTES)?,
                 reading: r.string(MAX_TEXT_BYTES)?,
                 candidates: r.candidates()?,
-            })
+                suggestions: Vec::new(),
+            };
+            if message_type == T_SUGGESTED {
+                composition.suggestions = r.suggestions()?;
+            }
+            Reply::Composition(composition)
         }
         T_CANDIDATE_LIST => {
             let revision = r.u32()?;
@@ -1036,6 +1226,16 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
+        T_SUGGESTION_STATUS => {
+            let (settings, flags) =
+                r.suggestion_settings(FLAG_SUGGEST_STORED | FLAG_SUGGEST_SECURE)?;
+            Reply::Suggestions(SuggestionStatus {
+                settings,
+                stored: flags & FLAG_SUGGEST_STORED != 0,
+                secure_input: flags & FLAG_SUGGEST_SECURE != 0,
+                history: r.u32()?,
+            })
+        }
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
@@ -1184,7 +1384,31 @@ mod tests {
             },
             Request::ListEntries { start: 0 },
             Request::ListEntries { start: u32::MAX },
+            Request::Configure(Setting::Suggestions(0)),
+            Request::Configure(Setting::Suggestions(MAX_SUGGESTIONS as u8)),
+            Request::ForgetSuggestion {
+                reading: "おせわになって".to_string(),
+                text: "お世話になって".to_string(),
+            },
+            Request::SuggestionSettings,
+            Request::SetSuggestionSettings(SuggestionSettings::default()),
+            Request::SetSuggestionSettings(SuggestionSettings {
+                on: false,
+                count: SuggestionSettings::MAX_COUNT,
+                min_chars: SuggestionSettings::MAX_MIN_CHARS,
+                history: false,
+                dictionary: true,
+            }),
+            Request::ClearHistory,
         ]
+    }
+
+    fn suggestion(text: &str, reading: &str, source: SuggestionSource) -> Suggestion {
+        Suggestion {
+            text: text.to_string(),
+            reading: reading.to_string(),
+            source,
+        }
     }
 
     fn entry(reading: &str, word: &str, pos: &str, comment: &str) -> UserEntry {
@@ -1217,6 +1441,7 @@ mod tests {
                 reading: "きょk".to_string(),
                 candidates: vec![candidate("今日", 2), candidate("京", 0)],
                 truncated: false,
+                suggestions: Vec::new(),
             }),
             Reply::Composition(Composition::default()),
             Reply::Candidates(CandidateList {
@@ -1308,6 +1533,33 @@ mod tests {
                 cancel_micros: 9_500,
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
+            }),
+            Reply::Composition(Composition {
+                revision: 18,
+                kana: "おせ".to_string(),
+                pending: String::new(),
+                reading: "おせ".to_string(),
+                candidates: vec![candidate("おせ", 0)],
+                truncated: false,
+                suggestions: vec![
+                    suggestion("お世話", "おせわ", SuggestionSource::History),
+                    suggestion("お節", "おせち", SuggestionSource::UserDictionary),
+                    suggestion("汚染", "おせん", SuggestionSource::Dictionary),
+                    suggestion("お世辞", "おせじ", SuggestionSource::Other(9)),
+                ],
+            }),
+            Reply::Suggestions(SuggestionStatus::default()),
+            Reply::Suggestions(SuggestionStatus {
+                settings: SuggestionSettings {
+                    on: false,
+                    count: 9,
+                    min_chars: 3,
+                    history: true,
+                    dictionary: false,
+                },
+                stored: true,
+                secure_input: true,
+                history: 1234,
             }),
         ]
     }
@@ -1603,6 +1855,157 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_have_one_encoding_and_their_limits() {
+        let header = |message_type: u8| vec![message_type, 1, 0, 0, 0];
+        let with = |message_type: u8, rest: &[u8]| {
+            let mut body = header(message_type);
+            body.extend_from_slice(rest);
+            body
+        };
+        // A composition without suggestions goes as protocols 1 to 3 send
+        // it; with them, as its own type.
+        let plain = Composition {
+            revision: 3,
+            kana: "あ".to_string(),
+            reading: "あ".to_string(),
+            ..Composition::default()
+        };
+        let mut out = Vec::new();
+        encode_reply(7, &Reply::Composition(plain.clone()), &mut out).unwrap();
+        assert_eq!(out[FRAME_HEADER_LEN], T_COMPOSITION);
+        let suggested = Composition {
+            suggestions: vec![suggestion(
+                "ありがとう",
+                "ありがとう",
+                SuggestionSource::Dictionary,
+            )],
+            ..plain
+        };
+        let mut with_suggestions = Vec::new();
+        encode_reply(
+            7,
+            &Reply::Composition(suggested.clone()),
+            &mut with_suggestions,
+        )
+        .unwrap();
+        assert_eq!(with_suggestions[FRAME_HEADER_LEN], T_SUGGESTED);
+        // The suggested form is the plain form with the list after it.
+        assert_eq!(
+            with_suggestions[FRAME_HEADER_LEN + 1..FRAME_HEADER_LEN + 1 + out.len() - 5],
+            out[FRAME_HEADER_LEN + 1..]
+        );
+
+        // An empty list under the suggested type, a suggestion without text
+        // or reading, too many suggestions: refused both ways.
+        let base = &body(&out)[5..];
+        let mut empty = with(T_SUGGESTED, base);
+        empty.push(0);
+        assert_eq!(decode_reply(&empty), Err(DecodeError::InvalidValue));
+        let mut no_text = with(T_SUGGESTED, base);
+        no_text.extend_from_slice(&[1, 0, 0, 3, 0]);
+        no_text.extend_from_slice("あい".as_bytes()[..3].as_ref());
+        no_text.push(1);
+        assert_eq!(decode_reply(&no_text), Err(DecodeError::InvalidValue));
+        let mut too_many = with(T_SUGGESTED, base);
+        too_many.push(MAX_SUGGESTIONS as u8 + 1);
+        assert_eq!(decode_reply(&too_many), Err(DecodeError::TooLong));
+        let mut long = with(T_SUGGESTED, base);
+        long.extend_from_slice(&[1]);
+        long.extend_from_slice(&((MAX_SUGGESTION_BYTES + 1) as u16).to_le_bytes());
+        assert_eq!(decode_reply(&long), Err(DecodeError::TooLong));
+        for (bad, field) in [
+            (
+                Composition {
+                    suggestions: vec![suggestion("", "あ", SuggestionSource::History)],
+                    ..suggested.clone()
+                },
+                EncodeError::InvalidValue("suggestion"),
+            ),
+            (
+                Composition {
+                    suggestions: vec![
+                        suggestion("亜", "あ", SuggestionSource::History);
+                        MAX_SUGGESTIONS + 1
+                    ],
+                    ..suggested.clone()
+                },
+                EncodeError::FieldTooLong("suggestions"),
+            ),
+            (
+                Composition {
+                    suggestions: vec![suggestion(
+                        &"亜".repeat(MAX_SUGGESTION_BYTES / 3 + 1),
+                        "あ",
+                        SuggestionSource::History,
+                    )],
+                    ..suggested.clone()
+                },
+                EncodeError::FieldTooLong("suggestion.text"),
+            ),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                encode_reply(1, &Reply::Composition(bad), &mut out),
+                Err(field)
+            );
+            assert!(out.is_empty());
+        }
+
+        // The setting and the settings hold their ranges.
+        assert_eq!(
+            decode_request(&with(
+                T_CONFIGURE,
+                &[S_SUGGESTIONS, MAX_SUGGESTIONS as u8 + 1]
+            )),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_request(&with(T_SET_SUGGESTION_SETTINGS, &[1, 3, 1])).map(|(_, r)| r),
+            Ok(Request::SetSuggestionSettings(SuggestionSettings {
+                on: true,
+                count: 3,
+                min_chars: 1,
+                history: false,
+                dictionary: false,
+            }))
+        );
+        for rest in [
+            [0x08, 3, 1],
+            [1, 0, 1],
+            [1, SuggestionSettings::MAX_COUNT + 1, 1],
+            [1, 3, 0],
+            [1, 3, SuggestionSettings::MAX_MIN_CHARS + 1],
+        ] {
+            assert_eq!(
+                decode_request(&with(T_SET_SUGGESTION_SETTINGS, &rest)),
+                Err(DecodeError::InvalidValue)
+            );
+        }
+        assert_eq!(
+            decode_reply(&with(T_SUGGESTION_STATUS, &[0x20, 3, 1, 0, 0, 0, 0])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_request(&with(T_FORGET_SUGGESTION, &[0, 0, 0, 0])),
+            Err(DecodeError::InvalidValue)
+        );
+        let mut out = Vec::new();
+        let bad = Request::SetSuggestionSettings(SuggestionSettings {
+            count: 0,
+            ..SuggestionSettings::default()
+        });
+        assert!(encode_request(1, &bad, &mut out).is_err());
+        let bad = Request::Configure(Setting::Suggestions(MAX_SUGGESTIONS as u8 + 1));
+        assert!(encode_request(1, &bad, &mut out).is_err());
+        let bad = Request::ForgetSuggestion {
+            reading: String::new(),
+            text: "亜".to_string(),
+        };
+        assert!(encode_request(1, &bad, &mut out).is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn texts_are_fitted_to_the_frame() {
         let big = "漢".repeat(5000);
         let mut texts: Vec<String> = (0..10).map(|_| big.clone()).collect();
@@ -1687,6 +2090,7 @@ mod tests {
             reading: "かなk".to_string(),
             candidates: Vec::new(),
             truncated: false,
+            suggestions: Vec::new(),
         };
         let overhead = composition_overhead(&composition);
         let room = MAX_FRAME_LEN - overhead - CANDIDATE_LIST_HEADER - 8;
@@ -1696,7 +2100,29 @@ mod tests {
         let mut frame = Vec::new();
         let reply = Reply::Composition(Composition {
             candidates: exact,
+            ..composition.clone()
+        });
+        encode_reply(1, &reply, &mut frame).unwrap();
+        assert_eq!(frame.len(), MAX_FRAME_LEN + FRAME_HEADER_LEN);
+
+        // Suggestions count against the frame too: the same fit, with
+        // suggestions taking their bytes from the candidates.
+        let suggested = Composition {
+            suggestions: vec![
+                suggestion("お世話", "おせわ", SuggestionSource::History);
+                MAX_SUGGESTIONS
+            ],
             ..composition
+        };
+        let overhead = composition_overhead(&suggested);
+        let room = MAX_FRAME_LEN - overhead - CANDIDATE_LIST_HEADER - 8;
+        let mut exact = vec![candidate(&"a".repeat(MAX_TEXT_BYTES), 0)];
+        exact.push(candidate(&"a".repeat(room - MAX_TEXT_BYTES - 8), 0));
+        assert!(!fit_candidates(&mut exact, overhead));
+        let mut frame = Vec::new();
+        let reply = Reply::Composition(Composition {
+            candidates: exact,
+            ..suggested
         });
         encode_reply(1, &reply, &mut frame).unwrap();
         assert_eq!(frame.len(), MAX_FRAME_LEN + FRAME_HEADER_LEN);

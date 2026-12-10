@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session};
+use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session, SuggestOptions};
 use tsubame_ipc::proto::codec::{
     DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, UPDATE_OVERHEAD,
     composition_overhead, decode_request, encode_reply, entry_len, fit_candidates, fit_texts,
@@ -36,9 +36,9 @@ use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
-    MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, Reply,
-    Request, Segment, Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
-    Want,
+    MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase,
+    PhraseList, Reply, Request, Segment, Setting, Status, Suggestion, SuggestionSource,
+    SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::Connection;
 
@@ -69,6 +69,34 @@ pub(crate) fn to_wire(candidate: tsubame_core::Candidate, segments: bool) -> Can
     }
 }
 
+/// The kana that keys not yet a kana can still become: the first character
+/// of every rule of `table` that begins with them (`k` → か, き, く, け, こ,
+/// っ, …). Empty if no rule does, as for a Latin letter that no rule
+/// starts with.
+fn next_kana(table: &RomajiTable, pending: &str) -> Vec<char> {
+    let mut next: Vec<char> = table
+        .rules()
+        .filter(|(input, _, _)| input.starts_with(pending))
+        .filter_map(|(_, output, _)| output.chars().next())
+        .collect();
+    next.sort_unstable();
+    next.dedup();
+    next
+}
+
+/// Converts a suggestion from the core's type to the protocol's.
+fn suggestion_to_wire(suggestion: tsubame_core::Suggestion) -> Suggestion {
+    Suggestion {
+        text: suggestion.text,
+        reading: suggestion.reading,
+        source: match suggestion.source {
+            tsubame_core::SuggestionSource::History => SuggestionSource::History,
+            tsubame_core::SuggestionSource::UserDictionary => SuggestionSource::UserDictionary,
+            tsubame_core::SuggestionSource::Dictionary => SuggestionSource::Dictionary,
+        },
+    }
+}
+
 /// The romaji composer and the conversion session of one connection.
 struct Core {
     composer: Composer,
@@ -90,6 +118,11 @@ struct State {
     late: Want,
     /// The frontend is in a place whose text must not be kept.
     secure: bool,
+    /// How many suggestions the frontend can show; none by default.
+    suggest: u8,
+    /// The suggestions sent with the current revision, as (reading, text):
+    /// a commit of one of the texts is a commit of its whole reading.
+    offered: Vec<(String, String)>,
     /// The part of the reading that the neural lane verifies: the reading
     /// without keys that are not a kana yet. See [`lane_part`].
     lane_reading: String,
@@ -171,6 +204,8 @@ impl Conn {
                 revision: 0,
                 late: Want::NONE,
                 secure: false,
+                suggest: 0,
+                offered: Vec::new(),
                 lane_reading: String::new(),
                 generation: 0,
                 verified: None,
@@ -480,6 +515,7 @@ impl State {
     /// Ends the composition: nothing typed, nothing to convert.
     fn clear_composition(&mut self, conn: &Conn) -> u32 {
         self.base.clear();
+        self.offered.clear();
         if let Some(core) = &mut self.core {
             core.composer.clear();
             core.session.set_reading("");
@@ -558,6 +594,7 @@ impl State {
                     want: self.late,
                 }
             });
+        let suggestions = self.suggestions(shared, &kana, &pending);
         let mut composition = Composition {
             revision,
             kana,
@@ -568,6 +605,7 @@ impl State {
                 .map(|c| to_wire(c, want.segments))
                 .collect(),
             truncated: false,
+            suggestions,
         };
         let overhead = composition_overhead(&composition);
         composition.truncated = fit_candidates(&mut composition.candidates, overhead);
@@ -575,6 +613,45 @@ impl State {
             reply: Reply::Composition(composition),
             late,
         }
+    }
+
+    /// Suggestions for what the user has typed (`kana`, then keys that are
+    /// not a kana yet), as the frontend can show them and the user's
+    /// settings allow, and remembers them for the commit. None in secure
+    /// input.
+    fn suggestions(&mut self, shared: &Shared, kana: &str, pending: &str) -> Vec<Suggestion> {
+        self.offered.clear();
+        if self.suggest == 0 || self.secure || kana.is_empty() {
+            return Vec::new();
+        }
+        let settings = *lock(&shared.suggestions);
+        if !settings.on {
+            return Vec::new();
+        }
+        let next = (!pending.is_empty()).then(|| next_kana(&self.table, pending));
+        let options = SuggestOptions {
+            count: usize::from(settings.count.min(self.suggest)),
+            min_chars: usize::from(settings.min_chars),
+            history: settings.history,
+            dictionary: settings.dictionary,
+            ..SuggestOptions::default()
+        };
+        let Some(core) = self.core.as_mut() else {
+            return Vec::new();
+        };
+        let suggestions: Vec<Suggestion> = core
+            .session
+            .suggest(kana, next.as_deref(), &options)
+            .into_iter()
+            .filter(|s| s.text.len().max(s.reading.len()) <= MAX_SUGGESTION_BYTES)
+            .map(suggestion_to_wire)
+            .collect();
+        self.offered.extend(
+            suggestions
+                .iter()
+                .map(|s| (s.reading.clone(), s.text.clone())),
+        );
+        suggestions
     }
 
     fn handle(&mut self, shared: &Shared, conn: &Conn, request: Request) -> Outcome {
@@ -710,17 +787,30 @@ impl State {
                     // off or the connection is in secure input), remembers
                     // the class of the last word, and extends its context.
                     Some(core) => {
+                        // A suggestion the frontend was given is the
+                        // conversion of its whole reading, not of the part
+                        // typed: that is what is learned and remembered.
+                        let suggested = self
+                            .offered
+                            .iter()
+                            .find(|(reading, offered)| {
+                                *offered == text && *reading != core.session.reading()
+                            })
+                            .map(|(reading, _)| reading.clone());
                         // If the frontend has had a verified conversion for
                         // long enough to have shown it, a commit of
                         // something else is a correction of that too.
                         let patience = shared.neural.as_ref().map(|lane| lane.shown_after());
                         let shown = self.verified.as_ref().and_then(|verified| {
                             let told = verified.told?;
-                            if told.elapsed() < patience? {
+                            if suggested.is_some() || told.elapsed() < patience? {
                                 return None;
                             }
                             verified.now(&self.lane_reading, &mut core.session)
                         });
+                        if let Some(reading) = suggested {
+                            core.session.set_reading(&reading);
+                        }
                         core.session
                             .commit_shown(&text, shown.as_ref().map(|shown| shown.text.as_str()));
                         self.left_context.clear();
@@ -894,6 +984,73 @@ impl State {
                         start: start.min(count(all.len())),
                         entries,
                     }))
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::Configure(Setting::Suggestions(count)) => {
+                self.suggest = count;
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::SuggestionSettings => {
+                let stored = match store(shared) {
+                    Ok(store) => Some(store),
+                    // Not loaded yet: the settings come with the user data.
+                    Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
+                    Err(_) => None,
+                };
+                Outcome::reply(Reply::Suggestions(SuggestionStatus {
+                    settings: *lock(&shared.suggestions),
+                    stored: stored.is_some(),
+                    secure_input: self.secure,
+                    history: stored.map_or(0, |s| count(s.user.history_count())),
+                }))
+            }
+            Request::SetSuggestionSettings(settings) => {
+                let stored = match store(shared) {
+                    Ok(store) => Some(store),
+                    // Without user data the settings last until the host
+                    // stops.
+                    Err(ErrorCode::UserDataUnavailable) => None,
+                    // Set now, they would be overwritten by the file when
+                    // the user data loads.
+                    Err(code) => return Outcome::error(code),
+                };
+                {
+                    let mut current = lock(&shared.suggestions);
+                    if *current != settings {
+                        *current = settings;
+                        shared.suggestions_revision.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                if let Some(store) = stored {
+                    store.save_soon();
+                }
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::ForgetSuggestion { reading, text } => match store(shared) {
+                Ok(store) => {
+                    let removed = store.user.forget_history(&reading, &text);
+                    if removed > 0 {
+                        // Forgotten on disk too, now rather than in a moment.
+                        store.save_soon();
+                    }
+                    Outcome::reply(Reply::Count {
+                        count: count(removed),
+                    })
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::ClearHistory => match store(shared) {
+                Ok(store) => {
+                    store.user.clear_history();
+                    store.save_soon();
+                    Outcome::reply(Reply::Ack {
+                        revision: self.revision,
+                    })
                 }
                 Err(code) => Outcome::error(code),
             },

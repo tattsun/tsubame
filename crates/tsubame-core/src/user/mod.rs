@@ -920,9 +920,10 @@ impl UserData {
         }
         let inner = self.read();
         let mut found = Vec::new();
-        let range = inner
-            .entry_readings
-            .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded));
+        let range = inner.entry_readings.range::<str, _>((
+            std::ops::Bound::Included(prefix),
+            std::ops::Bound::Unbounded,
+        ));
         for reading in range {
             let Some(rest) = reading.strip_prefix(prefix) else {
                 break;
