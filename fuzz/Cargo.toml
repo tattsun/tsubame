@@ -1,0 +1,43 @@
+# Fuzz targets for the IPC decoders. Run with cargo-fuzz; see README.md here.
+#
+# This is a workspace of its own on purpose: the fuzzing runtime
+# (libfuzzer-sys and what it needs to build) is a development tool. Keeping
+# it out of the main workspace keeps it out of the main Cargo.lock, out of
+# every shipped binary and out of the dependency review of the product.
+
+[package]
+name = "tsubame-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tsubame-ipc = { path = "../crates/tsubame-ipc" }
+
+[[bin]]
+name = "decode_request"
+path = "fuzz_targets/decode_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_reply"
+path = "fuzz_targets/decode_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

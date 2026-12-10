@@ -1,0 +1,104 @@
+name: Fuzz
+
+# Fuzzes the IPC decoders (see fuzz/README.md): weekly, on demand for a
+# chosen time, and briefly on pull requests that touch the protocol code.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to run each target
+        default: "600"
+  pull_request:
+    paths:
+      - crates/tsubame-ipc/src/proto/**
+      - fuzz/**
+      - .github/workflows/fuzz.yml
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # The sanitizers need a nightly compiler. Pinned, like the stable one.
+  FUZZ_TOOLCHAIN: nightly-2026-12-01
+  CARGO_FUZZ_VERSION: "0.13.2"
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decode_request, decode_reply, frames]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchains
+        run: |
+          scripts/ci-install-rust.sh
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      - name: Check that fuzz/Cargo.lock is current
+        # cargo-fuzz has no --locked; a lockfile that is current is not
+        # touched by the build, so this makes the build use exactly it.
+        run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            pull_request) seconds=60 ;;
+            workflow_dispatch) seconds="$REQUESTED" ;;
+            *) seconds=600 ;;
+          esac
+          case "$seconds" in
+            ''|*[!0-9]*) echo "error: seconds must be a number" >&2; exit 2 ;;
+          esac
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" \
+            "$PWD/fuzz/corpus/$TARGET" "$PWD/fuzz/seeds/$TARGET" -- \
+            -max_total_time="$seconds" -max_len=70000 -rss_limit_mb=1024
+      - name: Print the failing input
+        if: failure()
+        run: |
+          # The inputs are bytes the fuzzer made up; nothing private.
+          for file in fuzz/artifacts/*/*; do
+            [ -f "$file" ] || continue
+            echo "== $file (base64)"
+            base64 "$file"
+          done
+
+  dependencies:
+    name: advisories for the fuzzing tools (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Advisories and sources only: the fuzzing runtime contains LLVM's
+      # libFuzzer, whose license is not on the list for shipped code, and it
+      # is not shipped.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: fuzz/Cargo.toml
+          command: check
+          command-arguments: advisories sources
+          arguments: --all-features --locked

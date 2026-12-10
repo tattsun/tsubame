@@ -74,6 +74,21 @@ jobs:
           # Enables the access-control tests that need a second user (macOS;
           # the Windows ones need no switch).
           TSUBAME_TEST_SUDO: "1"
+      # The cost of the process boundary differs by OS (Unix socket, named
+      # pipe), so it is measured on each. The fixture dictionary makes the
+      # conversion itself negligible.
+      - name: IPC round trip
+        run: |
+          cargo build --release --locked -p tsubame-cli -p tsubame-host
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+          target/release/tsubame bench ipc --dict target/mini.dic --rounds 200 | tee ipc.txt
+          {
+            echo '### IPC round trip (fixture dictionary; shared CI runner, expect noise)'
+            echo '```'
+            cat ipc.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   benchmarks:
     name: accuracy + latency benchmarks
@@ -99,7 +114,8 @@ jobs:
       - name: Fetch pinned data
         run: scripts/fetch-data.sh data
       - name: Build
-        run: cargo build --release --locked -p tsubame-cli
+        # tsubame-host too: the latency benchmark times keystrokes through it.
+        run: cargo build --release --locked -p tsubame-cli -p tsubame-host
       - name: Build the dictionary
         run: |
           target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
