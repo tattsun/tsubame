@@ -41,8 +41,10 @@ target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --failures 
 
 **The held-out set is for confirming, not for looking.** Run it with
 `--summary` when a change that helped on dev is about to be kept, and do not
-read its failures or tune against it. CI prints its totals on every run so
-that a gap opening between dev and held-out is noticed.
+read its failures or tune against it. CI runs it only on pushes to `main`,
+never on pull requests, and prints only its totals: nobody, human or agent,
+iterates against held-out numbers while working on a change, and a gap opening
+between dev and held-out is still noticed after each merge.
 
 ## Sources considered
 
@@ -176,8 +178,11 @@ because of this concentration.
 
 ### How good the readings are
 
-Every eleventh dev item (198 items) was read against its text, once, by one
-reviewer; no second annotator. Held-out items were not looked at.
+Every eleventh dev item (198 items) was read against its text **by an AI
+model, in a single pass**. No human annotator, and no native speaker in
+particular, checked the readings or the model's judgments, so the figures
+below are indicative, not a measured error rate. Held-out items were not
+looked at.
 
 * 5 items (2.5%; 95% interval 1.1–5.8%) had a reading that nobody would type
   for the word or that is probably wrong: `餃子` as `ぎょーざ` three times,
@@ -283,9 +288,11 @@ Mechanical kinds:
 | same kanji, different kana | 9 | 0.8% | 9 |
 | other | 2 | 0.2% | 2 |
 
-Every ninth failure (129 items) was also read and labelled by hand, by the
-question "what would it have taken to get this right". With 129 items the
-two large shares below are uncertain by about ±8 points.
+Every ninth failure (129 items) was also read and labelled one by one, by the
+question "what would it have taken to get this right". **The labelling was
+done by an AI model in a single pass, not by a human annotator**, and nobody
+checked the labels, so the shares below are indicative. Sampling alone makes
+the two large ones uncertain by about ±8 points.
 
 | What the failure is | Share | Examples |
 | --- | --- | --- |
@@ -310,8 +317,8 @@ What this says about what to work on:
    strict score moves when an engine's taste in kana and kanji moves, without
    it getting better or worse. This is the main weakness of the measure; see
    below.
-3. **Missing words are a small share** (about 5% by hand, 3.4% by the first
-   two mechanical kinds). A bigger dictionary is not where the points are.
+3. **Missing words are a small share** (about 5% of the labelled sample, 3.4%
+   by the first two mechanical kinds). A bigger dictionary is not where the points are.
 4. **Numbers and symbols are not a problem on this set**, by construction
    (rule 2). Spelled-out numbers (`さんびゃく` to `300`) are measured only by
    AJIMEE-Bench's few items.
@@ -319,14 +326,20 @@ What this says about what to work on:
 ## What is still weak
 
 * **One reference per item.** As above: about 30% of all dev items fail only
-  on spelling (31% by the mechanical kinds, 59% of failures by hand). The failure-kind table makes this visible
-  but the headline number does not discount it. A fair fix needs either
+  on spelling (31% by the mechanical kinds, 59% of failures in the labelled
+  sample). The failure-kind table makes this visible but the headline number
+  does not discount it. A fair fix needs either
   several accepted spellings per item (hand work) or a comparison that treats
   a word's kana and kanji forms as equal (which needs word identity, not just
   text). Until then, read gains in the last five failure kinds with suspicion,
   and prefer changes that move "different kanji".
-* **The hand checks were single-pass**: one reviewer, 198 items for readings
-  and 129 failures for kinds, no second opinion and no agreement measure.
+* **The reading check and the failure labelling were done by an AI model,
+  not by a human annotator**, each in a single pass: 198 items for readings
+  and 129 failures for kinds, with no second opinion and no agreement measure.
+  The share of questionable readings (2.5%, an estimated 0.5% after the two
+  corrections) and the failure shares are indicative for that reason. A native
+  speaker going through the same samples would turn them into figures to rely
+  on.
 * **Overlap with model training data was reasoned about, not measured.**
 * **One corpus, one city, one age group, 2008.** Kyoto place names and
   university slang are frequent. Dialect (Kansai) appears in several authors.

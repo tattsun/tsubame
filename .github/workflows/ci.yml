@@ -109,8 +109,12 @@ jobs:
             | tee latency.txt
       # The larger evaluation set (docs/evaluation.md). Deriving it fails if
       # the result is not the reference set, so everyone measures the same
-      # items. Only totals are printed for the held-out half: it exists to
-      # confirm what was tuned on dev, not to be studied.
+      # items. The dev half runs every time, with a floor. The held-out half
+      # exists to confirm what was tuned on dev, not to be studied: it runs
+      # only on pushes to main, never on pull requests, so that nobody
+      # iterates against its numbers while working on a change, and only its
+      # totals are printed. A gap opening between the two is still seen after
+      # each merge.
       - name: Derive the evaluation set (KNB corpus)
         run: |
           target/release/tsubame bench derive \
@@ -119,7 +123,8 @@ jobs:
         run: |
           target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
             --fail-under 46 | tee accuracy-knbc-dev.txt
-      - name: Accuracy (KNB corpus, held-out, totals only)
+      - name: Accuracy (KNB corpus, held-out, totals only, main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           target/release/tsubame bench accuracy --data data/eval/knbc-heldout.json \
             --summary | tee accuracy-knbc-heldout.txt
@@ -146,7 +151,8 @@ jobs:
             echo '```'
             echo '### Accuracy, KNB corpus held-out set'
             echo '```'
-            cat accuracy-knbc-heldout.txt 2>/dev/null || echo 'not run'
+            cat accuracy-knbc-heldout.txt 2>/dev/null \
+              || echo 'not run (only on pushes to main)'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
