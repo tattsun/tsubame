@@ -90,7 +90,10 @@ fn a_committed_choice_comes_first_next_time_and_can_be_taken_back() {
     let fixture = Fixture::new();
     let host = host(&fixture);
     let client = fixture.client();
-    assert_eq!(client.protocol_version(), 2);
+    assert_eq!(
+        client.protocol_version(),
+        tsubame_ipc::proto::PROTOCOL_VERSION
+    );
 
     let status = client.user_data().unwrap();
     assert!(status.available && status.learning && !status.secure_input);
@@ -171,7 +174,10 @@ fn a_version_1_frontend_is_learned_from_without_knowing() {
     // A version 2 client sees what the version 1 frontend taught, and the
     // other way round.
     let client = fixture.client();
-    assert_eq!(client.protocol_version(), 2);
+    assert_eq!(
+        client.protocol_version(),
+        tsubame_ipc::proto::PROTOCOL_VERSION
+    );
     assert_eq!(best(&client, "ねこ"), "ネコ");
     assert!(client.user_data().unwrap().lessons > 0);
     commit(&client, "さかな", "肴");

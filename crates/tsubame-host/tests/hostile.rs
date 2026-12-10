@@ -375,7 +375,7 @@ fn answers(raw: &mut Raw, version: u16) -> Vec<Reply> {
 }
 
 #[test]
-fn a_version_1_connection_gets_the_answers_a_version_2_connection_gets() {
+fn a_version_1_connection_gets_the_answers_the_newest_version_gets() {
     let fixture = Fixture::new();
     let host = fixture.host();
 
@@ -419,6 +419,57 @@ fn a_version_1_connection_gets_the_answers_a_version_2_connection_gets() {
 
     // The version decides which requests exist, and nothing else.
     assert_eq!(old_answers, new_answers);
+    assert_host_is_healthy(&fixture, &host);
+}
+
+#[test]
+fn a_version_2_connection_is_served_as_before_version_3() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+
+    let hello = |raw: &mut Raw, max_version: u16| {
+        raw.request(
+            1,
+            &Request::Hello {
+                min_version: 1,
+                max_version,
+            },
+        );
+        match raw.reply() {
+            Some((1, Reply::HelloAck { version, .. })) => version,
+            other => panic!("{other:?}"),
+        }
+    };
+
+    // A frontend built for version 2 is told version 2 and gets, request
+    // for request, what the newest version gets.
+    let mut old = Raw::connect(&fixture);
+    assert_eq!(hello(&mut old, 2), 2);
+    let old_answers = answers(&mut old, 2);
+    let mut new = Raw::connect(&fixture);
+    assert_eq!(hello(&mut new, PROTOCOL_VERSION), PROTOCOL_VERSION);
+    let new_answers = answers(&mut new, PROTOCOL_VERSION);
+    assert_eq!(old_answers, new_answers);
+
+    // What version 3 added does not exist for it; asking is not fatal.
+    assert_eq!(Request::NeuralStatus.min_version(), 3);
+    old.request(200, &Request::NeuralStatus);
+    assert_eq!(
+        old.reply(),
+        Some((200, Reply::Error(ErrorCode::Unsupported)))
+    );
+    old.request(201, &Request::UserData);
+    assert!(matches!(old.reply(), Some((201, Reply::UserData(_)))));
+
+    // On version 3 it is answered: this host has no neural lane.
+    new.request(200, &Request::NeuralStatus);
+    match new.reply() {
+        Some((200, Reply::NeuralStatus(status))) => {
+            assert_eq!(status, tsubame_ipc::proto::NeuralStatus::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    drop((old, new));
     assert_host_is_healthy(&fixture, &host);
 }
 

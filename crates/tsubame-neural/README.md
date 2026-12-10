@@ -62,9 +62,11 @@ requires AVX2, and `baseline` runs on any x86-64 CPU from the last fifteen
 years. There is no run-time dispatch between instruction sets yet (see the
 main README).
 
-On macOS the Metal and Accelerate backends are compiled in, as llama.cpp does
-by default. The model runs on the CPU unless `--gpu-layers` is given. On
-Linux and Windows only the CPU backend is built.
+Only the CPU backend is built, on every system (on macOS with Apple's
+Accelerate). The model runs in a process that is allowed nothing but
+computation, and from there a GPU cannot be reached; a Metal backend that is
+merely compiled in is initialised anyway and fails. `--gpu-layers` is still
+accepted by the command-line tool and has no effect in this build.
 
 ## Models
 

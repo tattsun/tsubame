@@ -880,8 +880,8 @@ into a separate low-privilege process without changing the loop, and so can
 the whole lane: `VerifyRequest` and `Verified` are plain data too.
 
 **Limits of this milestone.** One CPU instruction level per build, chosen at
-compile time (no run-time dispatch); GPU backends are compiled on macOS only
-and are unmeasured; worker threads are not lowered in priority; words are
+compile time (no run-time dispatch); no GPU backend is built (the model's
+process may only compute, see `docs/ipc-security.md`); worker threads are not lowered in priority; words are
 admitted only for numerals and voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the policy for
 *when* to show a verified result (immediately, at a pause, at a clause

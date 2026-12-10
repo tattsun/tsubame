@@ -408,13 +408,15 @@ impl InlineClient {
                 Reply::Ack { revision } => self.revision = Some(*revision),
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
                 Reply::HelloAck { .. } | Reply::Status(_) | Reply::Error(_) => {}
-                // Replies of version 2. This client asks for none of them,
-                // and the call that receives one refuses it as unexpected.
+                // Replies of versions 2 and 3. This client asks for none of
+                // them, and the call that receives one refuses it as
+                // unexpected.
                 Reply::Phrases(_)
                 | Reply::Texts(_)
                 | Reply::Count { .. }
                 | Reply::Entries(_)
-                | Reply::UserData(_) => {}
+                | Reply::UserData(_)
+                | Reply::NeuralStatus(_) => {}
             }
             return Ok(Some(reply));
         }

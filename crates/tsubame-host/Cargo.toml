@@ -16,6 +16,16 @@ path = "src/main.rs"
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+# The verification loop and the pipe protocol of the inference process:
+# pure Rust. The model runtime is in `tsubame-infer`, which the host must
+# never link (CI checks the dependency tree).
+tsubame-neural = { path = "../tsubame-neural" }
+
+# Both the tests of the neural lane and the stand-in for the inference
+# process that they start; see the file.
+[[test]]
+name = "neural"
+harness = false
 
 [lints]
 workspace = true
