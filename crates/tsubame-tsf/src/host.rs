@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use core::ffi::c_void;
+use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::transport::{Endpoint, spawn_host};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -110,6 +111,10 @@ pub fn link_options() -> LinkOptions {
         call_timeout: CALL_TIMEOUT,
         connect_timeout: CONNECT_TIMEOUT,
     };
+    // Better conversions that the host works out after it has answered
+    // are pushed to this connection; the state machine decides whether one
+    // may still replace what is on screen.
+    options.settings = vec![HostEngine::update_setting()];
     options.start_host = Some(Box::new(request_start));
     options
 }

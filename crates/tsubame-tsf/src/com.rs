@@ -59,9 +59,10 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Variant::VARIANT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows_sys::Win32::UI::TextServices::{
-    TF_DISPLAYATTRIBUTE, TF_HALTCOND, TF_INPUTPROCESSORPROFILE, TF_PRESERVEDKEY, TF_SELECTION,
-    TS_STATUS,
+    TF_DISPLAYATTRIBUTE, TF_HALTCOND, TF_INPUTPROCESSORPROFILE, TF_LANGBARITEMINFO,
+    TF_PRESERVEDKEY, TF_SELECTION, TS_STATUS,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 pub use windows_sys::core::{BOOL, BSTR, GUID, HRESULT};
 
 /// The three methods every COM interface starts with.
@@ -314,7 +315,7 @@ interface!(ITfContext, ITfContextVtbl, 0xaa80e7fd_2021_11d2_93e0_0060b067b86e;
 );
 
 interface!(ITfRange, ITfRangeVtbl, 0xaa80e7ff_2021_11d2_93e0_0060b067b86e;
-    skip GetText;
+    fn GetText(ec: u32, dwflags: u32, pchtext: *mut u16, cchmax: u32, pcch: *mut u32) -> HRESULT;
     fn SetText(ec: u32, dwflags: u32, pchtext: *const u16, cch: i32) -> HRESULT;
     skip GetFormattedText;
     skip GetEmbedded;
@@ -325,7 +326,7 @@ interface!(ITfRange, ITfRangeVtbl, 0xaa80e7ff_2021_11d2_93e0_0060b067b86e;
     skip ShiftEndToRange;
     skip ShiftStartRegion;
     skip ShiftEndRegion;
-    skip IsEmpty;
+    fn IsEmpty(ec: u32, pfempty: *mut BOOL) -> HRESULT;
     fn Collapse(ec: u32, apos: i32) -> HRESULT;
     skip IsEqualStart;
     skip IsEqualEnd;
@@ -379,8 +380,8 @@ interface!(ITfKeystrokeMgr, ITfKeystrokeMgrVtbl, 0xaa80e7f0_2021_11d2_93e0_0060b
     skip KeyUp;
     skip GetPreservedKey;
     skip IsPreservedKey;
-    skip PreserveKey;
-    skip UnpreserveKey;
+    fn PreserveKey(tid: u32, rguid: *const GUID, prekey: *const TF_PRESERVEDKEY, pchdesc: *const u16, cchdesc: u32) -> HRESULT;
+    fn UnpreserveKey(rguid: *const GUID, pprekey: *const TF_PRESERVEDKEY) -> HRESULT;
     skip SetPreservedKeyDescription;
     skip GetPreservedKeyDescription;
     skip SimulatePreservedKey;
@@ -458,6 +459,25 @@ interface!(ITfInputScope, ITfInputScopeVtbl, 0xfde1eaee_6924_4cdf_91e7_da38cff55
     skip GetXML;
 );
 
+interface!(ITfLangBarItemMgr, ITfLangBarItemMgrVtbl, 0xba468c55_9956_4fb1_a59d_52a7dd7cc6aa;
+    skip EnumItems;
+    fn GetItem(rguid: *const GUID, ppitem: *mut *mut c_void) -> HRESULT;
+    fn AddItem(punk: *mut c_void) -> HRESULT;
+    fn RemoveItem(punk: *mut c_void) -> HRESULT;
+    skip AdviseItemSink;
+    skip UnadviseItemSink;
+    skip GetItemFloatingRect;
+    skip GetItemsStatus;
+    skip GetItemNum;
+    skip GetItems;
+    skip AdviseItemsSink;
+    skip UnadviseItemsSink;
+);
+
+interface!(ITfLangBarItemSink, ITfLangBarItemSinkVtbl, 0x57dbe1a0_de25_11d2_afdd_00105a2799b5;
+    fn OnUpdate(dwflags: u32) -> HRESULT;
+);
+
 // -- Interfaces tsubame implements --------------------------------------------
 //
 // For these the vtable structure is what matters; the pointer types and
@@ -512,6 +532,27 @@ interface!(ITfEditSession, ITfEditSessionVtbl, 0xaa80e803_2021_11d2_93e0_0060b06
     fn DoEditSession(ec: u32) -> HRESULT;
 );
 
+interface!(ITfLangBarItem, ITfLangBarItemVtbl, 0x73540d69_edeb_4ee9_96c9_23aa30b25916;
+    fn GetInfo(pinfo: *mut TF_LANGBARITEMINFO) -> HRESULT;
+    fn GetStatus(pdwstatus: *mut u32) -> HRESULT;
+    fn Show(fshow: BOOL) -> HRESULT;
+    fn GetTooltipString(pbstrtooltip: *mut BSTR) -> HRESULT;
+);
+
+// `ITfLangBarItemButton` extends `ITfLangBarItem`: its table starts with
+// the four methods above. The point of a click is passed by value.
+interface!(ITfLangBarItemButton, ITfLangBarItemButtonVtbl, 0x28c7f1d0_de25_11d2_afdd_00105a2799b5;
+    fn GetInfo(pinfo: *mut TF_LANGBARITEMINFO) -> HRESULT;
+    fn GetStatus(pdwstatus: *mut u32) -> HRESULT;
+    fn Show(fshow: BOOL) -> HRESULT;
+    fn GetTooltipString(pbstrtooltip: *mut BSTR) -> HRESULT;
+    fn OnClick(click: i32, pt: POINT, prcarea: *const RECT) -> HRESULT;
+    fn InitMenu(pmenu: *mut c_void) -> HRESULT;
+    fn OnMenuSelect(wid: u32) -> HRESULT;
+    fn GetIcon(phicon: *mut HICON) -> HRESULT;
+    fn GetText(pbstrtext: *mut BSTR) -> HRESULT;
+);
+
 interface!(ITfDisplayAttributeProvider, ITfDisplayAttributeProviderVtbl, 0xfee47777_163c_4769_996a_6e9c50ad8f54;
     fn EnumDisplayAttributeInfo(ppenum: *mut *mut c_void) -> HRESULT;
     fn GetDisplayAttributeInfo(guid: *const GUID, ppinfo: *mut *mut c_void) -> HRESULT;
@@ -531,12 +572,6 @@ interface!(IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfoVtbl, 0x7cef0
     fn Reset() -> HRESULT;
     fn Skip(ulcount: u32) -> HRESULT;
 );
-
-// The parameter types above that are not spelled out: `TF_PRESERVEDKEY`
-// appears only in skipped methods.
-const _: fn() = || {
-    let _ = core::mem::size_of::<TF_PRESERVEDKEY>();
-};
 
 // -- Objects tsubame implements -----------------------------------------------
 

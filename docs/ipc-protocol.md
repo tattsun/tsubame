@@ -520,9 +520,25 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` speaks versions 1 to 3. `InlineClient` makes the requests of
-version 1 only and offers nothing newer, so a newer host serves it as a
-version 1 frontend.
+`Client` speaks versions 1 to 3, `InlineClient` versions 1 and 2 (a
+version 3 host serves it as a version 2 frontend; nothing it needs is
+missing there, since pushed updates are older than version 3).
+`InlineClient` has the requests the Windows
+text service needs: the version 1 requests, and of version 2 `PHRASES`,
+`PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the user data status and
+pushed updates (the user dictionary and the learning switches are the
+command-line tool's business and stay with `Client`, and so does
+`NEURAL_STATUS` of version 3). A version 1 host
+refuses the version 2 requests as unsupported; the connection stays usable,
+and the frontend falls back to what version 1 can do.
+
+A host that does not answer in time is treated differently from one that is
+absent. `Link` then tries nothing for a second, then for twice as long, up
+to a minute, and the connection made after such a pause is on probation:
+connecting and every call get 30 ms instead of the usual deadline until one
+call has been answered. A host that hangs for good therefore costs the
+application's thread one full deadline, and after that 30 ms at ever longer
+intervals, instead of a full deadline at every key.
 
 The rules:
 

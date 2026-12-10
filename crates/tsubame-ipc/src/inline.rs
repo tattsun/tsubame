@@ -41,8 +41,11 @@
 //! [`InlineOptions::default`] allows a call 150 ms and connecting 100 ms.
 //! A healthy host answers in well under a millisecond. A host that hangs
 //! costs one deadline; after that the connection is gone, calls fail
-//! immediately, and [`Link`] spaces its attempts to reconnect further and
-//! further apart.
+//! immediately, and [`Link`] stays away from that host for a second, then
+//! two, doubling up to a minute, and gives each new connection to it only a
+//! fraction of the usual deadline until a call has been answered again
+//! ([`LinkOptions::probation_timeout`]). A host that is absent, or dies, is
+//! another matter and is looked for much sooner: see [`Link`].
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -53,15 +56,16 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PUSH_SEQ, Reply,
-    Request, Setting, Status, Update, Want,
+    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MIN_PROTOCOL_VERSION,
+    PUSH_SEQ, PhraseList, Reply, Request, Setting, Status, TextList, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
-/// The newest protocol version this client speaks. It makes requests of
-/// version 1 only, so that is all it offers: a host that also speaks a newer
-/// version serves it as version 1, exactly as an older host would.
-const MAX_VERSION: u16 = 1;
+/// The newest protocol version this client speaks. Against a host that only
+/// has version 1 the requests of version 2 (phrases, undo, secure input) are
+/// answered with [`ErrorCode::Unsupported`] and the connection stays usable;
+/// [`InlineClient::protocol_version`] says which it is.
+const MAX_VERSION: u16 = 2;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -126,6 +130,19 @@ impl InlineClient {
     /// host, and negotiates the protocol version. Takes at most
     /// [`InlineOptions::connect_timeout`].
     pub fn connect(endpoint: &Endpoint, options: InlineOptions) -> Result<Self, ClientError> {
+        Self::connect_up_to(endpoint, options, MAX_VERSION)
+    }
+
+    /// Like [`InlineClient::connect`], but offers the host no protocol
+    /// version newer than `newest` (which is clamped to the versions this
+    /// client speaks): what a frontend built before that version existed
+    /// does. For tests of how a host serves such a frontend.
+    pub fn connect_up_to(
+        endpoint: &Endpoint,
+        options: InlineOptions,
+        newest: u16,
+    ) -> Result<Self, ClientError> {
+        let newest = newest.clamp(MIN_PROTOCOL_VERSION, MAX_VERSION);
         let started = Instant::now();
         let connection =
             Connection::connect(endpoint, options.connect_timeout).map_err(ClientError::Connect)?;
@@ -146,7 +163,7 @@ impl InlineClient {
 
         let hello = Request::Hello {
             min_version: MIN_PROTOCOL_VERSION,
-            max_version: MAX_VERSION,
+            max_version: newest,
         };
         let budget = options
             .connect_timeout
@@ -154,7 +171,7 @@ impl InlineClient {
             .max(Duration::from_millis(1));
         match client.call_with_timeout(&hello, budget)? {
             Reply::HelloAck { version, state }
-                if (MIN_PROTOCOL_VERSION..=MAX_VERSION).contains(&version) =>
+                if (MIN_PROTOCOL_VERSION..=newest).contains(&version) =>
             {
                 client.version = version;
                 client.engine = state;
@@ -252,6 +269,74 @@ impl InlineClient {
     /// Changes a setting of this connection.
     pub fn configure(&mut self, setting: Setting) -> Result<(), ClientError> {
         self.ack(&Request::Configure(setting))
+    }
+
+    /// Takes back the last commit made on this connection: what it taught
+    /// is unlearned and the left context is as before it.
+    ///
+    /// This and the calls below need protocol 2; an older host refuses them
+    /// with [`ErrorCode::Unsupported`] and the connection stays usable.
+    pub fn undo_commit(&mut self) -> Result<(), ClientError> {
+        self.ack(&Request::UndoCommit)
+    }
+
+    /// The current reading as phrases, the first ones as `fixed` says. With
+    /// `fixed` empty: the best conversion, in phrases. Does not change the
+    /// reading.
+    pub fn phrases(&mut self, fixed: &[FixedPhrase]) -> Result<PhraseList, ClientError> {
+        let request = Request::Phrases {
+            fixed: fixed.to_vec(),
+        };
+        match self.call(&request)? {
+            Reply::Phrases(list) => {
+                self.engine = EngineState::Ready;
+                Ok(list)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a phrases request")),
+        }
+    }
+
+    /// Up to `count` ways to write the last phrase of `fixed`, given the
+    /// phrases before it. Does not change the reading.
+    pub fn phrase_candidates(
+        &mut self,
+        fixed: &[FixedPhrase],
+        count: u8,
+    ) -> Result<TextList, ClientError> {
+        let request = Request::PhraseCandidates {
+            fixed: fixed.to_vec(),
+            count,
+        };
+        match self.call(&request)? {
+            Reply::Texts(list) => {
+                self.engine = EngineState::Ready;
+                Ok(list)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a phrase candidates request")),
+        }
+    }
+
+    /// Tells the host whether this connection is in a place whose text must
+    /// not be kept (a private window). While it is, nothing committed here
+    /// is learned from or kept.
+    pub fn set_secure_input(&mut self, on: bool) -> Result<(), ClientError> {
+        self.configure(Setting::SecureInput(on))
+    }
+
+    /// What the host keeps for the user (counts only), and whether this
+    /// connection is in secure input.
+    pub fn user_data(&mut self) -> Result<UserDataStatus, ClientError> {
+        match self.call(&Request::UserData)? {
+            Reply::UserData(status) => Ok(status),
+            _ => Err(self.protocol_error("unexpected reply to a user data request")),
+        }
+    }
+
+    /// Changes how long the calls made from now on wait for their reply.
+    /// [`Link`] shortens it for a connection to a host that has just failed
+    /// to answer in time.
+    pub fn set_call_timeout(&mut self, timeout: Duration) {
+        self.call_timeout = timeout;
     }
 
     /// Asks the host for its state.
@@ -407,16 +492,17 @@ impl InlineClient {
                 Reply::Candidates(list) => self.revision = Some(list.revision),
                 Reply::Ack { revision } => self.revision = Some(*revision),
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
-                Reply::HelloAck { .. } | Reply::Status(_) | Reply::Error(_) => {}
-                // Replies of versions 2 and 3. This client asks for none of
+                Reply::Phrases(list) => self.revision = Some(list.revision),
+                Reply::Texts(list) => self.revision = Some(list.revision),
+                Reply::HelloAck { .. }
+                | Reply::Status(_)
+                | Reply::Error(_)
+                | Reply::UserData(_) => {}
+                // The user dictionary and the state of the neural lane are
+                // not a frontend's business: this client asks for none of
                 // them, and the call that receives one refuses it as
                 // unexpected.
-                Reply::Phrases(_)
-                | Reply::Texts(_)
-                | Reply::Count { .. }
-                | Reply::Entries(_)
-                | Reply::UserData(_)
-                | Reply::NeuralStatus(_) => {}
+                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
             }
             return Ok(Some(reply));
         }
@@ -532,6 +618,18 @@ pub struct LinkOptions {
     pub retry_min: Duration,
     /// Longest pause between attempts to connect.
     pub retry_max: Duration,
+    /// Shortest pause after a host failed to answer in time (a call or the
+    /// handshake ran into its deadline). Such a host is running and stuck,
+    /// which a new connection does not cure, and every attempt costs the
+    /// thread of the application the user is typing in a deadline: so the
+    /// pauses are long, and double from here.
+    pub stall_min: Duration,
+    /// Longest pause after a host failed to answer in time.
+    pub stall_max: Duration,
+    /// The deadline for connecting to, and for each call on, a connection
+    /// to a host that last failed to answer in time, until one call has
+    /// been answered. A healthy host needs a fraction of it.
+    pub probation_timeout: Duration,
     /// Called when no host is running and one should be started. `None`
     /// means never start one (something else is responsible).
     ///
@@ -552,6 +650,9 @@ impl LinkOptions {
             settings: Vec::new(),
             retry_min: Duration::from_millis(50),
             retry_max: Duration::from_secs(5),
+            stall_min: Duration::from_secs(1),
+            stall_max: Duration::from_secs(60),
+            probation_timeout: Duration::from_millis(30),
             start_host: None,
         }
     }
@@ -565,6 +666,9 @@ impl fmt::Debug for LinkOptions {
             .field("settings", &self.settings)
             .field("retry_min", &self.retry_min)
             .field("retry_max", &self.retry_max)
+            .field("stall_min", &self.stall_min)
+            .field("stall_max", &self.stall_max)
+            .field("probation_timeout", &self.probation_timeout)
             .field("start_host", &self.start_host.is_some())
             .finish()
     }
@@ -595,6 +699,14 @@ impl fmt::Debug for LinkOptions {
 ///   once. If connections keep dying young (under 30 seconds), the pauses
 ///   apply, so that a host that greets and then drops its frontends is not
 ///   reconnected to in a tight loop.
+/// * **The host does not answer in time** (a call or the handshake hits its
+///   deadline). The host is there and stuck. Nothing is tried for
+///   [`LinkOptions::stall_min`], then twice as long, up to
+///   [`LinkOptions::stall_max`]; and the connection made after such a pause
+///   is on probation: connecting and every call get only
+///   [`LinkOptions::probation_timeout`] until one call has been answered.
+///   A host that hangs for good therefore costs the caller's thread one
+///   full deadline, and after that a short one at ever longer intervals.
 ///
 /// A new connection is a new composition context: the host kept nothing
 /// from the old one. [`Link::generation`] changes whenever that happens, so
@@ -617,6 +729,14 @@ pub struct Link {
     connected_at: Option<Instant>,
     last_spawn: Option<Instant>,
     spawn_pause: Duration,
+    /// The pause that followed the last time the host did not answer in
+    /// time; zero if it has been answering.
+    stall_pause: Duration,
+    /// The host last failed to answer in time and has not answered a call
+    /// since: connections to it get short deadlines.
+    probation: bool,
+    /// Number of times the host did not answer in time.
+    stalls: u64,
     /// The latest time the caller has told us.
     last_now: Instant,
 }
@@ -648,6 +768,9 @@ impl Link {
             connected_at: None,
             last_spawn: None,
             spawn_pause: Duration::ZERO,
+            stall_pause: Duration::ZERO,
+            probation: false,
+            stalls: 0,
             last_now: Instant::now(),
         }
     }
@@ -666,14 +789,18 @@ impl Link {
         if self.forbidden || self.not_before.is_some_and(|at| now < at) {
             return self.state;
         }
-        let attempt = InlineClient::connect(&self.options.endpoint, self.options.client).and_then(
-            |mut client| {
+        let mut options = self.options.client;
+        if self.probation {
+            options.call_timeout = options.call_timeout.min(self.options.probation_timeout);
+            options.connect_timeout = options.connect_timeout.min(self.options.probation_timeout);
+        }
+        let attempt =
+            InlineClient::connect(&self.options.endpoint, options).and_then(|mut client| {
                 for setting in &self.options.settings {
                     client.configure(setting.clone())?;
                 }
                 Ok(client)
-            },
-        );
+            });
         match attempt {
             Ok(client) => self.connected(now, client),
             Err(error) => self.failed(now, &error),
@@ -696,8 +823,22 @@ impl Link {
             return Err(ClientError::Disconnected);
         };
         let result = call(client);
-        if matches!(&result, Err(e) if e.is_fatal()) || !client.is_connected() {
+        if matches!(&result, Err(ClientError::TimedOut)) {
+            self.stalled(now);
+        } else if matches!(&result, Err(e) if e.is_fatal()) || !client.is_connected() {
             self.connection_ended(now);
+        } else if result.is_ok() {
+            if self.probation {
+                // It answers again: the usual deadline from here on.
+                self.probation = false;
+                client.set_call_timeout(self.options.client.call_timeout);
+            }
+            if self
+                .connected_at
+                .is_some_and(|since| now.saturating_duration_since(since) >= HEALTHY_AFTER)
+            {
+                self.stall_pause = Duration::ZERO;
+            }
         }
         result
     }
@@ -736,6 +877,12 @@ impl Link {
         self.client.as_mut().filter(|client| client.is_connected())
     }
 
+    /// Number of times the host was there and did not answer in time, since
+    /// this link was created.
+    pub fn stalls(&self) -> u64 {
+        self.stalls
+    }
+
     /// When a [`Link::poll`] would next try to connect: `None` while there
     /// is a connection, and also when the link is blocked for good. An
     /// instant that is not in the future means "at the next poll".
@@ -770,6 +917,7 @@ impl Link {
             self.short_lived = 0;
             self.pause = self.options.retry_min;
             self.spawn_pause = Duration::ZERO;
+            self.stall_pause = Duration::ZERO;
             self.not_before = None;
             return;
         }
@@ -786,12 +934,32 @@ impl Link {
         self.short_lived = self.short_lived.saturating_add(1);
     }
 
+    /// The host is there and did not answer within the deadline. The
+    /// connection, if there was one, is gone (the state of the composition
+    /// on the host is unknown); the next one is not attempted for a long
+    /// while and gets short deadlines.
+    fn stalled(&mut self, now: Instant) {
+        self.client = None;
+        self.connected_at = None;
+        self.state = LinkState::Connecting;
+        self.stalls += 1;
+        self.probation = true;
+        self.stall_pause =
+            (self.stall_pause * 2).clamp(self.options.stall_min, self.options.stall_max);
+        self.not_before = Some(now + self.stall_pause);
+    }
+
     /// Records a failed attempt to connect and decides when the next one
     /// may be made.
     fn failed(&mut self, now: Instant, error: &ClientError) {
         self.last_error = Some(describe(error));
         self.state = LinkState::Connecting;
         match error {
+            // The host exists and does not answer: the handshake or one of
+            // the settings ran into its deadline.
+            ClientError::TimedOut | ClientError::Connect(TransportError::TimedOut) => {
+                self.stalled(now);
+            }
             // This process must not use a host, and will not become another
             // process: there is nothing to wait for.
             ClientError::Connect(TransportError::Forbidden(_)) => {
@@ -898,10 +1066,54 @@ mod tests {
         assert_eq!(link.last_error(), Some("no engine host is running"));
         assert_eq!(starts.load(Ordering::SeqCst), 0);
 
-        // Other failures (a host that does not greet in time) do the same.
+        // Other failures (a host that breaks the protocol) do the same.
         let (mut link, _) = new_link(false);
-        assert_eq!(pause_after(&mut link, t, &ClientError::TimedOut), 50 * MS);
-        assert_eq!(pause_after(&mut link, t, &ClientError::TimedOut), 100 * MS);
+        let broken = ClientError::Protocol("the test says so");
+        assert_eq!(pause_after(&mut link, t, &broken), 50 * MS);
+        assert_eq!(pause_after(&mut link, t, &broken), 100 * MS);
+    }
+
+    #[test]
+    fn a_host_that_does_not_answer_is_left_alone_for_ever_longer() {
+        let (mut link, starts) = new_link(true);
+        let t = Instant::now();
+        let sec = Duration::from_secs(1);
+        // Whether it is the handshake or the transport that ran out of
+        // time: seconds, not milliseconds, and doubling up to a minute.
+        let busy = ClientError::Connect(TransportError::TimedOut);
+        let pauses: Vec<Duration> = [
+            &ClientError::TimedOut,
+            &busy,
+            &ClientError::TimedOut,
+            &busy,
+            &busy,
+            &busy,
+            &busy,
+            &busy,
+        ]
+        .into_iter()
+        .map(|error| pause_after(&mut link, t, error))
+        .collect();
+        assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 60, 60].map(|s| s * sec));
+        assert_eq!(link.stalls(), 8);
+        assert!(link.probation);
+        // A host that is there is not started a second time.
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        assert_eq!(link.state(), LinkState::Connecting);
+
+        // A call that times out on a live connection counts the same.
+        let (mut link, _) = new_link(false);
+        link.connected_at = Some(t);
+        link.state = LinkState::Connected;
+        link.stalled(t + sec);
+        assert_eq!(link.next_attempt(), Some(t + 2 * sec));
+        assert!(link.probation);
+        // A connection that then lasts makes the next stall a first one.
+        link.connected_at = Some(t + 2 * sec);
+        link.state = LinkState::Connected;
+        link.connection_ended(t + 40 * sec);
+        link.stalled(t + 41 * sec);
+        assert_eq!(link.next_attempt(), Some(t + 42 * sec));
     }
 
     #[test]

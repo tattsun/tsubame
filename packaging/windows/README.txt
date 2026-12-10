@@ -35,6 +35,17 @@ Quick start (elevated Windows PowerShell, in this directory):
 
   powershell -ExecutionPolicy Bypass -File .\install.ps1
 
+Your own words (ordinary PowerShell, not elevated; the file is what Google
+Japanese Input's Dictionary Tool writes with Tools > Export):
+
+  & "$env:ProgramFiles\tsubame\tools\tsubame.exe" userdict import exported.txt --dry-run
+  & "$env:ProgramFiles\tsubame\tools\tsubame.exe" userdict import exported.txt
+
+Your user dictionary and what tsubame learned from your corrections are kept
+in %LOCALAPPDATA%\tsubame and nowhere else. To delete them: end
+tsubame-host.exe in Task Manager and delete that directory. Uninstalling
+does not delete it. See docs\windows-testing.md, "Your own words".
+
 To remove:
 
   powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"

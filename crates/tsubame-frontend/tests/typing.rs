@@ -114,33 +114,26 @@ fn a_sentence_is_split_into_segments_that_take_the_focus_in_turn() {
     assert_eq!(rig.preedit(), "[猫が]|肴を|食べる");
     rig.key(Key::End);
     assert_eq!(rig.preedit(), "猫が|肴を|[食べる]");
-    // Resizing a segment is not there yet; the keys are swallowed.
-    let out = rig.press(KeyEvent::shifted(Key::Left));
-    assert!(out.eaten && !out.changed);
-
     rig.key(Key::Enter);
     assert_eq!(rig.document, "猫が肴を食べる");
 }
 
 #[test]
-fn the_host_sees_the_commit_against_the_whole_reading() {
+fn the_host_keeps_the_reading_while_candidates_are_looked_up() {
     let mut rig = Rig::new();
     rig.type_keys("nekoga");
-    rig.key(Key::Space);
     rig.take_calls();
-    rig.key(Key::Space); // looks up the segment's candidates
-    assert_eq!(rig.take_calls(), [Call::SetReading("ねこが".to_string())]);
+    rig.key(Key::Space);
+    assert_eq!(rig.take_calls(), [Call::Phrases(vec![])]);
+    rig.key(Key::Space); // looks up the phrase's candidates
+    assert_eq!(rig.take_calls(), [Call::PhraseCandidates(vec![(3, None)])]);
+    // Once per phrase: walking the list asks nothing.
+    rig.key(Key::Space);
+    rig.key(Key::Up);
+    assert_eq!(rig.take_calls(), []);
     rig.key(Key::Enter);
-    let calls = rig.take_calls();
-    // Whatever was looked up in between, the reading is put back before
-    // the commit, so that the host can pair the two.
-    assert_eq!(
-        calls,
-        [
-            Call::SetReading("ねこが".to_string()),
-            Call::Commit(rig.document.clone())
-        ]
-    );
+    // The host still has the whole reading, and pairs the commit with it.
+    assert_eq!(rig.take_calls(), [Call::Commit(rig.document.clone())]);
 }
 
 #[test]
@@ -172,7 +165,7 @@ fn digits_pick_from_the_open_window() {
     assert!(rig.machine.candidates().is_some());
     // 0 picks nothing: it is typed, like any other character.
     rig.key(Key::Char('0'));
-    assert_eq!(rig.preedit(), "0");
+    assert_eq!(rig.preedit(), "０");
 }
 
 #[test]
@@ -182,7 +175,7 @@ fn a_digit_without_a_window_is_typed() {
     rig.key(Key::Space);
     rig.key(Key::Char('2'));
     assert_eq!(rig.document, "猫");
-    assert_eq!(rig.preedit(), "2");
+    assert_eq!(rig.preedit(), "２");
     assert_eq!(rig.machine.phase(), Phase::Composing);
 }
 
@@ -246,7 +239,6 @@ fn escape_and_backspace_leave_a_conversion() {
         let mut rig = Rig::new();
         rig.type_keys("neko");
         rig.key(Key::Space);
-        rig.key(Key::Space); // the host's reading is now the segment's
         rig.key(key);
         assert_eq!(rig.preedit(), "ねこ");
         assert_eq!(rig.machine.phase(), Phase::Composing);
@@ -306,36 +298,31 @@ fn function_keys_write_kana() {
     assert_eq!(rig.preedit(), "[ねこ]");
     rig.key(Key::NonConvert);
     assert_eq!(rig.preedit(), "[ネコ]");
-    // The engine's candidates are still reachable from there.
+    // Nothing was converted yet: Space still does that.
+    assert!(rig.machine.candidates().is_none());
     rig.key(Key::Space);
-    assert!(rig.page().items.contains(&"猫".to_string()));
-    rig.key(Key::Escape);
+    assert_eq!(rig.preedit(), "[猫]");
+    assert!(rig.machine.candidates().is_none());
     rig.key(Key::Hiragana);
     rig.key(Key::Enter);
     assert_eq!(rig.document, "ねこ");
 
     // In a conversion they apply to the focused segment.
+    let mut rig = Rig::new();
     rig.type_keys("nekogasakanawo");
     rig.key(Key::Space);
     rig.key(Key::Right);
     rig.key(Key::Katakana);
     assert_eq!(rig.preedit(), "猫が|[サカナヲ]");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "ねこ猫がサカナヲ");
+    assert_eq!(rig.document, "猫がサカナヲ");
 }
 
 #[test]
 fn keys_the_composition_has_no_use_for() {
     let mut rig = Rig::new();
-    // Nothing composed: everything but characters passes.
-    for key in [
-        Key::Space,
-        Key::Enter,
-        Key::Left,
-        Key::Tab,
-        Key::Escape,
-        Key::Delete,
-    ] {
+    // Nothing composed: everything but characters and Space passes.
+    for key in [Key::Enter, Key::Left, Key::Tab, Key::Escape, Key::Delete] {
         assert!(!rig.key(key).eaten, "{key:?}");
     }
     assert!(!rig.key(Key::Modifier).eaten);
@@ -351,19 +338,32 @@ fn keys_the_composition_has_no_use_for() {
     };
     assert!(!rig.press(ctrl_c).eaten);
     assert!(!rig.press(alt_f).eaten);
-    assert_eq!(rig.document, " cf", "the rig's document types what passes");
-    rig.document.clear();
+    assert_eq!(rig.document, "");
 
     // While composing, and while converting: swallowed without effect,
     // except bare modifiers, unknown keys and Alt combinations.
     rig.type_keys("neko");
     for round in 0..2 {
-        for key in [Key::Left, Key::Tab, Key::Delete, Key::Home] {
-            if round == 1 && key != Key::Tab && key != Key::Delete {
-                continue; // Left and Home move the focus in a conversion
+        // The cursor is at the end: nothing behind it to delete or to
+        // move over.
+        for key in [Key::Tab, Key::Delete, Key::Right, Key::End, Key::Up] {
+            if round == 1 && key != Key::Delete {
+                // In a conversion the arrows move the focus or walk the
+                // candidates, as Tab does.
+                continue;
             }
             let out = rig.key(key);
             assert!(out.eaten && !out.changed, "{key:?}");
+        }
+        if round == 0 {
+            // The arrows with Shift or Ctrl mean nothing while typing.
+            let out = rig.press(KeyEvent::shifted(Key::Left));
+            assert!(out.eaten && !out.changed);
+            let out = rig.press(KeyEvent {
+                ctrl: true,
+                ..KeyEvent::plain(Key::Left)
+            });
+            assert!(out.eaten && !out.changed);
         }
         let out = rig.press(ctrl_c);
         assert!(out.eaten && !out.changed);
@@ -394,6 +394,19 @@ fn switching_between_japanese_and_direct_input() {
     assert!(out.eaten && out.mode_changed);
     rig.type_keys("neko");
     assert_eq!(rig.preedit(), "ねこ");
+
+    // 変換 switches Japanese input on from direct input, and converts
+    // otherwise.
+    rig.key(Key::Enter);
+    rig.key(Key::ModeOff);
+    assert!(!rig.machine.is_open());
+    let out = rig.key(Key::Convert);
+    assert!(out.eaten && out.mode_changed);
+    assert!(rig.machine.is_open());
+    assert!(!rig.key(Key::Convert).eaten, "nothing to convert");
+    rig.document.clear();
+    rig.document.push_str("neko ");
+    rig.type_keys("neko");
 
     // Switching in the middle of a composition commits it first.
     let out = rig.key(Key::ToggleMode);
@@ -433,7 +446,8 @@ fn a_secure_field_gets_nothing_and_tells_nothing() {
     ] {
         assert!(!rig.key(key).eaten, "{key:?}");
     }
-    assert_eq!(rig.document, "hunter2 ");
+    // (The rig's document does what an application does with Backspace.)
+    assert_eq!(rig.document, "hunter2");
     assert_eq!(rig.preedit(), "");
     assert_eq!(rig.take_calls(), []);
     assert_eq!(rig.engine.questions, 0, "the engine was not even asked");
@@ -442,23 +456,6 @@ fn a_secure_field_gets_nothing_and_tells_nothing() {
     rig.machine.enter(Policy::Normal, &mut rig.engine);
     rig.type_keys("neko");
     assert_eq!(rig.preedit(), "ねこ");
-}
-
-#[test]
-fn a_private_field_composes_but_reports_no_commit() {
-    let mut rig = Rig::new();
-    rig.machine.enter(Policy::Private, &mut rig.engine);
-    rig.take_calls();
-    rig.type_keys("neko");
-    rig.key(Key::Space);
-    rig.key(Key::Enter);
-    assert_eq!(rig.document, "猫");
-    let calls = rig.take_calls();
-    assert!(
-        calls.iter().all(|call| !matches!(call, Call::Commit(_))),
-        "{calls:?}"
-    );
-    assert_eq!(calls.last(), Some(&Call::Cancel));
 }
 
 #[test]
@@ -544,12 +541,12 @@ fn entering_a_new_place_drops_a_composition_that_was_left_behind() {
 }
 
 #[test]
-fn uppercase_digits_and_punctuation_go_through_the_composer() {
+fn digits_and_punctuation_go_through_the_composer() {
     let mut rig = Rig::new();
     rig.type_keys("a1,.");
-    assert_eq!(rig.preedit(), "あ1、。");
+    assert_eq!(rig.preedit(), "あ１、。");
     rig.key(Key::Enter);
     rig.type_keys("NEKO");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "あ1、。NEKO");
+    assert_eq!(rig.document, "あ１、。NEKO");
 }

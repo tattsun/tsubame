@@ -5,8 +5,10 @@
 # The output contains nothing that was typed: this script reads no document,
 # no clipboard and no keyboard state, and tsubame keeps no log of input. It
 # does contain the Windows version, the file hashes of the installation, the
-# language tags and keyboard identifiers of your language list, and process
-# identifiers of the engine host. Read it before you post it anywhere.
+# language tags and keyboard identifiers of your language list, process
+# identifiers of the engine host, and how many entries your user dictionary
+# and the learning data have (never the entries). Read it before you post it
+# anywhere.
 #
 #     -Trace On | Off    (elevated) switch the text service's debug output
 #                        on or off; it carries fixed messages and numbers
@@ -155,6 +157,40 @@ if (Test-Path -LiteralPath $hostExe) {
     $answer = & $hostExe status 2>&1 | Out-String
     Write-Output ("status (exit code {0}):" -f $LASTEXITCODE)
     Write-Output $answer.TrimEnd()
+}
+
+Section 'User data'
+# Sizes and counts only. These files hold the user's own words and which
+# conversions they corrected; nothing of their content is printed.
+$data = $null
+if ($env:LOCALAPPDATA) { $data = Join-Path $env:LOCALAPPDATA 'tsubame' }
+if ($data -and (Test-Path -LiteralPath $data)) {
+    Write-Output 'directory: %LOCALAPPDATA%\tsubame (present)'
+    foreach ($file in @('user-dictionary.tsv', 'learning.tsv')) {
+        $path = Join-Path $data $file
+        if (Test-Path -LiteralPath $path) {
+            try {
+                $lines = @(Get-Content -LiteralPath $path -ErrorAction Stop |
+                    Where-Object { $_ -and -not $_.StartsWith('#') }).Count
+                Write-Output ("{0,-22} {1,10} bytes, {2} entries" -f $file, (Get-Item -LiteralPath $path).Length, $lines)
+            } catch {
+                Write-Output ("{0,-22} present, could not be read" -f $file)
+            }
+        } else {
+            Write-Output ("{0,-22} none" -f $file)
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $data 'learning.off')) {
+        Write-Output 'learning: switched off'
+    } else {
+        Write-Output 'learning: on'
+    }
+    $aside = @(Get-ChildItem -LiteralPath $data -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*.damaged' -or $_.Name -like '*.before-repair' }).Count
+    Write-Output "files set aside as damaged: $aside"
+    Write-Output 'to delete everything: stop tsubame-host.exe, then delete that directory'
+} else {
+    Write-Output 'directory: %LOCALAPPDATA%\tsubame (not there: nothing has been kept for this account)'
 }
 
 Section 'Trace'
