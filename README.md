@@ -71,6 +71,9 @@ comparing two numbers.
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process. |
+| `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
+| `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; not yet used by a person, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
+| `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
@@ -173,6 +176,10 @@ cargo build --release
 target/release/tsubame-host serve --dict data/tsubame.dic   # in one terminal
 target/release/tsubame-host status                          # in another
 ```
+
+(On Windows the host has no console window, so that starting it in the
+background shows nothing; its output appears when redirected, for example
+`tsubame-host status | more`.)
 
 * **Protocol.** Versioned, length-prefixed binary messages: keys or a reading
   in, the composition and candidates out, commit, cancel, left context,
@@ -728,14 +735,21 @@ boundary) is left to the frontends.
   model through the same file handle the runtime then reads from, and refuses
   to load a file whose hash is not the pinned one. The SHA-256 is a small
   module in this repository, tested against the standard vectors.
-* `unsafe` is confined to three places: the call that maps the dictionary
+* `unsafe` is confined to four places: the call that maps the dictionary
   file (all reads from the map are bounds-checked); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
-  comment saying why it is sound; and the module that calls the llama.cpp
+  comment saying why it is sound; the module that calls the llama.cpp
   shim (`tsubame-neural/src/llama.rs`; the rest of that crate denies
-  `unsafe`). The protocol, the client and the host contain none. (The
-  Windows access-control tests also call the system directly, to start
-  processes at a lower integrity level.)
+  `unsafe`); and the Windows text service, which is `unsafe` where the
+  Windows API requires it. The protocol, the clients, the host and the
+  frontend state machine contain none. (The Windows access-control tests
+  also call the system directly, to start processes at a lower integrity
+  level.)
+* The Windows text service declares the COM interfaces it needs by hand
+  over `windows-sys` instead of pulling in the `windows` crate and its
+  procedural macros (sixteen more packages); the declarations are checked
+  mechanically against Microsoft's own in CI. The reasoning is in
+  [`docs/windows-frontend.md`](docs/windows-frontend.md).
 * The fuzzing runtime is a development tool with its own lockfile under
   `fuzz/`; it is not a dependency of any tsubame crate.
 * Nothing in tsubame performs network access, with or without the neural
@@ -780,8 +794,11 @@ No code was taken from other input methods.
   cache between keystrokes, results tagged for the frontends to patch the
   displayed draft.
 * **M3:** macOS frontend (Swift + InputMethodKit).
-* **M4:** Windows frontend (a Rust TSF DLL talking to the engine host),
-  including a decision on input in sandboxed (AppContainer) applications.
+* **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
+  A first version exists and passes an automated end-to-end test on CI, but
+  has not been used by a person yet; the options for sandboxed
+  (AppContainer) applications are laid out in
+  [`docs/windows-frontend.md`](docs/windows-frontend.md) for a decision.
 * **Later:** learning from history, and training tsubame's own model.
 
 ## License

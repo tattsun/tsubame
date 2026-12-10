@@ -1,0 +1,33 @@
+//! The platform-independent half of a tsubame frontend.
+//!
+//! A frontend is the part of tsubame that lives inside an application. On
+//! Windows that is a text service DLL loaded into every process the user
+//! types in, where a bug can freeze or crash somebody else's program and
+//! where nothing can be tested without a Windows desktop. So the frontend
+//! is split in two:
+//!
+//! * this crate decides **what a key does and what is displayed**: the
+//!   composition state machine ([`machine`]), the keys it understands
+//!   ([`key`]), what it shows ([`view`]) and how it talks to the engine
+//!   host ([`engine`]). It is pure, safe Rust with no operating-system
+//!   calls, and its tests type through a real engine host on any platform;
+//! * the platform layer (`tsubame-tsf` on Windows) only translates: key
+//!   messages into [`key::KeyEvent`]s, [`machine::Outcome`]s into edits of
+//!   the application's document, [`view::CandidatePage`]s into a window.
+//!
+//! Nothing here logs, and every type that holds typed or converted text
+//! prints its size, not its contents, under `Debug`.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod engine;
+pub mod kana;
+pub mod key;
+pub mod machine;
+pub mod view;
+
+pub use engine::{Engine, EngineError, HostEngine};
+pub use key::{Key, KeyEvent, RawKey, translate};
+pub use machine::{Machine, Outcome, Phase, Policy};
+pub use view::{CandidatePage, Preedit, Span, SpanStyle};

@@ -1,0 +1,159 @@
+# Installs tsubame on this machine. Run from an elevated Windows PowerShell,
+# in the directory this script is in:
+#
+#     powershell -ExecutionPolicy Bypass -File .\install.ps1
+#
+# What it does:
+#   1. copies the files to "%ProgramFiles%\tsubame" (writable by
+#      administrators only; the text service runs inside other programs,
+#      including elevated ones, so its files must not be writable by others),
+#   2. registers the text service, 64-bit and 32-bit, with regsvr32,
+#   3. makes the engine host start when a user signs in.
+#
+# It does not change any user's keyboard list unless -AddToLanguageList is
+# given: see docs\windows-testing.md for how to select tsubame.
+#
+# Keep this file ASCII-only: Windows PowerShell 5.1 reads a script without a
+# byte order mark in the system's legacy code page.
+
+[CmdletBinding()]
+param(
+    # Also add tsubame to the Japanese keyboards of the user running the
+    # script (adding Japanese to the language list if needed).
+    [switch]$AddToLanguageList,
+    # Do not start the engine host at sign-in; the text service starts it
+    # when first used instead.
+    [switch]$NoAutostart
+)
+
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+
+$Clsid = '{5D2A4971-57DA-45F1-975C-4A413454E9F7}'
+$ProfileGuid = '{3517F251-76BE-44A2-81E0-D582196CAE09}'
+$RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$RunName = 'tsubame-host'
+
+function Fail([string]$Message) {
+    Write-Host "error: $Message" -ForegroundColor Red
+    exit 1
+}
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Fail 'this script must be run from an elevated PowerShell ("Run as administrator").'
+}
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+    if ($env:PROCESSOR_ARCHITEW6432 -eq 'AMD64') {
+        Fail 'run this from the 64-bit PowerShell, not the 32-bit one.'
+    }
+    Fail "this build is for 64-bit Intel/AMD Windows; this machine reports $env:PROCESSOR_ARCHITECTURE."
+}
+
+$Source = $PSScriptRoot
+$Dest = Join-Path $env:ProgramFiles 'tsubame'
+$Files = @(
+    'tsubame-host.exe',
+    'tsubame.dic',
+    'x64\tsubame_tsf.dll',
+    'x86\tsubame_tsf.dll'
+)
+foreach ($file in $Files) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Source $file))) {
+        Fail "missing file next to this script: $file"
+    }
+}
+
+Write-Host "Installing tsubame to $Dest"
+
+# A host that is running keeps its files open.
+Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object {
+    try { $_ | Stop-Process -Force } catch { }
+}
+Start-Sleep -Milliseconds 300
+
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x64') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x86') | Out-Null
+
+# Left-overs of earlier upgrades that could not be deleted then.
+Get-ChildItem -LiteralPath $Dest -Recurse -Filter '*.old-*' -ErrorAction SilentlyContinue |
+    ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch { } }
+
+function Install-File([string]$Relative) {
+    $from = Join-Path $Source $Relative
+    $to = Join-Path $Dest $Relative
+    if (Test-Path -LiteralPath $to) {
+        try {
+            Remove-Item -LiteralPath $to -Force
+        } catch {
+            # In use (a DLL loaded into running programs). A file in use
+            # can still be renamed; programs started from now on load the
+            # new one.
+            $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+            Rename-Item -LiteralPath $to -NewName ((Split-Path $to -Leaf) + ".old-$stamp")
+            Write-Host "  $Relative is in use; programs that are running keep the old version until restarted"
+        }
+    }
+    Copy-Item -LiteralPath $from -Destination $to -Force
+}
+
+foreach ($file in $Files) { Install-File $file }
+
+# Everything else in the package (scripts, notices, tools) is optional.
+foreach ($extra in @('install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'README.txt', 'BUILD-INFO.txt')) {
+    if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
+}
+foreach ($dir in @('licenses', 'tools', 'docs')) {
+    $from = Join-Path $Source $dir
+    if (Test-Path -LiteralPath $from) {
+        Copy-Item -LiteralPath $from -Destination $Dest -Recurse -Force
+    }
+}
+
+function Register-Dll([string]$Regsvr32, [string]$Dll) {
+    $process = Start-Process -FilePath $Regsvr32 -ArgumentList @('/s', ('"' + $Dll + '"')) -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        Fail "regsvr32 failed for $Dll (exit code $($process.ExitCode))"
+    }
+}
+
+Write-Host 'Registering the text service (64-bit and 32-bit)'
+Register-Dll (Join-Path $env:SystemRoot 'System32\regsvr32.exe') (Join-Path $Dest 'x64\tsubame_tsf.dll')
+Register-Dll (Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe') (Join-Path $Dest 'x86\tsubame_tsf.dll')
+
+if ($NoAutostart) {
+    Remove-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue
+} else {
+    $hostExe = Join-Path $Dest 'tsubame-host.exe'
+    $dict = Join-Path $Dest 'tsubame.dic'
+    $command = '"' + $hostExe + '" serve --dict "' + $dict + '" --quiet'
+    Set-ItemProperty -Path $RunKey -Name $RunName -Value $command
+    Write-Host 'The engine host will start when a user signs in'
+}
+
+if ($AddToLanguageList) {
+    $tip = '0411:' + $Clsid + $ProfileGuid
+    $list = Get-WinUserLanguageList
+    $japanese = $list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' } | Select-Object -First 1
+    if (-not $japanese) {
+        $list.Add('ja-JP')
+        $japanese = $list[$list.Count - 1]
+    }
+    if (-not ($japanese.InputMethodTips -contains $tip)) {
+        $japanese.InputMethodTips.Add($tip)
+    }
+    Set-WinUserLanguageList -LanguageList $list -Force
+    Write-Host 'Added tsubame to the Japanese keyboards of the current user'
+}
+
+Write-Host ''
+Write-Host 'Done. Next:'
+if (-not $AddToLanguageList) {
+    Write-Host '  1. Settings > Time & language > Language & region > Japanese > ... > Language options'
+    Write-Host '     > Keyboards > Add a keyboard > tsubame   (add Japanese as a language first if it is not there)'
+}
+Write-Host '  - Switch input methods with Win+Space; switch back the same way if anything misbehaves.'
+Write-Host '  - Programs that were already running pick tsubame up after they are restarted.'
+Write-Host '  - To remove everything: uninstall.ps1 in the same directory.'

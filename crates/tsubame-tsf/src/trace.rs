@@ -1,0 +1,354 @@
+//! Diagnostics that cannot contain what the user types.
+//!
+//! Everything recorded here is a count, a duration or one of a few fixed
+//! states. No function in this module accepts text from a document, a key
+//! code or a character, so there is nothing typed to leak however the
+//! diagnostics are used:
+//!
+//! * the counters, states and timings are kept per process and can be read
+//!   with the DLL's exported `TsubameDiagnostics` function (the test probe
+//!   does) as a few lines of ASCII;
+//! * if the administrator sets the `Trace` value under
+//!   `HKEY_LOCAL_MACHINE\SOFTWARE\tsubame` to 1, fixed messages with a
+//!   number are also written with `OutputDebugStringW`, where a debugger or
+//!   a debug-output viewer can show them. Only an administrator can write
+//!   that key, so an unprivileged program cannot switch this on for others.
+
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::time::Duration;
+
+use tsubame_frontend::{Phase, Policy};
+use tsubame_ipc::client::LinkState;
+use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
+
+use crate::com::wide;
+
+/// Things that are counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Counter {
+    /// The text service was activated on a thread.
+    Activations,
+    /// The text service was deactivated on a thread.
+    Deactivations,
+    /// The place that has the focus changed.
+    FocusChanges,
+    /// A key press was looked at.
+    Keys,
+    /// A key press was consumed.
+    KeysEaten,
+    /// A key press was consumed only because that had been promised when
+    /// the key was tested; it did nothing.
+    KeysSwallowed,
+    /// An edit session ran.
+    EditSessions,
+    /// The application refused an edit session.
+    EditsRefused,
+    /// A step of an edit failed.
+    EditFailures,
+    /// A composition was started in a document.
+    CompositionsStarted,
+    /// The application ended a composition.
+    CompositionsTerminated,
+    /// Text was committed to a document.
+    Commits,
+    /// A panic was caught.
+    Panics,
+    /// The engine host was started.
+    HostStarts,
+    /// Starting the engine host failed.
+    HostStartFailures,
+    /// A call arrived while the service was busy and was turned away.
+    Reentered,
+    /// A call arrived on a thread that does not own the service.
+    WrongThread,
+    /// The focus went to a place where nothing may be composed.
+    PolicyDisabled,
+    /// The focus went to a private field.
+    PolicyPrivate,
+    /// The focus went to an ordinary field.
+    PolicyNormal,
+    /// The candidate window was shown or moved.
+    WindowShown,
+    /// The application could not say where the text is.
+    NoLayout,
+}
+
+const COUNTERS: usize = Counter::NoLayout as usize + 1;
+
+const COUNTER_NAMES: [&str; COUNTERS] = [
+    "activations",
+    "deactivations",
+    "focus_changes",
+    "keys",
+    "keys_eaten",
+    "keys_swallowed",
+    "edit_sessions",
+    "edits_refused",
+    "edit_failures",
+    "compositions_started",
+    "compositions_terminated",
+    "commits",
+    "panics",
+    "host_starts",
+    "host_start_failures",
+    "reentered",
+    "wrong_thread",
+    "policy_disabled",
+    "policy_private",
+    "policy_normal",
+    "window_shown",
+    "no_layout",
+];
+
+static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
+
+/// Adds one to a counter.
+pub fn count(counter: Counter) {
+    COUNTS[counter as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Things that are timed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Timer {
+    /// Answering whether a key would be consumed.
+    KeyTest,
+    /// Handling a consumed key press from start to finish: the request to
+    /// the engine host, and, when the application grants the edit at once,
+    /// updating the document and the candidate window.
+    KeyDown,
+    /// One edit session.
+    Edit,
+    /// Reacting to a change of focus.
+    Focus,
+}
+
+const TIMERS: usize = Timer::Focus as usize + 1;
+const TIMER_NAMES: [&str; TIMERS] = ["key_test", "key_down", "edit", "focus"];
+
+/// Upper bounds of the histogram buckets, in microseconds. The last bucket
+/// has none.
+const BOUNDS_US: [u64; 14] = [
+    25, 50, 100, 200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600, 51_200, 102_400, 204_800,
+];
+const BUCKETS: usize = BOUNDS_US.len() + 1;
+
+struct Histogram {
+    buckets: [AtomicU32; BUCKETS],
+    total_us: AtomicU64,
+    max_us: AtomicU64,
+}
+
+static TIMES: [Histogram; TIMERS] = [const {
+    Histogram {
+        buckets: [const { AtomicU32::new(0) }; BUCKETS],
+        total_us: AtomicU64::new(0),
+        max_us: AtomicU64::new(0),
+    }
+}; TIMERS];
+
+/// Records how long something took.
+pub fn time(timer: Timer, took: Duration) {
+    let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+    let histogram = &TIMES[timer as usize];
+    let bucket = BOUNDS_US
+        .iter()
+        .position(|bound| micros <= *bound)
+        .unwrap_or(BUCKETS - 1);
+    histogram.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+    histogram.total_us.fetch_add(micros, Ordering::Relaxed);
+    histogram.max_us.fetch_max(micros, Ordering::Relaxed);
+}
+
+static LINK: AtomicU8 = AtomicU8::new(0);
+static ENGINE: AtomicU8 = AtomicU8::new(0);
+static OPEN: AtomicU8 = AtomicU8::new(0);
+static PHASE: AtomicU8 = AtomicU8::new(0);
+static POLICY: AtomicU8 = AtomicU8::new(0);
+
+/// The state of the text service that last handled an event in this
+/// process.
+#[derive(Debug, Clone, Copy)]
+pub struct Gauges {
+    /// The connection to the engine host.
+    pub link: LinkState,
+    /// Whether the engine could convert when last asked.
+    pub engine: bool,
+    /// Japanese input (true) or direct input.
+    pub open: bool,
+    /// What the state machine is doing.
+    pub phase: Phase,
+    /// What may be done where the focus is.
+    pub policy: Policy,
+}
+
+/// Records the current state.
+pub fn gauges(now: Gauges) {
+    let link = match now.link {
+        LinkState::Connecting => 1,
+        LinkState::Connected => 2,
+        LinkState::Blocked => 3,
+    };
+    let phase = match now.phase {
+        Phase::Idle => 1,
+        Phase::Composing => 2,
+        Phase::Converting => 3,
+    };
+    let policy = match now.policy {
+        Policy::Normal => 1,
+        Policy::Private => 2,
+        Policy::Disabled => 3,
+    };
+    LINK.store(link, Ordering::Relaxed);
+    ENGINE.store(1 + u8::from(now.engine), Ordering::Relaxed);
+    OPEN.store(1 + u8::from(now.open), Ordering::Relaxed);
+    PHASE.store(phase, Ordering::Relaxed);
+    POLICY.store(policy, Ordering::Relaxed);
+}
+
+fn pick(value: &AtomicU8, names: &[&'static str]) -> &'static str {
+    names
+        .get(usize::from(value.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or("unknown")
+}
+
+/// The diagnostics as lines of `name=value`, in ASCII.
+pub fn report() -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "tsubame_tsf={} arch={} poisoned={}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        u8::from(crate::guard::poisoned())
+    );
+    let _ = writeln!(
+        out,
+        "link={}",
+        pick(&LINK, &["unknown", "connecting", "connected", "blocked"])
+    );
+    let _ = writeln!(
+        out,
+        "engine={}",
+        pick(&ENGINE, &["unknown", "away", "ready"])
+    );
+    let _ = writeln!(
+        out,
+        "mode={}",
+        pick(&OPEN, &["unknown", "direct", "japanese"])
+    );
+    let _ = writeln!(
+        out,
+        "phase={}",
+        pick(&PHASE, &["unknown", "idle", "composing", "converting"])
+    );
+    let _ = writeln!(
+        out,
+        "policy={}",
+        pick(&POLICY, &["unknown", "normal", "private", "disabled"])
+    );
+    for (name, value) in COUNTER_NAMES.iter().zip(&COUNTS) {
+        let _ = writeln!(out, "count.{name}={}", value.load(Ordering::Relaxed));
+    }
+    for (name, histogram) in TIMER_NAMES.iter().zip(&TIMES) {
+        let buckets: Vec<u64> = histogram
+            .buckets
+            .iter()
+            .map(|bucket| u64::from(bucket.load(Ordering::Relaxed)))
+            .collect();
+        let samples: u64 = buckets.iter().sum();
+        let _ = writeln!(out, "time.{name}.samples={samples}");
+        if samples == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "time.{name}.mean_us={}",
+            histogram.total_us.load(Ordering::Relaxed) / samples
+        );
+        // A percentile is reported as the upper bound of the bucket it
+        // falls in; for the last bucket, as the largest value seen.
+        let max = histogram.max_us.load(Ordering::Relaxed);
+        for (label, per_mille) in [("p50", 500), ("p90", 900), ("p99", 990)] {
+            let rank = (samples * per_mille).div_ceil(1000).max(1);
+            let mut seen = 0;
+            let mut bound = max;
+            for (index, in_bucket) in buckets.iter().enumerate() {
+                seen += in_bucket;
+                if seen >= rank {
+                    bound = BOUNDS_US.get(index).copied().unwrap_or(max).min(max);
+                    break;
+                }
+            }
+            let _ = writeln!(out, "time.{name}.{label}_us_at_most={bound}");
+        }
+        let _ = writeln!(out, "time.{name}.max_us={max}");
+    }
+    out
+}
+
+fn tracing() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let key = wide("SOFTWARE\\tsubame");
+        let name = wide("Trace");
+        let mut value: u32 = 0;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: the strings are NUL-terminated and outlive the call;
+        // `value` is a buffer of `size` bytes for the DWORD that
+        // RRF_RT_REG_DWORD restricts the result to.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                // The 64-bit view also for the 32-bit DLL: one switch.
+                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+                core::ptr::null_mut(),
+                (&raw mut value).cast(),
+                &mut size,
+            )
+        };
+        status == 0 && value == 1
+    })
+}
+
+/// Writes a fixed message and a number to the debug output, if tracing is
+/// switched on. The message is a string literal by construction: this is
+/// the only way into the debug output, and it takes no text from anywhere
+/// else.
+pub fn note(message: &'static str, number: i64) {
+    if !tracing() {
+        return;
+    }
+    let line = wide(&format!("tsubame: {message} {number:#x}\n"));
+    // SAFETY: `line` is NUL-terminated and outlives the call.
+    unsafe { OutputDebugStringW(line.as_ptr()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_report_is_ascii_and_has_every_counter() {
+        count(Counter::Keys);
+        time(Timer::KeyDown, Duration::from_micros(130));
+        time(Timer::KeyDown, Duration::from_millis(900));
+        let report = report();
+        assert!(report.is_ascii());
+        for name in COUNTER_NAMES {
+            assert!(report.contains(&format!("count.{name}=")));
+        }
+        assert!(report.contains("time.key_down.samples=2"));
+        assert!(report.contains("time.key_down.p50_us_at_most=200"));
+        assert!(report.contains("time.key_down.max_us=900000"));
+    }
+}

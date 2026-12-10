@@ -1,0 +1,175 @@
+//! The engine as the state machine sees it, and the implementation that
+//! talks to the engine host.
+//!
+//! [`Engine`] is the handful of requests of the IPC protocol the state
+//! machine uses. Every call is expected to return quickly whether or not
+//! the host is there: [`HostEngine`] makes them with the thread-free client
+//! of `tsubame-ipc`, whose calls have short deadlines and which never waits
+//! for a host that is absent.
+
+use std::time::{Duration, Instant};
+
+use tsubame_ipc::client::{ClientError, LinkState};
+use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
+use tsubame_ipc::proto::{CandidateList, Composition, EngineState, ErrorCode, Want};
+
+/// Why the engine did not do what it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineError {
+    /// There is no engine to ask right now: no host, a host that is still
+    /// loading its dictionary, a connection that just failed. Whatever the
+    /// host knew about the composition may be gone.
+    Unavailable,
+    /// The engine is there and refused this request (a limit, most likely).
+    /// Its state is unchanged.
+    Refused,
+}
+
+/// The requests the state machine makes. They mirror the IPC protocol
+/// (`docs/ipc-protocol.md`), where their meaning is specified.
+pub trait Engine {
+    /// Identifies the connection the next request would use, connecting
+    /// first if there is none and it is time to try. `None` if there is no
+    /// connection. The host keeps the composition per connection, so a new
+    /// number means that the host knows nothing of the current composition.
+    fn connection(&mut self) -> Option<u64>;
+
+    /// Whether the engine can convert right now. May ask the host, with the
+    /// usual short deadline.
+    fn ready(&mut self) -> bool;
+
+    /// `INPUT`: appends typed keys.
+    fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError>;
+
+    /// `BACKSPACE`: removes the last pending key, or else the last kana.
+    fn backspace(&mut self, want: Want) -> Result<Composition, EngineError>;
+
+    /// `SET_READING`: replaces the composition with a reading in kana.
+    fn set_reading(&mut self, reading: &str, want: Want) -> Result<Composition, EngineError>;
+
+    /// `CANDIDATES`: candidates for the current reading.
+    fn candidates(&mut self, want: Want, prefix: &str) -> Result<CandidateList, EngineError>;
+
+    /// `COMMIT`: `text` was inserted into the document.
+    fn commit(&mut self, text: &str) -> Result<(), EngineError>;
+
+    /// `CANCEL`: the composition was abandoned.
+    fn cancel(&mut self) -> Result<(), EngineError>;
+
+    /// `SET_LEFT_CONTEXT`: the text before the cursor.
+    fn set_left_context(&mut self, text: &str) -> Result<(), EngineError>;
+}
+
+/// The engine host, reached through a [`Link`].
+#[derive(Debug)]
+pub struct HostEngine {
+    link: Link,
+    /// When the host was last asked whether it is ready.
+    asked: Option<Instant>,
+}
+
+/// Shortest time between two questions to a host that is not ready. The
+/// host verifies its dictionary in well under a second; asking on every
+/// key release would be harmless but pointless.
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(40);
+
+impl HostEngine {
+    /// An engine that will connect as described by `options`. Does no I/O.
+    pub fn new(options: LinkOptions) -> Self {
+        HostEngine {
+            link: Link::new(options),
+            asked: None,
+        }
+    }
+
+    /// The link, for diagnostics.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    fn call<R>(
+        &mut self,
+        call: impl FnOnce(&mut InlineClient) -> Result<R, ClientError>,
+    ) -> Result<R, EngineError> {
+        // Never connect here: a request made on a fresh connection would
+        // act on an empty composition. The state machine asks for the
+        // connection first (`Engine::connection`) and brings a new one up
+        // to date before it sends anything that builds on earlier requests.
+        if self.link.state() != LinkState::Connected {
+            return Err(EngineError::Unavailable);
+        }
+        self.link
+            .with(Instant::now(), call)
+            .map_err(|error| match error {
+                ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
+                    EngineError::Unavailable
+                }
+                ClientError::InvalidRequest(_) => EngineError::Refused,
+                error if error.is_fatal() => EngineError::Unavailable,
+                _ => EngineError::Refused,
+            })
+    }
+}
+
+impl Engine for HostEngine {
+    fn connection(&mut self) -> Option<u64> {
+        match self.link.poll(Instant::now()) {
+            LinkState::Connected => Some(self.link.generation()),
+            _ => None,
+        }
+    }
+
+    fn ready(&mut self) -> bool {
+        let now = Instant::now();
+        if self.link.poll(now) != LinkState::Connected {
+            return false;
+        }
+        match self.link.engine_state() {
+            Some(EngineState::Ready) => true,
+            // A dictionary that failed verification stays failed until the
+            // host is restarted, which shows as a new connection.
+            Some(EngineState::Failed) => false,
+            _ => {
+                if self
+                    .asked
+                    .is_some_and(|at| now.saturating_duration_since(at) < ASK_AGAIN_AFTER)
+                {
+                    return false;
+                }
+                self.asked = Some(now);
+                matches!(
+                    self.link.with(now, |client| client.status()),
+                    Ok(status) if status.state == EngineState::Ready
+                )
+            }
+        }
+    }
+
+    fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError> {
+        self.call(|client| client.input(keys, want))
+    }
+
+    fn backspace(&mut self, want: Want) -> Result<Composition, EngineError> {
+        self.call(|client| client.backspace(want))
+    }
+
+    fn set_reading(&mut self, reading: &str, want: Want) -> Result<Composition, EngineError> {
+        self.call(|client| client.set_reading(reading, want))
+    }
+
+    fn candidates(&mut self, want: Want, prefix: &str) -> Result<CandidateList, EngineError> {
+        self.call(|client| client.candidates(want, prefix))
+    }
+
+    fn commit(&mut self, text: &str) -> Result<(), EngineError> {
+        self.call(|client| client.commit(text))
+    }
+
+    fn cancel(&mut self) -> Result<(), EngineError> {
+        self.call(|client| client.cancel())
+    }
+
+    fn set_left_context(&mut self, text: &str) -> Result<(), EngineError> {
+        self.call(|client| client.set_left_context(text))
+    }
+}

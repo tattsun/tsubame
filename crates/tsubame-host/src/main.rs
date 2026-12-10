@@ -5,6 +5,12 @@
 //! no state that would need saving.
 
 #![forbid(unsafe_code)]
+// On Windows the host is a program without a console window: it is started
+// in the background when the user signs in and by the text service, and a
+// console program would flash a window each time. The price is that its
+// output only shows when it is redirected (`tsubame-host status | more`);
+// the exit status works as everywhere.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::io::Write;
 use std::process::ExitCode;

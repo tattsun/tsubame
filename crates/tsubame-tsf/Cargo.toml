@@ -1,0 +1,54 @@
+[package]
+name = "tsubame-tsf"
+description = "The tsubame text service for Windows: a thin TSF DLL that leaves all conversion to the engine host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+[lib]
+# The DLL that Windows loads into applications (`tsubame_tsf.dll`), and a
+# Rust library so that the test probe in `src/bin` can reuse the COM
+# declarations.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+# Drives a real edit control through the registered text service with
+# synthesized keys. Used by CI on the Windows runner and for diagnosis on a
+# real machine; see docs/windows-testing.md.
+name = "tsubame-tsf-probe"
+path = "src/bin/probe.rs"
+
+# Everything is Windows-only: on other platforms the crate is empty (it is
+# still a workspace member so that one `cargo` command covers everything).
+[target.'cfg(windows)'.dependencies]
+tsubame-frontend = { path = "../tsubame-frontend" }
+tsubame-ipc = { path = "../tsubame-ipc" }
+# Microsoft's own raw bindings, already used by tsubame-ipc. They contain
+# functions, structures and constants but no COM interfaces; those are
+# declared by hand in src/com.rs (see the note there on why).
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    # The next two are for the test probe only: it can start itself again at
+    # the integrity level of an ordinary program.
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

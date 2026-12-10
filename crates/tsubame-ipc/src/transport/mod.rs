@@ -313,6 +313,21 @@ impl Connection {
         self.inner.read(buf, timeout)
     }
 
+    /// Reads what has already arrived, and never waits.
+    ///
+    /// `Ok(None)` means nothing has arrived, `Ok(Some(0))` that the peer has
+    /// closed the connection or [`Connection::shutdown`] was called, and
+    /// `Ok(Some(n))` that `n` bytes were read. An empty `buf` yields
+    /// `Ok(None)`.
+    ///
+    /// This is for a frontend that has no thread to leave blocked in
+    /// [`Connection::read`] and looks for pushed messages when it suits it
+    /// (see [`crate::inline`]). It counts as the reading thread: do not mix
+    /// it with a concurrent [`Connection::read`].
+    pub fn try_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        self.inner.try_read(buf)
+    }
+
     /// Writes all of `bytes`, or fails with [`io::ErrorKind::TimedOut`] if
     /// the peer does not take them in time. After a failed write the stream
     /// is in an undefined state and must be shut down.

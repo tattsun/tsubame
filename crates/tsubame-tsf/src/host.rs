@@ -1,0 +1,165 @@
+//! Where the engine host is, and how it gets started.
+//!
+//! # Layout
+//!
+//! tsubame is installed into one directory that only administrators can
+//! write (`%ProgramFiles%\tsubame`):
+//!
+//! ```text
+//! tsubame\tsubame-host.exe      the engine host (64-bit)
+//! tsubame\tsubame.dic           the dictionary
+//! tsubame\x64\tsubame_tsf.dll   this DLL, for 64-bit applications
+//! tsubame\x86\tsubame_tsf.dll   this DLL, for 32-bit applications
+//! ```
+//!
+//! The DLL finds the host and the dictionary relative to its own file and
+//! nowhere else. In particular it reads no environment variable and no
+//! per-user setting for this: the DLL also runs inside elevated programs,
+//! and a path that an unprivileged program could influence would let it
+//! have an elevated one start a program of its choice.
+//!
+//! # Starting
+//!
+//! The installer registers the host to start when the user signs in, so it
+//! is normally there before the first key. The DLL also starts it when it
+//! finds none (the user ended it, it crashed, or this is an elevated
+//! program, which talks to an elevated host of its own that nothing else
+//! starts). Creating a process takes milliseconds, which is too long for a
+//! key event, so the request is handed to the process's thread pool: the
+//! DLL still owns no thread, and the key that found no host passes through
+//! as direct input.
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use core::ffi::c_void;
+use tsubame_ipc::inline::{InlineOptions, LinkOptions};
+use tsubame_ipc::transport::{Endpoint, spawn_host};
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
+
+use crate::trace::{self, Counter};
+use crate::{dll, guard};
+
+/// Longest a request to the host may take on the application's thread. A
+/// conversion takes the host well under a millisecond; this is for the
+/// host that is stuck.
+const CALL_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Longest connecting to the host may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// The files of an installation.
+#[derive(Debug)]
+pub struct Install {
+    /// The engine host.
+    pub host: PathBuf,
+    /// The dictionary.
+    pub dictionary: PathBuf,
+}
+
+/// The file this DLL was loaded from.
+pub fn module_path() -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: the buffer is valid for `buffer.len()` units; the module
+        // handle is this DLL's, or null (the test probe), which means the
+        // program itself.
+        let len = unsafe {
+            GetModuleFileNameW(dll::instance(), buffer.as_mut_ptr(), buffer.len() as u32)
+        } as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buffer.len() {
+            return Some(PathBuf::from(OsString::from_wide(&buffer[..len])));
+        }
+        if buffer.len() >= 32_768 {
+            return None;
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+}
+
+/// The installation this DLL belongs to, if it is laid out as expected.
+pub fn install() -> Option<&'static Install> {
+    static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
+    INSTALL
+        .get_or_init(|| {
+            let dll = module_path()?;
+            let root = dll.parent()?.parent()?;
+            if !root.is_absolute() {
+                return None;
+            }
+            Some(Install {
+                host: root.join("tsubame-host.exe"),
+                dictionary: root.join("tsubame.dic"),
+            })
+        })
+        .as_ref()
+}
+
+/// How this DLL connects to the host.
+pub fn link_options() -> LinkOptions {
+    let mut options = LinkOptions::new(Endpoint::new());
+    options.client = InlineOptions {
+        call_timeout: CALL_TIMEOUT,
+        connect_timeout: CONNECT_TIMEOUT,
+    };
+    options.start_host = Some(Box::new(request_start));
+    options
+}
+
+/// Set while a request to start the host is waiting in the thread pool, so
+/// that several threads that miss the host at once start it once.
+static STARTING: AtomicBool = AtomicBool::new(false);
+
+/// Asks the thread pool to start the host. Returns at once.
+fn request_start() {
+    if install().is_none() || STARTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: the callback is a function of this DLL, which is never
+    // unloaded once the text service has been used (see `dll::pin`); it
+    // takes no context.
+    let queued = unsafe {
+        TrySubmitThreadpoolCallback(Some(start), core::ptr::null_mut(), core::ptr::null())
+    };
+    if queued == 0 {
+        STARTING.store(false, Ordering::Release);
+        trace::count(Counter::HostStartFailures);
+    }
+}
+
+/// Runs on a thread of the process's thread pool.
+unsafe extern "system" fn start(_instance: PTP_CALLBACK_INSTANCE, _context: *mut c_void) {
+    guard::run((), || {
+        if let Some(install) = install() {
+            let mut args: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                install.dictionary.clone().into_os_string(),
+                "--quiet".into(),
+            ];
+            args.extend(Endpoint::new().host_args());
+            match spawn_host(&install.host, &args) {
+                Ok(_) => {
+                    trace::count(Counter::HostStarts);
+                    trace::note("engine host started", 0);
+                }
+                Err(error) => {
+                    trace::count(Counter::HostStartFailures);
+                    trace::note(
+                        "engine host could not be started, error",
+                        i64::from(error.raw_os_error().unwrap_or(0)),
+                    );
+                }
+            }
+        }
+    });
+    STARTING.store(false, Ordering::Release);
+}

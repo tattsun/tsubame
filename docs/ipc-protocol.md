@@ -206,7 +206,7 @@ user typing on always changes the revision, so an update that arrives late
 is recognisable without clocks or cancellation messages. Since the frontend
 knows the current revision only once the reply to its latest request has
 arrived, it must also drop updates that arrive while a reading-changing
-request is outstanding. The reference client does both and counts what it
+request is outstanding. The reference clients do both and count what they
 dropped.
 
 **The rule for the host:** never send an update for a revision that is no
@@ -268,20 +268,34 @@ The host, about any frontend:
   answered with `Internal`, that connection is closed, and the others
   continue.
 
-A frontend, about the host (this is what the reference client implements):
+A frontend, about the host. There are two reference clients in
+`tsubame-ipc`, and both implement exactly this:
 
-* every call has a deadline (250 ms by default). When it passes, the call
-  fails and the connection is closed, because the state of the composition
-  on the host is no longer known;
+* `client::Client`, with `client::Supervisor`, for a frontend that owns its
+  process: a thread reads from the host, and another reconnects;
+* `inline::InlineClient`, with `inline::Link`, for a frontend that lives
+  inside somebody else's process and must not own threads there (the
+  Windows text service): every call runs on the calling thread, pushed
+  updates are picked up during a call or when the frontend polls, and a
+  host that died while the frontend was idle is noticed by the next call or
+  poll.
+
+The rules:
+
+* every call has a deadline (by default 250 ms in the threaded client and
+  150 ms in the thread-free one, whose calls are made on an application's
+  own thread). When it passes, the call fails and the connection is closed,
+  because the state of the composition on the host is no longer known;
 * when the host exits or is killed, a call in progress fails at once and so
   does every later call, without waiting for a timeout;
 * a reply that does not decode, does not match the request, or carries the
   wrong `seq` ends the connection.
 
 In every one of those cases the frontend's job is to let the key through
-unconverted and reconnect in the background. The reference client's
-`Supervisor` does the reconnecting, and can start the host if none is
-running.
+unconverted and reconnect without making a keystroke wait for it.
+`Supervisor` reconnects on its own thread and can start the host if none
+is running; `Link` reconnects when the frontend next calls it, no more
+often than a growing pause allows, and asks the frontend to start the host.
 
 ## Example
 

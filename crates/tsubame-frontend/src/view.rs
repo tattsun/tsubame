@@ -1,0 +1,148 @@
+//! What a frontend shows: the composition text with its styling, and the
+//! candidate window.
+//!
+//! These are plain descriptions. Drawing them, and putting the text into the
+//! application's document, is the platform layer's job.
+//!
+//! Like the protocol types, these print the size of their text under
+//! `Debug`, never the text: what they hold is what the user is typing.
+
+use std::fmt;
+
+/// How a stretch of the composition is displayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanStyle {
+    /// Typed, not converted yet.
+    Input,
+    /// Converted, not the segment being worked on.
+    Converted,
+    /// Converted, and the segment whose candidates are being chosen.
+    Focused,
+}
+
+/// A stretch of the composition with one style.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Span {
+    /// The text.
+    pub text: String,
+    /// How to display it.
+    pub style: SpanStyle,
+}
+
+impl fmt::Debug for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Span")
+            .field("text", &Size(&self.text))
+            .field("style", &self.style)
+            .finish()
+    }
+}
+
+/// The text of a composition in progress.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Preedit {
+    /// The text, in order. Never empty, and no span is empty.
+    pub spans: Vec<Span>,
+}
+
+impl Preedit {
+    /// The whole text.
+    pub fn text(&self) -> String {
+        self.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    /// Where the focused span starts and ends, in UTF-16 code units from
+    /// the start of the composition; the whole composition if no span is
+    /// focused. This is where a candidate window belongs.
+    pub fn focus_utf16(&self) -> (usize, usize) {
+        let mut at = 0;
+        for span in &self.spans {
+            let len = span.text.encode_utf16().count();
+            if span.style == SpanStyle::Focused {
+                return (at, at + len);
+            }
+            at += len;
+        }
+        (0, at)
+    }
+}
+
+/// One page of candidates for the focused segment.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CandidatePage {
+    /// The candidates on this page, in order.
+    pub items: Vec<String>,
+    /// Which of `items` is selected.
+    pub selected: usize,
+    /// Position of the selected candidate among all of them, from 1.
+    pub position: usize,
+    /// Number of candidates on all pages.
+    pub total: usize,
+}
+
+impl fmt::Debug for CandidatePage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CandidatePage")
+            .field("items", &self.items.len())
+            .field("selected", &self.selected)
+            .field("position", &self.position)
+            .field("total", &self.total)
+            .finish()
+    }
+}
+
+/// Prints the length of a string instead of its contents.
+pub(crate) struct Size<'a>(pub &'a str);
+
+impl fmt::Debug for Size<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(text: &str, style: SpanStyle) -> Span {
+        Span {
+            text: text.to_string(),
+            style,
+        }
+    }
+
+    #[test]
+    fn focus_is_measured_in_utf16_units() {
+        let preedit = Preedit {
+            spans: vec![
+                span("今日は", SpanStyle::Converted),
+                // Outside the basic plane: two units per character.
+                span("𠮷野家", SpanStyle::Focused),
+                span("です", SpanStyle::Converted),
+            ],
+        };
+        assert_eq!(preedit.text(), "今日は𠮷野家です");
+        assert_eq!(preedit.focus_utf16(), (3, 7));
+
+        let typing = Preedit {
+            spans: vec![span("にほんg", SpanStyle::Input)],
+        };
+        assert_eq!(typing.focus_utf16(), (0, 4));
+    }
+
+    #[test]
+    fn debug_output_has_sizes_not_text() {
+        let preedit = Preedit {
+            spans: vec![span("ひみつ", SpanStyle::Input)],
+        };
+        let page = CandidatePage {
+            items: vec!["秘密".to_string()],
+            selected: 0,
+            position: 1,
+            total: 1,
+        };
+        let printed = format!("{preedit:?}{page:?}");
+        assert!(!printed.contains("ひみつ") && !printed.contains("秘密"));
+        assert!(printed.contains("<9 bytes>"));
+    }
+}

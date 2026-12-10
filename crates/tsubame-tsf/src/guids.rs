@@ -1,0 +1,37 @@
+//! The identifiers tsubame registers with Windows. They were generated at
+//! random for tsubame and must never change: they are how an installed copy
+//! is found again.
+
+use crate::com::GUID;
+
+/// The COM class of the text service:
+/// `{5D2A4971-57DA-45F1-975C-4A413454E9F7}`.
+pub const CLSID_TSUBAME: GUID = GUID::from_u128(0x5d2a4971_57da_45f1_975c_4a413454e9f7);
+
+/// [`CLSID_TSUBAME`] as the registry spells it.
+pub const CLSID_TSUBAME_TEXT: &str = "{5D2A4971-57DA-45F1-975C-4A413454E9F7}";
+
+/// The language profile (Japanese):
+/// `{3517F251-76BE-44A2-81E0-D582196CAE09}`.
+pub const PROFILE_TSUBAME: GUID = GUID::from_u128(0x3517f251_76be_44a2_81e0_d582196cae09);
+
+/// The language of the profile: Japanese (Japan).
+pub const LANGID_JAPANESE: u16 = 0x0411;
+
+/// The name shown in the input method switcher.
+pub const DISPLAY_NAME: &str = "tsubame";
+
+/// Display attribute of text that is typed and not converted yet.
+pub const DISPLAY_INPUT: GUID = GUID::from_u128(0xd173179e_6cb0_4b31_bf78_7da4df8b1eac);
+
+/// Display attribute of converted text outside the focused segment.
+pub const DISPLAY_CONVERTED: GUID = GUID::from_u128(0x227efd89_cd42_4d28_9972_45968814ed96);
+
+/// Display attribute of the segment whose candidates are being chosen.
+pub const DISPLAY_FOCUSED: GUID = GUID::from_u128(0x47f745e6_258b_4c80_868a_b6c55da6b81f);
+
+/// The window class of the candidate window.
+pub const CANDIDATE_WINDOW_CLASS: &str = "TsubameCandidateWindow";
+
+/// The file name of the DLL, for looking the loaded module up by name.
+pub const DLL_NAME: &str = "tsubame_tsf.dll";
