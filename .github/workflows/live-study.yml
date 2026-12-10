@@ -99,16 +99,16 @@ jobs:
         run: |
           target/release/tsubame bench typing $AJIMEE --neural \
             --cache-items 1 --paced-items 1 \
-            --model-speed 1,2,4,10,20,none | tee study-presets.txt
+            --model-speed 0.5,1,2,4,10,none | tee study-presets.txt
       - name: Presets by typing pace
         run: |
           target/release/tsubame bench typing $AJIMEE --neural --no-timings \
             --policy steady --policy eager --policy calm \
-            --pace 60,250,bursty --model-speed 1,10 | tee study-pace.txt
+            --pace 60,250,bursty --model-speed 1,4 | tee study-pace.txt
       - name: Presets on the KNB corpus (dev, 60 sentences)
         run: |
           target/release/tsubame bench typing $KNB --neural --no-timings \
-            --model-speed 1,10,none | tee study-knb.txt
+            --model-speed 1,4,none | tee study-knb.txt
       - name: One setting at a time, around the default
         run: |
           study() {
@@ -117,7 +117,7 @@ jobs:
             for spec in "$@"; do policies+=(--policy "$spec"); done
             echo "## $title"
             target/release/tsubame bench typing $AJIMEE --neural --no-timings \
-              "${policies[@]}" --model-speed 1,4,10,20
+              "${policies[@]}" --model-speed 1,4,10
           }
           {
             study 'how long a word waits for the model' steady steady,patience=0 \
@@ -134,8 +134,8 @@ jobs:
               steady,interrupt=on,stale=drop
             study 'the time budget of a request' steady,budget=off steady,budget=50 steady \
               steady,budget=300 steady,budget=1000
-            study 'the smaller settings' steady steady,settle=1 steady,settle=2 steady,min=1 \
-              steady,min=3 steady,pause=200 steady,pause=1000
+            study 'the smaller settings' steady steady,settle=1 steady,settle=2 steady,settle=3 \
+              steady,min=1 steady,min=3 steady,pause=200 steady,pause=1000
           } | tee study-settings.txt
       - name: Without a model
         run: |
@@ -143,6 +143,12 @@ jobs:
             --policy steady --policy eager --policy calm --policy steady,settle=1 \
             --policy steady,settle=2 --policy steady,window=8,freeze-unverified=on \
             --pace 120,bursty | tee study-no-model.txt
+      # One short sentence, every display of it: what the numbers look like.
+      - name: One sentence, display by display
+        run: |
+          target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+            --policy raw --policy eager --policy steady --policy calm --trace 3 \
+            | sed -n '/^sentence 3/,$p' | tee study-trace.txt
       - name: A whole sentence at once (1 ms per key)
         run: |
           target/release/tsubame bench typing $AJIMEE --neural --no-timings \
@@ -158,7 +164,7 @@ jobs:
             for change in '' '--no-rollback' '--settled-kana never' '--settled-kana 0' '--no-carry'; do
               echo "## $set, ${change:-as shipped}"
               target/release/tsubame bench typing ${!set} --neural --no-timings $change \
-                --policy steady --policy eager --policy raw --model-speed 1,10
+                --policy steady --policy eager --policy raw --model-speed 1,4
             done
           done | tee study-heuristics.txt
       - name: The dead-end rule on whole sentences (KNB corpus, dev)
@@ -175,6 +181,7 @@ jobs:
             for part in presets:'Presets by model speed' pace:'Presets by typing pace' \
                         knb:'Presets on the KNB corpus dev sample' \
                         settings:'One setting at a time' no-model:'Without a model' \
+                        trace:'One sentence, display by display' \
                         paste:'A whole sentence at once' \
                         heuristics:"The neural lane's heuristics while typing" \
                         rollback-default:'Whole sentences, as shipped' \
