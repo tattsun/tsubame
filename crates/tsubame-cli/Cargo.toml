@@ -15,14 +15,15 @@ path = "src/main.rs"
 
 [features]
 default = []
-# The neural verification lane (`--neural`). Compiles llama.cpp; see
-# crates/tsubame-neural/README.md for what that needs.
-neural = ["tsubame-neural/llama"]
+# The neural verification lane in this process (`--neural`). Compiles
+# llama.cpp; see crates/tsubame-infer/README.md for what that needs.
+neural = ["dep:tsubame-infer", "tsubame-infer/llama"]
 
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
 tsubame-neural = { path = "../tsubame-neural" }
+tsubame-infer = { path = "../tsubame-infer", optional = true }
 
 [lints]
 workspace = true

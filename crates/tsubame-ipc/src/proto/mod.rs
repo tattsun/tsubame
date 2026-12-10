@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 and 2: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 3: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -51,6 +51,11 @@ pub const MAX_SEGMENTS: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 32_768;
 /// Longest version string in a status reply, in bytes.
 pub const MAX_VERSION_BYTES: usize = 32;
+/// Longest model name in a neural status reply, in bytes.
+pub const MAX_MODEL_NAME_BYTES: usize = 64;
+/// Longest description of the model runtime in a neural status reply, in
+/// bytes.
+pub const MAX_RUNTIME_BYTES: usize = 255;
 
 /// Most phrases in one message.
 pub const MAX_PHRASES: usize = 1024;
@@ -235,6 +240,9 @@ pub enum Request {
         /// Index of the first entry wanted.
         start: u32,
     },
+    /// Protocol 3. Asks about the host's neural lane: whether it runs, and
+    /// if not, why not. Replied to with [`Reply::NeuralStatus`].
+    NeuralStatus,
 }
 
 impl Request {
@@ -275,6 +283,7 @@ impl Request {
             | Request::AddEntry(_)
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. } => 2,
+            Request::NeuralStatus => 3,
         }
     }
 }
@@ -324,6 +333,7 @@ impl fmt::Debug for Request {
                 .field("count", count)
                 .finish(),
             Request::UserData => f.write_str("UserData"),
+            Request::NeuralStatus => f.write_str("NeuralStatus"),
             Request::SetLearning { on } => f.debug_struct("SetLearning").field("on", on).finish(),
             Request::ClearLearning => f.write_str("ClearLearning"),
             Request::AddEntry(entry) => f.debug_tuple("AddEntry").field(entry).finish(),
@@ -498,6 +508,123 @@ pub struct UserDataStatus {
     pub entries: u32,
     /// (reading, spelling) pairs learned.
     pub lessons: u32,
+}
+
+/// What the host's neural lane is doing, in a [`NeuralStatus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NeuralState {
+    /// The host was started without the lane.
+    #[default]
+    Off,
+    /// The inference process is being started, or is loading the model.
+    Starting,
+    /// Conversions are verified.
+    Ready,
+    /// No model is installed where the host looks for one.
+    NoModel,
+    /// The model file is not the pinned one: its hash is wrong.
+    WrongModel,
+    /// The inference program is missing, or was built without a runtime.
+    NoRuntime,
+    /// The inference process could not give up its rights, and so was not
+    /// given anything to do.
+    NoSandbox,
+    /// The model works, but one pass over a short sentence takes longer
+    /// than a verification may; the lane stays off on this machine.
+    TooSlow,
+    /// The inference process ended or stopped answering; the host waits
+    /// before it starts another.
+    Restarting,
+    /// Verifications kept running out of time; the lane rests for a while.
+    Paused,
+    /// The inference process cannot be started at all.
+    Failed,
+    /// The inference program was built for a newer processor than this
+    /// machine's; the lane stays off.
+    OldProcessor,
+}
+
+impl NeuralState {
+    /// Whether the host converts with the dictionary alone and nothing will
+    /// change that until it is restarted or the model is installed.
+    pub fn is_off(self) -> bool {
+        !matches!(
+            self,
+            NeuralState::Starting
+                | NeuralState::Ready
+                | NeuralState::Restarting
+                | NeuralState::Paused
+        )
+    }
+
+    /// A short description, for status output.
+    pub fn describe(self) -> &'static str {
+        match self {
+            NeuralState::Off => "off",
+            NeuralState::Starting => "starting",
+            NeuralState::Ready => "ready",
+            NeuralState::NoModel => "no model installed",
+            NeuralState::WrongModel => "the model file is not the pinned one",
+            NeuralState::NoRuntime => "no inference program",
+            NeuralState::NoSandbox => "the inference process could not be confined",
+            NeuralState::TooSlow => "this machine is too slow for the model",
+            NeuralState::Restarting => "restarting the inference process",
+            NeuralState::Paused => "paused after repeated time-outs",
+            NeuralState::Failed => "the inference process cannot be started",
+            NeuralState::OldProcessor => "this processor is too old for the inference program",
+        }
+    }
+}
+
+/// The reply to [`Request::NeuralStatus`]. Numbers and names of things the
+/// host was configured with; nothing about what was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NeuralStatus {
+    /// What the lane is doing.
+    pub state: NeuralState,
+    /// What was taken away from the inference process, as the process
+    /// itself reports it: the bits of `tsubame_ipc::worker::restriction`.
+    /// 0 unless it is running.
+    pub restrictions: u16,
+    /// Threads the model computes with.
+    pub threads: u16,
+    /// Process id of the inference process, 0 if there is none.
+    pub worker_pid: u32,
+    /// How many times an inference process was started.
+    pub starts: u32,
+    /// How many times one ended, hung or misbehaved and was replaced.
+    pub faults: u32,
+    /// Verifications that ran out of time before a single pass finished.
+    pub timeouts: u32,
+    /// Verifications that finished with a result.
+    pub verified: u32,
+    /// Of those, the ones whose result was not the dictionary's first
+    /// candidate.
+    pub changed: u32,
+    /// Verifications abandoned because the reading moved on.
+    pub abandoned: u32,
+    /// The time one verification may take, in milliseconds; 0 if unlimited.
+    pub budget_millis: u32,
+    /// From starting the latest inference process to its being ready.
+    pub start_millis: u32,
+    /// Of that, hashing the model file.
+    pub hash_millis: u32,
+    /// Of that, loading the model.
+    pub load_millis: u32,
+    /// One pass over a short sentence once the model was warm, in
+    /// microseconds.
+    pub warm_micros: u32,
+    /// How long the latest verification took, in microseconds.
+    pub last_micros: u32,
+    /// The longest any verification ran, however it ended, in microseconds.
+    pub longest_micros: u32,
+    /// The longest a verification took to stop after its reading had moved
+    /// on, in microseconds.
+    pub cancel_micros: u32,
+    /// Name of the model, from the list this build pins. Printable ASCII.
+    pub model: String,
+    /// What the inference process says about its runtime. Printable ASCII.
+    pub runtime: String,
 }
 
 /// One word of a candidate.
@@ -832,6 +959,8 @@ pub enum Reply {
     Entries(EntryList),
     /// Protocol 2. Reply to [`Request::UserData`].
     UserData(UserDataStatus),
+    /// Protocol 3. Reply to [`Request::NeuralStatus`].
+    NeuralStatus(NeuralStatus),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -854,6 +983,7 @@ impl fmt::Debug for Reply {
             Reply::Count { count } => f.debug_struct("Count").field("count", count).finish(),
             Reply::Entries(list) => list.fmt(f),
             Reply::UserData(status) => status.fmt(f),
+            Reply::NeuralStatus(status) => status.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }

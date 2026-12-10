@@ -35,8 +35,8 @@ mod testutil;
 pub mod user;
 
 pub use convert::{
-    Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Request, Segment, Session,
-    convert,
+    AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position, Request,
+    Segment, Session, convert,
 };
 pub use dict::builder::{
     BuildError, BuildStats, build_to_file, build_to_file_with, compile, compile_with,

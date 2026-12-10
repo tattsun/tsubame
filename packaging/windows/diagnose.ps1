@@ -2,6 +2,10 @@
 #
 #     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\diagnose.ps1"
 #
+# It also works where tsubame is not installed, or only partly: run the copy
+# in the extracted package after an installation that failed, and it says
+# whether Windows can load the package's files on this machine and why not.
+#
 # The output contains nothing that was typed: this script reads no document,
 # no clipboard and no keyboard state, and tsubame keeps no log of input. It
 # does contain the Windows version, the file hashes of the installation, the
@@ -73,6 +77,72 @@ foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x
     } else {
         Write-Output ("{0,-22} MISSING" -f $file)
     }
+}
+
+# Optional parts: the inference program and a model fetched for it.
+$infer = Join-Path $Dest 'tsubame-infer.exe'
+if (Test-Path -LiteralPath $infer) {
+    $item = Get-Item -LiteralPath $infer
+    $hash = (Get-FileHash -LiteralPath $infer -Algorithm SHA256).Hash.Substring(0, 16)
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f 'tsubame-infer.exe', $item.Length, $hash, (Get-AuthenticodeSignature -LiteralPath $infer).Status)
+} else {
+    Write-Output ("{0,-22} not installed (no neural lane)" -f 'tsubame-infer.exe')
+}
+$models = @(Get-ChildItem -LiteralPath (Join-Path $Dest 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue)
+if ($models.Count -eq 0) { Write-Output ("{0,-22} none (fetch-model.ps1 downloads one)" -f 'models') }
+foreach ($model in $models) {
+    $hash = (Get-FileHash -LiteralPath $model.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Output ("{0,-22} {1,12} bytes  sha256 {2}" -f ('models\' + $model.Name), $model.Length, $hash)
+}
+try {
+    $rules = @(Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' })
+    Write-Output ("firewall rules that block the inference program: {0} of 2" -f $rules.Count)
+} catch {
+    Write-Output 'firewall rules of the inference program: could not be read'
+}
+
+Section 'Can Windows load it'
+# What keeps a text service from being loaded at all: a policy that refuses
+# unsigned files, a DLL it needs that this Windows lacks, a file made for
+# another kind of machine. check-load.ps1 finds out by loading the DLLs.
+$system64 = 'System32'
+if ($env:PROCESSOR_ARCHITEW6432) { $system64 = 'Sysnative' }   # this is a 32-bit PowerShell
+$runtime = @()
+foreach ($kind in @(@('64-bit', $system64), @('32-bit', 'SysWOW64'))) {
+    $present = Test-Path -LiteralPath (Join-Path $env:SystemRoot (Join-Path $kind[1] 'vcruntime140.dll'))
+    $runtime += '{0} {1}' -f $kind[0], $(if ($present) { 'present' } else { 'absent' })
+}
+# tsubame carries its C runtime inside its own files. A build that did not
+# could not be loaded on a new Windows, where these DLLs are absent.
+Write-Output ('Visual C++ runtime DLLs (not needed by tsubame): {0}' -f ($runtime -join ', '))
+$checker = Join-Path $PSScriptRoot 'check-load.ps1'
+if (-not (Test-Path -LiteralPath $checker)) { $checker = Join-Path $Dest 'check-load.ps1' }
+if (Test-Path -LiteralPath $checker) {
+    & $checker -Policy
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $places = @(, @('installed files', $Dest))
+    if ($PSScriptRoot -ne $Dest -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'x64\tsubame_tsf.dll'))) {
+        $places += , @('files of the package this script is in', $PSScriptRoot)
+    }
+    foreach ($place in $places) {
+        if (-not (Test-Path -LiteralPath $place[1])) {
+            Write-Output ('{0}: none ({1} is not there)' -f $place[0], $place[1])
+            continue
+        }
+        Write-Output ('{0}:' -f $place[0])
+        # The inference program is optional: looked at where it is present.
+        $programs = @((Join-Path $place[1] 'x64\tsubame_tsf.dll'), (Join-Path $place[1] 'tsubame-host.exe'))
+        $inferHere = Join-Path $place[1] 'tsubame-infer.exe'
+        if (Test-Path -LiteralPath $inferHere) { $programs += $inferHere }
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $checker, '-Kind', '64') + $programs
+        & $powershell @arguments | ForEach-Object { Write-Output "  $_" }
+        & $powershell -NoProfile -ExecutionPolicy Bypass -File $checker -Kind 32 `
+            (Join-Path $place[1] 'x86\tsubame_tsf.dll') |
+            ForEach-Object { Write-Output "  $_" }
+    }
+} else {
+    Write-Output 'check-load.ps1 is not next to this script: no load check'
 }
 
 Section 'Registration'

@@ -458,6 +458,48 @@ impl UserData {
         self.read().lessons
     }
 
+    /// What the user has taught about writing `reading` as `surface`: the
+    /// learned change to that spelling's cost. Negative means the user
+    /// prefers it, positive that the user has corrected away from it, zero
+    /// that nothing is known (or that learning is switched off, in which
+    /// case nothing learned is applied either).
+    ///
+    /// This is for a second lane that proposes changes to a conversion (the
+    /// neural lane): it asks before it overrides a spelling the user chose.
+    /// The answer is one number about one pair; nothing else of what was
+    /// learned can be read through it.
+    pub fn taught(&self, reading: &str, surface: &str) -> i32 {
+        if !self.learning_enabled() {
+            return 0;
+        }
+        let inner = self.read();
+        let Some(id) = inner.overlay.find(reading) else {
+            return 0;
+        };
+        inner
+            .overlay
+            .node(id)
+            .lessons
+            .iter()
+            .find(|lesson| lesson.surface == surface)
+            .map_or(0, |lesson| {
+                lesson.effective(inner.clock, self.params.half_life)
+            })
+    }
+
+    /// Whether the user dictionary has `word` for `reading`.
+    pub fn has_entry(&self, reading: &str, word: &str) -> bool {
+        let inner = self.read();
+        inner.overlay.find(reading).is_some_and(|id| {
+            inner
+                .overlay
+                .node(id)
+                .entries
+                .iter()
+                .any(|entry| entry.word == word)
+        })
+    }
+
     /// The learning data as a file (see [`learning`]).
     pub fn learning_file(&self) -> String {
         let inner = self.read();

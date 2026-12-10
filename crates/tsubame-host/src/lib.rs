@@ -27,7 +27,11 @@
 //!   the user can read ([`userdata`]), is written by a thread of its own,
 //!   and is never sent anywhere: the host has no network code.
 //!
-//! The asynchronous lane plugs in through [`late::LateSource`].
+//! * **A model that cannot take the host down.** The neural lane
+//!   ([`neural`]) runs its model in another process with reduced rights.
+//!   Whatever happens to that process, the dictionary lane goes on.
+//!
+//! Other asynchronous sources plug in through [`late::LateSource`].
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +39,7 @@ pub mod clock;
 mod conn;
 pub mod event;
 pub mod late;
+pub mod neural;
 pub mod userdata;
 
 use std::collections::HashMap;
@@ -53,6 +58,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 use conn::Conn;
 use event::{Event, EventSink};
 use late::{LateLane, LateSource};
+use neural::{NeuralLane, NeuralOptions};
 use userdata::{Store, UserDataOptions};
 
 /// Locks a mutex whose data stays consistent even if a holder panicked.
@@ -98,6 +104,10 @@ pub struct HostOptions {
     pub max_connections: usize,
     /// The source of late updates, if any.
     pub late_source: Option<Arc<dyn LateSource>>,
+    /// The neural lane, if the host is to have one. Without a model file
+    /// or an inference program the lane is off, and says so in its status;
+    /// that is not an error.
+    pub neural: Option<NeuralOptions>,
     /// Limits on slow peers.
     pub timeouts: Timeouts,
     /// How often the host looks after its endpoint: keeps its files from
@@ -112,13 +122,14 @@ pub struct HostOptions {
 
 impl HostOptions {
     /// Options with the defaults: up to 256 connections, no late updates,
-    /// no user data, events discarded.
+    /// no neural lane, no user data, events discarded.
     pub fn new(endpoint: Endpoint, dictionary: impl Into<PathBuf>) -> Self {
         HostOptions {
             endpoint,
             dictionary: dictionary.into(),
             max_connections: 256,
             late_source: None,
+            neural: None,
             timeouts: Timeouts::default(),
             upkeep: Duration::from_secs(600),
             events: None,
@@ -133,6 +144,7 @@ impl fmt::Debug for HostOptions {
             .field("endpoint", &self.endpoint)
             .field("max_connections", &self.max_connections)
             .field("late_source", &self.late_source.is_some())
+            .field("neural", &self.neural.is_some())
             .field("timeouts", &self.timeouts)
             .finish_non_exhaustive()
     }
@@ -193,6 +205,7 @@ pub(crate) struct Shared {
     engine_changed: Condvar,
     connections: Mutex<HashMap<u64, Arc<Conn>>>,
     pub(crate) late: Option<LateLane>,
+    pub(crate) neural: Option<NeuralLane>,
     pub(crate) timeouts: Timeouts,
     pub(crate) default_table: Arc<RomajiTable>,
     max_connections: usize,
@@ -242,6 +255,23 @@ impl Shared {
         }
     }
 
+    /// Waits until the engine is no longer warming up or the host stops.
+    /// Returns the dictionary, if there is a usable one.
+    pub(crate) fn dictionary_when_warm(&self) -> Option<Arc<Dictionary>> {
+        let mut engine = lock(&self.engine);
+        while matches!(*engine, Engine::Warming) && !self.is_stopping() {
+            engine = self
+                .engine_changed
+                .wait_timeout(engine, Duration::from_millis(100))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        match &*engine {
+            Engine::Ready { dictionary, .. } if !self.is_stopping() => Some(Arc::clone(dictionary)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn remove_connection(&self, id: u64) {
         lock(&self.connections).remove(&id);
     }
@@ -255,6 +285,9 @@ impl Shared {
     fn begin_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(lane) = &self.late {
+            lane.stop();
+        }
+        if let Some(lane) = &self.neural {
             lane.stop();
         }
         let connections: Vec<Arc<Conn>> = lock(&self.connections).values().cloned().collect();
@@ -283,6 +316,10 @@ impl fmt::Debug for Host {
 /// Stack size of the host's threads. Handling a request does not recurse.
 const THREAD_STACK: usize = 512 * 1024;
 
+/// Stack size of the neural lane's thread, which runs the verification
+/// loop.
+const NEURAL_THREAD_STACK: usize = 2 * 1024 * 1024;
+
 fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, HostError> {
     thread::Builder::new()
         .name(name.to_string())
@@ -307,6 +344,7 @@ impl Host {
             engine_changed: Condvar::new(),
             connections: Mutex::new(HashMap::new()),
             late: options.late_source.map(LateLane::new),
+            neural: options.neural.map(NeuralLane::new),
             timeouts: options.timeouts,
             default_table: Arc::new(RomajiTable::default_table()),
             max_connections: options.max_connections,
@@ -341,6 +379,19 @@ impl Host {
             spawn("tsubame-accept", move || accept_loop(&shared, &listener))
         };
         let mut threads = vec![warm, late, accept];
+        if shared.neural.is_some() {
+            // Started now, not when the dictionary is ready: the model
+            // loads in its own process while the dictionary is verified in
+            // this one.
+            let shared = Arc::clone(&shared);
+            threads.push(
+                thread::Builder::new()
+                    .name("tsubame-neural".to_string())
+                    .stack_size(NEURAL_THREAD_STACK)
+                    .spawn(move || neural::run(&shared))
+                    .map_err(HostError::Thread),
+            );
+        }
         if keeps_data {
             let shared = Arc::clone(&shared);
             threads.push(spawn("tsubame-save", move || {

@@ -198,6 +198,58 @@ struct Context {
     anchor: String,
 }
 
+/// Where a composition stands in the text: what is before the cursor and,
+/// if the session knows it, the class of the word there.
+///
+/// Taken from one session ([`Session::position`]) and given to another
+/// ([`Session::set_position`]) it makes the second convert a reading exactly
+/// as the first does, without the second having committed anything. The
+/// engine host uses it to verify a connection's conversion on a lattice of
+/// its own, off the thread that answers keystrokes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Position {
+    left_context: String,
+    context: Option<Context>,
+}
+
+/// The context is what the user typed: its size only.
+impl std::fmt::Debug for Position {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Position")
+            .field("left_context_bytes", &self.left_context.len())
+            .field("knows_left_class", &self.context.is_some())
+            .finish()
+    }
+}
+
+impl Position {
+    /// The text before the cursor.
+    pub fn left_context(&self) -> &str {
+        &self.left_context
+    }
+}
+
+/// A word that was added to a reading with [`Session::add_word`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AddedWord {
+    /// The word covers characters `start..end` of the reading.
+    pub start: usize,
+    pub end: usize,
+    pub surface: String,
+    pub class: Entry,
+}
+
+/// The word may be something the user typed: where it is, not what it is.
+impl std::fmt::Debug for AddedWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddedWord")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("surface_bytes", &self.surface.len())
+            .finish()
+    }
+}
+
 /// What the last commit changed, kept so that it can be taken back.
 #[derive(Clone)]
 struct LastCommit {
@@ -383,6 +435,28 @@ impl Session {
         &self.left_context
     }
 
+    /// Where this session's composition stands; see [`Position`].
+    pub fn position(&self) -> Position {
+        Position {
+            left_context: self.left_context.clone(),
+            context: self.context.clone(),
+        }
+    }
+
+    /// Puts this session where another one stands: the same text before
+    /// the cursor and the same knowledge of the class of the word there.
+    /// The reading is kept and converted again from that class if it
+    /// differs. Nothing that could be taken back is carried over.
+    pub fn set_position(&mut self, position: &Position) {
+        if self.left_context != position.left_context {
+            self.left_context.clear();
+            self.left_context.push_str(&position.left_context);
+        }
+        if self.context != position.context {
+            self.set_context(position.context.clone());
+        }
+    }
+
     /// Whether the session knows the class of the word before the cursor.
     pub fn knows_left_class(&self) -> bool {
         self.context.is_some()
@@ -516,6 +590,29 @@ impl Session {
             learned: true,
             preferred: false,
         })
+    }
+
+    /// The words that were added to the current reading and are still part
+    /// of it, in the order they were added. Given to
+    /// [`Session::add_word`] of another session with the same reading (or a
+    /// longer one that starts with it), they make that session able to
+    /// produce what this one produces.
+    pub fn added_words(&self) -> Vec<AddedWord> {
+        self.lattice
+            .extras_within(self.lattice.len())
+            .into_iter()
+            .map(|word| AddedWord {
+                start: word.start as usize,
+                end: word.end as usize,
+                surface: word.surface,
+                class: Entry {
+                    left_id: word.left_id,
+                    right_id: word.right_id,
+                    // It was an `i16` when it was added.
+                    cost: i16::try_from(word.cost).unwrap_or(i16::MAX),
+                },
+            })
+            .collect()
     }
 
     /// The best candidate for the current reading, or `None` if it is empty.
@@ -934,7 +1031,16 @@ impl Session {
 
     /// Learns from `text` having been committed for the current reading.
     /// Returns the path of `text` after learning and what was changed.
-    fn learn(&mut self, user: &Arc<UserData>, text: &str) -> (Option<Vec<Word>>, Vec<Change>) {
+    ///
+    /// `shown` is what the user was looking at when they committed, if that
+    /// was not this session's own first choice (see
+    /// [`Session::commit_shown`]).
+    fn learn(
+        &mut self,
+        user: &Arc<UserData>,
+        text: &str,
+        shown: Option<&str>,
+    ) -> (Option<Vec<Word>>, Vec<Change>) {
         let mut changes = Vec::new();
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes);
@@ -1009,6 +1115,24 @@ impl Session {
             changes.extend(step);
             self.refresh();
         }
+        // The user was shown `shown` and committed something else: the words
+        // they replaced were wrong for them and the words they put there
+        // right, whatever this session would have put first by itself. One
+        // step, so that the pairs are on record (`UserData::taught`) for
+        // whoever proposed `shown` and will propose it again.
+        if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
+            let words = words.clone();
+            if let Some((_, rejected)) = self.path_of(shown) {
+                let features = self.differing_words(user, &words, &rejected, &special);
+                if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
+                    let step = user.teach(&features, 0);
+                    if !step.is_empty() {
+                        changes.extend(step);
+                        self.refresh();
+                    }
+                }
+            }
+        }
         if chosen.is_some() && !preferred.is_empty() {
             changes.extend(user.teach(&preferred, 0));
         }
@@ -1041,6 +1165,22 @@ impl Session {
     /// say), nothing is learned and the next conversion starts as at the
     /// beginning of a sentence.
     pub fn commit(&mut self, text: &str) -> CommitReport {
+        self.commit_shown(text, None)
+    }
+
+    /// [`Session::commit`], for a commit made while the user was looking at
+    /// `shown`: a conversion of the same reading that somebody other than
+    /// this session put first (the neural lane's verified result).
+    ///
+    /// If the user committed something else, they corrected `shown`, and
+    /// that is learned too: the words only `shown` has become dearer and the
+    /// words only `text` has cheaper, by one step. Without this a user whose
+    /// spelling the dictionary lane already agrees with could correct the
+    /// same change of the other lane for ever: comparing with this session's
+    /// own first choice, there would be nothing to learn. `shown` equal to
+    /// `text`, or not a conversion of the reading, teaches nothing more than
+    /// [`Session::commit`] does.
+    pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
             left_context: self.left_context.clone(),
@@ -1053,7 +1193,7 @@ impl Session {
             .clone()
             .filter(|user| user.learning_enabled() && !self.private);
         let (words, changes) = match &learner {
-            Some(user) => self.learn(user, text),
+            Some(user) => self.learn(user, text, shown),
             None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
         };
         let report = CommitReport {

@@ -77,32 +77,33 @@
 #![deny(unsafe_code)]
 
 pub mod admit;
+pub mod channel;
 pub mod lane;
-#[cfg(feature = "llama")]
-pub mod llama;
-#[cfg(feature = "llama")]
-mod llama_scorer;
-#[cfg(all(test, feature = "llama"))]
-mod llama_tests;
 pub mod model;
 pub mod oracle;
 pub mod prompt;
+pub mod remote;
+#[cfg(test)]
+mod remote_tests;
 pub mod scorer;
+pub mod serve;
 pub mod sha256;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod testutil;
+#[doc(hidden)]
+pub mod testutil;
 pub mod verify;
+pub mod wire;
 
 pub use lane::Lane;
-#[cfg(feature = "llama")]
-pub use llama_scorer::{LlamaOptions, LlamaScorer};
 pub use model::{DEFAULT_MODEL, ModelError, ModelSpec};
 pub use oracle::OracleScorer;
 pub use prompt::PromptFormat;
+pub use remote::{Fault, Interrupter, RemoteOptions, RemoteScorer, StartError};
 pub use scorer::{
     Canceller, CompleteRequest, Completion, Disagreement, Score, ScoreError, ScoreRequest, Scorer,
     Usage,
 };
-pub use verify::{AdmittedWord, Clock, Status, Verified, Verifier, VerifyOptions, VerifyRequest};
+pub use verify::{
+    AdmittedWord, Clock, Lattice, Status, Verified, Verifier, VerifyOptions, VerifyRequest,
+};

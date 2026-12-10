@@ -258,6 +258,83 @@ because it is the correct model of what the user is doing (continuing a
 sentence) and it costs nothing, and because it is what the neural lane's
 context will build on. The honest summary is a null result.
 
+## With the neural lane
+
+The engine host also verifies conversions with a language model
+([the lane](../crates/tsubame-neural/README.md)). The model reads the
+dictionary's first candidate and may replace it; learning changes what the
+dictionary's first candidate is. Three rules keep the two from working
+against each other:
+
+* **The model reads what the user taught.** The lane verifies on a lattice
+  built from the same user dictionary and the same lessons as the
+  connection's, so its starting point is the learned conversion, not the
+  factory one.
+* **The model does not overrule the user.** Where the first candidate has a
+  word in a spelling the user taught for that reading, the model's
+  objection to it is passed over (`VerifyOptions::taught_margin`,
+  infinite by default), and a constraint that would bring in a spelling
+  the user corrected *away from* is not applied
+  (`VerifyOptions::refuse_corrected`). The model still has its say about
+  everything else in the sentence.
+* **A correction of the model's choice is a correction.** If the frontend
+  has had a verified conversion for a moment and the user then commits
+  something else, the commit is compared with the verified conversion as
+  well as with the dictionary's (`Session::commit_shown`): the word the
+  model chose and the user replaced is recorded as corrected away from,
+  and the model will not bring it back for that reading.
+
+Measured through the host on the dev set (`tsubame bench learning
+--through-host`: every author's sentences in order, each converted,
+verified, scored and then committed as the author wrote it; a CI run of
+the pull request that put the lane into the host):
+
+| | Top-1 | Against | Fixed | Broken | Net |
+| --- | --- | --- | --- | --- | --- |
+| Dictionary alone | 46.3% (1004) | | | | |
+| Learning | 49.6% (1075) | dictionary alone | 105 | 34 | +3.3 points |
+| Verification | 57.4% (1243) | dictionary alone | 285 | 46 | +11.0 points |
+| Verification and learning | 58.6% (1270) | verification | 82 | 55 | +1.2 points |
+| Verification and learning | | learning | 240 | 45 | +9.0 points |
+| The same, without the second rule | 58.6% (1270) | with it | 50 | 50 | 0.0 points |
+
+(The first row is 46.3% and not the 46.5% of the tables above because
+through the host every sentence is converted with the previous commit
+behind it: the host remembers the class of the last committed word, as
+described in the previous section. The in-process simulation of the same
+commits gives the same 1004 and 1075, sentence for sentence.)
+
+What this says, and does not:
+
+* Verification does not undo learning. Together they are better than
+  either alone.
+* Learning adds little to verification: +1.2 points, 82 sentences fixed
+  and 55 broken (sign test p = 0.03). The model corrects most of what a
+  lesson would have corrected, and
+  where it would have been right, a lesson without context can make it
+  wrong: "last correction wins" (below) now also overrides a model that
+  reads the context.
+* The second rule is not supported by this measurement: with it 50
+  sentences are fixed and 50 broken. The simulated user's
+  choices are the reference text, so a user who insists on a spelling the
+  model disagrees with does not exist in it; the rule is for that user.
+  The honest summary is that it costs nothing measurable and that its
+  benefit was not measured.
+* The third rule was tested for what it does, not for what it gains: the
+  simulation commits right after the verified conversion arrives, and
+  counts it as seen.
+* The rows with verification and learning are from one run. This
+  measurement found a fault in the third rule: the host recorded a
+  verified conversion as told to the frontend only after it had written
+  the update, so a commit that arrived in between (the simulation's commit,
+  when the host's thread was slow to come back) was not compared with it.
+  Two runs on the same processor before that was fixed gave 1266 and 1269
+  for verification and learning, and 1270 and 1271 without the second
+  rule; the rows without learning or without verification were the same
+  in every run. The host now records it before writing, and a test commits
+  the moment each update arrives. Whether the figures now repeat exactly
+  from run to run is what the next runs show; the pull request records it.
+
 ## Limits, and what is wrong with this design
 
 * **Last correction wins on true homophones.** With no context in the

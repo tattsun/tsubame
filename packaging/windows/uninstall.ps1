@@ -3,8 +3,9 @@
 #     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"
 #
 # It unregisters the text service (64-bit and 32-bit), removes the sign-in
-# entry of the engine host, stops the host, removes tsubame from the keyboard
-# list of the user running the script, and deletes the files. Files that
+# entry of the engine host and the firewall rules of the inference program,
+# stops the host, removes tsubame from the keyboard list of the user running
+# the script, and deletes the files, a downloaded model included. Files that
 # running programs still have loaded are deleted when Windows restarts.
 #
 # It is safe to run more than once, and on a machine where the installation
@@ -80,7 +81,13 @@ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame') {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\tsubame' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object {
+try {
+    Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+} catch {
+    Write-Host "note: could not remove the firewall rules of the inference program: $($_.Exception.Message)"
+}
+
+Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
     # Wait until it is really gone: its program file cannot be deleted
     # before that.
     try { $_ | Stop-Process -Force; [void]$_.WaitForExit(5000) } catch { }

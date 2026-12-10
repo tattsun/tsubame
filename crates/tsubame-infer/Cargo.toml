@@ -1,0 +1,37 @@
+[package]
+name = "tsubame-infer"
+description = "The inference process of the tsubame Japanese input method: the language model behind a pipe, with as few rights as the operating system lets a process give up"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+build = "build.rs"
+
+# The engine host must never link this crate: llama.cpp belongs in the
+# process that has no rights, not in the one that sees every keystroke and
+# owns the user's data. The host starts the program below and talks to it
+# over a pipe (`tsubame_neural::wire`). CI checks that the host's dependency
+# tree does not contain this crate.
+[[bin]]
+name = "tsubame-infer"
+path = "src/main.rs"
+
+[features]
+default = []
+# Compiles the pinned llama.cpp (C/C++, needs CMake and a C++17 compiler; see
+# README.md in this crate) and enables `LlamaScorer`. Without this feature
+# the program still builds, and answers every start with "no runtime".
+llama = []
+
+[dependencies]
+tsubame-ipc = { path = "../tsubame-ipc" }
+tsubame-neural = { path = "../tsubame-neural" }
+
+[dev-dependencies]
+tsubame-core = { path = "../tsubame-core" }
+
+[lints]
+workspace = true

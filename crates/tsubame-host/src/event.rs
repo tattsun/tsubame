@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use tsubame_ipc::proto::ErrorCode;
+use tsubame_ipc::proto::{ErrorCode, NeuralState};
 
 /// Why a connection ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +145,48 @@ pub enum Event {
         /// What was wrong.
         reason: &'static str,
     },
+    /// An inference process is being started for the neural lane.
+    NeuralStarting,
+    /// The inference process has loaded its model; conversions are verified
+    /// from now on.
+    NeuralReady {
+        /// Threads the model computes with.
+        threads: u16,
+        /// What was taken away from the process, as it reports it: the bits
+        /// of `tsubame_ipc::worker::restriction`.
+        restrictions: u16,
+        /// From starting the process to its being ready, in milliseconds.
+        start_millis: u32,
+        /// Of that, hashing the model file.
+        hash_millis: u32,
+        /// Of that, loading the model.
+        load_millis: u32,
+        /// One pass over a sentence with the model warm, in microseconds.
+        warm_micros: u32,
+    },
+    /// The neural lane is off; the host converts with the dictionary alone.
+    NeuralOff {
+        /// Why.
+        state: NeuralState,
+    },
+    /// The inference process ended, hung or misbehaved. It is replaced.
+    NeuralStopped {
+        /// What was wrong.
+        reason: &'static str,
+        /// How many times this has happened since the host started.
+        faults: u32,
+        /// How long the host waits before it starts another, in
+        /// milliseconds (from the second failure in a row on, it also waits
+        /// for a key to be pressed).
+        retry_millis: u64,
+    },
+    /// Verifications kept running out of time; the neural lane rests.
+    NeuralPaused {
+        /// For how long, in milliseconds.
+        millis: u64,
+    },
+    /// The neural lane verifies again after a rest.
+    NeuralResumed,
 }
 
 impl fmt::Display for Event {
@@ -206,6 +248,34 @@ impl fmt::Display for Event {
             Event::UserDataSaveFailed { file, reason } => {
                 write!(f, "saving {file} failed: {reason}")
             }
+            Event::NeuralStarting => f.write_str("neural lane: starting the inference process"),
+            Event::NeuralReady {
+                threads,
+                restrictions,
+                start_millis,
+                hash_millis,
+                load_millis,
+                warm_micros,
+            } => write!(
+                f,
+                "neural lane ready in {start_millis} ms (model hashed in {hash_millis} ms,                  loaded in {load_millis} ms; one pass takes {warm_micros} µs); {threads}                  threads, restrictions {restrictions:#x}"
+            ),
+            Event::NeuralOff { state } => {
+                write!(f, "neural lane off: {}", state.describe())
+            }
+            Event::NeuralStopped {
+                reason,
+                faults,
+                retry_millis,
+            } => write!(
+                f,
+                "neural lane: {reason} (failure {faults}); next start in {retry_millis} ms"
+            ),
+            Event::NeuralPaused { millis } => write!(
+                f,
+                "neural lane: verifications keep running out of time; resting for {millis} ms"
+            ),
+            Event::NeuralResumed => f.write_str("neural lane: verifying again"),
         }
     }
 }

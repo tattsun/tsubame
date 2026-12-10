@@ -1,4 +1,5 @@
-# Fuzz targets for the IPC decoders. Run with cargo-fuzz; see README.md here.
+# Fuzz targets for the decoders of both IPC formats. Run with cargo-fuzz; see
+# README.md here.
 #
 # This is a workspace of its own on purpose: the fuzzing runtime
 # (libfuzzer-sys and what it needs to build) is a development tool. Keeping
@@ -18,6 +19,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tsubame-ipc = { path = "../crates/tsubame-ipc" }
+# The format the engine host and its inference process speak.
+tsubame-neural = { path = "../crates/tsubame-neural" }
 
 [[bin]]
 name = "decode_request"
@@ -36,6 +39,27 @@ bench = false
 [[bin]]
 name = "frames"
 path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_request"
+path = "fuzz_targets/wire_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_reply"
+path = "fuzz_targets/wire_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_frames"
+path = "fuzz_targets/wire_frames.rs"
 test = false
 doc = false
 bench = false

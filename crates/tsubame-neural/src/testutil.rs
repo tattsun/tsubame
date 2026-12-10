@@ -1,5 +1,6 @@
-//! A tiny hand-written dictionary for this crate's tests. The words, classes
-//! and costs are made up; nothing is taken from a real dictionary.
+//! A tiny hand-written dictionary for tests of this crate and of the crates
+//! built on it. The words, classes and costs are made up; nothing is taken
+//! from a real dictionary. Not part of the crate's interface.
 
 use std::sync::Arc;
 
@@ -61,7 +62,7 @@ const WORDS: &[(&str, &str, u16, i16)] = &[
     ("のぶなが", "信長", NOUN, 3000),
 ];
 
-pub(crate) fn dictionary() -> Arc<Dictionary> {
+pub fn dictionary() -> Arc<Dictionary> {
     let mut matrix = Vec::with_capacity(CLASSES * CLASSES);
     for left in 0..CLASSES as u16 {
         for right in 0..CLASSES as u16 {

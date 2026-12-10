@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::llama::{self, Model};
-use crate::scorer::{CompleteRequest, ScoreError, ScoreRequest, Scorer};
-use crate::testutil::dictionary;
-use crate::{
-    DEFAULT_MODEL, LlamaOptions, LlamaScorer, ModelError, ModelSpec, Status, Verifier,
-    VerifyOptions, VerifyRequest,
+use crate::{LlamaOptions, LlamaScorer};
+use tsubame_neural::scorer::{CompleteRequest, ScoreError, ScoreRequest, Scorer};
+use tsubame_neural::testutil::dictionary;
+use tsubame_neural::{
+    DEFAULT_MODEL, ModelError, ModelSpec, Status, Verifier, VerifyOptions, VerifyRequest,
 };
 
 fn spec() -> ModelSpec {

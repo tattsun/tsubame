@@ -349,6 +349,31 @@ impl Connection {
     pub fn peer(&self) -> PeerInfo {
         self.inner.peer()
     }
+
+    /// Wraps one end of a socket pair that this process created for a
+    /// worker (see [`crate::worker`]). There is nobody to check: the other
+    /// end was handed to exactly one process, by inheritance.
+    #[cfg(unix)]
+    pub(crate) fn from_private_stream(
+        stream: std::os::unix::net::UnixStream,
+        pid: Option<u32>,
+    ) -> io::Result<Connection> {
+        Ok(Connection {
+            inner: sys::Connection::private(stream, pid)?,
+        })
+    }
+
+    /// Wraps one end of a pipe that this process created for a worker (see
+    /// [`crate::worker`]) or inherited as one. The handle must have been
+    /// opened for overlapped I/O.
+    #[cfg(windows)]
+    pub(crate) fn from_private_pipe(
+        handle: std::os::windows::io::OwnedHandle,
+    ) -> io::Result<Connection> {
+        Ok(Connection {
+            inner: sys::Connection::private(handle)?,
+        })
+    }
 }
 
 /// The socket path `endpoint` resolves to for the calling process. For

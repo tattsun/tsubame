@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every
+# other run (a push to main, a scheduled or manual run) gets a group of its
+# own and is never cancelled: with a shared group, GitHub would still drop a
+# run that is waiting when a third one arrives, and the run on main is the
+# only one that evaluates the held-out set.
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -22,6 +27,9 @@ env:
   CARGO_INCREMENTAL: "0"
   # The class identifier of the text service (crates/tsubame-tsf/src/guids.rs).
   TSUBAME_CLSID: "{5D2A4971-57DA-45F1-975C-4A413454E9F7}"
+  # The inference program in the package must run on any machine it is
+  # copied to: AVX2, which it checks for when it starts, and nothing newer.
+  TSUBAME_LLAMA_CPU: x86-64-v3
 
 jobs:
   com-declarations:
@@ -75,7 +83,7 @@ jobs:
         shell: powershell
         run: |
           $bad = 0
-          Get-ChildItem packaging\windows\*.ps1 | ForEach-Object {
+          Get-ChildItem packaging\windows\*.ps1, scripts\*.ps1 | ForEach-Object {
             $name = $_.Name
             $high = @([IO.File]::ReadAllBytes($_.FullName) | Where-Object { $_ -gt 127 }).Count
             if ($high -gt 0) { Write-Host "${name}: $high non-ASCII byte(s)"; $bad++ }
@@ -99,6 +107,32 @@ jobs:
             -p tsubame-tsf -p tsubame-host -p tsubame-cli
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
+      # The inference program: the only C++ in the package (llama.cpp, from
+      # pinned source that is checked against its SHA-256 before it is
+      # built; see scripts/fetch-llama.sh). It is linked with the static C
+      # runtime like everything else here (.cargo/config.toml; its build.rs
+      # has CMake compile llama.cpp the same way), so that it needs no
+      # Visual C++ redistributable on the machine it is copied to. The
+      # import check on the staged package is where a mistake would show.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-pc-windows-msvc/tsubame-llama
+          key: llama-build-package-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: "Build (x64: inference program)"
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p tsubame-infer --features llama
       # Built to show that it builds. Nothing loads it: the runner is not an
       # ARM64 machine, and installing on one needs more than this file (see
       # docs/windows-frontend.md).
@@ -140,7 +174,11 @@ jobs:
           x86=target/i686-pc-windows-msvc/release
           arm64=target/aarch64-pc-windows-msvc/release
           mkdir -p "$out"/{x64,x86,tools/x86,licenses,docs,unsupported/arm64}
-          cp "$x64/tsubame-host.exe" data/tsubame.dic "$out/"
+          cp "$x64/tsubame-host.exe" "$x64/tsubame-infer.exe" data/tsubame.dic "$out/"
+          # The list of models the programs accept, with the address and the
+          # SHA-256 fetch-model.ps1 downloads and checks. The model itself
+          # is not in the package.
+          cp crates/tsubame-neural/models.lock "$out/"
           cp "$x64/tsubame_tsf.dll" "$out/x64/"
           cp "$x86/tsubame_tsf.dll" "$out/x86/"
           cp "$arm64/tsubame_tsf.dll" "$out/unsupported/arm64/"
@@ -153,6 +191,8 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
           cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
           cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
+          # tsubame-infer.exe contains llama.cpp.
+          cp third_party/llama.cpp/LICENSE "$out/licenses/LLAMA-CPP-LICENSE.txt"
           cp docs/windows-testing.md docs/windows-frontend.md "$out/docs/"
           {
             echo "commit $COMMIT"
@@ -160,12 +200,57 @@ jobs:
             echo "built by GitHub Actions on a hosted runner; unsigned"
             echo "postal codes: Japan Post's edition of $(cat data/postal/edition.txt)"
           } > "$out/BUILD-INFO.txt"
+          if find "$out" -iname '*.gguf' | grep -q .; then
+            echo "error: a model file is in the package" >&2
+            exit 1
+          fi
           {
             echo '### Package'
             echo '```'
             (cd "$out" && find . -type f -printf '%10s  %p\n' | sort -k2)
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # A freshly installed Windows has no Visual C++ runtime DLLs; this
+      # runner has them, like every machine with Visual Studio. A program
+      # that imports one cannot be loaded on the fresh machine, and nothing
+      # that runs here notices: that is how the first package a person tried
+      # failed (regsvr32 exit code 3). So the import tables of everything in
+      # the package are compared with a list of DLLs of Windows itself.
+      - name: Everything in the package imports only DLLs of Windows itself
+        run: |
+          set -euo pipefail
+          python -I scripts/check-pe-imports.py dist/tsubame-windows | tee imports.txt
+          {
+            echo '### DLLs the programs in the package import'
+            echo '```'
+            sed 's|^dist/tsubame-windows/||' imports.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Two DLLs that are not tsubame, to test the checks with. The first is
+      # built the way the first package was (C runtime in DLLs): the import
+      # check must reject it, and below it must fail to load. The second
+      # loads anywhere but is no text service: regsvr32 must fail on it
+      # after it has been copied.
+      - name: Build the control DLLs
+        run: |
+          set -euo pipefail
+          mkdir -p target/control
+          cat > target/control/control.rs <<'SOURCE'
+          #[no_mangle]
+          pub extern "C" fn tsubame_control() -> usize {
+              std::env::args().count()
+          }
+          SOURCE
+          rustc --crate-type cdylib -C opt-level=1 -C target-feature=-crt-static \
+            --target x86_64-pc-windows-msvc -o target/control/needs-runtime.dll target/control/control.rs
+          rustc --crate-type cdylib -C opt-level=1 -C target-feature=+crt-static \
+            --target i686-pc-windows-msvc -o target/control/no-register.dll target/control/control.rs
+          if python -I scripts/check-pe-imports.py --forbid-only target/control/needs-runtime.dll; then
+            echo "error: the import check accepted a DLL that needs the Visual C++ runtime" >&2
+            exit 1
+          fi
+          python -I scripts/check-pe-imports.py --forbid-only target/control/no-register.dll
 
       - name: The DLLs export what Windows looks for (x64 and x86)
         run: |
@@ -174,10 +259,53 @@ jobs:
           dist/tsubame-windows/tools/tsubame-tsf-probe.exe exports "$out\\x64\\tsubame_tsf.dll"
           dist/tsubame-windows/tools/x86/tsubame-tsf-probe.exe exports "$out\\x86\\tsubame_tsf.dll"
 
+      # From here to "Put the Visual C++ runtime back", this machine is made
+      # to look like a fresh Windows in the one respect that broke the first
+      # package: the Visual C++ runtime DLLs are renamed away, and the steps
+      # run with a search path of Windows' own directories only (other
+      # programs on the runner carry copies of those DLLs). Installing,
+      # typing through the installed text service, diagnosing and
+      # uninstalling all happen in that state.
+      - name: Take the Visual C++ runtime away, as on a fresh Windows
+        id: hide
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $count = 0
+          foreach ($directory in 'System32', 'SysWOW64') {
+            $files = Get-ChildItem -Path (Join-Path $env:SystemRoot "$directory\*") -Include 'vcruntime140*.dll', 'msvcp140*.dll' |
+              Where-Object { $_.Name -notlike '*_clr0400*' }   # those belong to .NET, which is part of Windows
+            foreach ($file in $files) {
+              Write-Host "hiding $directory\$($file.Name)"
+              try {
+                Rename-Item -LiteralPath $file.FullName -NewName ($file.Name + '.hidden')
+              } catch {
+                Write-Host "could not rename it: $($_.Exception.Message)"
+                Write-Host "owner: $((Get-Acl -LiteralPath $file.FullName).Owner)"
+                exit 1
+              }
+              $count++
+            }
+          }
+          Write-Host "$count file(s) hidden"
+          if (-not $count) { Write-Host 'the runner had no Visual C++ runtime in its system directories: nothing to hide'; }
+          $bare = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "BARE_PATH=$bare"
+      # What the install script does when it cannot work: each case must
+      # fail with the reason in words and leave nothing behind. The first
+      # case is the first tester's: a DLL that needs the Visual C++ runtime.
+      - name: Installations that must fail say why and leave nothing behind
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-failures.ps1 -Package "$PWD\dist\tsubame-windows" `
+            -NeedsRuntime "$PWD\target\control\needs-runtime.dll" -NoRegister "$PWD\target\control\no-register.dll"
+          exit $LASTEXITCODE
       - name: Install
         id: install
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           & .\dist\tsubame-windows\install.ps1 -AddToLanguageList
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: The text service is registered for 64-bit and 32-bit programs
@@ -202,6 +330,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           & "$dir\tools\tsubame-tsf-probe.exe" run --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\medium.bmp" |
@@ -211,6 +340,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           & "$dir\tools\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x64.bmp" |
@@ -220,6 +350,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           & "$dir\tools\x86\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x86.bmp" |
@@ -248,6 +379,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           # The script reports problems it finds as text; an error record in
           # its output is a bug in the script itself.
           $output = & "$env:ProgramFiles\tsubame\diagnose.ps1" 2>&1
@@ -256,12 +388,79 @@ jobs:
             Write-Host 'diagnose.ps1 raised an error'
             exit 1
           }
-          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on') {
+          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on',
+              'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
+              'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
+              'tsubame-infer.exe: the DLLs it needs are here',
+              'no model installed', 'firewall rules that block the inference program: 2 of 2') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
               Write-Host "diagnose.ps1 did not print: $expected"
               exit 1
             }
           }
+      # The neural lane as installed: no model at first (checked above), then
+      # the model fetched by the script a tester runs, then typing through
+      # the installed host, which starts the installed inference program
+      # with reduced rights. The model is cached between runs under its
+      # lock file's hash, so the download itself runs when the cache is
+      # empty; the script checks the file's SHA-256 either way. Nothing of
+      # it goes into the package or any artifact.
+      - name: Cache the model
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models-windows
+          key: model-windows-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+      - name: Fetch the model with the package's script
+        id: model
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path data\models-windows, "$dir\models" | Out-Null
+          Copy-Item data\models-windows\*.gguf "$dir\models\" -ErrorAction SilentlyContinue
+          & "$dir\fetch-model.ps1" -List
+          & "$dir\fetch-model.ps1"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A second run finds the file intact and downloads nothing.
+          $again = & "$dir\fetch-model.ps1" 6>&1 | Out-String
+          Write-Host $again
+          if ($again -notmatch '(?m)^ok ') { Write-Host 'the second run did not keep the file'; exit 1 }
+          Copy-Item "$dir\models\*.gguf" data\models-windows\ -Force
+      - name: The installed host finds the model and verifies with it
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          # Asking for the status is what makes the host look for the model.
+          $ready = $false
+          foreach ($try in 1..60) {
+            $answer = & "$dir\tsubame-host.exe" status 2>&1 | Out-String
+            if ($answer -match 'neural lane\s+ready') { $ready = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host $answer
+          if (-not $ready) { Write-Host 'the neural lane did not become ready'; exit 1 }
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          & "$dir\tools\tsubame.exe" bench typing --through-host --dict "$dir\tsubame.dic" `
+              --host "$dir\tsubame-host.exe" --model $model `
+              --data data\ajimee\evaluation_items.json --items 10 --paced-items 5 --starts 2 --loads 0,4 |
+            Tee-Object -FilePath evidence\neural-typing.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Neural lane as installed
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f evidence/neural-typing.txt ]; then
+            {
+              echo '### Neural lane through the installed host (shared CI runner, CPU only, expect noise)'
+              echo '```'
+              cat evidence/neural-typing.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Screenshots as PNG
         if: ${{ !cancelled() }}
         shell: powershell
@@ -278,6 +477,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
+          $env:PATH = $env:BARE_PATH
           & "$env:ProgramFiles\tsubame\uninstall.ps1"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Through cmd: Windows PowerShell turns what a program writes to
@@ -293,8 +493,22 @@ jobs:
           if ($run) { Write-Host 'the sign-in entry is still there'; exit 1 }
           if (Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue) { Write-Host 'a host is still running'; exit 1 }
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\tsubame-host.exe") { Write-Host 'the host program is still installed'; exit 1 }
+          if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\models") { Write-Host 'the model is still installed'; exit 1 }
+          if (Get-Process -Name 'tsubame-infer' -ErrorAction SilentlyContinue) { Write-Host 'an inference process is still running'; exit 1 }
+          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'the firewall rules are still there'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0
+
+      - name: Put the Visual C++ runtime back
+        if: ${{ always() && steps.hide.outcome != 'skipped' }}
+        shell: powershell
+        run: |
+          foreach ($directory in 'System32', 'SysWOW64') {
+            Get-ChildItem -Path (Join-Path $env:SystemRoot "$directory\*") -Include '*.dll.hidden' | ForEach-Object {
+              Rename-Item -LiteralPath $_.FullName -NewName ($_.Name -replace '\.hidden$', '')
+              Write-Host "restored $directory\$($_.Name -replace '\.hidden$', '')"
+            }
+          }
 
       - name: Upload the package
         if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
