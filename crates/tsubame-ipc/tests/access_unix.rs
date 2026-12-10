@@ -254,17 +254,10 @@ fn attacker() {
             )
             .unwrap();
             let _ = stream.write_all(&hello);
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut buf = [0u8; 64];
-            match stream.read(&mut buf) {
-                Ok(0) => println!("ATTACK-RESULT:closed-without-data"),
-                Ok(n) => println!("ATTACK-RESULT:got-{n}-bytes"),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
-                    println!("ATTACK-RESULT:closed-without-data");
-                }
-                Err(e) => println!("ATTACK-RESULT:read-failed:{:?}", e.kind()),
+            match read_some(&mut stream, Duration::from_secs(5)) {
+                Some(0) => println!("ATTACK-RESULT:closed-without-data"),
+                Some(n) => println!("ATTACK-RESULT:got-{n}-bytes"),
+                None => println!("ATTACK-RESULT:left-waiting"),
             }
         }
         // Pretend to be the victim's host: listen where the victim's
@@ -282,18 +275,39 @@ fn attacker() {
             let mut received = 0usize;
             while Instant::now() < deadline {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
-                    let mut buf = [0u8; 64];
-                    received += stream.read(&mut buf).unwrap_or(0);
+                    received += read_some(&mut stream, Duration::from_secs(2)).unwrap_or(0);
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             println!("ATTACK-RESULT:received-{received}-bytes");
         }
         other => panic!("unknown attacker role {other}"),
+    }
+}
+
+/// Reads once from `stream`, waiting up to `patience`: the number of bytes,
+/// 0 if the peer closed the connection, `None` if nothing happened.
+///
+/// Polls a non-blocking socket rather than setting a receive timeout:
+/// macOS refuses to set socket options once the peer has closed, which is
+/// exactly the case these tests are about.
+fn read_some(stream: &mut UnixStream, patience: Duration) -> Option<usize> {
+    stream.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + patience;
+    let mut buf = [0u8; 64];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(n) => return Some(n),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // Reset by a peer that closed with our bytes unread.
+            Err(_) => return Some(0),
+        }
     }
 }
 
@@ -357,22 +371,27 @@ impl Arena {
             .args(["--ignored", "--exact", "attacker", "--nocapture"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         command
     }
 
     /// Runs the attacker to completion and returns what it reported.
     fn attack(&self, role: &str, path: &Path) -> String {
-        let output = self.attack_command(role, path).output().unwrap();
-        result_line(&String::from_utf8_lossy(&output.stdout))
+        result_line(&self.attack_command(role, path).output().unwrap())
     }
 }
 
-fn result_line(stdout: &str) -> String {
+fn result_line(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
     stdout
         .lines()
         .find_map(|line| line.split("ATTACK-RESULT:").nth(1))
-        .unwrap_or_else(|| panic!("the attacker reported nothing: {stdout}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the attacker reported nothing:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
         .to_string()
 }
 
@@ -495,8 +514,5 @@ fn a_frontend_never_talks_to_a_host_run_by_another_user() {
 
     // The fake host saw connections but never a single byte.
     let output = fake_host.wait_with_output().unwrap();
-    assert_eq!(
-        result_line(&String::from_utf8_lossy(&output.stdout)),
-        "received-0-bytes"
-    );
+    assert_eq!(result_line(&output), "received-0-bytes");
 }

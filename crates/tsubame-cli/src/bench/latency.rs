@@ -31,10 +31,10 @@ const BUCKETS: [(usize, &str); 5] = [
 ];
 
 /// The sync lane's goal: p95 below this for readings of up to 30 kana.
-const TARGET: Duration = Duration::from_millis(2);
-const TARGET_MAX_KANA: usize = 30;
+pub const TARGET: Duration = Duration::from_millis(2);
+pub const TARGET_MAX_KANA: usize = 30;
 
-fn bucket_of(kana: usize) -> usize {
+pub fn bucket_of(kana: usize) -> usize {
     BUCKETS
         .iter()
         .position(|&(max, _)| kana <= max)
@@ -59,12 +59,12 @@ impl Samples {
         self.0.len()
     }
 
-    fn sort(&mut self) {
+    pub fn sort(&mut self) {
         self.0.sort_unstable();
     }
 
     /// Nearest-rank percentile of sorted samples.
-    fn percentile(&self, p: f64) -> u64 {
+    pub fn percentile(&self, p: f64) -> u64 {
         if self.0.is_empty() {
             return 0;
         }
@@ -87,14 +87,14 @@ pub fn format_ns(ns: u64) -> String {
     }
 }
 
-fn print_header(first_column: &str) {
+pub fn print_header(first_column: &str) {
     println!(
         "  {first_column:<10} {:>8} {:>11} {:>11} {:>11} {:>11}",
         "calls", "p50", "p95", "p99", "max"
     );
 }
 
-fn print_row(label: &str, samples: &mut Samples) {
+pub fn print_row(label: &str, samples: &mut Samples) {
     if samples.len() == 0 {
         return;
     }
@@ -111,7 +111,7 @@ fn print_row(label: &str, samples: &mut Samples) {
 
 /// Prints one table by reading length and returns the p95 over the buckets
 /// that the latency goal covers.
-fn print_table(title: &str, first_column: &str, buckets: &mut [Samples]) -> u64 {
+pub fn print_table(title: &str, first_column: &str, buckets: &mut [Samples]) -> u64 {
     println!("\n{title}");
     print_header(first_column);
     let mut all = Samples::default();
@@ -128,7 +128,7 @@ fn print_table(title: &str, first_column: &str, buckets: &mut [Samples]) -> u64 
     target.percentile(95.0)
 }
 
-fn new_buckets() -> Vec<Samples> {
+pub fn new_buckets() -> Vec<Samples> {
     vec![Samples::default(); BUCKETS.len()]
 }
 

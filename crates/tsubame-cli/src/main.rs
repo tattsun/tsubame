@@ -27,6 +27,7 @@ USAGE:
     tsubame dict info <FILE> [--verify]
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench latency --data <FILE> [OPTIONS]
+    tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
 
 COMMON OPTIONS:
@@ -62,6 +63,14 @@ bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
         --rounds <N>      Passes over the readings [default: 20]
         --spawn <N>       Process launches to time, 0 to skip [default: 20]
+        --host <FILE>     Engine host to time keystrokes through
+                          [default: tsubame-host next to this program]
+        --no-ipc          Skip the part that goes through the engine host
+
+bench ipc: only the part of `bench latency` that goes through the engine host
+        --data <FILE>     AJIMEE-Bench evaluation_items.json [default: built-in readings]
+        --rounds <N>      Passes over the readings [default: 20]
+        --host <FILE>     Engine host [default: tsubame-host next to this program]
 
 bench derive: build the dev and held-out evaluation sets from the KNB corpus
         --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
@@ -89,6 +98,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
+        (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
         (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
         (Some("help" | "--help" | "-h"), _) | (None, _) => {
             print!("{USAGE}");
@@ -383,16 +393,53 @@ fn bench_latency(raw: &[String]) -> Result<(), String> {
             value("data", None),
             value("rounds", None),
             value("spawn", None),
+            value("host", None),
+            flag("no-ipc"),
         ],
     )?;
     let Some(data) = args.get("data") else {
         return Err("`bench latency` needs --data <evaluation_items.json>".to_string());
     };
     let items = bench::load_items(data)?;
-    bench::latency::run(
-        &dict_path(&args),
-        &items,
-        args.number("rounds", 20)?,
-        args.number("spawn", 20)?,
-    )
+    let rounds = args.number("rounds", 20)?;
+    bench::latency::run(&dict_path(&args), &items, rounds, args.number("spawn", 20)?)?;
+    if args.flag("no-ipc") {
+        return Ok(());
+    }
+    match bench::ipc::find_host(args.get("host")) {
+        Ok(host) => {
+            let readings: Vec<String> = items.into_iter().map(|item| item.reading).collect();
+            bench::ipc::run(&dict_path(&args), &readings, rounds, &host)
+        }
+        // Not asked for by name: say so and leave the rest of the report.
+        Err(why) if args.get("host").is_none() => {
+            println!("\nengine host over IPC: skipped ({why})");
+            Ok(())
+        }
+        Err(why) => Err(why),
+    }
+}
+
+fn bench_ipc(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            value("rounds", None),
+            value("host", None),
+        ],
+    )?;
+    let readings: Vec<String> = match args.get("data") {
+        Some(data) => bench::load_items(data)?
+            .into_iter()
+            .map(|item| item.reading)
+            .collect(),
+        None => bench::ipc::sample_readings(),
+    };
+    let rounds = args.number("rounds", 20)?;
+    let host = bench::ipc::find_host(args.get("host"))?;
+    let dict = dict_path(&args);
+    bench::ipc::print_preamble(&dict, &readings, rounds)?;
+    bench::ipc::run(&dict, &readings, rounds, &host)
 }

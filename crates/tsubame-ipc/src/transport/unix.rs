@@ -341,6 +341,18 @@ fn map_dir_error(e: io::Error) -> TransportError {
     }
 }
 
+/// How often and how long apart a host retries taking the lock before it
+/// concludes that another host is alive (200 ms in total).
+const LOCK_ATTEMPTS: u32 = 20;
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+
+/// Whether an error from setting a socket option means that the peer has
+/// closed the connection. macOS reports `EINVAL` for that; Linux sets
+/// options on such a socket without complaint.
+fn peer_is_gone(e: &io::Error) -> bool {
+    cfg!(target_os = "macos") && e.raw_os_error() == Some(libc::EINVAL)
+}
+
 #[derive(Debug)]
 pub(super) struct Listener {
     listener: UnixListener,
@@ -381,6 +393,7 @@ impl Listener {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&paths.lock)
             .map_err(map_dir_error)?;
+        let mut busy = 0;
         loop {
             // SAFETY: the descriptor is open and owned by `lock`; flock has
             // no memory-safety preconditions.
@@ -391,9 +404,19 @@ impl Listener {
             let e = io::Error::last_os_error();
             match e.kind() {
                 io::ErrorKind::Interrupted => continue,
-                io::ErrorKind::WouldBlock => return Err(TransportError::AlreadyRunning),
+                io::ErrorKind::WouldBlock => {}
                 _ => return Err(TransportError::Io(e)),
             }
+            // Somebody holds the lock. A host that answers on the socket
+            // settles it. Without one, the holder may be a host that is just
+            // starting or just exiting, or a process that inherited the
+            // descriptor from a dying host for the instant between fork and
+            // exec: give those a moment before concluding that a host lives.
+            busy += 1;
+            if busy > LOCK_ATTEMPTS || UnixStream::connect(&paths.socket).is_ok() {
+                return Err(TransportError::AlreadyRunning);
+            }
+            std::thread::sleep(LOCK_RETRY);
         }
 
         // With the lock held no other host of this user is alive, so a socket
@@ -538,8 +561,11 @@ impl Connection {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if *current != Some(timeout) {
-                self.stream.set_read_timeout(timeout)?;
-                *current = Some(timeout);
+                match self.stream.set_read_timeout(timeout) {
+                    Ok(()) => *current = Some(timeout),
+                    Err(e) if peer_is_gone(&e) => return Ok(0),
+                    Err(e) => return Err(e),
+                }
             }
         }
         loop {
@@ -579,8 +605,13 @@ impl Connection {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if *current != Some(budget) {
-                    self.stream.set_write_timeout(Some(budget))?;
-                    *current = Some(budget);
+                    match self.stream.set_write_timeout(Some(budget)) {
+                        Ok(()) => *current = Some(budget),
+                        Err(e) if peer_is_gone(&e) => {
+                            return Err(io::ErrorKind::BrokenPipe.into());
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             match (&self.stream).write(&bytes[written..]) {

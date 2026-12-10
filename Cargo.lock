@@ -22,6 +22,7 @@ name = "tsubame-cli"
 version = "0.1.0"
 dependencies = [
  "tsubame-core",
+ "tsubame-ipc",
 ]
 
 [[package]]

@@ -409,3 +409,60 @@ fn reports_usage_errors() {
         assert!(stderr.starts_with("error: "), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn times_keystrokes_through_the_engine_host() {
+    // The host is another package's binary. A build of the whole workspace
+    // (what CI does) puts it next to `tsubame`; a build of this package
+    // alone does not.
+    let host = Path::new(env!("CARGO_BIN_EXE_tsubame"))
+        .with_file_name(format!("tsubame-host{}", std::env::consts::EXE_SUFFIX));
+    if !host.is_file() {
+        eprintln!("SKIPPED: tsubame-host is not built (run the tests of the whole workspace)");
+        return;
+    }
+    let ws = Workspace::new("ipc");
+
+    let report = stdout(&tsubame(&[
+        "bench", "ipc", "--dict", &ws.dict, "--rounds", "2",
+    ]));
+    for expected in [
+        "machine ",
+        "launch until ready (dictionary verified)",
+        "connect + handshake",
+        "empty round trip",
+        "one keystroke through the host",
+        "in-process",
+        "cost of the process boundary",
+        "10 candidates",
+        "goal: p95 under 2.00 ms",
+    ] {
+        assert!(
+            report.contains(expected),
+            "missing {expected:?} in:\n{report}"
+        );
+    }
+
+    // `bench latency` ends with the same section, unless told not to.
+    let latency = |extra: &[&str]| {
+        let mut args = vec![
+            "bench", "latency", "--dict", &ws.dict, "--data", &ws.items, "--rounds", "1",
+            "--spawn", "0",
+        ];
+        args.extend_from_slice(extra);
+        stdout(&tsubame(&args))
+    };
+    assert!(latency(&[]).contains("one keystroke through the host"));
+    assert!(!latency(&["--no-ipc"]).contains("through the host"));
+
+    // A host that cannot be started is an error when it was asked for.
+    let missing = tsubame(&[
+        "bench",
+        "ipc",
+        "--dict",
+        &ws.dict,
+        "--host",
+        "/nonexistent/host",
+    ]);
+    assert!(!missing.status.success());
+}
