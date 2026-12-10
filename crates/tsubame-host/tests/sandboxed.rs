@@ -1,0 +1,364 @@
+//! The host's rules for sandboxed clients: what they may ask, what they
+//! learn and teach, and how much of the host they get.
+//!
+//! These run on macOS and Linux, through the sandboxed endpoint's Unix
+//! socket, where any process of the user can play a sandboxed client: the
+//! rules are the host's and do not depend on the platform. On Windows the
+//! test process is elevated on the CI runners, and an elevated host does
+//! not serve sandboxed processes at all; there the same rules are checked
+//! by the probe from a real AppContainer and a real low-integrity process
+//! (`.github/workflows/windows.yml`), and the pipe's admission rules by
+//! `tsubame-ipc`'s `access_windows` tests.
+#![cfg(unix)]
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{Fixture, client_options, wait_for};
+use tsubame_host::event::{CloseReason, Event};
+use tsubame_host::late::StubLateSource;
+use tsubame_host::{Host, HostOptions};
+use tsubame_ipc::client::{Client, ClientError};
+use tsubame_ipc::proto::{ErrorCode, Setting, UserEntry, Want};
+use tsubame_ipc::transport::Endpoint;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+fn user_dir(fixture: &Fixture) -> PathBuf {
+    fixture.dir.join("user")
+}
+
+/// A host that keeps user data, saves at once and serves the sandboxed
+/// endpoint.
+fn options(fixture: &Fixture) -> HostOptions {
+    let mut options = fixture.options();
+    options.user_data.dir = Some(user_dir(fixture));
+    options.user_data.save_interval = Duration::from_millis(20);
+    options.sandboxed_endpoint = true;
+    options
+}
+
+fn host_with(fixture: &Fixture, options: HostOptions) -> Host {
+    let host = fixture.host_with(options);
+    assert!(
+        wait_for(WAIT, || fixture
+            .events()
+            .contains(&Event::SandboxedListening)),
+        "the sandboxed endpoint did not open: {:?}",
+        fixture.events()
+    );
+    host
+}
+
+fn host(fixture: &Fixture) -> Host {
+    host_with(fixture, options(fixture))
+}
+
+fn sandboxed_endpoint(fixture: &Fixture) -> Endpoint {
+    fixture.endpoint.clone().sandboxed()
+}
+
+fn sandboxed(fixture: &Fixture) -> Client {
+    Client::connect(&sandboxed_endpoint(fixture), client_options())
+        .expect("the sandboxed client connects")
+}
+
+fn entry(reading: &str, word: &str) -> UserEntry {
+    UserEntry {
+        reading: reading.to_string(),
+        word: word.to_string(),
+        pos: "名詞".to_string(),
+        comment: String::new(),
+    }
+}
+
+fn candidates(client: &Client, reading: &str) -> Vec<String> {
+    client
+        .set_reading(reading, Want::top(10))
+        .unwrap()
+        .candidates
+        .into_iter()
+        .map(|candidate| candidate.text)
+        .collect()
+}
+
+fn best(client: &Client, reading: &str) -> String {
+    candidates(client, reading).swap_remove(0)
+}
+
+fn refused(result: Result<impl std::fmt::Debug, ClientError>) -> bool {
+    matches!(result, Err(ClientError::Host(ErrorCode::NotPermitted)))
+}
+
+#[test]
+fn the_sandboxed_endpoint_is_only_served_when_asked_for() {
+    let fixture = Fixture::new();
+    let _host = fixture.host_with(fixture.options());
+    assert!(Client::connect(&sandboxed_endpoint(&fixture), client_options()).is_err());
+    assert!(
+        !fixture
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::SandboxedListening))
+    );
+}
+
+#[test]
+fn a_sandboxed_client_converts_with_what_the_user_taught_and_teaches_nothing() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let ordinary = fixture.client();
+    // The user's own word and one lesson, from an ordinary application.
+    assert!(ordinary.add_entry(&entry("つばめ", "燕")).unwrap());
+    assert_eq!(best(&ordinary, "ねこ"), "猫");
+    ordinary.commit("ネコ").unwrap();
+    let lessons = ordinary.user_data().unwrap().lessons;
+    assert!(lessons > 0);
+
+    // A sandboxed application gets the same conversions.
+    let client = sandboxed(&fixture);
+    assert_eq!(best(&client, "ねこ"), "ネコ");
+    assert!(candidates(&client, "つばめ").contains(&"燕".to_string()));
+    client.cancel().unwrap();
+
+    // Its commits teach nothing: not a correction ...
+    assert_eq!(best(&client, "ねこ"), "ネコ");
+    client.commit("猫").unwrap();
+    // ... and not a word the dictionaries do not have.
+    client.set_reading("さかな", Want::BEST).unwrap();
+    client.commit("サカナ").unwrap();
+    // Taking a commit back is allowed, and changes nothing either.
+    client.undo_commit().unwrap();
+
+    // Give the saving thread time to write anything it was given.
+    std::thread::sleep(Duration::from_millis(200));
+    let status = ordinary.user_data().unwrap();
+    assert_eq!(status.lessons, lessons);
+    assert_eq!(status.entries, 1);
+    assert_eq!(best(&ordinary, "ねこ"), "ネコ");
+    ordinary.cancel().unwrap();
+    assert_ne!(best(&ordinary, "さかな"), "サカナ");
+    ordinary.cancel().unwrap();
+
+    // Ordinary commits still teach while a sandboxed client is connected.
+    assert_eq!(best(&ordinary, "ねこ"), "ネコ");
+    ordinary.commit("猫").unwrap();
+    assert_eq!(best(&ordinary, "ねこ"), "猫");
+    ordinary.cancel().unwrap();
+
+    assert!(fixture.events().iter().any(|event| matches!(
+        event,
+        Event::SandboxedConnectionOpened { pid: Some(pid), .. } if *pid == std::process::id()
+    )));
+    drop(client);
+    drop(ordinary);
+    host.shutdown();
+}
+
+#[test]
+fn everything_but_typing_is_refused_and_the_connection_stays_usable() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    assert!(ordinary.add_entry(&entry("つばめ", "燕")).unwrap());
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("ネコ").unwrap();
+    let before = ordinary.user_data().unwrap();
+    assert!(before.learning);
+
+    let client = sandboxed(&fixture);
+    let usable = |client: &Client| {
+        assert_eq!(best(client, "ねこ"), "ネコ");
+        client.cancel().unwrap();
+    };
+    usable(&client);
+
+    // Reading the user's data as a list, or its state.
+    assert!(refused(client.list_entries(0)));
+    usable(&client);
+    assert!(refused(client.entries()));
+    usable(&client);
+    assert!(refused(client.user_data()));
+    usable(&client);
+    // Changing the user dictionary.
+    assert!(refused(client.add_entry(&entry("さかな", "魚魚"))));
+    usable(&client);
+    assert!(refused(client.remove_entry("つばめ", "燕")));
+    usable(&client);
+    // Switching learning off, or forgetting what was learned.
+    assert!(refused(client.set_learning(false)));
+    usable(&client);
+    assert!(refused(client.clear_learning()));
+    usable(&client);
+    // Settings that are not this connection's own typing.
+    assert!(refused(
+        client.configure(Setting::RomajiTable("a\tい\n".to_string()))
+    ));
+    usable(&client);
+    assert_eq!(
+        client.input("a", Want::BEST).unwrap().reading,
+        "あ",
+        "the default table is still in use"
+    );
+    client.cancel().unwrap();
+    // The neural lane's state.
+    assert!(refused(client.neural_status()));
+    usable(&client);
+
+    // Nothing changed.
+    let after = ordinary.user_data().unwrap();
+    assert_eq!(after.entries, before.entries);
+    assert_eq!(after.lessons, before.lessons);
+    assert!(after.learning);
+    assert!(candidates(&ordinary, "つばめ").contains(&"燕".to_string()));
+    ordinary.cancel().unwrap();
+    // The refusals are no reason to close anything.
+    assert!(!fixture.events().iter().any(|event| matches!(
+        event,
+        Event::ConnectionClosed {
+            reason: CloseReason::Refused(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn what_a_sandboxed_client_may_set_is_its_own() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let client = sandboxed(&fixture);
+    client.set_secure_input(true).unwrap();
+    client.set_secure_input(false).unwrap();
+    client
+        .configure(Setting::LateUpdates(Want::top(3)))
+        .unwrap();
+    client.set_left_context("今日は").unwrap();
+    assert_eq!(best(&client, "ねこ"), "猫");
+    let phrases = client.phrases(&[]).unwrap();
+    assert!(phrases.found);
+    client.cancel().unwrap();
+}
+
+#[test]
+fn a_sandboxed_client_is_told_little_about_the_host() {
+    let fixture = Fixture::new();
+    let mut options = options(&fixture);
+    options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(10))));
+    let _host = host_with(&fixture, options);
+    let ordinary = fixture.client();
+    let client = sandboxed(&fixture);
+
+    let full = ordinary.status().unwrap();
+    assert!(full.connections >= 2);
+    assert!(full.late_updates_available);
+    let reduced = client.status().unwrap();
+    assert_eq!(reduced.connections, 0);
+    assert!(!reduced.late_updates_available);
+    assert_eq!(reduced.state, full.state);
+
+    // And no late updates reach it: nothing of a sandboxed connection goes
+    // to another lane.
+    client
+        .configure(Setting::LateUpdates(Want::top(3)))
+        .unwrap();
+    ordinary
+        .configure(Setting::LateUpdates(Want::top(3)))
+        .unwrap();
+    client.input("neko", Want::BEST).unwrap();
+    ordinary.input("neko", Want::BEST).unwrap();
+    assert!(wait_for(WAIT, || ordinary.take_update().is_some()));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.take_update().is_none());
+}
+
+#[test]
+fn a_sandboxed_reading_is_shorter() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let client = sandboxed(&fixture);
+    // 512 kana are allowed, 513 are not; the composition is unchanged.
+    let allowed = "あ".repeat(512);
+    let composition = client.set_reading(&allowed, Want::BEST).unwrap();
+    assert_eq!(composition.reading, allowed);
+    assert!(matches!(
+        client.set_reading(&"あ".repeat(513), Want::BEST),
+        Err(ClientError::Host(ErrorCode::LimitExceeded))
+    ));
+    assert!(matches!(
+        client.input("a", Want::BEST),
+        Err(ClientError::Host(ErrorCode::LimitExceeded))
+    ));
+    let composition = client.backspace(Want::BEST).unwrap();
+    assert_eq!(composition.reading, "あ".repeat(511));
+    client.cancel().unwrap();
+
+    // An ordinary client keeps the protocol's limit.
+    let ordinary = fixture.client();
+    let longer = "あ".repeat(1000);
+    assert_eq!(
+        ordinary.set_reading(&longer, Want::BEST).unwrap().reading,
+        longer
+    );
+}
+
+#[test]
+fn one_application_gets_a_few_connections_and_takes_no_ordinary_room() {
+    let fixture = Fixture::new();
+    let mut options = options(&fixture);
+    options.max_connections = 2;
+    let host = host_with(&fixture, options);
+
+    // Ordinary room used up.
+    let _ordinary = [fixture.client(), fixture.client()];
+    // Sandboxed connections have room of their own, four per application;
+    // all of this test's connections come from one process.
+    let mut clients: Vec<Client> = (0..4).map(|_| sandboxed(&fixture)).collect();
+    assert!(Client::connect(&sandboxed_endpoint(&fixture), client_options()).is_err());
+    assert!(wait_for(WAIT, || fixture.events().iter().any(
+        |event| matches!(
+            event,
+            Event::ConnectionClosed {
+                reason: CloseReason::TooMany,
+                ..
+            }
+        )
+    )));
+    assert!(fixture.events().iter().any(|event| matches!(
+        event,
+        Event::SandboxedLimit {
+            limit: "connections of one sandboxed application"
+        }
+    )));
+    // The ones it has keep working; when one goes, another may come.
+    for client in &clients {
+        assert_eq!(best(client, "ねこ"), "猫");
+        client.cancel().unwrap();
+    }
+    drop(clients.pop());
+    assert!(wait_for(WAIT, || host.stats().open == 2 + 3));
+    clients.push(sandboxed(&fixture));
+    assert_eq!(best(&clients[3], "ねこ"), "猫");
+}
+
+#[test]
+fn many_sandboxed_connections_at_once_are_accepted_at_a_pace() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    // Thirty connections in a row: twenty are accepted at once, the other
+    // ten at twenty per second. (Some may be turned away for having too
+    // many open, if the host has not seen the earlier ones go yet; they
+    // count all the same.)
+    let started = std::time::Instant::now();
+    for _ in 0..30 {
+        let _ = Client::connect(&sandboxed_endpoint(&fixture), client_options());
+    }
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    // Nobody was refused for arriving fast, and the host goes on.
+    assert!(wait_for(WAIT, || host.stats().open == 0));
+    let client = sandboxed(&fixture);
+    assert_eq!(best(&client, "ねこ"), "猫");
+}

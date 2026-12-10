@@ -273,6 +273,8 @@ pub struct Session {
     overflow: String,
     context: Option<Context>,
     private: bool,
+    /// Whether commits may teach the user data; see [`Session::set_teaching`].
+    teaching: bool,
     last_commit: Option<LastCommit>,
 }
 
@@ -284,6 +286,7 @@ impl std::fmt::Debug for Session {
             .field("left_context_bytes", &self.left_context.len())
             .field("user_data", &self.user.is_some())
             .field("private", &self.private)
+            .field("teaching", &self.teaching)
             .finish_non_exhaustive()
     }
 }
@@ -305,6 +308,7 @@ impl Session {
             overflow: String::new(),
             context: None,
             private: false,
+            teaching: true,
             last_commit: None,
         }
     }
@@ -352,6 +356,15 @@ impl Session {
     /// Whether [`Session::set_private`] is in effect.
     pub fn is_private(&self) -> bool {
         self.private
+    }
+
+    /// Whether this session's commits may teach the user's data. On by
+    /// default. Off for a client that may convert with the user's data but
+    /// must not change it (the host's sandboxed clients). Unlike
+    /// [`Session::set_private`] it keeps the left context and the commit to
+    /// take back; taking that back then only restores the context.
+    pub fn set_teaching(&mut self, on: bool) {
+        self.teaching = on;
     }
 
     /// The class a sentence starts after: that of the word before the cursor
@@ -924,9 +937,10 @@ impl Session {
 
     /// The user committed `text` for the current reading.
     ///
-    /// * If the session has user data, learning is on and the session is not
-    ///   private, the commit is compared with the converter's first choice
-    ///   and what differs is learned (see [`crate::user::learning`]).
+    /// * If the session has user data, learning is on, the session is not
+    ///   private and may teach ([`Session::set_teaching`]), the commit is
+    ///   compared with the converter's first choice and what differs is
+    ///   learned (see [`crate::user::learning`]).
     /// * The class of the last committed word is remembered, so that the
     ///   next conversion continues the sentence instead of starting one.
     /// * `text` is appended to the left context and the reading is cleared.
@@ -962,7 +976,7 @@ impl Session {
         let learner = self
             .user
             .clone()
-            .filter(|user| user.learning_enabled() && !self.private);
+            .filter(|user| user.learning_enabled() && !self.private && self.teaching);
         let (words, changes) = match &learner {
             Some(user) => self.learn(user, text, shown),
             None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
