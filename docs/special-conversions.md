@@ -380,6 +380,17 @@ comparison on one machine, no item became wrong on either set and one KNB
 item became right. Words admitted from the model went from 7 to 1 results on
 AJIMEE-Bench and from 16 to 5 on KNB dev, the difference being numerals.
 
+**With postal codes in the dictionary** (they were added to the default one
+after the runs above): the dictionary lane's numbers are the same, 108 and
+171 of 200 and 1,007 and 1,654 of 2,167, and so are the neural lane's in CI,
+173 and 1,244. On the development machine, the results of all four runs
+(both sets, with and without the neural lane) were the same, reading by
+reading, as those of the build without postal codes. This is as it must be:
+no reading of either set has the shape of a postal code, and nothing else
+looks at the table. That also means **no measurement says anything about
+the postal candidates themselves**; they have their tests, and an AI model
+read the lists for a few codes.
+
 **Speed.** The keystroke path and the best candidate do not go through the
 stage. A list of ten candidates costs about 5 µs more at the median when the
 stage has nothing to add, and about 17 µs more when it does; the tables are

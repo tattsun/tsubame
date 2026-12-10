@@ -636,6 +636,24 @@ adds about 5 µs to a list at the median when it has nothing to add and
 about 17 µs when it does. This is one run on a shared runner; the
 `accuracy + latency benchmarks` job of any CI run has current numbers.
 
+**With postal codes in the dictionary.** The run above used a dictionary
+without the table of postal codes, which went into the default dictionary
+later in the same pull request (59.2 MiB instead of 56.6 MiB). The table is
+read only for a reading that has the shape of a postal code, and accuracy
+with it is what it was without it: the same first candidate and the same
+number of readings with an accepted output among the first ten, on both
+sets. The CI run with it landed on a slower processor model (`AMD EPYC 7763
+64-Core Processor | 4 logical cores | linux x86_64 | avx2`), where the best
+candidate and a keystroke measured 75.7 µs and 6.4 µs at p95, so it cannot
+be compared with the run above. Within that run the stage cost what it cost
+before: 5.9 µs at the median for a list it adds nothing to (44.9 → 50.8 µs),
+and 17.9 µs for the twenty readings it adds to (15.1 → 33.0 µs), one of
+which is a postal code. Alternating a build of `main` and this one on one
+development machine, an AI model saw no difference in the best candidate or
+the keystroke beyond that machine's noise. What a larger file does cost is
+at start: the engine host verifies the whole dictionary before it is ready,
+and the postal table is part of what it reads.
+
 ### Latency through the engine host
 
 `bench latency` ends by starting a real `tsubame-host` process, connecting to
