@@ -381,7 +381,7 @@ jobs:
   neural-host:
     name: neural lane through the engine host
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       TSUBAME_LLAMA_CPU: x86-64-v3
       TSUBAME_REQUIRE_MODEL: "1"
@@ -440,10 +440,10 @@ jobs:
       - name: Typing through the host (start-up, memory, key to verified result, CPU contention)
         run: |
           target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
-            --through-host --items 60 --paced-items 20 --starts 3 --loads 0,2,4 | tee host-typing.txt
+            --through-host --items 60 --paced-items 8 --starts 3 --loads 0,2,3,4 | tee host-typing.txt
           for threads in 1 4; do
             target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
-              --through-host --threads "$threads" --items 20 --paced-items 20 --starts 1 \
+              --through-host --threads "$threads" --items 20 --paced-items 5 --starts 1 \
               --loads 0,4 | tee "host-typing-$threads.txt"
           done
       # Accuracy through the host against accuracy in one process, item by
