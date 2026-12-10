@@ -254,6 +254,15 @@ pub fn run(
         "kana so far",
         &mut typing,
     );
+    // The engine host builds the index of the search by beginning of
+    // reading while it starts, before it is ready; so here, outside the
+    // timed keystrokes.
+    let started = Instant::now();
+    dict.prepare_predictions();
+    println!(
+        "index for suggestions, built once while the host starts: {}",
+        format_ns(started.elapsed().as_nanos() as u64)
+    );
     let suggest = SuggestOptions::default();
     let mut suggesting = keystrokes(&mut session, &table, &typed, rounds, Some(&suggest));
     let suggest_p95 = print_table(
