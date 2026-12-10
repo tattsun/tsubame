@@ -21,9 +21,10 @@ libfuzzer-sys = "0.4"
 tsubame-ipc = { path = "../crates/tsubame-ipc" }
 # The format the engine host and its inference process speak.
 tsubame-neural = { path = "../crates/tsubame-neural" }
-# The engine host itself, run in-process by `sandboxed_session`, and the
-# dictionary builder for its test dictionary. Both pure Rust, no new
-# third-party crates.
+# The engine host itself, run in-process by `sandboxed_session`; the
+# core, for the dictionary builder of that target's test dictionary and
+# for dictionary files brought from other input methods (`import_file`).
+# Both pure Rust, no new third-party crates.
 tsubame-core = { path = "../crates/tsubame-core" }
 tsubame-host = { path = "../crates/tsubame-host" }
 
@@ -72,6 +73,13 @@ bench = false
 [[bin]]
 name = "sandboxed_session"
 path = "fuzz_targets/sandboxed_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_file"
+path = "fuzz_targets/import_file.rs"
 test = false
 doc = false
 bench = false
