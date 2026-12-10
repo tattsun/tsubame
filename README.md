@@ -164,10 +164,35 @@ kana, median 22). "One keystroke" is a romaji key going through the composer
 and an incremental conversion, which is what a frontend does while the user
 types; "full conversion" converts a reading with nothing cached.
 
-<!-- latency-table:start -->
-Numbers from a CI run are recorded here once the first run on this repository
-has completed.
-<!-- latency-table:end -->
+From the CI run of the pull request that introduced the benchmark, on a
+standard GitHub-hosted Linux runner (a shared virtual machine; the benchmark
+reported `INTEL(R) XEON(R) PLATINUM 8573C | 4 logical cores | linux x86_64 |
+avx512`). Shared runners are noisy, so read these as orders of magnitude; the
+`accuracy + latency benchmarks` job of any CI run has current numbers.
+
+| Call | Reading | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Full conversion, best candidate | 1–10 kana | 13.3 µs | 20.9 µs | 23.3 µs |
+| | 11–20 kana | 25.6 µs | 35.5 µs | 42.0 µs |
+| | 21–30 kana | 44.0 µs | 55.6 µs | 67.1 µs |
+| | 31–60 kana | 73.1 µs | 111.0 µs | 121.0 µs |
+| | 61+ kana | 130.9 µs | 210.5 µs | 229.1 µs |
+| One keystroke (incremental) | 1–10 kana so far | 1.4 µs | 3.5 µs | 4.6 µs |
+| | 11–20 kana so far | 2.2 µs | 4.2 µs | 5.2 µs |
+| | 21–30 kana so far | 2.7 µs | 4.9 µs | 6.4 µs |
+| | 31–60 kana so far | 3.8 µs | 6.2 µs | 7.4 µs |
+| | 61+ kana so far | 5.6 µs | 8.3 µs | 10.5 µs |
+| 10 candidates, reading already typed | all lengths | 35.7 µs | 117.7 µs | 198.6 µs |
+| Re-search under a prefix constraint | all lengths | 24.4 µs | 88.5 µs | 122.7 µs |
+
+| Cold start | |
+| --- | --- |
+| Open the dictionary (map + header check) | 8.5 µs |
+| First conversion in the process | 191.8 µs |
+| Process launch to first result (p50 of 20 launches) | 0.78 ms |
+
+For readings of up to 30 kana the p95 was 51.7 µs for a full conversion and
+4.2 µs for a keystroke.
 
 The goal for the sync lane is a p95 well under 2 ms for readings of up to
 about 30 kana on a modern laptop. The benchmark prints the machine it ran on
