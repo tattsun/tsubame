@@ -54,6 +54,13 @@ target/release/tsubame bench context --data data/eval/knbc-dev.json
 [learning.md](learning.md) describes the method and has the results. Both
 run on the dev half only, in CI too.
 
+`bench typing` types sentences key by key and measures what a typist would
+see under each display policy: how often text that was already shown is
+rewritten, how long text waits to be converted, whether the text is right
+at Enter. [live-conversion.md](live-conversion.md) describes the measures
+and has the results. It uses AJIMEE-Bench and a sample of the dev half,
+never the held-out half.
+
 **The held-out set is for confirming, not for looking.** Run it with
 `--summary` when a change that helped on dev is about to be kept, and do not
 read its failures or tune against it. CI runs it only on pushes to `main`,

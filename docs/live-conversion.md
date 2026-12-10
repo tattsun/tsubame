@@ -1,0 +1,1026 @@
+# Live conversion: what is shown, and when
+
+tsubame converts while the user types, without a conversion key. Two sources
+feed the display: the dictionary lane answers every key in microseconds with
+a *draft*, and the neural lane answers some tens of milliseconds later with a
+*verified* text that is right far more often. Shown naively, the draft
+appears, changes with every key, and is then replaced by the verified text:
+the display twitches.
+
+This document describes the component that decides what is shown when
+([`tsubame_core::live`](../crates/tsubame-core/src/live/mod.rs)), the
+measurements its defaults rest on, the presets, and what is still open. All
+numbers are from GitHub's shared CI runners (the "Live conversion study"
+workflow prints every table here); the typing is simulated, and [what that
+cannot show](#what-the-simulation-cannot-show) is a section of its own.
+
+## In short
+
+* **Recommended default, `steady`:** a word converts when the next word is
+  begun (or the user pauses, or presses Enter), and it appears as the model
+  read it. If the model has not answered 150 ms after the word could have
+  been shown, the dictionary's draft is shown instead and corrected when the
+  answer arrives. Text more than 12 kana behind the cursor no longer moves.
+  What the user chose by hand is never changed by anything automatic.
+* Against showing both lanes as they come (`raw`), on 60 AJIMEE-Bench
+  sentences at 120 ms per key with the model at the speed of a CI runner:
+  text that was already shown converted is rewritten **96.7 times per 100
+  kana with `raw`, 49.1 with drafts kept to the verified words (`held`, what
+  the README suggested so far), and 5.6 with `steady`**. The rewrites reach
+  back 11.5, 1.7 and 3.5 characters on average. The price: a character that
+  needs converting is first shown converted 377 ms after it was typed
+  (median) instead of at once.
+* The final text is not worse for it: 50 of 60 sentences are right once the
+  display has settled, against 48 when the engine is given the whole sentence
+  at once.
+* Two alternatives are provided as presets: `eager` (everything converts at
+  once: 43.7 rewrites per 100 kana, nothing waits) and `calm` (a word
+  converts two words behind the cursor: 1.7 rewrites, shown 720 ms after
+  typing).
+* The largest single effect is **not converting the word at the cursor while
+  it is being typed** (36.6 → 5.6 rewrites per 100 kana). The second is
+  **waiting for the model instead of showing a draft first** (9.9 → 5.6),
+  which only works while the model answers within the 150 ms a word waits for
+  it.
+* Freezing text early is not an option: the model changes its mind about a
+  word when more of the sentence arrives, and it is usually right to.
+  Freezing each verified word as soon as the next one follows leaves 13 of 60
+  sentences right instead of 50.
+* Of the neural lane's three unmeasured heuristics, carrying the confirmed
+  prefix earns its place; the dead-end rule changes one sentence in 2,167;
+  the memory of dead ends does nothing measurable as shipped and does real
+  damage if its safety distance is removed. All three are kept as they are.
+
+## The component
+
+`tsubame_core::live::Live` is a state machine. It never reads a clock, starts
+a thread or talks to a model; it is given events and says what the display
+is. That makes it deterministic: the same events give the same display, on
+every platform, with or without a model, and its tests need no model.
+
+| Event | Call |
+| --- | --- |
+| A key changed the reading, or only the pending romaji | `Live::typed(now, session, revision, pending)` |
+| A verification arrived, for this reading or an older one | `Live::verified(now, session, &verification)` |
+| Time passed | `Live::tick(now, session)` |
+| The user asked for the conversion now (Enter) | `Live::flush(now, session)` |
+| The user chose a conversion by hand | `Live::decide(now, session, &phrases)` |
+| The candidate list was opened or closed | `Live::set_selecting(now, session, on)` |
+| The composition ended | `Live::reset()` |
+
+Every call returns a `Step`:
+
+* `changed`: the display is not what it was;
+* `verify`: an `Order` for the neural lane (the revision to echo, the text
+  that is locked and must not be argued with, whether to interrupt a running
+  request, the time budget);
+* `wake`: when to call `tick` if nothing else happens first.
+
+The display is `Live::pieces()`: the composition word by word, each with its
+reading, the text shown for it, a state (`Kana`, `Draft`, `Verified`,
+`Manual`) and whether it is settled (nothing automatic will change it).
+`Live::text()` is the same as one string.
+
+The policy asks the dictionary lane for one thing: the best conversion of the
+reading *that starts with the text it has decided to keep*
+(`Session::candidates_with_prefix`). That call is what the neural lane uses
+as well, and takes tens of microseconds, so a key never waits for anything
+slower.
+
+### Driving it
+
+```rust
+// On a key (the keystroke path; nothing here waits for the model):
+session.set_reading(composer.kana());
+let step = live.typed(now, &mut session, revision, composer.pending());
+if let Some(order) = step.verify {
+    let request = VerifyRequest {
+        revision: order.revision,
+        left_context: context.clone(),
+        reading: session.reading().to_string(),
+        locked: order.locked,
+        time_budget: order.budget,
+    };
+    if order.interrupt { lane.submit(request) } else { lane.queue(request) }
+}
+show(live.pieces(), live.pending());
+arm_timer(step.wake);
+
+// When the lane has a result (any revision; the policy decides):
+verified.admit_into(&mut session);
+if let Some(verification) = verified.verification() {
+    let step = live.verified(now, &mut session, &verification);
+    // show, order and arm the timer as above
+}
+```
+
+`crates/tsubame-cli/src/bench/live.rs` is a complete driver: the simulation
+below runs exactly this loop on a virtual clock.
+
+## The rules
+
+The display is a prefix that is kept, followed by a tail that is free.
+
+1. **Decided by hand.** Whatever the user chose from the candidate list, and
+   everything before it. Nothing automatic changes it: not a draft, not a
+   verification that was already on its way, not a timer. Only the user does,
+   by choosing again or deleting into it. The neural lane is told
+   (`Order::locked`) so that it does not spend passes arguing with it, and a
+   result that does not line up with it is not used.
+2. **Frozen.** Converted text that is `window` kana or more behind the
+   cursor. Treated like text decided by hand from then on.
+3. **Verified.** The words a verification agreed with. The dictionary's
+   drafts keep to them (they are the prefix of the search), so typing on does
+   not bring the dictionary's own reading of the start back. A later
+   verification may still change them until they are frozen. A verification
+   that ran out of time counts as far as the model read.
+4. **The tail.** The best conversion of the rest. Whether a word of it is
+   shown converted or stays kana is what most of the settings are about:
+   * the last `hold` words stay kana while the user is typing;
+   * a word that may be shown waits up to `patience` for a verification to
+     cover it, and is shown as the draft if none comes (`tail=kana`); or is
+     shown as the draft at once (`tail=draft`);
+   * a reading shorter than `min` kana is not converted at all.
+
+Around these:
+
+* **Text never goes back to kana.** Once a character has been shown
+  converted, the word it belongs to is shown converted for as long as the
+  reading stands, whatever the rules above would say (the word may become
+  another word; it does not un-convert). Checked for every setting by a
+  randomised test and counted by every simulation run, which fails on one.
+* **Late results are used as far as they still apply** (`stale=salvage`). A
+  verification of an older reading is right about the words before the point
+  where the reading has changed since. The word that touches that point is
+  not taken: it may be growing into another word.
+* **While the candidate list is open nothing moves.** Results that arrive are
+  discarded, timers do nothing; when the list closes, the tail is composed
+  again and a verification is ordered.
+* **Enter** (`Live::flush`) shows everything that was being held back or was
+  waiting for the model, converted as planned. `Step::changed` then says
+  whether the user has just been shown something new, and
+  `Live::planned_text` gives the same text without touching the display.
+  Whether Enter commits at once or asks for a second press when something
+  changed is the frontend's decision; see [what is wrong with this
+  approach](#what-is-wrong-with-this-approach).
+* **A request has a time budget** (`budget`, 150 ms). A request that runs out
+  returns what the model has read so far; the policy shows that part as
+  verified and asks again, for as long as each request gets further. Without
+  a budget one long sentence can hold the lane for seconds.
+* **Requests queue instead of interrupting** (`interrupt=off`). A key does
+  not cancel the verification that is running; the newest request waits for
+  it and replaces any other that is waiting. With a slow model, interrupting
+  means that no result ever arrives while the user types.
+* **With no model** (`Live::set_verification(false)`: none installed, or it
+  failed) nothing is ordered and nothing waits: the same rules give a
+  dictionary-only live conversion.
+
+## Settings and presets
+
+A configuration is written as a preset name, `key=value` pairs, or both:
+`steady,hold=2,window=off`. `Config::parse` reads that form and `Display`
+writes it.
+
+| Key | Values | `steady` | What it does |
+| --- | --- | --- | --- |
+| `tail` | `kana`, `draft`, `confident:<margin>` | `kana` | What unverified text shows: kana until the model has read it, the dictionary's draft, or the draft only where no other conversion is within `margin` cost of the best |
+| `patience` | ms, `off` | 150 | How long a word that could be shown waits for the model before its draft is shown. `off` waits for ever |
+| `hold` | words | 1 | Words at the cursor kept in kana while typing |
+| `settle` | kana | 0 | A word is shown only after its boundaries have stood for this many more kana |
+| `pause` | ms | 350 | No key for this long counts as a pause: held words convert |
+| `min` | kana | 2 | A shorter reading is not converted (a lone `は` stays `は`) |
+| `keep` | `on`, `off` | `on` | Drafts keep to the verified words |
+| `keep-last` | `on`, `off` | `off` | Also keep the word a verification ended with, if the draft still ends a word there after the next key |
+| `window` | kana, `off` | 12 | Converted text this far behind the cursor is frozen |
+| `freeze-after` | ms, `off` | `off` | Text unchanged on screen for this long is frozen |
+| `freeze-verified` | `on`, `off` | `off` | Verified text is frozen as soon as another word follows it |
+| `freeze-unverified` | `on`, `off` | `off` | The freezing rules also apply to text no verification has covered |
+| `stale` | `salvage`, `drop` | `salvage` | What happens to a result for an older reading |
+| `interrupt` | `on`, `off` | `off` | Whether a key cancels the running verification |
+| `budget` | ms, `off` | 150 | Time budget of one request |
+
+The presets:
+
+| Preset | Differs from `steady` in | In words |
+| --- | --- | --- |
+| **`steady`** (default) | | One word behind the cursor, as the model read it |
+| **`eager`** | `tail=draft`, `hold=0`, `min=1`, `keep-last=on` | Everything at once from the dictionary's draft; the model corrects afterwards |
+| **`calm`** | `hold=2` | Two words behind the cursor; hardly ever changes what it has shown |
+| `held` | `tail=draft`, `hold=0`, `min=1`, `window=off`, `stale=drop`, `interrupt=on`, `budget=off`, `patience=off` | Baseline: the draft on every key, kept to the verified words. What the README suggested before there was a policy |
+| `raw` | `held` with `keep=off` | Baseline: both lanes shown as they come |
+
+## How it is measured
+
+`tsubame bench typing` types every sentence of a benchmark in romaji, key by
+key, on a **virtual clock**, and records every display. The dictionary lane
+answers at once. The model's answers are the real model's; how long they take
+is a parameter.
+
+**Model speed.** A request costs `passes × pass + tokens × token`, where
+tokens are those the key-value cache does not already hold (the cache is
+simulated: a request that continues the previous one pays only for what is
+new). "Model cost ×1" is 11.8 ms per pass and 0.98 ms per token, fitted to
+the 3,913 model calls of the typing benchmark on a GitHub-hosted runner (AMD
+EPYC 7763, four logical cores, no GPU), where a key's verification took a
+median of 35 ms. Two other runners of the same kind gave 8.3 + 1.28 (Intel
+Xeon Platinum 8573C) and 8.0 + 0.99 (AMD EPYC 9V74): the same order, not the
+same machine. ×0.5 is a machine twice as fast; ×4 or ×10 one that much
+slower, or busy; `none` is no model at all. Nothing in the tables depends on
+the speed of the machine that ran the simulation: only the model's answers
+come from it.
+
+**Typing pace.** A key every 60, 120 or 250 ms, or `bursty`: 70 to 130 ms
+between keys, a pause of 0.4 to 0.9 s after punctuation and, three times in
+ten, 0.3 to 0.7 s after a kana that can be a particle. Enter is pressed one
+key interval after the last key.
+
+**What is counted.**
+
+* **Rewrites per 100 kana**: displays in which text that was already shown
+  *converted* is replaced by other text. Kana turning into its conversion for
+  the first time is not a rewrite: it is the conversion that was asked for.
+  *On key* and *late* say whether the rewrite came with a key or between keys
+  (a result or a timer); late ones are the ones nothing the user did
+  explains. *Far* are those that start 10 or more displayed characters behind
+  the cursor.
+* **Reach**: displayed characters from the first replaced one to the cursor,
+  mean and 95th percentile.
+* **First shown / final form**: for every character the reference writes as
+  something other than the kana typed, the time from typing it until it is
+  first shown converted, and until it shows what it ends as (if that is
+  right).
+* **Share of time wrong / waiting**: of all character-time on screen while
+  typing, how much showed text the reference does not have (and how much of
+  that was corrected later; the rest is what the engine gets wrong anyway),
+  and how much was kana still waiting to be converted.
+* **Correct**: sentences right *as displayed* when Enter follows the last
+  key; right if that Enter converts what is still kana (*enter*); in how many
+  sentences it then commits text the typist had not seen (*unseen*); right
+  once everything has settled (*end*); right when the engine is given the
+  whole sentence at once (*whole*); and whether the settled text is that
+  whole-sentence result (*same*).
+* **Model**: share of the typing time the model was computing, the median
+  time from a key to its result, and forward passes per kana typed.
+
+"Right" is judged word by word along the reference's path through the
+lattice. Sentences whose reference the lattice cannot write are left out of
+the time-based measures and count as wrong in the sentence counts.
+
+The sets: the first 60 sentences of AJIMEE-Bench, and every 36th sentence of
+the KNB dev set (60 sentences from all authors). The KNB held-out set was not
+run or looked at for any of this.
+
+## One sentence, display by display
+
+The middle of `たとえばちょっこうざひょうへいめんじょうの…` (AJIMEE-Bench), typed at 120 ms per
+key with model cost ×1: every change of the display while `ちょっこうざひょうへいめんじょう`
+arrives. Each line has the time, whether a key caused it, and the words. `?`
+marks an unverified draft; brackets mark a word that is being kept as the
+kana typed. A word outside brackets that reads like its kana (`ちょ`, `っ`) is a
+fragment the model left as it is: on screen nothing distinguishes it, and
+nothing changes when it is taken up into a longer word.
+
+Both lanes as they come (`raw`): every key brings the dictionary's `直行` back,
+and every result corrects it to `直交` again.
+
+```text
+   1200 ms key  例えば? ちょ?
+   1219 ms      例えば ちょ
+   1440 ms key  例えば? チョッ?
+   1474 ms      例えば ちょ っ
+   1560 ms key  例えば? ちょ? っ? こ?
+   1580 ms      例えば ちょ っ こ
+   1680 ms key  例えば? 直行?
+   1714 ms      例えば 直行
+   1920 ms key  例えば? 直行? 座?
+   1953 ms      例えば 直交 座
+   2280 ms key  例えば? 直行? 座? ヒョ?
+   2302 ms      例えば 直交 座 ヒョ
+   2400 ms key  例えば? 直行? 座標?
+   2420 ms      例えば 直交 座標
+   2640 ms key  例えば? 直行? 座標? へ?
+   2661 ms      例えば 直交 座標 へ
+   2760 ms key  例えば? 直行? 座標? 兵?
+   2794 ms      例えば 直交 座標 平
+   3000 ms key  例えば? 直行? 座標? 兵? 目?
+   3050 ms      例えば 直交 座標 兵 眼
+   3240 ms key  例えば? 直行? 座標? 平面?
+   3276 ms      例えば 直交 座標 平面
+   3360 ms key  例えば? 直行? 座標? 平面? 所?
+   3397 ms      例えば 直交 座標 平面 所
+   3480 ms key  例えば? 直行? 座標? 平面上?
+   3503 ms      例えば 直交 座標 平面上
+```
+
+The default (`steady`): the word at the cursor stays kana, and a word appears
+once, as the model read it. The one rewrite here is `兵`, a fragment of the
+half-typed `へいめん`, becoming `平面` ([more on
+that](#what-is-wrong-with-this-approach)).
+
+```text
+   1200 ms key  (たとえば) (ちょ)
+   1219 ms      例えば (ちょ)
+   1440 ms key  例えば (ちょっ)
+   1474 ms      例えば ちょ (っ)
+   1560 ms key  例えば ちょ (っ) (こ)
+   1580 ms      例えば ちょ っ (こ)
+   1680 ms key  例えば ちょ っ (こう)
+   1714 ms      例えば (ちょっこう)
+   1920 ms key  例えば (ちょっこう) (ざ)
+   1953 ms      例えば 直交 (ざ)
+   2280 ms key  例えば 直交 (ざ) (ひょ)
+   2302 ms      例えば 直交 座 (ひょ)
+   2400 ms key  例えば 直交 座 (ひょう)
+   2420 ms      例えば 直交 座標
+   2640 ms key  例えば 直交 座標? (へ)
+   2661 ms      例えば 直交 座標 (へ)
+   2760 ms key  例えば 直交 座標 (へい)
+   3000 ms key  例えば 直交 座標 (へい) (め)
+   3050 ms      例えば 直交 座標 兵 (め)
+   3240 ms key  例えば 直交 座標 兵 (めん)
+   3276 ms      例えば 直交 座標 平面
+   3360 ms key  例えば 直交 座標 平面? (じょ)
+   3397 ms      例えば 直交 座標 平面 (じょ)
+   3480 ms key  例えば 直交 座標 平面 (じょう)
+   3503 ms      例えば 直交 座標 平面上
+```
+
+## The presets, measured
+
+AJIMEE-Bench, 60 sentences (1,746 kana), 120 ms per key, model cost ×1.
+Rewrites are per 100 kana, reach in characters, times in milliseconds
+(medians), "wrong" and "kana waiting" shares of the time on screen, and the
+"right" columns sentences of 60.
+
+| Policy | Rewrites | on key | late | far | Reach | First shown | Final form | Wrong | Kana waiting | Right at Enter | Right, settled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `raw` | 96.7 | 50.3 | 46.5 | 41.89 | 11.5 | 0 | 360 | 7.1% | 1.6% | 49 | 49 |
+| `held` | 49.1 | 24.6 | 24.5 | 0.23 | 1.7 | 0 | 288 | 6.0% | 1.6% | 49 | 49 |
+| `eager` | 43.7 | 20.1 | 23.7 | 0.11 | 1.6 | 0 | 278 | 5.9% | 1.5% | 50 | 50 |
+| `steady` | 5.6 | 1.0 | 4.6 | 0.11 | 3.5 | 377 | 504 | 3.9% | 6.8% | 50 | 50 |
+| `calm` | 1.7 | 0.3 | 1.4 | 0.11 | 4.2 | 720 | 776 | 2.3% | 12.9% | 50 | 50 |
+
+Reading it:
+
+* `raw` rewrites converted text about once per kana typed, and four times in
+  ten the rewrite starts ten or more characters back: the whole line jumps.
+  Keeping drafts to the verified words (`held`) halves the count and, more
+  importantly, confines the rewrites to the last word or two (reach 1.7
+  instead of 11.5).
+* What is left in `held` and `eager` is the word at the cursor being
+  converted before it is finished: `きょ` is shown as a word, then `きょう` as
+  another. `steady` does not show it until the next word has begun, which
+  removes nearly all rewrites that come *with* a key (20.1 → 1.0), and shows
+  the word as the model read it rather than as the dictionary's draft, which
+  removes most of those that come *between* keys.
+* What is left in `steady` (5.6 per 100 kana: about one and a half per
+  sentence of 29 kana) is the model changing its mind about a word once more
+  of the sentence is there, and fragments of a half-typed word that were
+  converted as words. `calm` waits one word longer, by which time it has
+  usually done so.
+* The cost is in the "first shown" and "kana waiting" columns: with `steady`
+  a character waits a median of 377 ms to be converted, about three keys at
+  this pace; with `calm` twice that. At every moment about 6.8% of what is on
+  screen is kana that will still be converted (12.9% with `calm`, 1.5% with
+  `eager`).
+* Less wrong text is on screen with `steady` than with `eager` (3.9% against
+  5.9% of the time), because the dictionary's draft, which is wrong somewhere
+  in half of these sentences, is mostly never shown.
+* The presets end with the same text, give or take a sentence. See [the final
+  text](#the-final-text) below.
+
+### A slower model, or none
+
+The same sentences and pace with the model half, twice, four and ten times as
+expensive, and with no model at all. "Model busy" is the share of the typing
+time the model was computing, "key to result" the median time from a key to
+the result for it. At ×4 a result takes about as long as the gap between two
+keys; at ×10 the model cannot keep up (busy the whole time) and its answers
+are for readings several keys old.
+
+| Model cost | Policy | Rewrites | far | Reach | First shown | Wrong | Right at Enter | Right, settled | Model busy | Key to result |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×0.5 | `held` | 49.2 | 0.23 | 1.7 | 0 | 5.8% | 49 | 49 | 8% | 16 |
+|  | `eager` | 43.7 | 0.11 | 1.6 | 0 | 5.7% | 50 | 50 | 8% | 16 |
+|  | `steady` | 5.6 | 0.11 | 3.5 | 368 | 3.9% | 50 | 50 | 8% | 16 |
+|  | `calm` | 1.7 | 0.11 | 4.2 | 720 | 2.3% | 50 | 50 | 8% | 16 |
+| ×2 | `held` | 47.7 | 0.17 | 1.7 | 0 | 6.4% | 47 | 49 | 33% | 63 |
+|  | `eager` | 43.2 | 0.11 | 1.6 | 0 | 6.3% | 49 | 50 | 34% | 63 |
+|  | `steady` | 5.8 | 0.17 | 3.5 | 395 | 3.9% | 47 | 50 | 34% | 63 |
+|  | `calm` | 1.8 | 0.17 | 4.3 | 720 | 2.4% | 47 | 50 | 34% | 63 |
+| ×4 | `held` | 41.7 | 0.11 | 1.7 | 0 | 8.1% | 37 | 50 | 63% | 114 |
+|  | `eager` | 41.9 | 0.11 | 1.8 | 0 | 7.2% | 40 | 51 | 65% | 118 |
+|  | `steady` | 8.7 | 0.11 | 3.5 | 450 | 4.2% | 39 | 51 | 65% | 118 |
+|  | `calm` | 2.9 | 0.11 | 5.1 | 720 | 2.7% | 39 | 51 | 65% | 118 |
+| ×10 | `held` | 31.0 | 1.26 | 2.5 | 0 | 13.1% | 24 | 48 | 110% | 206 |
+|  | `eager` | 37.7 | 0.17 | 2.1 | 0 | 8.3% | 37 | 51 | 105% | 206 |
+|  | `steady` | 10.1 | 0.11 | 3.8 | 510 | 5.0% | 40 | 51 | 105% | 206 |
+|  | `calm` | 3.8 | 0.17 | 5.8 | 840 | 3.9% | 40 | 51 | 105% | 206 |
+| none | `held` | 28.9 | 0.00 | 1.6 | 0 | 12.5% | 30 | 30 | - | - |
+|  | `eager` | 28.9 | 0.00 | 1.6 | 0 | 12.5% | 30 | 30 | - | - |
+|  | `steady` | 5.8 | 0.00 | 2.7 | 360 | 9.8% | 30 | 30 | - | - |
+|  | `calm` | 0.6 | 0.00 | 4.8 | 720 | 7.9% | 30 | 30 | - | - |
+
+* `steady` degrades in steps. Up to ×2 the model answers within the 150 ms a
+  word waits for it, and nothing changes but the delay. From ×4 on, more and
+  more words are shown as the dictionary's draft after 150 ms and corrected
+  when the answer comes: more rewrites (8.7 per 100 kana at ×4, 10.1 at ×10),
+  still a fraction of `eager`'s, and still confined to the last few
+  characters.
+* The final text does not suffer: late results are applied as far as they
+  still hold, and the reading as it stands at the end is always verified.
+  What suffers is the text **at Enter**, if Enter follows the last key at
+  once: at ×10, 40 of 60 sentences are right at that moment against 51 a
+  moment later. With a slow model, a typist who never pauses gets something
+  between the dictionary's accuracy and the model's.
+* `held` and `raw`, which interrupt the model on every key and drop late
+  results, get almost no verification through while the user types at ×10
+  (0.28 forward passes per kana instead of 0.85): the display is the
+  dictionary's until the user stops, then changes all at once, far back.
+* With no model the policy is a dictionary-only live conversion: the same
+  hold-back rule, 5.8 rewrites per 100 kana for `steady` against 28.9 for
+  `eager`, and the dictionary's accuracy (30 of 60).
+
+### Typing pace
+
+| Pace, model cost | Policy | Rewrites | far | First shown | Final form | Kana waiting | Right at Enter | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 60 ms, ×1 | `eager` | 43.2 | 0.11 | 0 | 159 | 1.6% | 49 | 50 |
+|  | `steady` | 5.6 | 0.17 | 203 | 269 | 7.4% | 47 | 50 |
+|  | `calm` | 1.8 | 0.17 | 420 | 420 | 12.9% | 47 | 50 |
+| 60 ms, ×4 | `eager` | 37.5 | 0.11 | 0 | 240 | 2.3% | 35 | 51 |
+|  | `steady` | 5.4 | 0.11 | 348 | 417 | 11.8% | 39 | 51 |
+|  | `calm` | 3.3 | 0.11 | 427 | 480 | 14.5% | 39 | 51 |
+| 250 ms, ×1 | `eager` | 43.7 | 0.11 | 0 | 538 | 1.5% | 50 | 50 |
+|  | `steady` | 5.6 | 0.11 | 767 | 1021 | 6.5% | 50 | 50 |
+|  | `calm` | 1.7 | 0.11 | 1500 | 1518 | 12.8% | 50 | 50 |
+| 250 ms, ×4 | `eager` | 43.6 | 0.11 | 0 | 649 | 1.6% | 50 | 51 |
+|  | `steady` | 8.9 | 0.11 | 688 | 1075 | 6.9% | 49 | 51 |
+|  | `calm` | 2.1 | 0.11 | 1500 | 1500 | 12.8% | 49 | 51 |
+| bursts, ×1 | `eager` | 43.7 | 0.11 | 0 | 247 | 1.4% | 50 | 50 |
+|  | `steady` | 5.8 | 0.11 | 304 | 419 | 5.8% | 50 | 50 |
+|  | `calm` | 2.1 | 0.11 | 648 | 677 | 10.8% | 50 | 50 |
+| bursts, ×4 | `eager` | 41.8 | 0.11 | 0 | 354 | 1.7% | 38 | 51 |
+|  | `steady` | 8.1 | 0.17 | 411 | 534 | 7.4% | 39 | 51 |
+|  | `calm` | 3.2 | 0.23 | 639 | 709 | 10.9% | 39 | 51 |
+
+The counts of rewrites hardly depend on the pace as long as the model keeps
+up; the delays scale with it, because a word is released by the next word's
+first key. A fast typist (60 ms per key) with a slow model (×4) is the hard
+case: the model is always a few keys behind. The rewrites stay where they
+were, but text appears later (348 ms instead of 203), more of the line is
+kana, and fewer sentences are right if Enter follows the last key at once.
+
+### Another kind of text
+
+Every 36th sentence of the KNB dev set (blog text, 60 sentences), 120 ms per
+key:
+
+| Model cost | Policy | Rewrites | far | Reach | First shown | Wrong | Unseen | Right, settled | Whole |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `raw` | 93.9 | 56.81 | 16.3 | 0 | 8.4% | 0 | 36 | 34 |
+|  | `held` | 34.1 | 0.42 | 1.9 | 0 | 8.2% | 0 | 36 | 34 |
+|  | `eager` | 31.3 | 0.14 | 1.7 | 0 | 8.4% | 0 | 35 | 34 |
+|  | `steady` | 2.9 | 0.19 | 4.2 | 381 | 7.1% | 1 | 35 | 34 |
+|  | `calm` | 1.1 | 0.14 | 5.6 | 720 | 6.4% | 11 | 35 | 34 |
+| ×4 | `raw` | 61.8 | 27.23 | 11.0 | 0 | 9.2% | 0 | 34 | 34 |
+|  | `held` | 29.6 | 0.24 | 1.8 | 0 | 8.4% | 0 | 34 | 34 |
+|  | `eager` | 31.0 | 0.09 | 1.8 | 0 | 8.9% | 0 | 35 | 34 |
+|  | `steady` | 5.0 | 0.14 | 3.8 | 474 | 7.0% | 6 | 35 | 34 |
+|  | `calm` | 1.8 | 0.14 | 5.4 | 720 | 6.3% | 11 | 35 | 34 |
+| none | `raw` | 23.6 | 0.00 | 1.7 | 0 | 9.4% | 0 | 30 | - |
+|  | `held` | 23.6 | 0.00 | 1.7 | 0 | 9.4% | 0 | 30 | - |
+|  | `eager` | 23.6 | 0.00 | 1.7 | 0 | 9.4% | 0 | 30 | - |
+|  | `steady` | 3.9 | 0.00 | 3.0 | 360 | 7.7% | 0 | 30 | - |
+|  | `calm` | 0.7 | 0.00 | 4.9 | 720 | 6.5% | 13 | 30 | - |
+
+The order of the presets and the size of the effects are the same. The
+sentences end in `。`, so the last word is followed by another key and is
+converted before Enter: with `steady` at ×1, one sentence of 60 has text at
+Enter that the typist had not seen, instead of 19.
+
+## How each setting was decided
+
+One setting changed at a time, starting from `steady`. AJIMEE-Bench, 60
+sentences, 120 ms per key, at model cost ×1 and ×10, and ×4 where it says
+something the other two do not (the workflow prints all three for every
+table).
+
+### How many words are held back (`hold`)
+
+| Model cost | Policy | Rewrites | on key | late | Reach | First shown | Kana waiting | Unseen | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady,hold=0` | 36.6 | 24.2 | 12.3 | 1.7 | 31 | 1.9% | 0 | 50 |
+|  | `steady` | 5.6 | 1.0 | 4.6 | 3.5 | 377 | 6.8% | 19 | 50 |
+|  | `steady,hold=2` | 1.7 | 0.3 | 1.4 | 4.2 | 720 | 12.9% | 40 | 50 |
+|  | `steady,hold=3` | 0.3 | 0.0 | 0.3 | 6.6 | 1200 | 20.5% | 51 | 50 |
+| ×10 | `steady,hold=0` | 32.3 | 23.3 | 9.1 | 2.2 | 150 | 3.7% | 9 | 51 |
+|  | `steady` | 10.1 | 4.2 | 5.9 | 3.8 | 510 | 9.3% | 29 | 51 |
+|  | `steady,hold=2` | 3.8 | 0.3 | 3.6 | 5.8 | 840 | 14.1% | 40 | 51 |
+|  | `steady,hold=3` | 1.9 | 0.0 | 1.9 | 6.8 | 1190 | 19.2% | 52 | 51 |
+
+The largest effect of all. `hold=0` rewrites the word being typed on nearly
+every key. Each further word held back removes most of what is left, and adds
+the length of a word to the delay. `hold=1` is the default because it removes
+most of the rewrites for one word of delay; `hold=2` is offered as `calm`;
+with `hold=3` a fifth of what is on screen is kana waiting.
+
+### Wait for the model, or show the draft (`tail`, `patience`, `keep-last`)
+
+| Model cost | Policy | Rewrites | on key | late | First shown | Final form | Wrong | Right at Enter | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady,patience=0` | 9.9 | 1.4 | 8.5 | 350 | 480 | 4.1% | 50 | 50 |
+|  | `steady,patience=60` | 6.9 | 1.1 | 5.8 | 350 | 503 | 3.9% | 50 | 50 |
+|  | `steady` | 5.6 | 1.0 | 4.6 | 377 | 504 | 3.9% | 50 | 50 |
+|  | `steady,patience=400` | 5.6 | 1.0 | 4.6 | 377 | 504 | 3.9% | 50 | 50 |
+|  | `steady,patience=off` | 5.6 | 1.0 | 4.6 | 377 | 504 | 3.9% | 50 | 50 |
+| ×4 | `steady,patience=0` | 12.8 | 3.8 | 8.9 | 360 | 522 | 4.9% | 39 | 51 |
+|  | `steady,patience=60` | 12.8 | 3.8 | 8.9 | 420 | 540 | 4.6% | 39 | 51 |
+|  | `steady` | 8.7 | 1.8 | 6.9 | 450 | 590 | 4.2% | 39 | 51 |
+|  | `steady,patience=400` | 5.9 | 1.0 | 4.9 | 495 | 614 | 4.1% | 39 | 51 |
+|  | `steady,patience=off` | 5.8 | 1.0 | 4.8 | 495 | 614 | 4.1% | 39 | 51 |
+| ×10 | `steady,patience=0` | 12.4 | 5.8 | 6.5 | 360 | 600 | 5.6% | 40 | 51 |
+|  | `steady,patience=60` | 12.1 | 5.8 | 6.3 | 420 | 600 | 5.3% | 40 | 51 |
+|  | `steady` | 10.1 | 4.2 | 5.9 | 510 | 720 | 5.0% | 40 | 51 |
+|  | `steady,patience=400` | 3.8 | 0.3 | 3.5 | 760 | 880 | 4.4% | 40 | 51 |
+|  | `steady,patience=off` | 1.8 | 0.0 | 1.8 | 862 | 993 | 3.8% | 40 | 51 |
+
+`patience=0` is the same as `tail=draft`: show the dictionary's draft the
+moment a word is released. Waiting instead removes about four rewrites in ten
+when the model is fast, because the draft is never shown where the model
+would change it. The wait costs the model's answer time, a few tens of
+milliseconds on the reference machine.
+
+How long to wait is a trade between two machines. On a fast one any patience
+above the answer time gives the same result. On a slow one the patience is
+paid on every word (the "first shown" column) and buys nothing unless it is
+long enough for the answer; a patience long enough for a ×10 model (400 ms,
+or `off`) makes text appear a quarter of a second later than it had to. 150
+ms covers a model twice as slow as the reference fully and one four times as
+slow in part. A longer patience would do better at ×4 and ×10 by these counts
+(400 ms: 5.9 and 3.8 rewrites per 100 kana instead of 8.7 and 10.1) and no
+worse at ×1. Its price is paid on the slow machine, where every word then
+sits in kana that much longer after the key that released it. 150 ms is a
+judgement about that, not a measured optimum.
+
+| Model cost | Policy | Rewrites | on key | late | First shown | Wrong | Kana waiting | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady` | 5.6 | 1.0 | 4.6 | 377 | 3.9% | 6.8% | 50 |
+|  | `steady,tail=draft` | 9.9 | 1.4 | 8.5 | 350 | 4.1% | 6.2% | 50 |
+|  | `steady,tail=draft,keep-last=on` | 8.5 | 1.0 | 7.5 | 308 | 4.1% | 6.1% | 50 |
+|  | `steady,keep-last=on` | 8.2 | 1.0 | 7.2 | 308 | 4.1% | 6.1% | 50 |
+|  | `steady,tail=confident:500` | 8.0 | 1.2 | 6.8 | 350 | 4.0% | 6.3% | 50 |
+|  | `steady,tail=confident:1500` | 6.0 | 1.0 | 5.0 | 360 | 3.9% | 6.6% | 50 |
+|  | `steady,tail=confident:6000` | 5.6 | 1.0 | 4.6 | 377 | 3.9% | 6.7% | 50 |
+| ×10 | `steady` | 10.1 | 4.2 | 5.9 | 510 | 5.0% | 9.3% | 51 |
+|  | `steady,tail=draft` | 12.4 | 5.8 | 6.5 | 360 | 5.6% | 6.9% | 51 |
+|  | `steady,tail=draft,keep-last=on` | 11.0 | 3.6 | 7.4 | 360 | 5.8% | 7.4% | 51 |
+|  | `steady,keep-last=on` | 8.8 | 2.2 | 6.5 | 510 | 5.3% | 9.3% | 51 |
+|  | `steady,tail=confident:500` | 11.3 | 4.9 | 6.4 | 390 | 5.3% | 7.6% | 51 |
+|  | `steady,tail=confident:1500` | 10.7 | 4.4 | 6.2 | 480 | 5.1% | 8.3% | 51 |
+|  | `steady,tail=confident:6000` | 10.1 | 4.2 | 5.9 | 510 | 5.0% | 9.2% | 51 |
+
+* `keep-last=on` (keep the word the last verification ended with, if the
+  draft still ends a word there) helps a policy that shows drafts
+  (`tail=draft`: fewer rewrites) and hurts one that waits for a fast model
+  (`steady` at ×1: more), because it shows the model's reading of a shorter
+  sentence where waiting a few tens of milliseconds would have shown its
+  reading of the current one. With a slow model it helps `steady` a little as
+  well. It is on in `eager` only.
+* `tail=confident:<margin>` shows the draft only where the dictionary is sure
+  of it. It lands between the two ends as expected, but never at a better
+  place than either: with a wide margin it is `tail=kana`, with a narrow one
+  `tail=draft`. The dictionary's cost margin is a weak predictor of what the
+  model will change. Kept as a setting, used by no preset.
+
+### What is frozen (`window`, `freeze-after`, `freeze-verified`)
+
+| Model cost | Policy | Rewrites | far | Reach | Reach p95 | Wrong | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady` | 5.6 | 0.11 | 3.5 | 6 | 3.9% | 50 |
+|  | `steady,window=off` | 5.7 | 0.23 | 3.8 | 9 | 4.0% | 49 |
+|  | `steady,window=20` | 5.6 | 0.11 | 3.5 | 6 | 3.9% | 50 |
+|  | `steady,window=8` | 5.4 | 0.00 | 3.3 | 6 | 3.9% | 50 |
+|  | `steady,window=5` | 5.2 | 0.00 | 3.3 | 6 | 4.1% | 47 |
+|  | `steady,window=3` | 4.2 | 0.00 | 2.8 | 4 | 10.7% | 28 |
+|  | `steady,freeze-after=1000` | 5.4 | 0.00 | 3.3 | 6 | 3.9% | 50 |
+|  | `steady,freeze-after=500` | 5.1 | 0.00 | 3.1 | 5 | 5.3% | 46 |
+|  | `steady,freeze-verified=on` | 0.0 | 0.00 | 0.0 | 0 | 15.4% | 13 |
+|  | `steady,window=8,freeze-unverified=on` | 5.4 | 0.00 | 3.3 | 6 | 3.9% | 50 |
+| ×10 | `steady` | 10.1 | 0.11 | 3.8 | 8 | 5.0% | 51 |
+|  | `steady,window=off` | 10.5 | 0.57 | 4.4 | 10 | 5.4% | 49 |
+|  | `steady,window=20` | 10.2 | 0.23 | 3.9 | 8 | 5.0% | 51 |
+|  | `steady,window=8` | 9.7 | 0.06 | 3.7 | 7 | 5.9% | 47 |
+|  | `steady,window=5` | 9.5 | 0.06 | 3.5 | 6 | 11.2% | 31 |
+|  | `steady,window=3` | 10.3 | 0.06 | 3.5 | 7 | 11.6% | 18 |
+|  | `steady,freeze-after=1000` | 9.8 | 0.11 | 3.7 | 7 | 6.8% | 45 |
+|  | `steady,freeze-after=500` | 10.0 | 0.11 | 3.5 | 7 | 10.6% | 28 |
+|  | `steady,freeze-verified=on` | 9.9 | 0.00 | 3.5 | 7 | 11.0% | 17 |
+|  | `steady,window=8,freeze-unverified=on` | 9.6 | 0.00 | 3.6 | 7 | 5.9% | 47 |
+
+* **Freezing verified words at once (`freeze-verified=on`) is ruinous.** The
+  model reads `きょうはいい` differently once `てんき` follows, and the later reading
+  is the one that matches the whole-sentence result. A word frozen after one
+  more word of context is wrong often enough that only 13 of 60 sentences
+  come out right. The rewrites that `steady` still makes are, for the most
+  part, the engine getting the text right.
+* A **window** is safe when it is wide. With 12 kana or more behind the
+  cursor nothing is lost; narrower windows freeze text the model would still
+  have corrected (`window=5` and `window=3` at ×1, already `window=8` at ×10,
+  where the model's answers are for text several keys old). The window's use
+  is to bound how far back a rewrite can reach, which matters when results
+  are late: without it (`window=off`) the far rewrites go up.
+* **Freezing by time** (`freeze-after`) is the same idea in the wrong unit:
+  what a word needs before it can be frozen is the context that follows it
+  and the model's answer about that, and how long those take depends on the
+  typist and the machine. One second is harmless at ×1 and costs six
+  sentences at ×10; half a second costs sentences at both.
+* `freeze-unverified=on` changes nothing at these speeds: by the time text is
+  a window behind the cursor it has been verified. It matters only without a
+  model, where nothing is ever verified and nothing would freeze; there the
+  dictionary's draft does not reach far back anyway.
+
+### Late results (`stale`, `interrupt`)
+
+| Model cost | Policy | Rewrites | far | Reach | Wrong | Right at Enter | Right, settled | Model busy | Key to result | Passes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady` | 5.6 | 0.11 | 3.5 | 3.9% | 50 | 50 | 17% | 31 | 1.38 |
+|  | `steady,interrupt=on` | 5.5 | 0.11 | 3.4 | 3.9% | 50 | 50 | 17% | 31 | 1.38 |
+|  | `steady,stale=drop` | 5.5 | 0.11 | 3.4 | 3.9% | 50 | 50 | 17% | 31 | 1.38 |
+|  | `steady,interrupt=on,stale=drop` | 5.5 | 0.11 | 3.4 | 3.9% | 50 | 50 | 17% | 31 | 1.38 |
+| ×4 | `steady` | 8.7 | 0.11 | 3.5 | 4.2% | 39 | 51 | 65% | 118 | 1.32 |
+|  | `steady,interrupt=on` | 6.2 | 0.11 | 3.3 | 4.1% | 40 | 51 | 62% | 118 | 1.11 |
+|  | `steady,stale=drop` | 6.2 | 0.11 | 3.4 | 4.1% | 40 | 51 | 65% | 118 | 1.32 |
+|  | `steady,interrupt=on,stale=drop` | 6.2 | 0.11 | 3.3 | 4.1% | 40 | 51 | 62% | 118 | 1.11 |
+| ×10 | `steady` | 10.1 | 0.11 | 3.8 | 5.0% | 40 | 51 | 105% | 206 | 0.85 |
+|  | `steady,interrupt=on` | 7.5 | 1.26 | 6.1 | 7.4% | 33 | 47 | 109% | 206 | 0.27 |
+|  | `steady,stale=drop` | 6.6 | 1.03 | 6.1 | 7.1% | 32 | 50 | 105% | 206 | 0.85 |
+|  | `steady,interrupt=on,stale=drop` | 7.5 | 1.26 | 6.1 | 7.4% | 33 | 47 | 109% | 206 | 0.27 |
+
+With a fast model these do nothing: every result arrives before the next key.
+At ×10 they decide whether the model is of any use while the user types.
+Interrupting on every key, or dropping results for readings that have since
+grown, starves the display: fewer rewrites, but only because less is
+corrected until the user stops, and then far back (the "far" and "reach"
+columns), with more wrong text on screen meanwhile and fewer sentences right
+at Enter. Queueing and salvaging keep a trickle of corrections close behind
+the cursor.
+
+In between, at ×4, the choice is not free: results arrive about one key late,
+and using them (`stale=salvage`) shows a word as the model read the sentence
+one key ago, which the next result sometimes changes: 8.7 rewrites per 100
+kana against 6.2 when late results are dropped, with the same text at the
+end. The default takes the setting that fails gently on a slow machine over
+the one that is slightly better on a middling one.
+
+### The time budget (`budget`)
+
+| Model cost | Policy | Rewrites | far | First shown | Wrong | Right at Enter | Right, settled | Key to result | Passes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady,budget=off` | 5.6 | 0.11 | 377 | 3.9% | 50 | 50 | 31 | 1.38 |
+|  | `steady,budget=50` | 5.8 | 0.11 | 377 | 3.9% | 50 | 50 | 32 | 1.40 |
+|  | `steady` | 5.6 | 0.11 | 377 | 3.9% | 50 | 50 | 31 | 1.38 |
+|  | `steady,budget=300` | 5.6 | 0.11 | 377 | 3.9% | 50 | 50 | 31 | 1.38 |
+|  | `steady,budget=1000` | 5.6 | 0.11 | 377 | 3.9% | 50 | 50 | 31 | 1.38 |
+| ×4 | `steady,budget=off` | 8.5 | 0.11 | 470 | 4.2% | 39 | 50 | 114 | 1.35 |
+|  | `steady,budget=50` | 6.5 | 0.11 | 431 | 4.3% | 41 | 49 | 110 | 1.26 |
+|  | `steady` | 8.7 | 0.11 | 450 | 4.2% | 39 | 51 | 118 | 1.32 |
+|  | `steady,budget=300` | 8.5 | 0.11 | 470 | 4.2% | 39 | 50 | 114 | 1.34 |
+|  | `steady,budget=1000` | 8.5 | 0.11 | 470 | 4.2% | 39 | 50 | 114 | 1.35 |
+| ×10 | `steady,budget=off` | 10.3 | 0.23 | 510 | 6.0% | 38 | 49 | 210 | 0.93 |
+|  | `steady,budget=50` | 9.6 | 0.17 | 510 | 4.6% | 40 | 49 | 206 | 0.83 |
+|  | `steady` | 10.1 | 0.11 | 510 | 5.0% | 40 | 51 | 206 | 0.85 |
+|  | `steady,budget=300` | 9.6 | 0.06 | 510 | 6.1% | 37 | 50 | 210 | 0.88 |
+|  | `steady,budget=1000` | 10.3 | 0.23 | 510 | 6.0% | 38 | 49 | 210 | 0.93 |
+
+For sentences typed at a human pace the budget does nothing when the model is
+fast (no request comes near it) and little that is systematic when it is
+slow: the rows differ by a rewrite or two per 100 kana and a sentence or two,
+in no consistent direction. 150 ms is the default because it is the length of
+the patience, so that a word shown as a draft has its correction on the way;
+these numbers neither support nor contradict it.
+
+A whole sentence arriving at once (pasted, or dictated; here 1 ms per key) is
+where one request can run long:
+
+| Model cost | Policy | First shown | Final form | Wrong | Right, settled | Key to result | Passes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady,budget=off` | 97 | 96 | 0.5% | 45 | 82 | 0.16 |
+|  | `steady,budget=50` | 92 | 91 | 0.5% | 46 | 84 | 0.15 |
+|  | `steady` | 97 | 96 | 0.5% | 45 | 82 | 0.16 |
+|  | `steady,budget=300` | 97 | 96 | 0.5% | 45 | 82 | 0.16 |
+|  | `steady,budget=off,interrupt=on` | 152 | 152 | 0.0% | 48 | 83 | 0.07 |
+| ×4 | `steady,budget=off` | 155 | 155 | 0.0% | 47 | 369 | 0.12 |
+|  | `steady,budget=50` | 155 | 155 | 0.0% | 47 | 378 | 0.11 |
+|  | `steady` | 155 | 155 | 0.0% | 48 | 375 | 0.12 |
+|  | `steady,budget=300` | 155 | 155 | 0.0% | 49 | 418 | 0.12 |
+|  | `steady,budget=off,interrupt=on` | 155 | 155 | 0.0% | 48 | 334 | 0.07 |
+| ×10 | `steady,budget=off` | 155 | 155 | 0.0% | 48 | 973 | 0.11 |
+|  | `steady,budget=50` | 155 | 155 | 0.0% | 47 | 1016 | 0.11 |
+|  | `steady` | 155 | 155 | 0.0% | 49 | 1018 | 0.11 |
+|  | `steady,budget=300` | 155 | 155 | 0.0% | 48 | 1010 | 0.11 |
+|  | `steady,budget=off,interrupt=on` | 155 | 155 | 0.0% | 48 | 834 | 0.07 |
+
+On these 60 sentences (29 kana on average) the budget makes no visible
+difference either; the long requests that motivated it (seconds for the
+longest sentences of the KNB dev set) are not in this sample. The budget is
+kept as the guarantee that one request never holds the lane for longer than
+150 ms; that it improves what is displayed is not shown here.
+
+The table shows something else: fed at 1 ms per key, 45 of the 60 sentences
+end right at ×1, against 50 typed at 120 ms and 48 converted whole. The
+reading grows many kana between two results, and what the model said about a
+fragment is carried into the final text. A frontend that receives a whole
+sentence at once should hand it over as one event, not as a burst of keys.
+
+### The smaller settings (`settle`, `min`, `pause`)
+
+| Model cost | Policy | Rewrites | on key | late | First shown | Kana waiting | Unseen | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ×1 | `steady` | 5.6 | 1.0 | 4.6 | 377 | 6.8% | 19 | 50 |
+|  | `steady,settle=1` | 5.5 | 1.0 | 4.5 | 380 | 6.9% | 19 | 50 |
+|  | `steady,settle=2` | 4.9 | 0.9 | 4.0 | 507 | 9.3% | 29 | 50 |
+|  | `steady,settle=3` | 0.9 | 0.1 | 0.8 | 840 | 14.2% | 38 | 50 |
+|  | `steady,min=1` | 5.6 | 1.0 | 4.6 | 377 | 6.8% | 19 | 50 |
+|  | `steady,min=3` | 5.6 | 1.0 | 4.6 | 378 | 6.8% | 19 | 50 |
+|  | `steady,pause=200` | 5.6 | 1.0 | 4.6 | 377 | 6.8% | 19 | 50 |
+|  | `steady,pause=1000` | 5.6 | 1.0 | 4.6 | 380 | 6.8% | 19 | 50 |
+| ×10 | `steady` | 10.1 | 4.2 | 5.9 | 510 | 9.3% | 29 | 51 |
+|  | `steady,settle=1` | 9.6 | 3.8 | 5.8 | 510 | 9.6% | 30 | 51 |
+|  | `steady,settle=2` | 4.4 | 0.5 | 3.9 | 832 | 13.9% | 41 | 51 |
+|  | `steady,settle=3` | 2.9 | 0.2 | 2.6 | 990 | 16.9% | 49 | 51 |
+|  | `steady,min=1` | 10.1 | 4.2 | 5.9 | 510 | 9.3% | 29 | 51 |
+|  | `steady,min=3` | 9.9 | 4.1 | 5.8 | 510 | 9.3% | 29 | 51 |
+|  | `steady,pause=200` | 10.1 | 4.2 | 6.0 | 510 | 9.3% | 29 | 51 |
+|  | `steady,pause=1000` | 9.9 | 4.2 | 5.7 | 510 | 9.3% | 29 | 51 |
+
+`settle` is a second way to hold text back: a word is shown only after its
+boundaries have stood while that many more kana were typed. It catches what
+`hold` does not, the fragments of a half-typed word (`へい|め` on the way to
+`へいめん`, where `へい` is no longer the last word and gets converted to `兵`). It
+buys fewer rewrites for more delay at about the same rate as `hold` does;
+`settle=3` is close to `calm`. Without a model, where every word shown is the
+dictionary's draft, it does more:
+
+| Pace | Policy | Rewrites | on key | late | Reach | First shown | Kana waiting | Right, settled |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 120 ms per key | `steady` | 5.8 | 5.8 | 0.0 | 2.7 | 360 | 7.2% | 30 |
+|  | `eager` | 28.9 | 28.9 | 0.0 | 1.6 | 0 | 2.3% | 30 |
+|  | `calm` | 0.6 | 0.6 | 0.0 | 4.8 | 720 | 14.0% | 30 |
+|  | `steady,settle=1` | 5.2 | 5.2 | 0.0 | 2.7 | 360 | 7.4% | 30 |
+|  | `steady,settle=2` | 1.0 | 1.0 | 0.0 | 3.8 | 600 | 12.3% | 30 |
+|  | `steady,window=8,freeze-unverified=on` | 5.8 | 5.8 | 0.0 | 2.7 | 360 | 7.2% | 30 |
+| bursts | `steady` | 6.1 | 6.1 | 0.0 | 2.7 | 280 | 6.2% | 30 |
+|  | `eager` | 28.9 | 28.9 | 0.0 | 1.6 | 0 | 2.2% | 30 |
+|  | `calm` | 1.3 | 1.3 | 0.0 | 3.5 | 661 | 11.9% | 30 |
+|  | `steady,settle=1` | 5.4 | 5.4 | 0.0 | 2.6 | 286 | 6.5% | 30 |
+|  | `steady,settle=2` | 1.7 | 1.7 | 0.0 | 3.2 | 560 | 10.5% | 30 |
+|  | `steady,window=8,freeze-unverified=on` | 6.1 | 6.1 | 0.0 | 2.7 | 280 | 6.2% | 30 |
+
+`steady` keeps `settle=0`: with a fast model the first step (`settle=1`)
+changes nothing and the second costs a third more delay for a small gain.
+With a slow model `settle=2` does what a longer patience does, by other
+means: fewer than half the rewrites at ×10, for a third of a second more
+delay. `min=2` and `pause=350` are defaults by judgement, not by measurement:
+these sentences contain no one-kana compositions, and what a pause means to a
+typist is not something a simulation knows.
+
+## The neural lane's heuristics
+
+The neural lane came with three rules that had not been measured. Each was
+made switchable (`VerifyOptions::rollback`, `::settled_kana`, `::carry`;
+`--no-rollback`, `--settled-kana`, `--no-carry` on the command line) and
+switched off in turn. Both sets of 60 sentences, 120 ms per key, model cost
+×1 (the workflow prints ×4 as well); "whole" is the same lane given each
+sentence at once, "same" the sentences where typing ended with that text,
+"passes" the forward passes per kana typed.
+
+| Text | Lane | Policy | Rewrites | Right, settled | Whole | Same | Passes |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AJIMEE | as shipped | `steady` | 5.6 | 50 | 48 | 53 | 1.38 |
+|  |  | `eager` | 43.7 | 50 | 48 | 53 | 1.38 |
+|  |  | `raw` | 96.7 | 49 | 48 | 52 | 1.38 |
+|  | `--no-rollback` | `steady` | 5.1 | 51 | 49 | 54 | 1.35 |
+|  |  | `eager` | 42.7 | 51 | 49 | 54 | 1.35 |
+|  |  | `raw` | 97.7 | 49 | 49 | 53 | 1.35 |
+|  | `--settled-kana never` | `steady` | 5.6 | 50 | 48 | 53 | 1.38 |
+|  |  | `eager` | 43.7 | 50 | 48 | 53 | 1.38 |
+|  |  | `raw` | 96.7 | 49 | 48 | 52 | 1.38 |
+|  | `--settled-kana 0` | `steady` | 4.5 | 34 | 48 | 39 | 1.37 |
+|  |  | `eager` | 43.7 | 34 | 48 | 39 | 1.37 |
+|  |  | `raw` | 110.8 | 34 | 48 | 38 | 1.38 |
+|  | `--no-carry` | `steady` | 6.3 | 50 | 48 | 56 | 1.53 |
+|  |  | `eager` | 44.0 | 50 | 48 | 56 | 1.53 |
+|  |  | `raw` | 85.2 | 47 | 48 | 59 | 1.76 |
+| KNB | as shipped | `steady` | 2.9 | 35 | 34 | 48 | 1.24 |
+|  |  | `eager` | 31.3 | 35 | 34 | 48 | 1.24 |
+|  |  | `raw` | 93.9 | 36 | 34 | 49 | 1.25 |
+|  | `--no-rollback` | `steady` | 2.6 | 35 | 34 | 48 | 1.24 |
+|  |  | `eager` | 31.1 | 35 | 34 | 48 | 1.24 |
+|  |  | `raw` | 94.0 | 36 | 34 | 48 | 1.24 |
+|  | `--settled-kana never` | `steady` | 2.9 | 35 | 34 | 48 | 1.24 |
+|  |  | `eager` | 31.3 | 35 | 34 | 48 | 1.24 |
+|  |  | `raw` | 93.9 | 36 | 34 | 49 | 1.25 |
+|  | `--settled-kana 0` | `steady` | 2.4 | 30 | 34 | 40 | 1.24 |
+|  |  | `eager` | 31.1 | 30 | 34 | 40 | 1.24 |
+|  |  | `raw` | 100.9 | 31 | 34 | 42 | 1.25 |
+|  | `--no-carry` | `steady` | 3.9 | 36 | 34 | 55 | 1.35 |
+|  |  | `eager` | 32.6 | 36 | 34 | 55 | 1.35 |
+|  |  | `raw` | 80.0 | 34 | 34 | 60 | 1.62 |
+
+**The carried prefix: keep.** Starting each request from the words the last
+one confirmed, instead of from the dictionary's draft, saves a tenth of the
+model's work (1.38 forward passes per kana instead of 1.53 on AJIMEE-Bench,
+1.24 instead of 1.35 on the KNB sample) and some rewrites under the policies
+that keep their drafts to the verified words (`steady`: 5.6 instead of 6.3,
+and 2.9 instead of 3.9). Accuracy does not separate the two: one sentence
+either way under `steady` and `eager`, two in its favour under `raw` on each
+set. Without it the settled text is more often identical to the
+whole-sentence result (the "same" column), but not more often right.
+
+**The dead-end rule: keep; it makes no measurable difference.** While typing,
+switching it off changes one sentence of the 120, for the better
+(AJIMEE-Bench: 51 right instead of 50; KNB: 35 either way). On whole
+sentences of the KNB dev set (2,167 items, compared item by item) it also
+changes one, for the worse: 1,243 right (57.4%) with the rule, 1,242 without
+it; none fixed, one broken, exact sign test p = 1.0. The rule exists for a
+specific ugly result (`4十五`, see the README) that a unit test reproduces,
+costs nothing, and the aggregate cannot tell the two apart; it stays.
+
+**"Settled after 12 kana": keep as it is; do not shorten it.** The rule
+remembers a dead end for the following keys, but only if it lies 12 kana or
+more behind the end of the reading. Never remembering any (`never`) gives the
+same number in every column as the shipped 12, for every policy, on both sets
+and at both model speeds: the memory saves nothing that can be measured here.
+Remembering every dead end (`0`) is ruinous: 34 of the 60 AJIMEE sentences
+right instead of 50, 30 of the 60 KNB sentences instead of 35. A wish that
+cannot be granted now can often be granted one key later, when the word is
+complete; remembering the refusal blocks it. So the distance is what makes
+the memory safe, and the memory itself is unproven. It could be removed
+without a measurable change; it is kept because it is inert as configured and
+the lane is being wired into the host at the same time as this work.
+
+## The final text
+
+The task of a display policy is to change when text appears, not what the
+engine concludes. Three checks:
+
+* **Settled text.** With the default the text on screen once all results are
+  in is right for 50 of the 60 AJIMEE sentences and 35 of the 60 KNB
+  sentences; the engine given each whole sentence at once gets 48 and 34. The
+  other presets are within one sentence of that. Typing is not worse than
+  converting whole, and on these samples slightly better; the differences are
+  one or two sentences, which is noise. The settled text is identical to the
+  whole-sentence result in 53 and 48 of 60: the two disagree in a tenth to a
+  fifth of the sentences without either being right more often.
+* **Text at Enter.** If Enter converts what is still kana and commits (see
+  below), a typist who presses it one key interval after the last key gets
+  the settled text whenever the model has answered by then: nearly always at
+  ×1, less with a slower model (the "right at Enter" column above).
+* **Freezing** is the main thing a policy can do that costs accuracy, and the
+  default freezes only what is 12 kana back, which costs nothing here. The
+  other is throwing results away on a slow machine (`interrupt=on` with
+  `stale=drop`), which the default does not do.
+
+## What the simulation cannot show
+
+* **Whether a rewrite is disturbing.** The count treats every rewrite alike.
+  A word changing two characters behind the cursor while the eyes are on it
+  is not the same as one changing at the start of the line; a change from
+  `今日` to `京` is not the same as one from `今日は` to `教派`. The "far" column and
+  the reach are crude stand-ins.
+* **Whether kana that waits is disturbing.** `steady` shows the last word in
+  kana until the next begins. Typists used to seeing kanji appear under their
+  fingers may find that worse than a rewrite. The simulation measures the
+  delay; it cannot weigh it against the rewrites.
+* **Real typing.** The typist here never makes a mistake, never backspaces,
+  never moves the cursor, never looks at the candidates, and types every
+  sentence in one go at a constant pace or in a simple pattern of bursts.
+  Real pauses fall where the typist thinks, which is where held-back words
+  would convert.
+* **Editing by hand.** `decide`, `set_selecting` and deletion are covered by
+  unit tests and a randomised test of the promises, not by the simulation:
+  there is no model of when a user corrects what.
+* **Real model timing.** The model's cost is a formula fitted to one kind of
+  machine. It has no variance, no competition for the CPU from the
+  application being typed into, no thermal throttling, no cold start. The ×N
+  rows are meant to cover that range, not to predict a machine.
+* **Reading.** Whether the user is reading the composition at all while
+  typing, and where, decides how much any of this matters.
+* **Anybody's hands.** Nobody has typed with this. The component is not wired
+  into a frontend, and every statement here about what a typist sees comes
+  from counts and from display traces read by the AI model that wrote the
+  component, not from a person at a keyboard.
+* **Sample size.** 60 sentences per set. Differences of one or two sentences
+  in the "right" columns are noise; the rewrite counts are over 1,746 kana
+  and steadier, but have no intervals.
+
+## What is wrong with this approach
+
+* **The default trades a visible delay for stability, on the strength of a
+  count.** The recommendation of `steady` over `eager` rests on the judgement
+  that eight times fewer rewrites are worth a word's delay. Nothing here
+  measures that judgement. It should be settled by people typing, with the
+  three presets side by side.
+* **Enter.** Holding back the word at the cursor means that a user who types
+  a word and presses Enter at once has not seen it converted (19 of the 60
+  AJIMEE sentences, which mostly do not end in punctuation; 1 of the 60 KNB
+  sentences, which do). The options are: commit the kana (what is on screen
+  is what is committed, and the last word is often not what was wanted);
+  convert and commit on one press (`Live::flush`, then commit: the user gets
+  text they did not see); or convert on the first press and commit on the
+  second when the first changed something. The component supports all three
+  and the simulation reports the second. The third is the classic behaviour
+  and probably the right default; it is a frontend decision that this work
+  does not make.
+* **The pause is a fixed 350 ms.** A typist slower than that pauses between
+  every key by that measure and gets `eager`'s behaviour. The threshold
+  should probably follow the typist's own pace. Not done: it adds state
+  across compositions, and the simulation's typists are too simple to tune it
+  on.
+* **Words are the dictionary's words.** "The word at the cursor" is a segment
+  of the lattice path, which for a half-typed word is often a fragment: `へいめ`
+  is `へい|め`, so `へい` is released and shown as `兵` one key before `平面`
+  replaces it (the example above has it). Part of the rewrites `steady` still
+  makes are of this kind. `settle` addresses it at the price of delay; a hold
+  by phrase (bunsetsu) rather than by word might do better, and the core has
+  no such segmentation for a half-typed reading yet.
+* **Patience is one number for every machine.** 150 ms is wasted on every
+  word when the model is slower than that, and too short for a model that
+  answers in 200 ms. The policy could measure how long answers take, and wait
+  as long as they usually need or not at all. Not done, for the same reason
+  as the pause. The same goes for `stale`: salvaging is right for a slow
+  machine and slightly wrong for a middling one.
+* **A burst of keys is not a paste.** Fed a whole sentence at 1 ms per key,
+  the policy ends with a few sentences fewer right than either typing or
+  converting whole (see the time budget above). Nothing in the component
+  recognises that case.
+* **"Verified" means "the model did not object", once.** A verified word is
+  displayed as such although the model may object to it after the next word.
+  The states are honest about where text came from, not about how likely it
+  is to change; a frontend that styles verified text as final would mislead.
+* **The model is asked on every key regardless of what is shown.** With
+  `hold=1` the verification of a half-typed word is mostly discarded. Asking
+  only at word boundaries would save most of the work; it was not tried,
+  because the request for key *k* is what makes the answer for the word
+  before it arrive in time.
+
+## What wiring it in needs
+
+Out of scope here, designed for:
+
+* **Where it runs.** In the host, next to the `Session` it reads, one `Live`
+  per composition. The macOS frontend will not be Rust, and two frontends
+  must not differ in what they show; a frontend should receive the pieces,
+  not compute them.
+* **The protocol** (`docs/ipc-protocol.md`) today pushes candidates
+  (`UPDATE`) for the current revision and tells the frontend to drop anything
+  older. Live conversion needs:
+  * a display message: the pieces (reading length, text, state, settled) and
+    the pending romaji, sent with the reply to a key and pushed whenever
+    `Step::changed` is true between keys (a verification, a timer);
+  * the host to keep late results instead of dropping them: a result for an
+    older revision goes to `Live::verified`, which uses what still applies.
+    The frontend's rule "apply only the current revision" stays, applied to
+    display messages;
+  * the frontend to say when the candidate list opens and closes
+    (`set_selecting`), which phrases the user has decided (`decide`), and
+    that Enter was pressed (`flush`);
+  * the policy as a setting (`CONFIGURE`): the text form above is meant to
+    travel as it is.
+* **A timer in the host**: `Step::wake` is at most one deadline per
+  composition.
+* **The lane**: `Lane::queue` next to `Lane::submit`, and `VerifyRequest`
+  with `locked` and `time_budget`, are in this change. Code that builds a
+  `VerifyRequest` by hand needs `..VerifyRequest::default()`.
+* **Without the model**: `Live::set_verification(false)` when the model is
+  missing or has failed; nothing else changes.
+
+## Reproducing
+
+```sh
+# Without a model: every preset, dictionary lane only.
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60
+
+# With the model (build with --features neural, see the README):
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60 \
+    --neural --no-timings --score-cache answers.tsv \
+    --policy steady --policy steady,hold=2 --pace 120,bursty --model-speed 1,4,10,none
+
+# Every display of one sentence, to read rather than count:
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 5 \
+    --neural --no-timings --policy steady --policy eager --trace 0
+```
+
+`--score-cache` keeps the model's answers between runs: a second policy asks
+mostly the same questions, so only the first run is slow. `--oracle` replaces
+the model with a stand-in that knows the references, for trying a policy
+where no model is installed.
+
+The tables above are printed by the "Live conversion study" workflow
+(`.github/workflows/live-study.yml`), which runs when the policy, the
+verifier or the simulation changes; they are from its run of 2026-12-10 (the
+runner reported an AMD EPYC 9V74, four logical cores). Two runs do not agree
+to the last digit: where the model is nearly undecided its answer can fall
+either way, and the typing benchmark of the same day's CI run counted 49 of
+the 60 AJIMEE sentences right with `steady` where the study counted 50.
