@@ -20,11 +20,11 @@ use crate::args::{Args, Opt, flag, value};
 
 const ENDPOINT: [Opt; 2] = [value("instance", None), value("runtime-dir", None)];
 
-fn spec(extra: &[Opt]) -> Vec<Opt> {
+pub(crate) fn spec(extra: &[Opt]) -> Vec<Opt> {
     ENDPOINT.iter().chain(extra).copied().collect()
 }
 
-fn connect(args: &Args) -> Result<Client, String> {
+pub(crate) fn connect(args: &Args) -> Result<Client, String> {
     let mut endpoint = Endpoint::new();
     if let Some(instance) = args.get("instance") {
         endpoint = endpoint
@@ -46,10 +46,11 @@ fn connect(args: &Args) -> Result<Client, String> {
     Ok(client)
 }
 
-fn explain(error: ClientError) -> String {
+pub(crate) fn explain(error: ClientError) -> String {
     match error {
         ClientError::Connect(TransportError::NotRunning) => "tsubame-host is not running. \
-             The user dictionary and the learning data are kept by the host: start it first"
+             The user dictionary, the learning data and the settings are kept by the host: \
+             start it first"
             .to_string(),
         ClientError::Host(ErrorCode::UserDataUnavailable) => {
             "the running tsubame-host keeps no user data \
