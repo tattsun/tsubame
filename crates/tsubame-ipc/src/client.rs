@@ -38,8 +38,8 @@ use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
-    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request,
-    Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
+    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
+    Reply, Request, Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -419,6 +419,25 @@ impl Client {
         }
     }
 
+    /// Makes text that is already in the document the composition again
+    /// (再変換): `text` is a stretch of one line, `start..end` the
+    /// selection in characters of it, or the caret if empty, where the host
+    /// chooses the phrase. What was being composed is dropped. The reply
+    /// says which characters were taken and how they read, in phrases;
+    /// [`Self::commit`] of a text for it learns only what the user changed.
+    /// Needs protocol 4.
+    pub fn reconvert(&self, text: &str, start: u16, end: u16) -> Result<Reconversion, ClientError> {
+        let request = Request::Reconvert {
+            text: text.to_string(),
+            start,
+            end,
+        };
+        match self.call(&request)? {
+            Reply::Reconversion(reconversion) => Ok(reconversion),
+            _ => Err(self.protocol_error("unexpected reply to a reconvert request")),
+        }
+    }
+
     /// Up to `count` ways to write the last phrase of `fixed`, given the
     /// phrases before it.
     pub fn phrase_candidates(
@@ -729,6 +748,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         Reply::Update(_) => return Err("the host sent an update as a reply"),
         Reply::Phrases(list) => state.revision = Some(list.revision),
         Reply::Texts(list) => state.revision = Some(list.revision),
+        Reply::Reconversion(reconversion) => state.revision = Some(reconversion.revision),
         Reply::HelloAck { .. }
         | Reply::Status(_)
         | Reply::Count { .. }

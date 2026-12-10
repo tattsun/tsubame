@@ -210,7 +210,8 @@ fn reconversion_shows_the_text_in_phrases() {
     let found = session.reconvert("京は良い天気です").unwrap();
     assert_eq!(found.reading, "きょうはいいてんきです");
     assert_eq!(session.reading(), "きょうはいいてんきです");
-    assert_eq!(session.left_context(), "");
+    // What is before the text is the caller's to say.
+    assert_eq!(session.left_context(), "前の文");
     assert_eq!(texts(&found.phrases), ["京は", "良い", "天気です"]);
     let readings: Vec<&str> = found.phrases.iter().map(|p| p.reading.as_str()).collect();
     assert_eq!(readings, ["きょうは", "いい", "てんきです"]);
@@ -270,6 +271,82 @@ fn reconversion_refuses_what_it_cannot_read() {
     assert!(session.reconvert("").is_none());
     assert!(session.reconvert("一行\n二行").is_none());
     assert_eq!(session.reading(), "きょう");
+}
+
+/// The characters `reconvert_in` takes from `text` at `start..end`.
+fn taken(session: &mut Session, text: &str, start: usize, end: usize) -> Option<String> {
+    let (range, found) = session.reconvert_in(text, start, end)?;
+    let part: String = text
+        .chars()
+        .skip(range.start)
+        .take(range.len())
+        .collect();
+    assert_eq!(texts(&found.phrases).concat(), part);
+    assert_eq!(
+        session.left_context(),
+        text.chars().take(range.start).collect::<String>()
+    );
+    Some(part)
+}
+
+#[test]
+fn a_selection_is_reconverted_as_it_is() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    let text = "京は良い天気です";
+    assert_eq!(taken(&mut session, text, 2, 6).unwrap(), "良い天気");
+    assert_eq!(session.reading(), "いいてんき");
+    assert_eq!(session.left_context(), "京は");
+    assert_eq!(taken(&mut session, text, 0, 8).unwrap(), text);
+    // Outside the text.
+    assert!(session.reconvert_in(text, 3, 9).is_none());
+    assert!(session.reconvert_in(text, 4, 3).is_none());
+    assert_eq!(session.reading(), "きょうはいいてんきです");
+}
+
+#[test]
+fn at_a_caret_the_phrase_there_is_reconverted() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    let text = "京は良い天気です";
+    // 京は|良い|天気です: inside a phrase, that phrase.
+    assert_eq!(taken(&mut session, text, 5, 5).unwrap(), "天気です");
+    assert_eq!(taken(&mut session, text, 1, 1).unwrap(), "京は");
+    // Between two, the one before; at the start, the first.
+    assert_eq!(taken(&mut session, text, 4, 4).unwrap(), "良い");
+    assert_eq!(taken(&mut session, text, 8, 8).unwrap(), "天気です");
+    assert_eq!(taken(&mut session, text, 0, 0).unwrap(), "京は");
+    // The rest of the line does not have to be readable as a whole: only
+    // what is near the caret is read.
+    let long = format!("{}{text}", "あ".repeat(300));
+    assert_eq!(taken(&mut session, &long, 305, 305).unwrap(), "天気です");
+}
+
+#[test]
+fn a_caret_after_punctuation_takes_the_phrase_after_it() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    let text = "京は。。天気";
+    let found = session.reconvert(text).unwrap();
+    assert_eq!(texts(&found.phrases), ["京は", "。。", "天気"]);
+    assert_eq!(taken(&mut session, text, 4, 4).unwrap(), "天気");
+    assert_eq!(taken(&mut session, text, 2, 2).unwrap(), "京は");
+    let text = "「天気」です";
+    let found = session.reconvert(text).unwrap();
+    assert_eq!(texts(&found.phrases), ["「", "天気", "」", "です"]);
+    assert_eq!(taken(&mut session, text, 1, 1).unwrap(), "天気");
+    assert_eq!(taken(&mut session, text, 3, 3).unwrap(), "天気");
+}
+
+#[test]
+fn a_caret_with_nothing_readable_around_it_reconverts_nothing() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    session.set_left_context("前");
+    session.set_reading("きょう");
+    assert!(session.reconvert_in("", 0, 0).is_none());
+    assert_eq!(session.reading(), "きょう");
+    assert_eq!(session.left_context(), "前");
 }
 
 fn learner(dict: &Arc<Dictionary>) -> Arc<UserData> {

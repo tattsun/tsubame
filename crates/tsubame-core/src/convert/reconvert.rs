@@ -13,6 +13,7 @@
 //! learned.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::lattice::ExtraWord;
@@ -26,6 +27,11 @@ use crate::user::learning::Change;
 /// from its reading (half-width katakana), so that the text can still be
 /// spelled. It only has to be finite: the text is asked for exactly.
 const UNWRITABLE_COST: i16 = 10000;
+
+/// Characters on each side of a caret that [`Session::reconvert_in`] reads
+/// to find the phrase there. A phrase is rarely longer than a dozen; the
+/// rest only gives the phrases near the caret their context.
+const CARET_WINDOW_CHARS: usize = 32;
 
 /// A text made a conversion again: see [`Session::reconvert`].
 #[derive(Clone, PartialEq, Eq)]
@@ -53,8 +59,9 @@ impl Session {
     /// ([`reverse::reading_of`]), and the text is returned in phrases, each
     /// written as in `text`.
     ///
-    /// The left context is cleared: the text before the reconverted one is
-    /// not known here. The last commit can still be taken back.
+    /// The left context is left as it was set: the text before `text`, if
+    /// the caller knows it ([`Session::reconvert_in`] sets it). The last
+    /// commit can still be taken back.
     ///
     /// `None`, and the session unchanged, if the text cannot be read back
     /// (empty, longer than [`reverse::MAX_TEXT_CHARS`], with a line break)
@@ -64,7 +71,6 @@ impl Session {
         if found.reading.chars().count() > MAX_READING_CHARS {
             return None;
         }
-        self.set_left_context("");
         // From nothing, so that no word added to an earlier reading stays.
         self.set_reading("");
         self.set_reading(&found.reading);
@@ -95,6 +101,83 @@ impl Session {
             reading: found.reading,
             phrases,
         })
+    }
+
+    /// Reconverts part of a line of text: the characters `start..end` of
+    /// `text`, or, if that is empty, the phrase at the caret `start`. The
+    /// text before the part becomes the left context. Returns the part, as
+    /// a range of characters of `text`, and what [`Session::reconvert`]
+    /// returns for it.
+    ///
+    /// At a caret, the text around it is read and split into phrases. The
+    /// phrase the caret is in is taken; between two phrases, the one before
+    /// it (a caret is most often just after what was written), unless that
+    /// one has no letter in it (punctuation, spaces) and the one after
+    /// has. `None`, with the session's reading and left context as they
+    /// were, if nothing there can be reconverted, or if the range is not
+    /// within `text`.
+    pub fn reconvert_in(
+        &mut self,
+        text: &str,
+        start: usize,
+        end: usize,
+    ) -> Option<(Range<usize>, Reconversion)> {
+        let chars: Vec<char> = text.chars().collect();
+        if start > end || end > chars.len() {
+            return None;
+        }
+        let range = if start < end {
+            start..end
+        } else {
+            self.phrase_at(&chars, start)?
+        };
+        let before: String = chars[..range.start].iter().collect();
+        let part: String = chars[range.clone()].iter().collect();
+        let context = self.left_context.clone();
+        self.set_left_context(&before);
+        match self.reconvert(&part) {
+            Some(found) => Some((range, found)),
+            None => {
+                self.set_left_context(&context);
+                None
+            }
+        }
+    }
+
+    /// The phrase at character `caret` of `chars`; see
+    /// [`Session::reconvert_in`]. The session's reading and left context
+    /// are as they were afterwards (words added to the reading are not).
+    fn phrase_at(&mut self, chars: &[char], caret: usize) -> Option<Range<usize>> {
+        let low = caret.saturating_sub(CARET_WINDOW_CHARS);
+        let high = (caret + CARET_WINDOW_CHARS).min(chars.len());
+        let window: String = chars[low..high].iter().collect();
+        let reading = self.reading();
+        let context = self.left_context.clone();
+        self.set_left_context(&chars[..low].iter().collect::<String>());
+        let found = self.reconvert(&window);
+        self.set_left_context(&context);
+        self.set_reading(&reading);
+        let mut ranges = Vec::new();
+        let mut at = low;
+        for phrase in found?.phrases {
+            let len = phrase.text.chars().count();
+            ranges.push(at..at + len);
+            at += len;
+        }
+        if let Some(inside) = ranges.iter().find(|r| r.start < caret && caret < r.end) {
+            return Some(inside.clone());
+        }
+        let has_letter =
+            |range: &Range<usize>| chars[range.clone()].iter().any(|c| c.is_alphanumeric());
+        let before = ranges.iter().find(|r| r.end == caret);
+        let after = ranges.iter().find(|r| r.start == caret);
+        match (before, after) {
+            (Some(before), Some(after)) if !has_letter(before) && has_letter(after) => {
+                Some(after.clone())
+            }
+            (Some(before), _) => Some(before.clone()),
+            (None, after) => after.cloned(),
+        }
     }
 
     /// `text`, a spelling of the current reading, in phrases.
