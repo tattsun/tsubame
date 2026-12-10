@@ -26,7 +26,7 @@
 //! revision, including one that arrives while a call that changes the reading
 //! is in flight. What [`Client::take_update`] returns is therefore always for
 //! the composition the frontend is displaying. Pushed [`Display`]s of a live
-//! conversion (protocol 4, [`Client::take_display`]) follow the same rule.
+//! conversion (protocol 5, [`Client::take_display`]) follow the same rule.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -40,7 +40,8 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
     LiveSettings, LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ,
-    PhraseList, Reply, Request, Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
+    PhraseList, Reconversion, Reply, Request, Setting, Status, TextList, Update, UserDataStatus,
+    UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -423,6 +424,25 @@ impl Client {
         }
     }
 
+    /// Makes text that is already in the document the composition again
+    /// (再変換): `text` is a stretch of one line, `start..end` the
+    /// selection in characters of it, or the caret if empty, where the host
+    /// chooses the phrase. What was being composed is dropped. The reply
+    /// says which characters were taken and how they read, in phrases;
+    /// [`Self::commit`] of a text for it learns only what the user changed.
+    /// Needs protocol 4.
+    pub fn reconvert(&self, text: &str, start: u16, end: u16) -> Result<Reconversion, ClientError> {
+        let request = Request::Reconvert {
+            text: text.to_string(),
+            start,
+            end,
+        };
+        match self.call(&request)? {
+            Reply::Reconversion(reconversion) => Ok(reconversion),
+            _ => Err(self.protocol_error("unexpected reply to a reconvert request")),
+        }
+    }
+
     /// Up to `count` ways to write the last phrase of `fixed`, given the
     /// phrases before it.
     pub fn phrase_candidates(
@@ -524,7 +544,7 @@ impl Client {
     }
 
     /// The newest pushed display for the composition as the frontend last
-    /// saw it, if one arrived (protocol 4).
+    /// saw it, if one arrived (protocol 5).
     pub fn take_display(&self) -> Option<Display> {
         let mut state = self.shared.state();
         match &state.display {
@@ -537,7 +557,7 @@ impl Client {
     }
 
     /// The live conversion settings, and what the host has made of them
-    /// (protocol 4).
+    /// (protocol 5).
     pub fn live_settings(&self) -> Result<LiveStatus, ClientError> {
         match self.call(&Request::LiveSettings)? {
             Reply::LiveSettings(status) => Ok(status),
@@ -545,18 +565,18 @@ impl Client {
         }
     }
 
-    /// Changes the live conversion settings of the whole host (protocol 4).
+    /// Changes the live conversion settings of the whole host (protocol 5).
     pub fn set_live_settings(&self, settings: &LiveSettings) -> Result<(), ClientError> {
         self.ack(&Request::SetLiveSettings(settings.clone()))
     }
 
-    /// Changes the composition at the caret (protocol 4).
+    /// Changes the composition at the caret (protocol 5).
     pub fn edit(&self, edit: Edit) -> Result<Display, ClientError> {
         self.display(&Request::Edit(edit))
     }
 
     /// Tells the host how the user decided the start of the composition is
-    /// written (protocol 4).
+    /// written (protocol 5).
     pub fn decide(&self, fixed: &[FixedPhrase]) -> Result<Display, ClientError> {
         self.display(&Request::Decide {
             fixed: fixed.to_vec(),
@@ -564,7 +584,7 @@ impl Client {
     }
 
     /// Tells the host whether the candidate list of a live conversion is
-    /// open (protocol 4).
+    /// open (protocol 5).
     pub fn converting(&self, on: bool) -> Result<Display, ClientError> {
         self.display(&Request::Converting { on })
     }
@@ -793,6 +813,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         Reply::Phrases(list) => state.revision = Some(list.revision),
         Reply::Texts(list) => state.revision = Some(list.revision),
         Reply::Display(display) => state.revision = Some(display.revision),
+        Reply::Reconversion(reconversion) => state.revision = Some(reconversion.revision),
         Reply::HelloAck { .. }
         | Reply::LiveSettings(_)
         | Reply::Status(_)

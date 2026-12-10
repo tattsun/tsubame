@@ -70,7 +70,8 @@ in the tables):
 3. A typing mistake in the middle of a composition cannot be fixed without
    deleting back to it, and a wrongly split phrase cannot be resized.
 4. No suggestions appear while typing.
-5. Committed text cannot be converted again.
+5. Committed text cannot be converted again. (Now built for Windows, as
+   far as automation can tell: [reconversion.md](reconversion.md).)
 6. `きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
    number does not offer digits, and there are no emoji.
 7. The conversion is the dictionary lane's until the model is fetched by
@@ -133,7 +134,7 @@ convenience.
 | Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ✅ engine (`PHRASES` with fixed boundaries, protocol version 2) and Win | **P1** | m8; Z `data/keymap/ms-ime.tsv`; A3, A4; R5, R2 |
 | Committing only the first phrase (Ctrl+↓) | ❓ | ✅ | ❓ | ❌ | P3 | Z `data/keymap/ms-ime.tsv` |
 | Moving the cursor inside the composition, deleting and inserting there | ❓ not on the pages read | ✅ | ❓ | ✅ Win: ← → Home End, Delete, typing and Backspace at the cursor | **P1** | Z `data/keymap/ms-ime.tsv`; R8 `machine.rs` |
-| Re-conversion of committed text | ✅ the 変換 key on selected or committed text; Windows key + / | ✅ Windows (変換 key, TSF reconversion function) and macOS (Control+Shift+R, かな twice) | ✅ Control+Shift+R, かな twice; "in some apps" | ❌ no reverse lookup from text to reading in the engine, nothing in the frontend | **P1** | M1, M15; Z `win32/tip/tip_reconvert_function.cc`, `mac/mozc_imk_input_controller.mm`; A6; R2 |
+| Re-conversion of committed text | ✅ the 変換 key; Windows key + /. What it takes is not documented; sec.: with no selection, the phrase at the cursor | ✅ Windows: 変換 on a selection only (a caret alone just switches the input method on), Escape twice puts the text back, TSF reconversion function, and the older interface's request for IMM32 programs. macOS: Control+Shift+R, かな twice | ✅ Control+Shift+R, かな twice; "in some apps" | ◐ engine (reverse lookup from text to reading, 85% of the dev set's sentences exactly; protocol version 4) and Win: 変換 on a selection or, with a caret, the phrase there; Escape puts the text back; the TSF reconversion function without candidates for the application. Checked by automation in one control; not for IMM32 programs; Windows key + / not tried; **used by nobody** | **P1** | M1, M15, m9; Z `win32/tip/tip_reconvert_function.cc`, `win32/tip/tip_edit_session.cc`, `session/session.cc`, `win32/base/imm_reconvert_string.cc`, `mac/mozc_imk_input_controller.mm`; A6; R2, R11 |
 | Undoing the last commit (Ctrl+Backspace) | ❓ current IME; ✅ old IME, sec. | ✅ up to ten steps, and it takes the learning back | ◐ "Undo conversion" keys exist; what they cover after a commit is not stated | ◐ Win: Ctrl+Backspace restores the conversion and takes the learning back, one step, where the application shows its text to input methods (not behind the compatibility layer for older applications); Ctrl+Z or Backspace right after a commit also take the learning back | P2 | m8; Z `session/session.cc`; A4; R5 |
 | F6 hiragana, F7 katakana | ✅ | ✅ | ✅ also Control+J/K | ✅ Win | — | M1; Z `data/keymap/ms-ime.tsv`; A4; R3 |
 | F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ✅ Win, with Ctrl+U, I, O, P, T | **P1** | M1; Z `data/keymap/ms-ime.tsv`; A4; R8 `key.rs` |
@@ -147,8 +148,8 @@ convenience.
 | Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M3, M4 |
 | Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M2, M20; G4; A18, A20 |
 | Input by Unicode code point | ❓ | ✅ `U+xxxx` | ❓ | ❌ | P3 | Z `rewriter/unicode_rewriter.cc` |
-| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 4, `EDIT`/`DISPLAY`, with the caret in the reading); a setting of the user, **off by default** (`tsubame live on`), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. The Windows frontend does not use it yet: Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
-| Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ❌ only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2 |
+| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 5, `EDIT`/`DISPLAY`, with the caret in the reading); a setting of the user, **off by default** (`tsubame live on`), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. The Windows frontend does not use it yet: Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
+| Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ◐ a reconversion uses the text before the selection on its line; otherwise only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2, R11 |
 
 Why the top tier: phrase resizing and in-place editing are how a wrong
 conversion or a typo is repaired without retyping; re-conversion is what the
@@ -255,7 +256,7 @@ dictionary has to come along in one step.
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
 | Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M14; Z `win32/tip/tip_ui_element_delegate.h`; R2 |
 | Console windows (conhost, Windows Terminal) | ❓ | ❓ | ❓ never tried | P2 | R3 |
-| Older applications that use IMM32 | ◐ known problems; this is why the previous-version switch exists | ◐ a fallback for re-conversion in such controls | ◐ a plain edit control works through the compatibility layer in the automated test | P2 | M12, M13; Z `win32/tip/tip_transitory_extension.h`; R2 |
+| Older applications that use IMM32 | ◐ known problems; this is why the previous-version switch exists | ◐ a fallback for re-conversion in such controls | ◐ a plain edit control works through the compatibility layer in the automated test; taking a commit back and re-conversion do nothing there | P2 | M12, M13; Z `win32/tip/tip_transitory_extension.h`; R2 |
 | Remote Desktop and RemoteApp | ◐ fixes in 2021 and 2026 | ❓ | ❓ never tried | P2 | M18 |
 | ARM64 Windows | ❓ no official statement; sec.: it is the one that works there | Mozc ✅ a native DLL behind an ARM64X forwarder. Product ❓: a 2024 report says it installed and could not type; nothing newer confirmed | ❌ an ARM64 DLL is compiled and has never been loaded; there is no forwarder | P2 | m2; Z `win32/tip/build_tip_forwarder_dll.py`, `docs/build_mozc_in_windows.md`; g2; R2 |
 | Several monitors with different scaling | ❓ | ✅ per-monitor DPI in the renderer; fixes in 2026 | ◐ designed for it; never run on more than one display | P2 | Z `renderer/win32/mozc_renderer.exe.manifest`; G3 (2026-10); R2 |
@@ -277,7 +278,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 4), switched on by a setting; the Windows frontend does not use it yet | A5; R1, R10 |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 5), switched on by a setting; the Windows frontend does not use it yet | A5; R1, R10 |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ | | A18 |
@@ -419,8 +420,9 @@ speed or accuracy; it is a list of properties.
 Ranked by how much each item stands between a Microsoft IME or Google
 Japanese Input user and switching, and by what has to exist first. Items
 marked *decision* need a choice by the owner before work can start.
-(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, and for
-item 11 the owner has decided that sandboxed applications must be supported.)
+(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, item 7
+is built and waits for review, and for item 11 the owner has decided that
+sandboxed applications must be supported.)
 
 1. **A person uses the Windows build in real applications** and works
    through the list in [windows-testing.md](windows-testing.md). Everything
@@ -454,9 +456,13 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    prefix search and a history store in the engine, a protocol addition,
    and an update to [user-data.md](user-data.md), since this stores phrases
    the user typed.
-7. **Re-conversion of committed text** (変換 key, Windows key + /).
-   *Depends on:* a lookup from text back to its reading in the dictionary;
-   the TSF reconversion function; item 4.
+7. **Re-conversion of committed text** (変換 key, Windows key + /). Built
+   in the engine, protocol version 4 and the Windows frontend
+   ([reconversion.md](reconversion.md)). What remains: a person trying it
+   (Windows key + /, Office, browsers); programs that use the older
+   interface, which need its reconversion request sent to them as Mozc
+   does; candidates for applications that draw their own
+   (`GetReconversion`); macOS, with the frontend (item 15).
 8. **Candidate rewriting: numbers, dates, symbols, emoji, postal codes.**
    One stage after the search that adds candidates; number forms and
    symbols first, then dates and times, emoji, postal codes, the rest.
@@ -596,6 +602,7 @@ on 2026-12-10. Secondary sources are in lower case.
 | m6 | HP Japan support FAQ, items 93, 94, 95, 115, 116, 123, 163, 177, 178 (`https://jp.ext.hp.com/v-ivr/common/os-howto/faq/<n>/`) | undated |
 | m7 | Fujitsu support FAQ ([postal codes](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=9507-8134), [prediction](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=6811-3704)) | 2024 |
 | m8 | PC Watch: [Microsoft IME keys](https://pc.watch.impress.co.jp/docs/column/tukaikonashijuku/1009039.html) (the IME before 2020) | 2016-07-09 |
+| m9 | 窓の杜: [reconversion with Windows key + /](https://forest.watch.impress.co.jp/docs/shseri/usefulkeys/2074743.html): with nothing selected Microsoft IME reconverts the phrase at the cursor, Google Japanese Input does nothing | read 2026-12-10 |
 
 ### Google Japanese Input and Mozc
 
@@ -662,6 +669,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | P16 | [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information); extended security updates for Windows 10, [for organisations](https://learn.microsoft.com/en-us/windows/whats-new/extended-security-updates) and [for consumers](https://www.microsoft.com/en-us/windows/extended-security-updates) | 2026-12-09; 2026-11-12; undated |
 | P17 | Microsoft's [SampleIME, `Register.cpp`](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/IME/cpp/SampleIME/Register.cpp) | undated |
 | P18 | [TF_LANGBARITEMINFO](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/ns-ctfutb-tf_langbariteminfo) | 2024-02-22 |
+| P19 | [ITfFnReconversion](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion) and its [QueryRange](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange); [ITfFunctionProvider](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itffunctionprovider); the TSF team's blog on [candidates from an application](https://learn.microsoft.com/en-us/archive/blogs/tsfaware/generating-candidates-from-an-application) | read 2026-12-10 |
 | Q1 | [InputMethodKit](https://developer.apple.com/documentation/inputmethodkit), [IMKServer](https://developer.apple.com/documentation/inputmethodkit/imkserver) | undated; Mac OS X 10.5 onwards |
 | Q2 | Apple's `TextInputSources.h` (HIToolbox, copyright 2006–2008), read in a third-party mirror of the macOS 11.3 SDK | 2008 |
 | Q3 | [Technical Note TN2128](https://developer.apple.com/library/archive/technotes/tn2005/tn2128.html) | 2005-06-24, archived |
@@ -688,6 +696,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R8 | Source files under `crates/` and `packaging/`, named in the cell |
 | R9 | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
 | R10 | [live-conversion.md](live-conversion.md) |
+| R11 | [reconversion.md](reconversion.md) |
 
 ## Keeping this document true
 

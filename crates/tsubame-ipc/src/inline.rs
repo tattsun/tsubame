@@ -57,18 +57,18 @@ use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
-    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request, Setting, Status, TextList, Update,
-    UserDataStatus, Want,
+    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, Status,
+    TextList, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
-/// The newest protocol version this client speaks. Against a host that only
-/// has version 1 the requests of version 2 (phrases, undo, secure input) are
-/// answered with [`ErrorCode::Unsupported`] and the connection stays usable,
-/// and so are those of version 4 (live conversion) against a host older
-/// than that; [`InlineClient::protocol_version`] says which it is. (Version
-/// 3 added nothing a frontend asks for.)
-const MAX_VERSION: u16 = 4;
+/// The newest protocol version this client speaks. Against an older host
+/// the requests it lacks (version 2: phrases, undo, secure input; version
+/// 4: reconversion; version 5: live conversion) are answered with
+/// [`ErrorCode::Unsupported`] and the connection stays usable;
+/// [`InlineClient::protocol_version`] says which it is. Version 3 added
+/// nothing a frontend sends.
+const MAX_VERSION: u16 = 5;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -303,6 +303,33 @@ impl InlineClient {
         }
     }
 
+    /// Makes text that is already in the document the composition again
+    /// (再変換): `text` is a stretch of one line, `start..end` the
+    /// selection in characters of it, or the caret if empty, where the host
+    /// chooses the phrase. What was being composed is dropped. The reply
+    /// says which characters were taken and how they read, in phrases;
+    /// [`Self::commit`] of a text for it learns only what the user changed.
+    /// Needs protocol 4.
+    pub fn reconvert(
+        &mut self,
+        text: &str,
+        start: u16,
+        end: u16,
+    ) -> Result<Reconversion, ClientError> {
+        let request = Request::Reconvert {
+            text: text.to_string(),
+            start,
+            end,
+        };
+        match self.call(&request)? {
+            Reply::Reconversion(reconversion) => {
+                self.engine = EngineState::Ready;
+                Ok(reconversion)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a reconvert request")),
+        }
+    }
+
     /// Up to `count` ways to write the last phrase of `fixed`, given the
     /// phrases before it. Does not change the reading.
     pub fn phrase_candidates(
@@ -375,7 +402,7 @@ impl InlineClient {
     }
 
     /// Like [`InlineClient::poll_update`], for the displays of a live
-    /// conversion (protocol 4): the newest one pushed for the composition
+    /// conversion (protocol 5): the newest one pushed for the composition
     /// as the frontend last saw it.
     pub fn poll_display(&mut self) -> Option<Display> {
         self.pump();
@@ -389,7 +416,7 @@ impl InlineClient {
     }
 
     /// The live conversion settings, and what the host has made of them
-    /// (protocol 4).
+    /// (protocol 5).
     pub fn live_settings(&mut self) -> Result<LiveStatus, ClientError> {
         match self.call(&Request::LiveSettings)? {
             Reply::LiveSettings(status) => Ok(status),
@@ -397,14 +424,14 @@ impl InlineClient {
         }
     }
 
-    /// Changes the composition at the caret (protocol 4). The reply says
+    /// Changes the composition at the caret (protocol 5). The reply says
     /// what to show.
     pub fn edit(&mut self, edit: Edit) -> Result<Display, ClientError> {
         self.display(&Request::Edit(edit))
     }
 
     /// Tells the host how the user decided the start of the composition is
-    /// written (protocol 4).
+    /// written (protocol 5).
     pub fn decide(&mut self, fixed: &[FixedPhrase]) -> Result<Display, ClientError> {
         self.display(&Request::Decide {
             fixed: fixed.to_vec(),
@@ -412,7 +439,7 @@ impl InlineClient {
     }
 
     /// Tells the host whether the candidate list of a live conversion is
-    /// open (protocol 4).
+    /// open (protocol 5).
     pub fn converting(&mut self, on: bool) -> Result<Display, ClientError> {
         self.display(&Request::Converting { on })
     }
@@ -564,6 +591,7 @@ impl InlineClient {
                 Reply::Texts(list) => self.revision = Some(list.revision),
                 Reply::Display(display) => self.revision = Some(display.revision),
                 Reply::LiveSettings(_) => {}
+                Reply::Reconversion(reconversion) => self.revision = Some(reconversion.revision),
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
                 | Reply::Error(_)

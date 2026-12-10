@@ -10,7 +10,7 @@ use super::source::SourceData;
 use super::{
     ENTRY_RECORD_LEN, FORMAT_VERSION, HEADER_LEN, MAGIC, SECTION_ENTRY_LEN, TAG_CHILDREN,
     TAG_CLASS_FLAGS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META,
-    TAG_NODE_ENTRIES, TAG_SURFACES, fnv1a64,
+    TAG_NODE_ENTRIES, TAG_REVERSE, TAG_SURFACES, fnv1a64,
 };
 
 /// Errors from reading dictionary sources or compiling them.
@@ -292,6 +292,11 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
         .flat_map(|v| v.to_le_bytes())
         .collect();
     let meta = format!("format={FORMAT_VERSION}\n{description}");
+    // The index of reverse lookup, in the entries' final order.
+    let reverse = crate::reverse::index::encode(order.iter().enumerate().map(|(id, &i)| {
+        let e = &entries[i];
+        (id as u32, e.key.as_slice(), e.surface.as_str())
+    }));
 
     let mut sections: Vec<([u8; 4], &[u8])> = vec![
         (TAG_LABELS, &labels_bytes),
@@ -307,6 +312,9 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
     // out, and readers treat every class as an ordinary word.
     if !class_flags.is_empty() {
         sections.push((TAG_CLASS_FLAGS, &class_flags));
+    }
+    if !reverse.is_empty() {
+        sections.push((TAG_REVERSE, &reverse));
     }
     let section_count = sections.len();
 

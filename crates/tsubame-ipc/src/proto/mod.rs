@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 5: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -65,6 +65,11 @@ pub const MAX_ENTRY_FIELD_BYTES: usize = 300;
 pub const MAX_ENTRY_POS_BYTES: usize = 64;
 /// Most user-dictionary entries in one message.
 pub const MAX_ENTRIES_PER_MESSAGE: usize = 1024;
+/// Maximum length of the text of a [`Request::Reconvert`], in bytes.
+pub const MAX_RECONVERT_BYTES: usize = 4096;
+/// Maximum length of the text of a [`Request::Reconvert`], in characters:
+/// the offsets in it are 16-bit.
+pub const MAX_RECONVERT_CHARS: usize = 2048;
 
 /// Longest display policy in [`LiveSettings`], in bytes.
 pub const MAX_POLICY_BYTES: usize = 512;
@@ -249,18 +254,18 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
-    /// Protocol 4. Asks for the live conversion settings. Replied to with
+    /// Protocol 5. Asks for the live conversion settings. Replied to with
     /// [`Reply::LiveSettings`].
     LiveSettings,
-    /// Protocol 4. Changes the live conversion settings, for every
+    /// Protocol 5. Changes the live conversion settings, for every
     /// connection of this host; they take effect with the next composition
     /// and are kept with the user's data. Replied to with [`Reply::Ack`],
     /// or [`ErrorCode::InvalidSetting`] if the policy does not parse.
     SetLiveSettings(LiveSettings),
-    /// Protocol 4. Changes the composition at the caret, which the host
+    /// Protocol 5. Changes the composition at the caret, which the host
     /// keeps. Replied to with [`Reply::Display`]: what to show.
     Edit(Edit),
-    /// Protocol 4. The user decided how the start of the composition is
+    /// Protocol 5. The user decided how the start of the composition is
     /// written: these phrases, from its first character, each with its
     /// text. Nothing automatic changes them afterwards. Replied to with
     /// [`Reply::Display`].
@@ -268,16 +273,33 @@ pub enum Request {
         /// The phrases; every one has a text.
         fixed: Vec<FixedPhrase>,
     },
-    /// Protocol 4. The user opened (`on`) or closed the candidate list of a
+    /// Protocol 5. The user opened (`on`) or closed the candidate list of a
     /// live conversion: while it is open nothing automatic changes the
     /// display. Replied to with [`Reply::Display`].
     Converting {
         /// Whether the list is open.
         on: bool,
     },
+    /// Protocol 4. Makes text that is already in the document the
+    /// composition again (再変換), in place of whatever composition there
+    /// was. Replied to with [`Reply::Reconversion`].
+    ///
+    /// `text` is a stretch of one line of the document, no control
+    /// characters, and `start..end` a range of its characters: the
+    /// selection, or, if empty, the caret. A selection is reconverted as it
+    /// is; at a caret the host chooses the phrase there. The text before
+    /// the range is the left context.
+    Reconvert {
+        /// The selection with what surrounds it on its line.
+        text: String,
+        /// Where the selection starts, in characters of `text`.
+        start: u16,
+        /// Where it ends; `start` for a caret.
+        end: u16,
+    },
 }
 
-/// Protocol 4. What Enter does while part of a live conversion is still
+/// Protocol 5. What Enter does while part of a live conversion is still
 /// shown as typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EnterMode {
@@ -310,7 +332,7 @@ impl EnterMode {
     }
 }
 
-/// Protocol 4. The live conversion settings. Host-wide: every connection
+/// Protocol 5. The live conversion settings. Host-wide: every connection
 /// uses the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveSettings {
@@ -336,7 +358,7 @@ impl Default for LiveSettings {
     }
 }
 
-/// Protocol 4. The reply to [`Request::LiveSettings`]: the settings, and
+/// Protocol 5. The reply to [`Request::LiveSettings`]: the settings, and
 /// what the host has made of them on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LiveStatus {
@@ -355,7 +377,7 @@ pub struct LiveStatus {
     pub gaps: u16,
 }
 
-/// Protocol 4. A change of the composition at the caret ([`Request::Edit`]).
+/// Protocol 5. A change of the composition at the caret ([`Request::Edit`]).
 ///
 /// The host keeps the reading and the caret: the kana before the caret, the
 /// keys there that are not kana yet, and the kana after it. Positions count
@@ -404,7 +426,7 @@ impl fmt::Debug for Edit {
     }
 }
 
-/// Protocol 4. How a piece of a [`Display`] is shown, and why.
+/// Protocol 5. How a piece of a [`Display`] is shown, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PieceState {
     /// As typed: the text is the reading.
@@ -417,7 +439,7 @@ pub enum PieceState {
     Manual,
 }
 
-/// Protocol 4. One piece of a [`Display`]: a stretch of the reading and
+/// Protocol 5. One piece of a [`Display`]: a stretch of the reading and
 /// what to show for it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DisplayPiece {
@@ -442,8 +464,8 @@ impl fmt::Debug for DisplayPiece {
     }
 }
 
-/// Protocol 4. What to show for the composition: the reply to the requests
-/// of protocol 4 that touch it, and pushed (sequence number [`PUSH_SEQ`])
+/// Protocol 5. What to show for the composition: the reply to the requests
+/// of protocol 5 that touch it, and pushed (sequence number [`PUSH_SEQ`])
 /// when the display changes without a key. A frontend shows a pushed one
 /// only if its revision is the current one.
 ///
@@ -508,7 +530,7 @@ impl fmt::Debug for Display {
 
 impl Request {
     /// Whether the request changes the reading of the composition, so that
-    /// the reply starts a new revision. The requests of protocol 4 that
+    /// the reply starts a new revision. The requests of protocols 4 and 5 that
     /// touch a composition all start one, also those that change only what
     /// is shown: a display pushed before them must not be taken for one
     /// after.
@@ -524,6 +546,7 @@ impl Request {
                 | Request::Edit(_)
                 | Request::Decide { .. }
                 | Request::Converting { .. }
+                | Request::Reconvert { .. }
         )
     }
 
@@ -555,7 +578,8 @@ impl Request {
             | Request::SetLiveSettings(_)
             | Request::Edit(_)
             | Request::Decide { .. }
-            | Request::Converting { .. } => 4,
+            | Request::Converting { .. } => 5,
+            Request::Reconvert { .. } => 4,
         }
     }
 }
@@ -624,6 +648,12 @@ impl fmt::Debug for Request {
             Request::Edit(edit) => f.debug_tuple("Edit").field(edit).finish(),
             Request::Decide { fixed } => f.debug_struct("Decide").field("fixed", fixed).finish(),
             Request::Converting { on } => f.debug_struct("Converting").field("on", on).finish(),
+            Request::Reconvert { text, start, end } => f
+                .debug_struct("Reconvert")
+                .field("text", &Size(text))
+                .field("start", start)
+                .field("end", end)
+                .finish(),
         }
     }
 }
@@ -683,6 +713,40 @@ impl fmt::Debug for PhraseList {
         f.debug_struct("PhraseList")
             .field("revision", &self.revision)
             .field("found", &self.found)
+            .field("phrases", &self.phrases.len())
+            .finish()
+    }
+}
+
+/// The reply to [`Request::Reconvert`] (protocol 4).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Reconversion {
+    /// The revision of the reading the host now has.
+    pub revision: u32,
+    /// False if nothing in the range could be read back (too long, or
+    /// nothing at the caret). The host's composition is then empty, and the
+    /// rest of the reply is zero.
+    pub found: bool,
+    /// The characters of the request's text that were made the
+    /// composition: the selection, or the phrase the host chose at the
+    /// caret.
+    pub start: u16,
+    /// Where they end.
+    pub end: u16,
+    /// Those characters in phrases, each written as in the text; their
+    /// readings in order are the composition's reading. From here on the
+    /// composition is like any other: [`Request::Phrases`] and
+    /// [`Request::PhraseCandidates`] work on it.
+    pub phrases: Vec<Phrase>,
+}
+
+impl fmt::Debug for Reconversion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reconversion")
+            .field("revision", &self.revision)
+            .field("found", &self.found)
+            .field("start", &self.start)
+            .field("end", &self.end)
             .field("phrases", &self.phrases.len())
             .finish()
     }
@@ -1240,12 +1304,14 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
-    /// Protocol 4. Reply to [`Request::LiveSettings`].
+    /// Protocol 5. Reply to [`Request::LiveSettings`].
     LiveSettings(LiveStatus),
-    /// Protocol 4. Reply to [`Request::Edit`], [`Request::Decide`] and
+    /// Protocol 5. Reply to [`Request::Edit`], [`Request::Decide`] and
     /// [`Request::Converting`]; also pushed, with sequence number
     /// [`PUSH_SEQ`].
     Display(Display),
+    /// Protocol 4. Reply to [`Request::Reconvert`].
+    Reconversion(Reconversion),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -1271,6 +1337,7 @@ impl fmt::Debug for Reply {
             Reply::NeuralStatus(status) => status.fmt(f),
             Reply::LiveSettings(status) => status.fmt(f),
             Reply::Display(display) => display.fmt(f),
+            Reply::Reconversion(reconversion) => reconversion.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1365,6 +1432,11 @@ mod tests {
                     text: Some(SECRET.to_string()),
                 }],
             },
+            Request::Reconvert {
+                text: SECRET.to_string(),
+                start: 0,
+                end: 3,
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1417,6 +1489,16 @@ mod tests {
                     chars: 3,
                     state: PieceState::Draft,
                     settled: false,
+                    text: SECRET.to_string(),
+                }],
+            }),
+            Reply::Reconversion(Reconversion {
+                revision: 7,
+                found: true,
+                start: 0,
+                end: 3,
+                phrases: vec![Phrase {
+                    reading: SECRET.to_string(),
                     text: SECRET.to_string(),
                 }],
             }),
