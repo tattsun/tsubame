@@ -1904,7 +1904,9 @@ impl Core {
             ),
             None => return,
         };
-        if !ready {
+        // A program behind the compatibility layer: the document holds what
+        // is composed, not the program's text.
+        if !ready || edit::is_transitory(context) {
             trace::count(Counter::ReconversionsEmpty);
             return;
         }
@@ -2027,6 +2029,9 @@ impl Core {
         let Ok(context) = edit::context_of(range) else {
             return false;
         };
+        if edit::is_transitory(&context) {
+            return false;
+        }
         let known = match self.active() {
             Some(state) => {
                 if !state.is_focus(&context) {

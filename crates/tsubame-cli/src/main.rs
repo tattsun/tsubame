@@ -858,6 +858,7 @@ fn bench_reverse(raw: &[String]) -> Result<(), String> {
     }
     let mut report = bench::reverse::run(&dict, &items);
     println!("tsubame reverse lookup benchmark: {data}, each text read back to its reading");
+    println!("machine     {}", bench::machine::describe());
     print!("{}", report.render());
     if let Some(path) = args.get("dump") {
         std::fs::write(path, report.render_dump()).map_err(|e| format!("writing {path}: {e}"))?;

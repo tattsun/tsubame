@@ -986,7 +986,10 @@ impl State {
                         .iter()
                         .all(|p| p.reading.len().max(p.text.len()) <= MAX_TEXT_BYTES);
                 if !fits {
+                    // Nothing changes but the composition, given up above:
+                    // the text before stays what the frontend last said.
                     core.session.set_reading("");
+                    core.session.set_left_context(&self.left_context);
                     return Outcome::error(ErrorCode::LimitExceeded);
                 }
                 self.base = found.reading;

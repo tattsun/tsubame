@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::TextServices::{
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_PROP_ATTRIBUTE,
     GUID_PROP_INPUTSCOPE, IS_PASSWORD, IS_PRIVATE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
     TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE, TS_SD_READONLY,
-    TS_STATUS,
+    TS_SS_TRANSITORY, TS_STATUS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
 
@@ -549,6 +549,16 @@ pub fn is_closed_to_input(context: &ITfContext) -> bool {
         return true;
     }
     window_of(context).is_some_and(is_password_edit_control)
+}
+
+/// Whether `context` is a *transitory* document: the framework's stand-in
+/// for a program that uses the older input method interface (IMM32), which
+/// holds what is being composed and not the program's text. Text read from
+/// it is not what the program shows, so nothing is reconverted there.
+pub fn is_transitory(context: &ITfContext) -> bool {
+    let mut status = TS_STATUS::default();
+    // SAFETY: the out-pointer is valid.
+    unsafe { context.GetStatus(&mut status) >= 0 && status.dwStaticFlags & TS_SS_TRANSITORY != 0 }
 }
 
 /// Whether `window` is a standard edit control in password mode. Such a

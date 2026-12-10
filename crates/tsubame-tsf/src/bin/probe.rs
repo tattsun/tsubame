@@ -1747,7 +1747,9 @@ mod probe {
                 &format!("{kind}/reconvert-selection"),
                 consistent && (made == 1 || !rich),
                 format!(
-                    "reconverted: {made}, nothing to take: {empty}; the text service was                      `{phase}`, the list shown: {listed}, the control had {}; Escape twice                      showed the reading: {read}; once more, the original is back: {restored}",
+                    "reconverted: {made}, nothing to take: {empty}; the text service was \
+                     `{phase}`, the list shown: {listed}, the control had {}; Escape twice \
+                     showed the reading: {read}; once more, the original is back: {restored}",
                     code_points(&kept)
                 ),
             );
@@ -1779,17 +1781,18 @@ mod probe {
                 ),
             );
 
-            // A caret: the phrase there.
+            // A caret: the phrase there, and only it (two phrases:
+            // 日本語を | 話す).
             self.clear(control);
-            put_text(control, "日本語です", 1, 1);
+            put_text(control, "日本語を話す", 1, 1);
             let made = counter("reconversions");
             press(VK_CONVERT);
             let made = counter("reconversions") - made;
             let phase = self.phase();
             let (read, restored) = if made == 1 {
-                self.escape_back(control, "にほんごです", "日本語です")
+                self.escape_back(control, "にほんごを話す", "日本語を話す")
             } else {
-                (false, text_of(control) == "日本語です")
+                (false, text_of(control) == "日本語を話す")
             };
             let consistent = if made == 1 {
                 phase == "converting" && read && restored
@@ -1800,7 +1803,8 @@ mod probe {
                 &format!("{kind}/reconvert-caret"),
                 consistent && (made == 1 || !rich),
                 format!(
-                    "reconverted: {made}; the text service was `{phase}`; Escape twice showed                      the reading of the phrase only: {read}; the original is back: {restored}"
+                    "reconverted: {made}; the text service was `{phase}`; Escape twice showed \
+                     the reading of the phrase only: {read}; the original is back: {restored}"
                 ),
             );
 
@@ -1837,7 +1841,10 @@ mod probe {
                 &format!("{kind}/reconvert-in-direct-input"),
                 consistent && (made == 1 || !rich),
                 format!(
-                    "direct input: {off}; the key switched Japanese input on: {on} and                      reconverted the selection: {made}, which Escape put back: {restored}; with                      a caret it switched on: {on_again} and reconverted {caret}; the text is                      untouched: {untouched}"
+                    "direct input: {off}; the key switched Japanese input on: {on} and \
+                     reconverted the selection: {made}, which Escape put back: {restored}; with \
+                     a caret it switched on: {on_again} and reconverted {caret}; the text is \
+                     untouched: {untouched}"
                 ),
             );
             self.japanese();
@@ -1855,21 +1862,24 @@ mod probe {
             } else {
                 (false, text_of(control) == "日本語")
             };
-            let detail = format!(
-                "QueryRange and Reconvert: {asked:?}; reconverted: {made}; the text service was                  `{phase}`; Escape showed the reading: {read}, then the original: {restored}"
+            // Where the text service cannot see the program's text,
+            // QueryRange says so and nothing changes.
+            let consistent = match &asked {
+                Ok((true, hr)) if *hr >= 0 => {
+                    made == 1 && phase == "converting" && read && restored
+                }
+                Ok((false, _)) => made == 0 && phase == "idle" && restored,
+                _ => false,
+            };
+            self.check(
+                &format!("{kind}/reconvert-asked-by-application"),
+                consistent && (made == 1 || !rich),
+                format!(
+                    "QueryRange and Reconvert: {asked:?}; reconverted: {made}; the text service \
+                     was `{phase}`; Escape showed the reading: {read}, then the original: \
+                     {restored}"
+                ),
             );
-            match &asked {
-                Ok((true, hr)) if *hr >= 0 => self.check(
-                    &format!("{kind}/reconvert-asked-by-application"),
-                    made == 1 && phase == "converting" && read && restored,
-                    detail,
-                ),
-                _ => self.check(
-                    &format!("{kind}/reconvert-asked-by-application"),
-                    !rich && made == 0 && restored,
-                    detail,
-                ),
-            }
 
             // The same through the system's function provider, which
             // applications also use. Whether the system passes the request
@@ -1888,7 +1898,9 @@ mod probe {
             self.note(
                 &format!("{kind}/reconvert-through-system-provider"),
                 format!(
-                    "QueryRange and Reconvert: {asked:?}; reconverted by tsubame: {made}; the                      text service was `{phase}`; Escape showed the reading: {read}, then the                      original: {restored}"
+                    "QueryRange and Reconvert: {asked:?}; reconverted by tsubame: {made}; the \
+                     text service was `{phase}`; Escape showed the reading: {read}, then the \
+                     original: {restored}"
                 ),
             );
             self.check(
@@ -1921,7 +1933,8 @@ mod probe {
                     &format!("{kind}/reconvert-teaches-nothing-by-itself"),
                     on && cancelled && unchanged && after == before,
                     format!(
-                        "learning on: {on}; cancelled: {cancelled}; committed unchanged:                          {unchanged}; lessons before: {before}, after: {after}"
+                        "learning on: {on}; cancelled: {cancelled}; committed unchanged: \
+                         {unchanged}; lessons before: {before}, after: {after}"
                     ),
                 );
             }
