@@ -193,8 +193,11 @@ fn a_second_host_is_detected_and_a_dead_one_is_replaced() {
     // ... and the next host takes over.
     let second = Listener::bind(&test.endpoint).unwrap();
     let accepting = std::thread::spawn(move || second.accept().map(|_| ()));
-    Connection::connect(&test.endpoint, TIMEOUT).unwrap();
+    // Kept open until the host has seen it: a client that is gone before
+    // the host looks is skipped, not accepted.
+    let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
     accepting.join().unwrap().unwrap();
+    drop(client);
     // A clean exit removes the socket.
     assert!(wait_for(TIMEOUT, || !socket.exists()));
 }

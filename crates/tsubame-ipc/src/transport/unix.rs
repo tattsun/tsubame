@@ -353,6 +353,15 @@ fn peer_is_gone(e: &io::Error) -> bool {
     cfg!(target_os = "macos") && e.raw_os_error() == Some(libc::EINVAL)
 }
 
+/// Whether an error from asking for the peer's credentials means that the
+/// peer has already closed the connection.
+fn peer_has_left(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOTCONN | libc::ECONNRESET | libc::EPIPE)
+    ) || peer_is_gone(e)
+}
+
 #[derive(Debug)]
 pub(super) struct Listener {
     listener: UnixListener,
@@ -452,6 +461,10 @@ impl Listener {
             }
             let peer = match peer_identity(&stream) {
                 Ok(peer) => peer,
+                // The client connected and left before it could be
+                // identified (macOS cannot say who a departed peer was).
+                // Nothing was exchanged; wait for the next one.
+                Err(e) if peer_has_left(&e) => continue,
                 Err(_) => {
                     return Err(TransportError::PeerRejected(
                         "the peer's credentials could not be read",
@@ -543,8 +556,18 @@ impl Connection {
         };
         // The path checks above are a first line; this is the authoritative
         // one: the kernel's record of who is on the other end.
-        let peer = peer_identity(&stream)
-            .map_err(|_| TransportError::Untrusted("the host's credentials could not be read"))?;
+        let peer = match peer_identity(&stream) {
+            Ok(peer) => peer,
+            // The host closed the connection at once (it is shutting down,
+            // or has no room): a failure to connect, not a finding about
+            // the endpoint.
+            Err(e) if peer_has_left(&e) => return Err(TransportError::Io(e)),
+            Err(_) => {
+                return Err(TransportError::Untrusted(
+                    "the host's credentials could not be read",
+                ));
+            }
+        };
         check_peer(&own, &peer).map_err(TransportError::Untrusted)?;
         no_sigpipe(&stream)?;
         Ok(Connection::new(stream, peer))
