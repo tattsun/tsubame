@@ -48,8 +48,8 @@ const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
 // Protocol 4: the user's settings, in a block of their own.
-const T_GET_SETTING: u8 = 0x30;
-const T_SET_SETTING: u8 = 0x31;
+const T_GET_SETTING: u8 = 0x40;
+const T_SET_SETTING: u8 = 0x41;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -67,7 +67,7 @@ const T_USER_DATA_STATUS: u8 = 0x97;
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
-const T_SETTING: u8 = 0xb0;
+const T_SETTING: u8 = 0xc0;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.

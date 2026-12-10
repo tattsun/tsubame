@@ -94,8 +94,8 @@ the switch alone is served exactly as before, whatever version it speaks.
 
 **Version 4** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
 and their reply `SETTING`, marked (4) below. They are new message types in
-a block of their own (0x30 and 0xB0); nothing existing was renumbered or
-changed. On an older connection they are refused with `Unsupported`, as
+a block of their own (0x40 and 0xC0), away from the numbers other additions
+in progress take; nothing existing was renumbered or changed. On an older connection they are refused with `Unsupported`, as
 version 2's requests are on a version 1 connection.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
@@ -150,8 +150,8 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x30 | `GET_SETTING` (4) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
-| 0x31 | `SET_SETTING` (4) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
+| 0x40 | `GET_SETTING` (4) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x41 | `SET_SETTING` (4) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 
 What they do:
 
@@ -298,7 +298,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
-SETTING         0xB0   generation:u32 flags:u8 value:string                            (4)
+SETTING         0xC0   generation:u32 flags:u8 value:string                            (4)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
