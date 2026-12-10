@@ -443,10 +443,13 @@ fn a_frontend_of_the_same_user_connects_and_a_second_host_is_detected() {
     assert_eq!(received, b"ping");
     assert_eq!(client_pid, Some(std::process::id()));
 
-    // A second host on the same endpoint finds the first and says so.
+    // A second host on the same endpoint finds the first and says so. It
+    // finds out by connecting like a frontend and leaving at once, which the
+    // first host may or may not get to see as a connection: `accept` skips
+    // a client that is already gone. So the accepting thread is stopped
+    // rather than waited for.
+    let closer = listener.closer();
     let serving = std::thread::spawn(move || {
-        // The second host's probe arrives as a connection that says
-        // nothing.
         let _ = listener.accept();
         listener
     });
@@ -454,6 +457,7 @@ fn a_frontend_of_the_same_user_connects_and_a_second_host_is_detected() {
         Listener::bind(&test.endpoint),
         Err(TransportError::AlreadyRunning)
     ));
+    closer.close();
     let listener = serving.join().unwrap();
 
     // Once the host is gone its name is free again.
