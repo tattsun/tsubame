@@ -294,3 +294,24 @@ fn the_supervisor_starts_the_host_and_restarts_it_after_a_crash() {
     // must not leave it behind.
     kill_pid(second_pid);
 }
+
+/// Whoever started the host may stop reading its log, or exit. Writing to a
+/// log nobody reads fails; the host carries on without one.
+#[test]
+fn a_host_whose_log_nobody_reads_keeps_serving() {
+    let fixture = Fixture::new();
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    // Close the reading end of the host's log.
+    drop(host.0.as_mut().unwrap().stderr.take());
+
+    // Every connection is logged when it opens and when it closes.
+    for _ in 0..5 {
+        let client = connect_when_ready(&fixture);
+        assert_eq!(
+            client.input("neko", Want::BEST).unwrap().candidates[0].text,
+            "猫"
+        );
+    }
+    let exited = host.0.as_mut().unwrap().try_wait().unwrap();
+    assert!(exited.is_none(), "the host exited: {exited:?}");
+}

@@ -300,8 +300,11 @@ fn upkeep_marks_the_endpoint_as_in_use() {
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
     let accepting = std::thread::spawn(move || listener.accept().map(|_| ()));
-    Connection::connect(&test.endpoint, TIMEOUT).unwrap();
+    // Kept until it has been accepted: a client that has already left is
+    // skipped (macOS cannot say who it was), and accept would wait on.
+    let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
     accepting.join().unwrap().unwrap();
+    drop(client);
 }
 
 /// Linux makes a connecting process wait while the listener's queue is
