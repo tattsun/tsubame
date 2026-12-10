@@ -133,6 +133,93 @@ fn builds_inspects_and_converts() {
 }
 
 #[test]
+fn postal_codes_are_in_a_dictionary_built_from_fetched_data() {
+    // The layout scripts/fetch-data.sh makes: mozc/ and postal/ side by
+    // side. The rows and the edition are made up for this test.
+    let root = std::env::temp_dir().join(format!("tsubame-cli-{}-postal", std::process::id()));
+    let (mozc, postal) = (root.join("mozc"), root.join("postal"));
+    std::fs::create_dir_all(&mozc).unwrap();
+    std::fs::create_dir_all(&postal).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
+    for entry in std::fs::read_dir(&fixture).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), mozc.join(entry.file_name())).unwrap();
+    }
+    let csv = postal.join("utf_ken_all.csv");
+    std::fs::write(
+        &csv,
+        "99101,\"999  \",\"9990001\",\"ミホンケン\",\"ミホンシ\",\"ミホンチョウ\",\
+         \"見本県\",\"見本市\",\"見本町\",0,0,0,0,0,0\r\n",
+    )
+    .unwrap();
+    std::fs::write(postal.join("edition.txt"), "2026-01-31\n").unwrap();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let dict = path(&root.join("with.dic"));
+
+    // Found without being named, and its edition recorded.
+    let built = stdout(&tsubame(&[
+        "dict",
+        "build",
+        "--mozc",
+        &path(&mozc),
+        "-o",
+        &dict,
+    ]));
+    assert!(built.contains("  1 postal code rows"), "{built}");
+    let info = stdout(&tsubame(&["dict", "info", &dict, "--verify"]));
+    assert!(info.contains("postal code rows 1"), "{info}");
+    assert!(info.contains("postal_edition=2026-01-31"), "{info}");
+    let list = stdout(&tsubame(&["convert", "-d", &dict, "-n", "3", "999-0001"]));
+    assert_eq!(
+        list.lines().collect::<Vec<_>>(),
+        [
+            "999-0001",
+            "見本県見本市見本町",
+            "〒999-0001 見本県見本市見本町"
+        ]
+    );
+    // Without its hyphen the code is a number.
+    let list = stdout(&tsubame(&["convert", "-d", &dict, "-n", "9", "9990001"]));
+    assert!(!list.contains("見本"), "{list}");
+
+    // Left out on request; named explicitly; and a file that was named
+    // must exist.
+    let without = path(&root.join("without.dic"));
+    let built = stdout(&tsubame(&[
+        "dict",
+        "build",
+        "--mozc",
+        &path(&mozc),
+        "-o",
+        &without,
+        "--no-postal",
+    ]));
+    assert!(built.contains("  0 postal code rows"), "{built}");
+    let built = stdout(&tsubame(&[
+        "dict",
+        "build",
+        "--mozc",
+        &path(&fixture),
+        "-o",
+        &without,
+        "--postal",
+        &path(&csv),
+    ]));
+    assert!(built.contains("  1 postal code rows"), "{built}");
+    let mozc = path(&mozc);
+    for bad in [
+        &["--postal", "no-such-file.csv"][..],
+        &["--postal", "x.csv", "--no-postal"][..],
+    ] {
+        let mut args = vec!["dict", "build", "--mozc", &mozc, "-o", "x.dic"];
+        args.extend(bad);
+        assert!(!tsubame(&args).status.success(), "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn runs_the_benchmarks() {
     let ws = Workspace::new("bench");
 

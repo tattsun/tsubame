@@ -148,6 +148,8 @@ pub struct Outcome {
     /// the first accepted candidate among those requested, if any.
     pub rank: Option<usize>,
     pub output: String,
+    /// The candidates as a frontend would list them, `output` first.
+    pub ranked: Vec<String>,
     pub cer: f64,
     /// For failures, when classification was requested.
     pub kind: Option<ErrorKind>,
@@ -445,6 +447,7 @@ pub fn evaluate(dict: &Arc<Dictionary>, items: &[Item], options: Options) -> Rep
         outcomes.push(Outcome {
             rank,
             output: output.to_string(),
+            ranked: candidates.iter().map(|c| c.text.clone()).collect(),
             cer: min_cer(&item.expected, output),
             kind,
             detail,
@@ -741,12 +744,12 @@ impl Report {
     pub fn render_dump(&self, items: &[Item]) -> String {
         let clean = dump_field;
         let mut out = String::from(
-            "#index\tcorrect\trank\tcer\tkind\tdetail\treading\toutput\texpected\tcategory\tcluster\n",
+            "#index\tcorrect\trank\tcer\tkind\tdetail\treading\toutput\texpected\tcategory\tcluster\tcandidates\n",
         );
         for (item, outcome) in items.iter().zip(&self.outcomes) {
             let _ = writeln!(
                 out,
-                "{}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 clean(&item.index),
                 u8::from(outcome.correct()),
                 outcome.rank.unwrap_or(0),
@@ -758,11 +761,16 @@ impl Report {
                 clean(&item.expected[0]),
                 clean(&item.category),
                 clean(&item.cluster),
+                clean(&outcome.ranked.join(CANDIDATE_SEPARATOR)),
             );
         }
         out
     }
 }
+
+/// Between the candidates in the last field of a dump line. The field is
+/// there to be compared between two runs, not to be taken apart.
+const CANDIDATE_SEPARATOR: &str = " | ";
 
 /// A value as it is written in a dump: one field of one line.
 fn dump_field(s: &str) -> String {
@@ -994,6 +1002,7 @@ mod tests {
         Outcome {
             rank,
             output: "かな".to_string(),
+            ranked: vec!["かな".to_string(), "カナ".to_string()],
             cer: if rank == Some(1) { 0.0 } else { 1.0 },
             kind: (rank != Some(1)).then_some(ErrorKind::KanjiExpected),
             detail: "かな -> 仮名".to_string(),
@@ -1034,11 +1043,9 @@ mod tests {
 
         let dump = before.render_dump(&items);
         assert_eq!(dump.lines().count(), 7);
-        assert!(
-            dump.contains(
-                "\n4\t0\t3\t1.0000\tkanji-expected\tかな -> 仮名\tかな\tかな\t仮名\t\tb\n"
-            )
-        );
+        assert!(dump.contains(
+            "\n4\t0\t3\t1.0000\tkanji-expected\tかな -> 仮名\tかな\tかな\t仮名\t\tb\tかな | カナ\n"
+        ));
 
         let after = Report {
             n_best: 10,

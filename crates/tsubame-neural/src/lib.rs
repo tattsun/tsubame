@@ -15,7 +15,9 @@
 //! The model never writes text freely. Every result is a path through the
 //! lattice of the reading that was typed, with one narrow exception
 //! ([`admit`]): words whose reading can be derived mechanically, such as a
-//! numeral for a spelled-out number. A model that drifts from the reading
+//! dictionary word voiced in a compound. (Digits for a spelled-out number
+//! need no exception: the core's prefix search offers them.) A model that
+//! drifts from the reading
 //! (`織田信長` for `おだのぶなり`) finds no path and is ignored.
 //!
 //! # Layout
