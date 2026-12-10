@@ -14,8 +14,9 @@ use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, InlineOptions, Link, LinkOptions};
 use tsubame_ipc::proto::codec::EncodeError;
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, EngineState, ErrorCode, MAX_FRAME_LEN,
-    MAX_READING_BYTES, Reply, Request, Setting, Update, UpdateSource, Want,
+    Candidate, CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MAX_FRAME_LEN,
+    MAX_READING_BYTES, Phrase, PhraseList, Reply, Request, Setting, TextList, Update,
+    UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::{Connection, Listener, TransportError};
 
@@ -926,4 +927,190 @@ fn a_link_gives_up_a_connection_whose_settings_are_refused() {
     // Like any other failure, it is retried after a pause, not at once.
     assert_eq!(link.next_attempt(), Some(t + 50 * MS));
     drop(link);
+}
+
+// ---------------------------------------------------------------------------
+// Version 2
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_requests_of_version_2_are_made_and_their_revisions_followed() {
+    let test = TestEndpoint::new();
+    let _host = FakeHost::start(&test.endpoint, |mut peer: Peer| {
+        peer.greet_as(2);
+        while let Some((seq, request)) = peer.recv() {
+            let reply = match request {
+                Request::SetReading { .. } => composition(7, "蚊"),
+                Request::Phrases { fixed } => Reply::Phrases(PhraseList {
+                    revision: 7,
+                    found: true,
+                    phrases: vec![Phrase {
+                        reading: "か".to_string(),
+                        text: format!("{}", fixed.len()),
+                    }],
+                }),
+                Request::PhraseCandidates { count, .. } => Reply::Texts(TextList {
+                    revision: 7,
+                    texts: vec![format!("{count}")],
+                    truncated: false,
+                }),
+                Request::Configure(Setting::SecureInput(_)) | Request::UndoCommit => {
+                    Reply::Ack { revision: 7 }
+                }
+                Request::UserData => Reply::UserData(UserDataStatus {
+                    available: true,
+                    learning: true,
+                    secure_input: true,
+                    entries: 3,
+                    lessons: 4,
+                }),
+                other => panic!("unexpected {other:?}"),
+            };
+            peer.send(seq, &reply);
+            if matches!(reply, Reply::Texts(_)) {
+                // Pushed for the revision the phrase requests were about:
+                // asking about phrases does not change the reading, so the
+                // update is still current.
+                peer.send(0, &update(7, "火"));
+            }
+        }
+    });
+
+    let mut client = InlineClient::connect(&test.endpoint, options(LONG)).unwrap();
+    assert_eq!(client.protocol_version(), 2);
+    client.set_reading("か", Want::BEST).unwrap();
+    let fixed = [FixedPhrase {
+        chars: 1,
+        text: None,
+    }];
+    let phrases = client.phrases(&fixed).unwrap();
+    assert!(phrases.found);
+    assert_eq!(phrases.phrases[0].text, "1");
+    let texts = client.phrase_candidates(&fixed, 5).unwrap();
+    assert_eq!(texts.texts, ["5"]);
+    assert_eq!(next_update(&mut client).candidates[0].text, "火");
+    client.set_secure_input(true).unwrap();
+    client.undo_commit().unwrap();
+    let status = client.user_data().unwrap();
+    assert!(status.secure_input);
+    assert_eq!((status.entries, status.lessons), (3, 4));
+}
+
+#[test]
+fn a_version_1_host_refuses_the_requests_of_version_2_and_stays_connected() {
+    let test = TestEndpoint::new();
+    let _host = FakeHost::start(&test.endpoint, |mut peer: Peer| {
+        peer.greet();
+        while let Some((seq, request)) = peer.recv() {
+            let reply = match request {
+                Request::Cancel => Reply::Ack { revision: 1 },
+                _ => Reply::Error(ErrorCode::Unsupported),
+            };
+            peer.send(seq, &reply);
+        }
+    });
+    let mut client = InlineClient::connect(&test.endpoint, options(LONG)).unwrap();
+    assert_eq!(client.protocol_version(), 1);
+    for error in [
+        client.phrases(&[]).unwrap_err(),
+        client.phrase_candidates(&[], 1).unwrap_err(),
+        client.undo_commit().unwrap_err(),
+        client.set_secure_input(true).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, ClientError::Host(ErrorCode::Unsupported)),
+            "{error:?}"
+        );
+        assert!(!error.is_fatal());
+    }
+    assert!(client.is_connected());
+    client.cancel().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// A host that is there and does not answer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_link_keeps_away_from_a_host_that_hangs_and_tries_it_with_a_short_deadline() {
+    let test = TestEndpoint::new();
+    let served = Arc::new(AtomicUsize::new(0));
+    let done = Arc::clone(&served);
+    let _host = FakeHost::start_many(&test.endpoint, move |mut peer: Peer, number| {
+        peer.greet_as(2);
+        match number {
+            // The first two connections: the request is read and never
+            // answered, until the frontend gives up and closes.
+            0 | 1 => while peer.recv().is_some() {},
+            // Then a host that answers, the second request late.
+            _ => {
+                let mut requests = 0;
+                while let Some((seq, _)) = peer.recv() {
+                    requests += 1;
+                    if requests == 2 {
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
+                    peer.send(seq, &Reply::Ack { revision: 1 });
+                }
+            }
+        }
+        done.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let call = Duration::from_millis(1500);
+    let probation = Duration::from_millis(300);
+    let tick = Duration::from_millis(20);
+    let mut options = link_options(&test);
+    options.client = InlineOptions {
+        call_timeout: call,
+        connect_timeout: Duration::from_secs(5),
+    };
+    options.probation_timeout = probation;
+    let mut link = Link::new(options);
+    let t = Instant::now();
+    let sec = Duration::from_secs(1);
+
+    // The first request runs into the full deadline, once.
+    let started = Instant::now();
+    let result = link.with(t, |client| client.cancel());
+    assert!(matches!(result, Err(ClientError::TimedOut)), "{result:?}");
+    assert!(started.elapsed() + tick >= call);
+    assert_eq!(link.stalls(), 1);
+    assert_eq!(link.state(), LinkState::Connecting);
+    // Nothing is tried for a second, whatever is asked.
+    assert_eq!(link.next_attempt(), Some(t + sec));
+    let started = Instant::now();
+    for ms in [0, 10, 500, 999] {
+        let result = link.with(t + ms * MS, |client| client.cancel());
+        assert!(
+            matches!(result, Err(ClientError::Disconnected)),
+            "{result:?}"
+        );
+    }
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(link.generation(), 1);
+
+    // After the pause the host is tried again, with the short deadline:
+    // it still hangs, and that costs a fraction of the first time.
+    assert!(wait_for(SOON, || served.load(Ordering::SeqCst) == 1));
+    let started = Instant::now();
+    let result = link.with(t + sec, |client| client.cancel());
+    let elapsed = started.elapsed();
+    assert!(matches!(result, Err(ClientError::TimedOut)), "{result:?}");
+    assert!(elapsed + tick >= probation, "{elapsed:?}");
+    assert!(elapsed < call, "{elapsed:?}");
+    assert_eq!(link.stalls(), 2);
+    // And the next pause is twice as long.
+    assert_eq!(link.next_attempt(), Some(t + 3 * sec));
+    assert_eq!(link.poll(t + 2 * sec), LinkState::Connecting);
+    assert_eq!(link.generation(), 2);
+
+    // The host has recovered: the first answer ends the probation, and a
+    // reply that takes longer than the short deadline is waited for again.
+    assert!(wait_for(SOON, || served.load(Ordering::SeqCst) == 2));
+    link.with(t + 3 * sec, |client| client.cancel()).unwrap();
+    assert_eq!(link.generation(), 3);
+    link.with(t + 3 * sec, |client| client.cancel()).unwrap();
+    assert_eq!(link.stalls(), 2);
+    assert_eq!(link.state(), LinkState::Connected);
 }
