@@ -53,6 +53,7 @@ pub const COMBOBOX: Class = Class::Atom(0x0085);
 /// Common controls, by name.
 pub const LIST_VIEW: Class = Class::Name("SysListView32");
 pub const PROGRESS: Class = Class::Name("msctls_progress32");
+pub const TAB: Class = Class::Name("SysTabControl32");
 
 /// The window class of a control.
 #[derive(Debug, Clone, Copy)]

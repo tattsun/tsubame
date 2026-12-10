@@ -36,6 +36,10 @@ pub enum T {
     ImportTitle,
     // The settings window.
     PageGeneral,
+    PageDictionary,
+    PageNeural,
+    /// The accessible name of the row of tabs.
+    Pages,
     GroupDictionary,
     GroupLearning,
     GroupNeural,
@@ -120,6 +124,9 @@ impl T {
             T::ImportTitle => "辞書の取り込み - tsubame",
 
             T::PageGeneral => "全般",
+            T::PageDictionary => "辞書と学習",
+            T::PageNeural => "言語モデル",
+            T::Pages => "設定のページ",
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
             T::GroupNeural => "言語モデルによる確認",

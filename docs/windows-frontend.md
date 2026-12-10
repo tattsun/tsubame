@@ -821,16 +821,24 @@ program never writes the host's files.
 
 ### The windows
 
-* **Settings**: the user dictionary (how many words; word registration, the
-  dictionary tool, the import), learning (on and off; clearing it, after a
-  confirmation), private mode, the key preset (Microsoft IME, ATOK,
-  Kotoeri or none, the setting `keys.preset`; the user's own key table
-  stays with `tsubame keys`), and the language model: the state the host
+* **Settings**, on three tabs, as Google Japanese Input's properties have
+  tabs. 全般 has the key preset (Microsoft IME, ATOK, Kotoeri or none, the
+  setting `keys.preset`; the user's own key table stays with
+  `tsubame keys`) and private mode. 辞書と学習 has the user dictionary (how
+  many words; word registration, the dictionary tool, the import) and
+  learning (on and off; clearing it, after a confirmation). 言語モデル has
+  the language model: the state the host
   reports (ready, resting, no model, the wrong model, and so on) and,
   without a model, how to get one, with the command for `fetch-model.ps1`
   in a field that can be selected and copied. The program downloads
   nothing. The window asks the host again every two seconds and whenever it
-  is activated, so a change made elsewhere shows.
+  is activated, so a change made elsewhere shows. With everything on one
+  page the window was 844 pixels high at 100%: taller than a 1366x768
+  laptop's display, and at 175% on a 1920x1080 display its lower part was
+  off the screen (CI's screenshots showed it). The tabs are only a row
+  above the pages, which lie on the dialog's background; they are reached
+  with Tab and changed with the arrow keys. Ctrl+Tab, which property sheets
+  have, does not change them.
 * **Word registration**: word, reading, part of speech (Google's names, as
   the import uses them; one that the engine does not know is said to be
   converted as a noun), comment. It stays open after a word is registered,

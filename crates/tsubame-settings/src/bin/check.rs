@@ -55,7 +55,7 @@ mod check {
     use tsubame_ipc::settings::{KEYS_PRESET, PRIVATE};
     use tsubame_ipc::transport::Endpoint;
     use tsubame_settings::host::{UserDataHost, connect};
-    use tsubame_settings::settings::Choice;
+    use tsubame_settings::settings::{Choice, PAGES};
     use tsubame_settings::text::{Lang, T};
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
@@ -92,7 +92,9 @@ mod check {
         OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
         WaitForSingleObject,
     };
-    use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
+    use windows_sys::Win32::UI::Controls::{
+        BST_CHECKED, BST_UNCHECKED, TCM_GETITEMCOUNT, TCM_SETCURFOCUS,
+    };
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
@@ -373,8 +375,6 @@ mod check {
         send(control, BM_GETCHECK, 0, 0) == Some(BST_CHECKED as usize)
     }
 
-    /// What a click on a check box does: the box changes, then the dialog
-    /// hears of it.
     /// Whether the host has private mode on (`None`: it did not say).
     fn private_on(host: &dyn UserDataHost) -> Option<bool> {
         host.setting(PRIVATE).ok().map(|value| value == "on")
@@ -394,6 +394,8 @@ mod check {
         );
     }
 
+    /// What a click on a check box does: the box changes, then the dialog
+    /// hears of it.
     fn toggle(window: HWND, control: HWND) {
         let state = if is_checked(control) {
             BST_UNCHECKED
@@ -1251,7 +1253,9 @@ mod check {
                             && chosen.as_deref() == Some(values[other])
                             && restored == before,
                         format!(
-                            "the list has {count:?} presets and shows the host's ({shown:?} /                              {before:?}); choosing {:?} set the host's to {chosen:?}, and                              choosing the first again to {restored:?}",
+                            "the list has {count:?} presets and shows the host's ({shown:?} / \
+                             {before:?}); choosing {:?} set the host's to {chosen:?}, and \
+                             choosing the first again to {restored:?}",
                             values[other]
                         ),
                     );
@@ -1262,8 +1266,7 @@ mod check {
                     "no key preset list, or no host",
                 ),
             }
-            self.shoot(&opened, "settings");
-            self.names(&opened, "settings");
+            self.pages(&opened, "settings", true);
             self.close(opened, "settings");
 
             if let Some(opened) = self.open(
@@ -1272,8 +1275,57 @@ mod check {
                 None,
                 t(T::SettingsTitle),
             ) {
-                self.shoot(&opened, "settings-dark");
+                self.pages(&opened, "settings-dark", false);
                 self.close(opened, "settings-dark");
+            }
+        }
+
+        /// Chooses each page of the settings window in turn, as a click on
+        /// its tab would; checks that its groups, and only those, are
+        /// shown; photographs it and, with `names`, asks UI Automation
+        /// about its controls.
+        fn pages(&mut self, opened: &Opened, name: &str, names: bool) {
+            let class = wide("SysTabControl32");
+            // SAFETY: a lookup among the window's children.
+            let tabs = unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
+            let count = if tabs.is_null() {
+                None
+            } else {
+                send(tabs, TCM_GETITEMCOUNT, 0, 0)
+            };
+            self.check(
+                &format!("{name}/tabs"),
+                count == Some(PAGES.len()),
+                format!("{count:?} tabs for {} pages", PAGES.len()),
+            );
+            for (index, page) in PAGES.iter().enumerate() {
+                if !tabs.is_null() {
+                    // Moving the focus to a tab chooses it, and the tab
+                    // control tells the window, as when it is clicked.
+                    send(tabs, TCM_SETCURFOCUS, index, 0);
+                    sleep(Duration::from_millis(300));
+                }
+                let right = PAGES.iter().enumerate().all(|(other, page)| {
+                    page.groups.iter().all(|group| {
+                        let control = control_by_text(opened.window, "Button", t(group.title));
+                        // SAFETY: a query on a window handle.
+                        !control.is_null()
+                            && (unsafe { IsWindowVisible(control) } != 0) == (other == index)
+                    })
+                });
+                let picture = format!("{name}-{}", index + 1);
+                self.check(
+                    &format!("{name}/page-{}", index + 1),
+                    right,
+                    format!(
+                        "the tab {} shows its groups and hides the others': {right}",
+                        t(page.title)
+                    ),
+                );
+                self.shoot(opened, &picture);
+                if names {
+                    self.names(opened, &picture);
+                }
             }
         }
 
@@ -1511,8 +1563,7 @@ mod check {
                         dpi * 100 / 96
                     ),
                 );
-                self.shoot(&opened, "settings");
-                self.names(&opened, "settings");
+                self.pages(&opened, "settings", true);
                 self.close(opened, "settings");
             }
             if let Some(opened) = self.open("word", &["word"], None, t(T::WordTitle)) {

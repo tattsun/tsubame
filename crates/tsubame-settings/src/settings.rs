@@ -91,47 +91,59 @@ pub struct Group {
 }
 
 /// A page of groups. The window shows tabs only when there is more than
-/// one page.
+/// one page. Pages keep the window short enough for a laptop's display at
+/// a high scale (1920x1080 at 175% leaves about 600 pixels of height at
+/// 96 dpi): all groups on one page came to about 840.
 #[derive(Debug)]
 pub struct Page {
     pub title: T,
     pub groups: &'static [Group],
 }
 
-pub const PAGES: &[Page] = &[Page {
-    title: T::PageGeneral,
-    groups: &[
-        Group {
-            title: T::GroupDictionary,
-            items: &[
-                Item::Count(Count::Entries),
-                Item::Action(Action::AddWord),
-                Item::Action(Action::OpenDictionary),
-                Item::Action(Action::ImportDictionary),
-            ],
-        },
-        Group {
-            title: T::GroupLearning,
-            items: &[
-                Item::Toggle(Toggle::Learning),
-                Item::Count(Count::Lessons),
-                Item::Action(Action::ClearLearning),
-            ],
-        },
-        Group {
-            title: T::GroupPrivateMode,
-            items: &[Item::Toggle(Toggle::PrivateMode)],
-        },
-        Group {
-            title: T::GroupKeys,
-            items: &[Item::Choice(Choice::KeyPreset)],
-        },
-        Group {
+pub const PAGES: &[Page] = &[
+    Page {
+        title: T::PageGeneral,
+        groups: &[
+            Group {
+                title: T::GroupKeys,
+                items: &[Item::Choice(Choice::KeyPreset)],
+            },
+            Group {
+                title: T::GroupPrivateMode,
+                items: &[Item::Toggle(Toggle::PrivateMode)],
+            },
+        ],
+    },
+    Page {
+        title: T::PageDictionary,
+        groups: &[
+            Group {
+                title: T::GroupDictionary,
+                items: &[
+                    Item::Count(Count::Entries),
+                    Item::Action(Action::AddWord),
+                    Item::Action(Action::OpenDictionary),
+                    Item::Action(Action::ImportDictionary),
+                ],
+            },
+            Group {
+                title: T::GroupLearning,
+                items: &[
+                    Item::Toggle(Toggle::Learning),
+                    Item::Count(Count::Lessons),
+                    Item::Action(Action::ClearLearning),
+                ],
+            },
+        ],
+    },
+    Page {
+        title: T::PageNeural,
+        groups: &[Group {
             title: T::GroupNeural,
             items: &[Item::NeuralLane],
-        },
-    ],
-}];
+        }],
+    },
+];
 
 /// How the neural lane is doing, in the terms the settings page uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,5 +327,39 @@ impl Settings {
         };
         self.refresh(host);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_item_is_on_exactly_one_page() {
+        let items: Vec<Item> = PAGES
+            .iter()
+            .flat_map(|page| page.groups)
+            .flat_map(|group| group.items.iter().copied())
+            .collect();
+        for (index, item) in items.iter().enumerate() {
+            assert!(!items[..index].contains(item), "{item:?} twice");
+        }
+        for item in [
+            Item::Toggle(Toggle::Learning),
+            Item::Toggle(Toggle::PrivateMode),
+            Item::Choice(Choice::KeyPreset),
+            Item::Action(Action::AddWord),
+            Item::Action(Action::OpenDictionary),
+            Item::Action(Action::ImportDictionary),
+            Item::Action(Action::ClearLearning),
+            Item::Count(Count::Entries),
+            Item::Count(Count::Lessons),
+            Item::NeuralLane,
+        ] {
+            assert!(items.contains(&item), "{item:?} on no page");
+        }
+        for page in PAGES {
+            assert!(!page.groups.is_empty(), "{:?} is empty", page.title);
+        }
     }
 }
