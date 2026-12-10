@@ -2094,6 +2094,7 @@ mod probe {
             let on = set_live(&live("eager,burst=off", EnterMode::Shown));
             self.focus(other);
             self.focus(control);
+            self.japanese();
             let left = counter("left_live");
             self.clear(control);
             type_text("nihongo");
@@ -2128,6 +2129,7 @@ mod probe {
             ));
             self.focus(other);
             self.focus(control);
+            self.japanese();
             let displays = counter("live_displays");
             self.clear(control);
             type_text("nihongo");
