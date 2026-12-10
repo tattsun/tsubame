@@ -288,6 +288,33 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
     }
     assert!(reconverts(&rig.take_calls()).is_empty());
 
+    // An object embedded in the document (U+FFFC), a broken surrogate read
+    // as U+FFFD and the Unicode separators end the text like a line break:
+    // writing them back would destroy the object or the surrogate.
+    for mark in ['\u{fffc}', '\u{fffd}', '\u{2028}', '\u{2029}'] {
+        let text = format!("猫{mark}肴を");
+        let out = rig.reconvert(&Surrounding {
+            text: text.clone(),
+            start: 0,
+            end: 3,
+        });
+        assert!(out.reconverted.is_none());
+        assert!(reconverts(&rig.take_calls()).is_empty());
+        let out = rig.reconvert(&Surrounding {
+            text,
+            start: 2,
+            end: 3,
+        });
+        assert_eq!(out.reconverted, Some(2..3));
+        let sent = reconverts(&rig.take_calls());
+        assert_eq!(sent, [("肴を".to_string(), 0, 1)]);
+        rig.key(Key::Escape);
+        rig.key(Key::Escape);
+        rig.key(Key::Escape);
+        assert_eq!(rig.machine.phase(), Phase::Idle);
+        rig.take_calls();
+    }
+
     // Text the host cannot read back (too long to read at once).
     let long = "猫".repeat(300);
     let out = rig.reconvert(&Surrounding {
@@ -370,4 +397,41 @@ fn the_selection_never_shows_in_debug_output() {
         !printed.contains('猫') && !printed.contains("ひみつ"),
         "{printed}"
     );
+}
+
+#[test]
+fn utf16_positions_are_translated_both_ways() {
+    let units: Vec<u16> = "a😀猫が".encode_utf16().collect();
+    assert_eq!(units.len(), 5);
+    // The selection after the emoji, in units and in characters.
+    let surrounding = Surrounding::from_utf16(&units, 3, 4).unwrap();
+    assert_eq!(surrounding.text, "a😀猫が");
+    assert_eq!((surrounding.start, surrounding.end), (2, 3));
+    assert_eq!(surrounding.utf16_range(2..3), Some(3..4));
+    assert_eq!(surrounding.utf16_range(0..4), Some(0..5));
+    assert_eq!(surrounding.utf16_range(4..4), Some(5..5));
+    assert_eq!(surrounding.utf16_range(3..5), None);
+    #[allow(clippy::reversed_empty_ranges)]
+    let backwards = surrounding.utf16_range(3..2);
+    assert_eq!(backwards, None);
+    // A caret at the very end, and an empty document.
+    let at_end = Surrounding::from_utf16(&units, 5, 5).unwrap();
+    assert_eq!((at_end.start, at_end.end), (4, 4));
+    let empty = Surrounding::from_utf16(&[], 0, 0).unwrap();
+    assert_eq!((empty.text.as_str(), empty.start, empty.end), ("", 0, 0));
+    // A selection that cuts the emoji in two, or lies outside the text.
+    assert!(Surrounding::from_utf16(&units, 2, 4).is_none());
+    assert!(Surrounding::from_utf16(&units, 1, 2).is_none());
+    assert!(Surrounding::from_utf16(&units, 4, 6).is_none());
+    assert!(Surrounding::from_utf16(&units, 4, 3).is_none());
+    // A broken surrogate is one character, which no reconversion takes.
+    let broken = [0x732b, 0xd83d, 0x732b];
+    let surrounding = Surrounding::from_utf16(&broken, 2, 3).unwrap();
+    assert_eq!(surrounding.text, "猫\u{fffd}猫");
+    assert_eq!((surrounding.start, surrounding.end), (2, 3));
+    assert_eq!(surrounding.utf16_range(2..3), Some(2..3));
+    let mut rig = Rig::new();
+    let whole = Surrounding::from_utf16(&broken, 0, 3).unwrap();
+    assert!(rig.reconvert(&whole).reconverted.is_none());
+    assert_eq!(rig.reconvert(&surrounding).reconverted, Some(2..3));
 }

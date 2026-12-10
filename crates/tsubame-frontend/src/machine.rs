@@ -175,7 +175,7 @@ const MAX_FIXED: usize = 1024;
 /// Characters on each side of a selection that a reconversion sends to the
 /// host along with it: the text before it is context, and at a caret the
 /// phrase is found among them.
-const RECONVERT_CONTEXT_CHARS: usize = 64;
+pub const RECONVERT_CONTEXT_CHARS: usize = 64;
 
 /// What Space types when nothing is being composed in Japanese input: the
 /// full-width space. Shift+Space is left to the application, which types
@@ -265,6 +265,31 @@ impl fmt::Debug for Surrounding {
 }
 
 impl Surrounding {
+    /// The text of a document as a platform reads it in UTF-16, with the
+    /// selection at `start..end` in UTF-16 units. A broken surrogate
+    /// becomes U+FFFD, which no reconversion takes, so that one unit stays
+    /// one character. `None` if the selection is outside the text or cuts
+    /// a character in two.
+    pub fn from_utf16(units: &[u16], start: usize, end: usize) -> Option<Surrounding> {
+        let text: String = char::decode_utf16(units.iter().copied())
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        let offsets = utf16_offsets(&text);
+        let start = offsets.binary_search(&start).ok()?;
+        let end = offsets.binary_search(&end).ok()?;
+        (start <= end).then_some(Surrounding { text, start, end })
+    }
+
+    /// Where the characters `chars` of the text are in UTF-16 units: how a
+    /// platform that counts so finds [`Outcome::reconverted`]. `None` if
+    /// they are not within the text.
+    pub fn utf16_range(&self, chars: Range<usize>) -> Option<Range<usize>> {
+        let offsets = utf16_offsets(&self.text);
+        let start = *offsets.get(chars.start)?;
+        let end = *offsets.get(chars.end)?;
+        (start <= end).then_some(start..end)
+    }
+
     /// What is sent to the host: the line the selection is on, at most
     /// [`RECONVERT_CONTEXT_CHARS`] on each side of it, and the selection in
     /// it. Also the number of characters cut off in front. `None` if the
@@ -275,16 +300,18 @@ impl Surrounding {
         if self.start > self.end || self.end > chars.len() {
             return None;
         }
-        if chars[self.start..self.end].iter().any(|c| c.is_control()) {
+        if chars[self.start..self.end].iter().copied().any(breaks) {
             return None;
         }
         let line_start = chars[..self.start]
             .iter()
-            .rposition(|c| c.is_control())
+            .copied()
+            .rposition(breaks)
             .map_or(0, |at| at + 1);
         let line_end = chars[self.end..]
             .iter()
-            .position(|c| c.is_control())
+            .copied()
+            .position(breaks)
             .map_or(chars.len(), |at| self.end + at);
         let from = line_start.max(self.start.saturating_sub(RECONVERT_CONTEXT_CHARS));
         let to = line_end.min(self.end + RECONVERT_CONTEXT_CHARS);
@@ -294,6 +321,28 @@ impl Surrounding {
         (text.len() <= MAX_RECONVERT_BYTES && is_reconvert_range(&text, start, end))
             .then_some((text, start, end, from))
     }
+}
+
+/// Where each character of `text` starts in UTF-16 units, and where the
+/// text ends: one more entry than there are characters, in rising order.
+fn utf16_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    let mut at = 0;
+    offsets.push(at);
+    for c in text.chars() {
+        at += c.len_utf16();
+        offsets.push(at);
+    }
+    offsets
+}
+
+/// Whether `c` ends the text a reconversion may see: a line break or other
+/// control character; an object embedded in the document (a picture, say),
+/// which the document shows as U+FFFC and which writing the text back would
+/// destroy; U+FFFD, which is what a broken surrogate of the document reads
+/// as; and the Unicode line and paragraph separators.
+fn breaks(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{fffc}' | '\u{fffd}' | '\u{2028}' | '\u{2029}')
 }
 
 impl Outcome {

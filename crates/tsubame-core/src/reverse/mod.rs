@@ -26,7 +26,7 @@
 //!   passed through as itself, and converts back to itself.
 //!
 //! The index that makes the lookup fast is a section of the compiled
-//! dictionary ([`index`]). A dictionary built before it existed has no such
+//! dictionary (`reverse::index`). A dictionary built before it existed has no such
 //! section; reverse lookup then knows only kana, symbols that are their own
 //! reading, and the user's words, and passes every kanji through.
 
