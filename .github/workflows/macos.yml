@@ -1,0 +1,148 @@
+name: macOS
+
+# The macOS jobs that used to be part of ci.yml (build + tests, neural lane),
+# with the same steps. They run every night and on demand, not on pull
+# requests or pushes: hosted macOS runners were often unavailable, a job then
+# waits and is cancelled without a step having run, and every pull request
+# waited with it. A job that failed in a step is a real failure; one that
+# never got a runner is not.
+#
+# Put macOS back into pull-request CI (the two matrices in ci.yml) when work
+# on the macOS frontend (TSU-8) starts, and remove this file then. Until
+# then, a change to the steps of those two jobs in ci.yml belongs here too.
+on:
+  schedule:
+    # Every night at 17:17 UTC.
+    - cron: "17 17 * * *"
+  workflow_dispatch:
+
+# Read-only token, no secrets.
+permissions:
+  contents: read
+
+# A run that got a runner is never cancelled by a later one.
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build-and-test:
+    name: build + tests (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Tests
+        run: cargo test --workspace --locked
+        env:
+          # Enables the access-control tests that need a second user.
+          TSUBAME_TEST_SUDO: "1"
+      # The cost of the process boundary differs by OS (Unix socket, named
+      # pipe), so it is measured on each. The fixture dictionary makes the
+      # conversion itself negligible.
+      - name: IPC round trip
+        run: |
+          cargo build --release --locked -p tsubame-cli -p tsubame-host
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output target/mini.dic
+          target/release/tsubame bench ipc --dict target/mini.dic --rounds 200 | tee ipc.txt
+          {
+            echo '### IPC round trip (fixture dictionary; shared CI runner, expect noise)'
+            echo '```'
+            cat ipc.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The neural lane on macOS: what the job of the same name in ci.yml runs
+  # there, which is everything except its Linux-only steps (clippy with the
+  # runtime, the benchmarks) and its Windows-only import check. Nothing here
+  # uses a secret.
+  neural:
+    name: neural lane (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      # Not "native": a cached build must run on whichever machine the next
+      # job lands on. Every hosted x86-64 runner has AVX2; ignored on ARM.
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      # A missing model fails the tests here instead of skipping them.
+      TSUBAME_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # The caches below hold only what the lock files pin, and the scripts
+      # check a restored copy against its SHA-256 before anything uses it.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      # Compiled objects are reused only for the same source, build files and
+      # runner image (a new image can bring a new compiler).
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Build
+        run: cargo build --release --locked -p tsubame-cli --features neural
+      - name: Tests
+        run: |
+          cargo test --release --locked -p tsubame-neural --features llama
+          cargo test --release --locked -p tsubame-cli --features neural
+      # A look at the lane on this system, on the hand-written test
+      # dictionary (no data to download): which backend was built, and how
+      # long a keystroke's verification takes for a short sentence.
+      - name: Smoke run (typing two short sentences)
+        run: |
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output mini.dic
+          cat > mini.json <<'ITEMS'
+          [{"index": "1", "context_text": "", "input": "ネコガサカナヲタベル",
+            "expected_output": ["猫が魚を食べる"]},
+           {"index": "2", "context_text": "", "input": "ニホンゴヲベンキョウスル",
+            "expected_output": ["日本語を勉強する"]}]
+          ITEMS
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --neural --cache-items 2 --paced-items 2 | tee neural-smoke.txt
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f neural-smoke.txt ]; then
+            {
+              echo '### Neural lane, two short sentences on the test dictionary (shared CI runner, CPU only)'
+              echo '```'
+              cat neural-smoke.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

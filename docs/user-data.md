@@ -244,7 +244,8 @@ What does not carry over:
 
 * The checks of the directory and the files, the atomic replacement, the
   narrowing of permissions and the refusal of symbolic links are tested on
-  Linux and macOS in CI. The Windows access-control list is tested in CI on
+  Linux and macOS in CI (macOS in the nightly run, not on pull requests).
+  The Windows access-control list is tested in CI on
   Windows (the directory's list is read back and must hold exactly one
   entry, the user's).
 * The Windows and macOS code was written without access to either system:
