@@ -409,42 +409,29 @@ fn spawn_with(
         );
         let token = OwnedHandle::from_raw_handle(token);
 
-        let mut copy: HANDLE = ptr::null_mut();
-        assert_ne!(
-            DuplicateTokenEx(
-                token.as_raw_handle(),
-                0,
-                ptr::null(),
-                SecurityImpersonation,
-                TokenPrimary,
-                &raw mut copy,
-            ),
-            0,
-            "DuplicateTokenEx: {}",
-            std::io::Error::last_os_error()
-        );
-        let copy = OwnedHandle::from_raw_handle(copy);
-
-        let mut sid: PSID = ptr::null_mut();
-        assert_ne!(ConvertStringSidToSidW(level.as_ptr(), &raw mut sid), 0);
-        let label = TOKEN_MANDATORY_LABEL {
-            Label: SID_AND_ATTRIBUTES {
-                Sid: sid,
-                Attributes: GROUP_INTEGRITY,
-            },
-        };
-        let set = SetTokenInformation(
-            copy.as_raw_handle(),
-            TokenIntegrityLevel,
-            (&raw const label).cast(),
-            size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
-        );
-        let set_error = std::io::Error::last_os_error();
-        LocalFree(sid);
-        assert_ne!(set, 0, "SetTokenInformation: {set_error}");
-
+        // The new token is made from this process's own token directly: a
+        // copy (DuplicateTokenEx) or a restricted token of it. Windows lets
+        // a process start another with such a token without any privilege;
+        // a restricted token made from a copy is neither, and would need
+        // SeAssignPrimaryTokenPrivilege (error 1314).
         let copy = match restricting {
-            None => copy,
+            None => {
+                let mut copy: HANDLE = ptr::null_mut();
+                assert_ne!(
+                    DuplicateTokenEx(
+                        token.as_raw_handle(),
+                        0,
+                        ptr::null(),
+                        SecurityImpersonation,
+                        TokenPrimary,
+                        &raw mut copy,
+                    ),
+                    0,
+                    "DuplicateTokenEx: {}",
+                    std::io::Error::last_os_error()
+                );
+                OwnedHandle::from_raw_handle(copy)
+            }
             Some(restricting) => {
                 let sids: Vec<PSID> = restricting
                     .iter()
@@ -464,7 +451,7 @@ fn spawn_with(
                     .collect();
                 let mut restricted: HANDLE = ptr::null_mut();
                 let ok = CreateRestrictedToken(
-                    copy.as_raw_handle(),
+                    token.as_raw_handle(),
                     0,
                     0,
                     ptr::null(),
@@ -482,6 +469,24 @@ fn spawn_with(
                 OwnedHandle::from_raw_handle(restricted)
             }
         };
+
+        let mut sid: PSID = ptr::null_mut();
+        assert_ne!(ConvertStringSidToSidW(level.as_ptr(), &raw mut sid), 0);
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: sid,
+                Attributes: GROUP_INTEGRITY,
+            },
+        };
+        let set = SetTokenInformation(
+            copy.as_raw_handle(),
+            TokenIntegrityLevel,
+            (&raw const label).cast(),
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
+        );
+        let set_error = std::io::Error::last_os_error();
+        LocalFree(sid);
+        assert_ne!(set, 0, "SetTokenInformation: {set_error}");
 
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
