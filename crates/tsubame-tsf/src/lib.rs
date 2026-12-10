@@ -67,6 +67,8 @@ pub mod keys;
 #[cfg(windows)]
 pub mod modebar;
 #[cfg(windows)]
+pub mod modes;
+#[cfg(windows)]
 pub mod register;
 #[cfg(windows)]
 pub mod service;

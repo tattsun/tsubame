@@ -19,9 +19,10 @@ use super::{
     MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
     MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
     MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
-    MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList,
-    Reconversion, Reply, Request, Segment, Setting, Status, TextList, Update, UpdateSource,
-    UserDataStatus, UserEntry, Want,
+    MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_TEXT_BYTES,
+    MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, Reconversion, Reply, Request,
+    Segment, Setting, SettingValue, Status, TextList, Update, UpdateSource, UserDataStatus,
+    UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -51,6 +52,9 @@ const T_NEURAL_STATUS: u8 = 0x26;
 // other additions take; the reply is the request's type with the high bit
 // set, as for HELLO and STATUS.
 const T_RECONVERT: u8 = 0x30;
+// Protocol 5: the user's settings, in a block of their own.
+const T_GET_SETTING: u8 = 0x40;
+const T_SET_SETTING: u8 = 0x41;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -69,6 +73,8 @@ const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
 const T_RECONVERSION: u8 = 0xb0;
+// Protocol 5.
+const T_SETTING: u8 = 0xc0;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.
@@ -84,6 +90,7 @@ const FLAG_FOUND: u8 = 0x01;
 const FLAG_AVAILABLE: u8 = 0x01;
 const FLAG_LEARNING: u8 = 0x02;
 const FLAG_SECURE: u8 = 0x04;
+const FLAG_USER_SET: u8 = 0x01;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -386,6 +393,13 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.u32(*start);
             Ok(())
         }),
+        Request::GetSetting { name } => framed(out, T_GET_SETTING, seq, |w| {
+            w.label("name", name, MAX_SETTING_NAME_BYTES)
+        }),
+        Request::SetSetting { name, value } => framed(out, T_SET_SETTING, seq, |w| {
+            w.label("name", name, MAX_SETTING_NAME_BYTES)?;
+            w.string("value", value, MAX_SETTING_VALUE_BYTES)
+        }),
     }
 }
 
@@ -545,6 +559,11 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
                 w.string("phrase.text", &phrase.text, MAX_TEXT_BYTES)?;
             }
             Ok(())
+        }),
+        Reply::Setting(setting) => framed(out, T_SETTING, seq, |w| {
+            w.u32(setting.generation);
+            w.u8(if setting.user_set { FLAG_USER_SET } else { 0 });
+            w.string("value", &setting.value, MAX_SETTING_VALUE_BYTES)
         }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
@@ -970,6 +989,13 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             }
             Request::Reconvert { text, start, end }
         }
+        T_GET_SETTING => Request::GetSetting {
+            name: r.label(MAX_SETTING_NAME_BYTES)?,
+        },
+        T_SET_SETTING => Request::SetSetting {
+            name: r.label(MAX_SETTING_NAME_BYTES)?,
+            value: r.string(MAX_SETTING_VALUE_BYTES)?,
+        },
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -1127,6 +1153,15 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             }
             Reply::Reconversion(reconversion)
         }
+        T_SETTING => {
+            let generation = r.u32()?;
+            let flags = r.flags(FLAG_USER_SET)?;
+            Reply::Setting(SettingValue {
+                generation,
+                user_set: flags & FLAG_USER_SET != 0,
+                value: r.string(MAX_SETTING_VALUE_BYTES)?,
+            })
+        }
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
@@ -1264,6 +1299,17 @@ mod tests {
             },
             Request::UserData,
             Request::NeuralStatus,
+            Request::GetSetting {
+                name: "keys.preset".to_string(),
+            },
+            Request::SetSetting {
+                name: "keys.table".to_string(),
+                value: "Composition\tCtrl k\tCommit\n".repeat(100),
+            },
+            Request::SetSetting {
+                name: "keys.preset".to_string(),
+                value: String::new(),
+            },
             Request::SetLearning { on: true },
             Request::SetLearning { on: false },
             Request::ClearLearning,
@@ -1393,6 +1439,12 @@ mod tests {
             }),
             Reply::UserData(UserDataStatus::default()),
             Reply::NeuralStatus(NeuralStatus::default()),
+            Reply::Setting(SettingValue::default()),
+            Reply::Setting(SettingValue {
+                generation: 7,
+                user_set: true,
+                value: "x".repeat(MAX_SETTING_VALUE_BYTES),
+            }),
             Reply::NeuralStatus(NeuralStatus {
                 state: NeuralState::Ready,
                 restrictions: 0x1f,
@@ -1598,6 +1650,51 @@ mod tests {
         let mut body = vec![T_CANDIDATE_LIST, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
         body.extend_from_slice(&[0, 0, 0, 0, 0xff, 0x03]);
         assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn invalid_content_of_protocol_5_is_rejected() {
+        let with = |message_type: u8, fields: &[&[u8]], extra: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(extra);
+            for field in fields {
+                body.extend_from_slice(&(field.len() as u16).to_le_bytes());
+                body.extend_from_slice(field);
+            }
+            body
+        };
+        assert!(decode_request(&with(T_GET_SETTING, &[b"keys.preset"], &[])).is_ok());
+        // A name is printable ASCII and short.
+        for name in [&b"keys\tpreset"[..], "設定".as_bytes(), &[b'a'; 65][..]] {
+            assert!(decode_request(&with(T_GET_SETTING, &[name], &[])).is_err());
+            assert!(decode_request(&with(T_SET_SETTING, &[name, b"x"], &[])).is_err());
+        }
+        // A value has its limit, and is UTF-8.
+        let long = vec![b'x'; MAX_SETTING_VALUE_BYTES + 1];
+        assert_eq!(
+            decode_request(&with(T_SET_SETTING, &[b"keys.table", &long], &[])),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_request(&with(T_SET_SETTING, &[b"keys.table", &[0xff]], &[])),
+            Err(DecodeError::InvalidUtf8)
+        );
+        // The reply's flags have one bit.
+        assert!(decode_reply(&with(T_SETTING, &[b"x"], &[1, 0, 0, 0, 1])).is_ok());
+        assert_eq!(
+            decode_reply(&with(T_SETTING, &[b"x"], &[1, 0, 0, 0, 2])),
+            Err(DecodeError::InvalidValue)
+        );
+        // And the encoder refuses what the decoder would.
+        let mut out = Vec::new();
+        let request = Request::GetSetting {
+            name: "keys\npreset".to_string(),
+        };
+        assert_eq!(
+            encode_request(1, &request, &mut out),
+            Err(EncodeError::InvalidValue("name"))
+        );
+        assert!(out.is_empty());
     }
 
     #[test]
