@@ -1,0 +1,1163 @@
+//! Candidate rewriting: the stage after the lattice search that adds the
+//! candidates a dictionary cannot hold.
+//!
+//! A dictionary lists words. It cannot list every number in every way of
+//! writing it, today's date, or the answer to `1+1=`; and a symbol such as
+//! `→` listed as a word for `やじるし` would compete with `矢印` on cost in
+//! every sentence. This stage produces those candidates from the reading and
+//! from what the search found, and decides where in the list they go.
+//!
+//! # What is offered
+//!
+//! | Kind | Trigger | Example |
+//! | --- | --- | --- |
+//! | [`Kind::Number`] | a candidate that writes a number | `100円` → `１００円`, `百円` |
+//! | [`Kind::Calculation`] | an expression ending in `=` | `1+1=` → `2` |
+//! | [`Kind::Postal`] | a seven-digit postal code | `100-0001` → `東京都千代田区千代田` |
+//! | [`Kind::Date`] | a reading that stands for a date or time | `きょう` → `2026/12/10` |
+//! | [`Kind::Era`] | a year, Western or by era | `へいせい20ねん` → `2008年` |
+//! | [`Kind::Symbol`] | the reading of a symbol | `やじるし` → `→` |
+//! | [`Kind::Emoticon`] | `かお`, `かおもじ`, or a reading from the data | `(^_^)` |
+//! | [`Kind::Emoji`] | a reading from the data | `ねこ` → `🐱` |
+//!
+//! `docs/special-conversions.md` lists every trigger.
+//!
+//! # Where the candidates go
+//!
+//! The search's candidates are the *ordinary* ones. The rules, each of which
+//! has a test in `convert/tests_rewrite.rs`:
+//!
+//! 1. **The first candidate is the search's first candidate.** Rewriting
+//!    never changes what is shown without the user asking for a list.
+//! 2. **Ordinary candidates keep their order.** A special candidate is put
+//!    between two of them; none is removed, and none overtakes another.
+//! 3. **A text is listed once**, at the earlier of the places it would have.
+//! 4. **Number forms follow the candidate they are forms of.** They are
+//!    made for the first of the top [`NUMBER_REACH`] ordinary candidates
+//!    that writes a number. If the conversion is a single phrase
+//!    (`100えん`), the everyday forms (`１００円`, `百円`) come directly after
+//!    that candidate and the others (`一〇〇円`, `壱百円`) after the first
+//!    [`FLOOR`] ordinary candidates. In a sentence, where the next ordinary
+//!    candidates are more likely to be what is wanted, only the
+//!    [`NUMBER_FORMS_IN_SENTENCE`] commonest forms are offered, after the
+//!    first [`FLOOR`] ordinary candidates.
+//! 5. **Everything else is triggered by the whole reading** (or the whole
+//!    phrase), apart from the particles that end it: `きょうは` offers
+//!    `2026/12/10は`, and `きょうはあめ` offers no date.
+//! 6. **Such candidates come after the ordinary ones that are words for the
+//!    same reading**, up to [`FLOOR`] of them: `きょう` gives `今日` and two
+//!    more words before the first date, `やじるし` gives `矢印` and then
+//!    `→`, because the next ordinary candidate there is no longer a word but
+//!    a guess at a phrase. A calculation or a postal address comes directly
+//!    after the first candidate. Emoji come after [`EMOJI_FLOOR`] ordinary
+//!    candidates, because their readings are everyday words (`ねこ`).
+//! 7. **At most [`PROMOTED`] candidates of one kind stand at the kind's
+//!    place.** A reading with more (`きごう`, `かおもじ`, a postal code that
+//!    covers many towns) has the others after the last ordinary candidate,
+//!    where they can be reached and are in nobody's way.
+//! 8. **The user's own data comes first.** A user-dictionary word is an
+//!    ordinary candidate and ranks by cost like any other, and a word the
+//!    user suppressed is not offered by this stage either. A form of a
+//!    number that the user chose becomes a learned word, which the search
+//!    then finds and ranks by itself. A symbol, 顔文字 or emoji that the
+//!    user chose for a reading comes directly after the first candidate for
+//!    that reading from then on (see [`Kind::lesson`]).
+//!
+//! # Committing a special candidate
+//!
+//! A special candidate is not a path through the lattice, so a commit of its
+//! text would not be recognised. For that, [`Rewriter::words`] turns the
+//! reading into *special words*: lattice words that only a search for a given
+//! text may use (`ExtraWord::special` in the lattice). The unconstrained
+//! search never sees them, which is what keeps rule 1.
+//!
+//! What such a commit teaches depends on the kind: see [`Kind::lesson`].
+
+pub mod calc;
+pub mod date;
+pub mod number;
+pub mod symbol;
+
+use std::sync::{Arc, OnceLock};
+
+use crate::dict::Dictionary;
+use crate::user::UserData;
+use date::Clock;
+use number::{Number, Setting, Style};
+
+/// What kind of special conversion a candidate or word is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Number,
+    Calculation,
+    Postal,
+    Date,
+    Era,
+    Symbol,
+    Emoticon,
+    Emoji,
+}
+
+/// What committing a special candidate teaches the converter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lesson {
+    /// The word: from then on the search finds it by itself, in any
+    /// sentence, and ranks it by what the user's choices have taught.
+    Word,
+    /// That the user likes this candidate for this reading: it moves up in
+    /// the list, and stays out of the search.
+    Preference,
+    /// Nothing.
+    Nothing,
+}
+
+impl Kind {
+    /// What choosing such a candidate teaches.
+    ///
+    /// A form of a number is learned as a word: somebody who writes `２０２６`
+    /// wants it in every sentence. A symbol, a 顔文字 or an emoji is
+    /// remembered as a preference for its reading only: as a word, `🐱`
+    /// chosen once for `ねこ` would turn up in `猫がいる`. A date, the answer
+    /// to a calculation and an address teach nothing: the first two would be
+    /// wrong tomorrow, and the last would write an address into the learning
+    /// file.
+    pub fn lesson(self) -> Lesson {
+        match self {
+            Kind::Number | Kind::Era => Lesson::Word,
+            Kind::Symbol | Kind::Emoticon | Kind::Emoji => Lesson::Preference,
+            Kind::Calculation | Kind::Postal | Kind::Date => Lesson::Nothing,
+        }
+    }
+
+    /// The kind stored under `code` in a dictionary's table of special
+    /// entries.
+    pub fn from_code(code: u8) -> Option<Kind> {
+        Some(match code {
+            1 => Kind::Symbol,
+            2 => Kind::Emoticon,
+            3 => Kind::Emoji,
+            _ => return None,
+        })
+    }
+
+    /// The code under which a dictionary stores entries of this kind, for
+    /// the kinds that come from data.
+    pub fn code(self) -> Option<u8> {
+        match self {
+            Kind::Symbol => Some(1),
+            Kind::Emoticon => Some(2),
+            Kind::Emoji => Some(3),
+            _ => None,
+        }
+    }
+}
+
+/// Ordinary candidates that come before the first special one, at most
+/// (rule 6), and before number forms in a sentence (rule 4).
+pub const FLOOR: usize = 3;
+/// Ordinary candidates that come before the first emoji, if there are that
+/// many.
+pub const EMOJI_FLOOR: usize = 6;
+/// Number forms are made for a candidate among the first this many.
+pub const NUMBER_REACH: usize = 3;
+/// Number forms offered when the conversion is more than one phrase.
+pub const NUMBER_FORMS_IN_SENTENCE: usize = 2;
+/// Ordinary candidates the rules look at; a list is built from at least
+/// this many so that it does not depend on how many were asked for.
+pub(crate) const LOOKAHEAD: usize = EMOJI_FLOOR + 1;
+/// Special candidates of one kind that are put at the kind's place in the
+/// list; the others follow the last ordinary candidate (rule 7).
+pub const PROMOTED: usize = 8;
+/// Special candidates of one kind offered for one reading, at most.
+const MAX_PER_KIND: usize = 512;
+/// A number of more digits than this is not learned as a word: it is more
+/// likely a telephone or account number than a number somebody writes twice.
+pub const MAX_LEARNED_DIGITS: usize = 8;
+
+/// 顔文字 that need no data file.
+const EMOTICONS: &[&str] = &[
+    "(^_^)",
+    "(^o^)",
+    "(^_^;)",
+    "(T_T)",
+    "(>_<)",
+    "m(_ _)m",
+    "(´・ω・｀)",
+    "＼(^o^)／",
+    "(*^_^*)",
+    "(-_-)",
+    "(@_@)",
+    "orz",
+];
+
+static DEFAULT_CLOCK: OnceLock<Arc<dyn Clock>> = OnceLock::new();
+
+/// Sets the clock that sessions use unless they are given one of their own.
+/// A program that hosts the engine calls this once at start-up; the engine
+/// itself has no way to tell the time. Returns false if a clock was already
+/// set (the first one stays).
+pub fn set_default_clock(clock: Arc<dyn Clock>) -> bool {
+    DEFAULT_CLOCK.set(clock).is_ok()
+}
+
+/// The settings of the stage for one session.
+#[derive(Debug, Clone, Default)]
+pub struct Rewriter {
+    /// The session's own clock, if it has one.
+    clock: Option<Arc<dyn Clock>>,
+    off: bool,
+}
+
+/// A candidate of the kinds that the whole reading triggers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Special {
+    pub kind: Kind,
+    pub text: String,
+}
+
+/// A word of an ordinary candidate, as far as the stage needs to know it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Piece {
+    /// The characters of the reading the word covers.
+    pub start: usize,
+    pub end: usize,
+    pub surface: String,
+    /// Its class is a number's (名詞,数).
+    pub number: bool,
+    /// A particle or an auxiliary.
+    pub function: bool,
+    /// A word of the system dictionary or of the user's.
+    pub listed: bool,
+    /// A phrase (文節) starts with this word, the first one aside.
+    pub starts_phrase: bool,
+}
+
+/// An ordinary candidate, as the stage sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Draft {
+    pub cost: i32,
+    pub pieces: Vec<Piece>,
+}
+
+impl Draft {
+    pub fn text(&self) -> String {
+        self.pieces.iter().map(|p| p.surface.as_str()).collect()
+    }
+}
+
+/// A candidate of the finished list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub text: String,
+    pub cost: i32,
+    /// The words of the candidate: (start, end, surface, known).
+    pub words: Vec<(usize, usize, String, bool)>,
+    /// `None` for an ordinary candidate.
+    pub kind: Option<Kind>,
+}
+
+/// A word that spells a special candidate over a stretch of the reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpecialWord {
+    pub start: usize,
+    pub end: usize,
+    pub surface: String,
+    pub kind: Kind,
+    /// What choosing it teaches.
+    pub lesson: Lesson,
+}
+
+/// What the stage is given besides the candidates.
+pub(crate) struct Scene<'a> {
+    pub dict: &'a Dictionary,
+    /// The whole reading.
+    pub chars: &'a [char],
+    /// The user's data, for the words they have suppressed.
+    pub user: Option<&'a UserData>,
+}
+
+impl Scene<'_> {
+    /// Whether the user has suppressed this spelling of this reading.
+    fn suppressed(&self, reading: &str, surface: &str) -> bool {
+        self.user
+            .is_some_and(|user| user.suppresses(reading, surface))
+    }
+
+    /// The spellings of this reading that the user has chosen before, with
+    /// how strongly (negative, the stronger the lower).
+    fn preferred(&self, reading: &str) -> Vec<(String, i32)> {
+        self.user
+            .map_or_else(Vec::new, |user| user.preferred(reading))
+    }
+}
+
+/// A number in an ordinary candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Run {
+    /// The pieces the number replaces: `from..to`, and for a word that
+    /// writes a number and its counter in one (`六年`) that word too.
+    from: usize,
+    to: usize,
+    /// The characters of the reading that spell the number (and, for a
+    /// native reading, its counter).
+    start: usize,
+    end: usize,
+    number: Number,
+    /// The counter of a native reading (`日` of `とおか`), which is part of
+    /// the word.
+    counter: &'static str,
+    /// What is left of a word that writes a number and its counter in one:
+    /// where its reading ends, and its text.
+    rest: Option<(usize, String)>,
+    typed: bool,
+}
+
+/// Whether `chars` reads as `number`: typed digits, or kana that spell it.
+fn reads_as(chars: &[char], number: &Number) -> Option<bool> {
+    if chars.is_empty() {
+        return None;
+    }
+    if number::ascii_digit(chars[0]).is_some() {
+        let runs = number::digit_runs(chars);
+        let whole = runs.len() == 1 && runs[0].0 == 0 && runs[0].1 == chars.len();
+        return (whole && runs[0].2 == *number).then_some(true);
+    }
+    number::spelled(chars).contains(number).then_some(false)
+}
+
+/// The leading characters of `text` that belong to a number, in bytes.
+fn numeral_prefix(text: &str) -> usize {
+    text.char_indices()
+        .find(|&(_, c)| !number::is_numeral(c))
+        .map_or(text.len(), |(at, _)| at)
+}
+
+impl Rewriter {
+    /// A stage that offers nothing: lists are the search's own.
+    pub fn off() -> Rewriter {
+        Rewriter {
+            clock: None,
+            off: true,
+        }
+    }
+
+    /// A stage that tells the time by `clock` instead of the default clock.
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Rewriter {
+        Rewriter {
+            clock: Some(clock),
+            off: false,
+        }
+    }
+
+    /// Whether the stage does anything.
+    pub fn is_on(&self) -> bool {
+        !self.off
+    }
+
+    fn now(&self) -> Option<date::DateTime> {
+        self.clock
+            .as_ref()
+            .or_else(|| DEFAULT_CLOCK.get())
+            .and_then(|clock| clock.now())
+    }
+
+    /// The candidates that `reading`, taken as a whole, triggers, in the
+    /// order they are offered. Numbers are not among them: those come from
+    /// candidates, not from the reading alone.
+    pub fn specials(&self, dict: &Dictionary, reading: &str) -> Vec<Special> {
+        let mut out: Vec<Special> = Vec::new();
+        if self.off || reading.is_empty() {
+            return out;
+        }
+        let mut add = |kind: Kind, texts: Vec<String>| {
+            let mut count = 0;
+            for text in texts {
+                if count == MAX_PER_KIND {
+                    break;
+                }
+                if !text.is_empty() && text != reading && out.iter().all(|s| s.text != text) {
+                    out.push(Special { kind, text });
+                    count += 1;
+                }
+            }
+        };
+
+        if calc::looks_like_expression(reading)
+            && let Some(value) = calc::evaluate(reading)
+        {
+            let expression = calc::normalized(reading);
+            add(
+                Kind::Calculation,
+                vec![value.clone(), format!("{expression}{value}")],
+            );
+        }
+        if let Some(code) = postal_code(reading) {
+            // The addresses, then each with its code in front.
+            let addresses = dict.postal_addresses(code);
+            let mut texts = addresses.clone();
+            texts.extend(
+                addresses.iter().map(|address| {
+                    format!("〒{:03}-{:04} {address}", code / 10_000, code % 10_000)
+                }),
+            );
+            add(Kind::Postal, texts);
+        }
+        if let Some(trigger) = date::trigger(reading)
+            && let Some(now) = self.now()
+        {
+            add(Kind::Date, date::texts(trigger, now));
+        }
+        add(Kind::Era, era_texts(reading));
+
+        let from_data = dict.special_entries(reading);
+        let of_kind = |kind: Kind| -> Vec<String> {
+            from_data
+                .iter()
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, text)| text.clone())
+                .collect()
+        };
+        let mut symbols: Vec<String> = symbol::symbols(reading)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        symbols.extend(of_kind(Kind::Symbol));
+        add(Kind::Symbol, symbols);
+        let mut emoticons = of_kind(Kind::Emoticon);
+        if matches!(reading, "かお" | "かおもじ") {
+            emoticons.extend(EMOTICONS.iter().map(|s| s.to_string()));
+        }
+        add(Kind::Emoticon, emoticons);
+        add(Kind::Emoji, of_kind(Kind::Emoji));
+        out
+    }
+
+    /// The numbers that `draft` writes, or `None` if it writes one in a way
+    /// this stage cannot follow (the candidate is then left alone).
+    fn runs(scene: &Scene<'_>, draft: &Draft) -> Option<Vec<Run>> {
+        let pieces = &draft.pieces;
+        let eligible = |piece: &Piece| {
+            piece.surface.chars().next().is_some_and(|c| {
+                number::ascii_digit(c).is_some() || (piece.number && number::is_numeral(c))
+            })
+        };
+        // A number typed with its separators (`1,234`, `3.14`) is one
+        // number, though the search passes it through piece by piece.
+        let typed = number::digit_runs(scene.chars);
+        let passed = |piece: &Piece| {
+            piece.surface.chars().all(|c| {
+                number::ascii_digit(c).is_some()
+                    || matches!(c, ',' | '、' | '，' | '.' | '。' | '．')
+            })
+        };
+        let mut runs = Vec::new();
+        let mut i = 0;
+        while i < pieces.len() {
+            let piece = &pieces[i];
+            // A word that is a number and its counter, read the old way:
+            // `二人` for `ふたり`, `十日` for `とおか`.
+            if piece.listed
+                && let Some((number, counter)) =
+                    number::native(&scene.chars[piece.start..piece.end])
+                && [Style::Kanji, Style::Half, Style::Full]
+                    .iter()
+                    .any(|&style| {
+                        number
+                            .write(style)
+                            .is_some_and(|form| piece.surface == format!("{form}{counter}"))
+                    })
+            {
+                runs.push(Run {
+                    from: i,
+                    to: i,
+                    start: piece.start,
+                    end: piece.end,
+                    number,
+                    counter,
+                    rest: None,
+                    typed: false,
+                });
+                i += 1;
+                continue;
+            }
+            if !eligible(piece) {
+                i += 1;
+                continue;
+            }
+            if let Some((start, end, number)) = typed.iter().find(|run| run.0 == piece.start)
+                && let Some(last) = (i..pieces.len()).find(|&j| pieces[j].end == *end)
+                && pieces[i..=last].iter().all(passed)
+            {
+                runs.push(Run {
+                    from: i,
+                    to: last + 1,
+                    start: *start,
+                    end: *end,
+                    number: number.clone(),
+                    counter: "",
+                    rest: None,
+                    typed: true,
+                });
+                i = last + 1;
+                continue;
+            }
+            // Whole words that are numerals, as far as they go.
+            let mut text = String::new();
+            let mut j = i;
+            while j < pieces.len()
+                && eligible(&pieces[j])
+                && numeral_prefix(&pieces[j].surface) == pieces[j].surface.len()
+            {
+                text.push_str(&pieces[j].surface);
+                j += 1;
+            }
+            let start = pieces[i].start;
+            // A word that goes on after its numeral: `六年`, `12月`, `10日`.
+            let fused = pieces.get(j).filter(|piece| eligible(piece));
+            let Some(fused) = fused else {
+                let end = pieces[j - 1].end;
+                let number = number::written(&text)?;
+                let typed = reads_as(&scene.chars[start..end], &number)?;
+                runs.push(Run {
+                    from: i,
+                    to: j,
+                    start,
+                    end,
+                    number,
+                    counter: "",
+                    rest: None,
+                    typed,
+                });
+                i = j;
+                continue;
+            };
+            let cut = numeral_prefix(&fused.surface);
+            let (prefix, rest) = fused.surface.split_at(cut);
+            text.push_str(prefix);
+            let number = number::written(&text)?;
+            // Where the reading of the numeral ends inside the word: the
+            // reading up to there spells the number, and what follows is a
+            // dictionary word for the rest of the text.
+            let split = (fused.start + 1..fused.end).find(|&at| {
+                reads_as(&scene.chars[start..at], &number).is_some() && {
+                    let reading: String = scene.chars[at..fused.end].iter().collect();
+                    scene
+                        .dict
+                        .lookup(&reading)
+                        .any(|id| scene.dict.surface(id) == rest)
+                }
+            });
+            if let Some(at) = split {
+                let typed = reads_as(&scene.chars[start..at], &number)?;
+                runs.push(Run {
+                    from: i,
+                    to: j,
+                    start,
+                    end: at,
+                    number,
+                    counter: "",
+                    rest: Some((fused.end, rest.to_string())),
+                    typed,
+                });
+            } else {
+                // `10日` read `とおか`: the word is the number and its
+                // counter, and only as a whole.
+                let (native, counter) = number::native(&scene.chars[fused.start..fused.end])?;
+                if j != i || native != number || counter != rest {
+                    return None;
+                }
+                runs.push(Run {
+                    from: i,
+                    to: j,
+                    start,
+                    end: fused.end,
+                    number,
+                    counter,
+                    rest: None,
+                    typed: false,
+                });
+            }
+            i = j + 1;
+        }
+        Some(runs)
+    }
+
+    /// The other forms of the numbers in `draft`, as candidates, in the
+    /// order they are offered, each with whether it is an everyday form.
+    ///
+    /// The second value is whether the candidate is a single phrase (文節),
+    /// not counting the phrases a number is passed through in (`1、234`).
+    fn number_forms(scene: &Scene<'_>, draft: &Draft) -> (Vec<(Offer, bool)>, bool) {
+        let Some(runs) = Self::runs(scene, draft) else {
+            return (Vec::new(), false);
+        };
+        let Some(first) = runs.first() else {
+            return (Vec::new(), false);
+        };
+        let single_phrase = draft
+            .pieces
+            .iter()
+            .enumerate()
+            .skip(1)
+            .all(|(index, piece)| {
+                !piece.starts_phrase || runs.iter().any(|run| run.from < index && index < run.to)
+            });
+        let pieces = &draft.pieces;
+        let text = draft.text();
+        // What follows the first number decides which forms make sense.
+        let after: String = match &first.rest {
+            Some((_, rest)) => rest.clone(),
+            None if !first.counter.is_empty() => first.counter.to_string(),
+            None => pieces
+                .get(first.to)
+                .map_or(String::new(), |p| p.surface.clone()),
+        };
+        let setting = Setting {
+            alone: runs.len() == 1
+                && first.from == 0
+                && first.rest.is_none()
+                && first.counter.is_empty()
+                && first.to == pieces.len(),
+            year: after.starts_with('年'),
+            money: after.starts_with('円'),
+            typed: first.typed,
+        };
+        let styles: &[Style] = if runs.len() == 1 {
+            setting.styles()
+        } else {
+            // Several numbers are written alike, in the styles all can take.
+            &[Style::Half, Style::Full, Style::Kanji, Style::Positional]
+        };
+
+        let mut offers: Vec<(Offer, bool)> = Vec::new();
+        for &style in styles {
+            let mut words = Vec::new();
+            let mut written = true;
+            let mut at = 0;
+            for run in &runs {
+                for piece in &pieces[at..run.from] {
+                    words.push((piece.start, piece.end, piece.surface.clone(), piece.listed));
+                }
+                let Some(mut form) = run.number.write(style) else {
+                    written = false;
+                    break;
+                };
+                form.push_str(run.counter);
+                if scene.suppressed(&collect(&scene.chars[run.start..run.end]), &form) {
+                    written = false;
+                    break;
+                }
+                words.push((run.start, run.end, form, true));
+                at = run.to;
+                if let Some((end, rest)) = &run.rest {
+                    words.push((run.end, *end, rest.clone(), true));
+                    at += 1;
+                } else if !run.counter.is_empty() {
+                    at += 1;
+                }
+            }
+            if !written {
+                continue;
+            }
+            for piece in &pieces[at..] {
+                words.push((piece.start, piece.end, piece.surface.clone(), piece.listed));
+            }
+            let new: String = words.iter().map(|w| w.2.as_str()).collect();
+            if new != text && offers.iter().all(|(o, _)| o.text != new) {
+                let offer = Offer {
+                    text: new,
+                    cost: draft.cost,
+                    words,
+                    kind: Some(Kind::Number),
+                };
+                offers.push((offer, setting.is_common(style)));
+            }
+        }
+        (offers, single_phrase)
+    }
+
+    /// The finished list for the stretch `start..end` of the reading: the
+    /// ordinary candidates `drafts` (best first, distinct texts) with the
+    /// special ones put in by the rules of this module, at most `n` long.
+    pub(crate) fn list(
+        &self,
+        scene: &Scene<'_>,
+        drafts: &[Draft],
+        (start, end): (usize, usize),
+        n: usize,
+    ) -> Vec<Offer> {
+        let ordinary = |draft: &Draft| Offer {
+            text: draft.text(),
+            cost: draft.cost,
+            words: draft
+                .pieces
+                .iter()
+                .map(|p| (p.start, p.end, p.surface.clone(), p.listed))
+                .collect(),
+            kind: None,
+        };
+        let Some(top) = drafts.first().filter(|_| !self.off) else {
+            return drafts.iter().take(n).map(ordinary).collect();
+        };
+
+        // (position, candidates): the candidates go before the ordinary
+        // candidate at that index. Listed in the order they are put in at
+        // one position.
+        let mut insertions: Vec<(usize, Vec<Offer>)> = Vec::new();
+
+        // The trigger: the whole stretch, or the stretch without the
+        // particles that end the best candidate.
+        let reading = collect(&scene.chars[start..end]);
+        let mut specials = self.specials(scene.dict, &reading);
+        let mut trigger_end = end;
+        let mut tail: &[Piece] = &[];
+        if specials.is_empty() {
+            let head = top
+                .pieces
+                .iter()
+                .rposition(|piece| !piece.function)
+                .map_or(0, |last| last + 1);
+            if head > 0 && head < top.pieces.len() {
+                trigger_end = top.pieces[head].start;
+                tail = &top.pieces[head..];
+                specials = self.specials(scene.dict, &collect(&scene.chars[start..trigger_end]));
+            }
+        }
+        let trigger = collect(&scene.chars[start..trigger_end]);
+        specials.retain(|special| !scene.suppressed(&trigger, &special.text));
+
+        // Rule 6: after the ordinary candidates that are words for the
+        // trigger, FLOOR of them at most.
+        let lead = drafts
+            .iter()
+            .take(FLOOR)
+            .take_while(|draft| {
+                draft.pieces.first().is_some_and(|piece| {
+                    piece.listed && piece.start == start && piece.end == trigger_end
+                })
+            })
+            .count();
+        let floor = lead.clamp(1, FLOOR).min(drafts.len());
+        let tail_text: String = tail.iter().map(|p| p.surface.as_str()).collect();
+        let special_offer = |special: &Special, cost: i32| {
+            let mut words = vec![(start, trigger_end, special.text.clone(), true)];
+            words.extend(
+                tail.iter()
+                    .map(|p| (p.start, p.end, p.surface.clone(), p.listed)),
+            );
+            Offer {
+                text: format!("{}{tail_text}", special.text),
+                cost,
+                words,
+                kind: Some(special.kind),
+            }
+        };
+        // Rule 7: what is over goes after the last ordinary candidate.
+        let mut over: Vec<Offer> = Vec::new();
+        let last_cost = drafts[drafts.len() - 1].cost;
+        let mut of_kinds = |kinds: &[Kind], position: usize| -> (usize, Vec<Offer>) {
+            let cost = drafts[position - 1].cost;
+            let mut offers = Vec::new();
+            for &kind in kinds {
+                let mut of_kind = specials.iter().filter(|s| s.kind == kind);
+                offers.extend(
+                    of_kind
+                        .by_ref()
+                        .take(PROMOTED)
+                        .map(|s| special_offer(s, cost)),
+                );
+                over.extend(of_kind.map(|s| special_offer(s, last_cost)));
+            }
+            (position, offers)
+        };
+        insertions.push(of_kinds(&[Kind::Calculation, Kind::Postal], 1));
+
+        // Rule 8: what the user chose before for this reading, the one
+        // chosen most first.
+        let preferred = scene.preferred(&trigger);
+        let mut remembered: Vec<(i32, &Special)> = specials
+            .iter()
+            .filter(|special| special.kind.lesson() == Lesson::Preference)
+            .filter_map(|special| {
+                let (_, weight) = preferred.iter().find(|(text, _)| *text == special.text)?;
+                Some((*weight, special))
+            })
+            .collect();
+        remembered.sort_by_key(|&(weight, _)| weight);
+        insertions.push((
+            1,
+            remembered
+                .into_iter()
+                .map(|(_, special)| special_offer(special, drafts[0].cost))
+                .collect(),
+        ));
+
+        // Rule 4: number forms. Not of the numbers of a calculation: its
+        // answer is what is wanted.
+        let calculation = specials.iter().any(|s| s.kind == Kind::Calculation);
+        let base = drafts
+            .iter()
+            .take(if calculation { 0 } else { NUMBER_REACH })
+            .enumerate()
+            .find_map(|(index, draft)| {
+                let (forms, single_phrase) = Self::number_forms(scene, draft);
+                (!forms.is_empty()).then_some((index, single_phrase, forms))
+            });
+        if let Some((index, single_phrase, forms)) = base {
+            let below = (index + 1).max(FLOOR.min(drafts.len()));
+            let (mut near, mut far): (Vec<_>, Vec<_>) =
+                forms.into_iter().partition(|(_, common)| *common);
+            if !single_phrase {
+                near.truncate(NUMBER_FORMS_IN_SENTENCE);
+                far = std::mem::take(&mut near);
+            }
+            for (position, forms) in [(index + 1, near), (below, far)] {
+                let cost = drafts[position - 1].cost;
+                let forms = forms
+                    .into_iter()
+                    .map(|(form, _)| Offer { cost, ..form })
+                    .collect();
+                insertions.push((position, forms));
+            }
+        }
+
+        insertions.push(of_kinds(
+            &[Kind::Date, Kind::Era, Kind::Symbol, Kind::Emoticon],
+            floor,
+        ));
+        insertions.push(of_kinds(
+            &[Kind::Emoji],
+            floor.max(EMOJI_FLOOR.min(drafts.len())),
+        ));
+        insertions.push((drafts.len(), over));
+
+        let mut out: Vec<Offer> = Vec::new();
+        let push = |out: &mut Vec<Offer>, offer: Offer| {
+            // Rule 3: a text is listed once, where it comes first.
+            if out.len() < n && out.iter().all(|o| o.text != offer.text) {
+                out.push(offer);
+            }
+        };
+        for index in 0..=drafts.len() {
+            for (position, offers) in &insertions {
+                if *position == index {
+                    for offer in offers {
+                        push(&mut out, offer.clone());
+                    }
+                }
+            }
+            if let Some(draft) = drafts.get(index) {
+                push(&mut out, ordinary(draft));
+            }
+            if out.len() >= n {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The special words of the reading that `wanted` could be spelled with:
+    /// those whose text occurs in it, and with `prefix`, also the numbers in
+    /// digits that it may end in the middle of.
+    ///
+    /// This is what makes a special candidate a conversion of the reading:
+    /// with these words in the lattice, a search for its text finds a path.
+    pub(crate) fn words(&self, scene: &Scene<'_>, wanted: &str, prefix: bool) -> Vec<SpecialWord> {
+        let mut out: Vec<SpecialWord> = Vec::new();
+        if self.off || wanted.is_empty() {
+            return out;
+        }
+        let chars = scene.chars;
+        let wants = |form: &str| {
+            wanted.contains(form)
+                || (prefix
+                    && form
+                        .char_indices()
+                        .skip(1)
+                        .any(|(cut, _)| wanted.ends_with(&form[..cut])))
+        };
+        let mut add = |start: usize, end: usize, surface: String, kind: Kind, lesson: Lesson| {
+            let reading = collect(&chars[start..end]);
+            if !scene.suppressed(&reading, &surface)
+                && !out
+                    .iter()
+                    .any(|w| (w.start, w.end, w.surface.as_str()) == (start, end, &surface))
+            {
+                out.push(SpecialWord {
+                    start,
+                    end,
+                    surface,
+                    kind,
+                    lesson,
+                });
+            }
+        };
+
+        // Numbers, wherever the reading spells or types one.
+        let has_numeral = wanted.chars().any(|c| !c.is_ascii() || c.is_ascii_digit());
+        if has_numeral {
+            let digits_only = [Style::Half, Style::Full];
+            let styles: &[Style] = if prefix {
+                &digits_only
+            } else {
+                number::ALL_STYLES
+            };
+            let mut spans = number::digit_runs(chars);
+            spans.extend(number::spelled_spans(chars));
+            for (start, end, number) in spans {
+                let lesson = if number.digits.len() <= MAX_LEARNED_DIGITS {
+                    Lesson::Word
+                } else {
+                    Lesson::Nothing
+                };
+                for &style in styles {
+                    if let Some(form) = number.write(style).filter(|form| wants(form)) {
+                        add(start, end, form, Kind::Number, lesson);
+                    }
+                }
+            }
+            if !prefix {
+                for start in 0..chars.len() {
+                    let longest = (chars.len() - start).min(number::MAX_NATIVE_CHARS);
+                    for length in 2..=longest {
+                        let Some((number, counter)) = number::native(&chars[start..start + length])
+                        else {
+                            continue;
+                        };
+                        for &style in number::ALL_STYLES {
+                            let form = number.write(style).map(|form| format!("{form}{counter}"));
+                            if let Some(form) = form.filter(|form| wants(form)) {
+                                add(start, start + length, form, Kind::Number, Lesson::Word);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if prefix {
+            return out;
+        }
+
+        // Everything a stretch of the reading triggers as a whole.
+        let longest = self.longest_trigger(scene.dict);
+        for start in 0..chars.len() {
+            let mut reading = String::new();
+            for (length, &c) in chars[start..].iter().enumerate() {
+                if length >= longest {
+                    break;
+                }
+                reading.push(c);
+                for special in self.specials(scene.dict, &reading) {
+                    if wanted.contains(&special.text) {
+                        let lesson = special.kind.lesson();
+                        add(
+                            start,
+                            start + length + 1,
+                            special.text,
+                            special.kind,
+                            lesson,
+                        );
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The longest reading, in characters, that can trigger anything.
+    fn longest_trigger(&self, dict: &Dictionary) -> usize {
+        calc::MAX_CHARS
+            .max(date::MAX_TRIGGER_CHARS)
+            .max(symbol::MAX_READING_CHARS)
+            .max(MAX_ERA_CHARS)
+            .max(dict.max_special_reading_chars())
+    }
+}
+
+fn collect(chars: &[char]) -> String {
+    chars.iter().collect()
+}
+
+/// The postal code that `reading` is: seven digits, with or without a hyphen
+/// after the third (or the `ー` that the romaji table makes of one).
+pub fn postal_code(reading: &str) -> Option<u32> {
+    let mut code: u32 = 0;
+    let mut digits = 0;
+    for (index, c) in reading.chars().enumerate() {
+        match number::ascii_digit(c) {
+            Some(digit) => {
+                digits += 1;
+                code = code * 10 + (digit as u32 - '0' as u32);
+                if digits > 7 {
+                    return None;
+                }
+            }
+            None if index == 3 && matches!(c, '-' | 'ー' | '－' | '−' | '‐') => {}
+            None => return None,
+        }
+    }
+    (digits == 7).then_some(code)
+}
+
+/// Longest reading that names a year: an era, a spelled-out number, `ねんど`.
+const MAX_ERA_CHARS: usize = 40;
+
+/// A number of years, typed or spelled out; `がん` is the first year.
+fn count(chars: &[char]) -> Option<i32> {
+    if chars.is_empty() {
+        return None;
+    }
+    if chars == ['が', 'ん'] {
+        return Some(1);
+    }
+    let digits: Option<String> = chars.iter().copied().map(number::ascii_digit).collect();
+    let value = match digits {
+        Some(digits) => Number::from_digits(&digits)?.value()?,
+        None => number::spelled(chars).iter().find_map(Number::value)?,
+    };
+    i32::try_from(value).ok()
+}
+
+/// A year named the other way: `へいせい20ねん` is `2008年`, and `2008ねん`
+/// is `平成20年`.
+fn era_texts(reading: &str) -> Vec<String> {
+    let chars: Vec<char> = reading.chars().collect();
+    if chars.len() > MAX_ERA_CHARS {
+        return Vec::new();
+    }
+    let (body, suffix) = if let Some(body) = chars.strip_suffix(&['ね', 'ん', 'ど']) {
+        (body, "年度")
+    } else if let Some(body) = chars.strip_suffix(&['ね', 'ん']) {
+        (body, "年")
+    } else {
+        return Vec::new();
+    };
+    for era in &date::ERAS {
+        let name: Vec<char> = era.reading.chars().collect();
+        if let Some(rest) = body.strip_prefix(name.as_slice()) {
+            return count(rest)
+                .and_then(|year| date::western_year(era.reading, year))
+                .map_or_else(Vec::new, |(_, western)| vec![format!("{western}{suffix}")]);
+        }
+    }
+    let Some(year) = count(body).filter(|year| *year >= date::ERAS[4].start.year) else {
+        return Vec::new();
+    };
+    // The newer name first in a year that has two.
+    date::era_years(year)
+        .into_iter()
+        .rev()
+        .map(|(era, n)| {
+            let text = date::era_text(era, n);
+            match suffix {
+                "年度" => format!("{text}度"),
+                _ => text,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::mini_dict;
+    use date::{Date, DateTime, FixedClock};
+
+    fn rewriter() -> Rewriter {
+        Rewriter::with_clock(Arc::new(FixedClock(DateTime {
+            date: Date::new(2026, 12, 10).unwrap(),
+            hour: 13,
+            minute: 5,
+            second: 0,
+        })))
+    }
+
+    fn texts(reading: &str) -> Vec<(Kind, String)> {
+        rewriter()
+            .specials(&mini_dict(), reading)
+            .into_iter()
+            .map(|s| (s.kind, s.text))
+            .collect()
+    }
+
+    #[test]
+    fn readings_trigger_their_kinds() {
+        let today = texts("きょう");
+        assert_eq!(today[0], (Kind::Date, "2026/12/10".to_string()));
+        assert!(today.iter().all(|(kind, _)| *kind == Kind::Date));
+        assert_eq!(texts("やじるし")[0], (Kind::Symbol, "→".to_string()));
+        assert_eq!(
+            texts("1+1="),
+            [
+                (Kind::Calculation, "2".to_string()),
+                (Kind::Calculation, "1+1=2".to_string())
+            ]
+        );
+        assert_eq!(texts("3ー1=")[1].1, "3-1=2");
+        assert_eq!(texts("かお")[0], (Kind::Emoticon, "(^_^)".to_string()));
+        assert!(texts("ねこ").is_empty());
+        assert!(texts("").is_empty());
+        // A reading can trigger two kinds: the era as a symbol.
+        assert_eq!(texts("れいわ"), [(Kind::Symbol, "㋿".to_string())]);
+    }
+
+    #[test]
+    fn without_a_clock_there_are_no_dates() {
+        let stage = Rewriter::default();
+        // No default clock is set in the tests of this crate.
+        assert!(stage.specials(&mini_dict(), "きょう").is_empty());
+        assert!(!stage.specials(&mini_dict(), "やじるし").is_empty());
+        assert!(
+            Rewriter::off()
+                .specials(&mini_dict(), "やじるし")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn years_convert_both_ways() {
+        let era = |reading: &str| era_texts(reading);
+        assert_eq!(era("へいせい20ねん"), ["2008年"]);
+        assert_eq!(era("へいせいにじゅうねん"), ["2008年"]);
+        assert_eq!(era("れいわがんねん"), ["2019年"]);
+        assert_eq!(era("しょうわ64ねん"), ["1989年"]);
+        assert_eq!(era("しょうわ65ねん"), Vec::<String>::new());
+        assert_eq!(era("れいわ8ねんど"), ["2026年度"]);
+        assert_eq!(era("2008ねん"), ["平成20年"]);
+        assert_eq!(era("２００８ねん"), ["平成20年"]);
+        assert_eq!(era("にせんはちねん"), ["平成20年"]);
+        assert_eq!(era("1989ねん"), ["平成元年", "昭和64年"]);
+        assert_eq!(era("2026ねんど"), ["令和8年度"]);
+        assert_eq!(era("1867ねん"), Vec::<String>::new());
+        assert_eq!(era("3ねん"), Vec::<String>::new());
+        assert_eq!(era("ねん"), Vec::<String>::new());
+        assert_eq!(era("へいせい"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn postal_codes() {
+        assert_eq!(postal_code("1000001"), Some(1_000_001));
+        assert_eq!(postal_code("100-0001"), Some(1_000_001));
+        assert_eq!(postal_code("100ー0001"), Some(1_000_001));
+        assert_eq!(postal_code("１００－０００１"), Some(1_000_001));
+        assert_eq!(postal_code("0600000"), Some(600_000));
+        assert_eq!(postal_code("10000011"), None);
+        assert_eq!(postal_code("100000"), None);
+        assert_eq!(postal_code("1000-001"), None);
+        assert_eq!(postal_code("100-00-01"), None);
+        assert_eq!(postal_code("きょう"), None);
+        assert_eq!(postal_code(""), None);
+    }
+
+    #[test]
+    fn kinds_have_stable_codes() {
+        for kind in [Kind::Symbol, Kind::Emoticon, Kind::Emoji] {
+            assert_eq!(kind.code().and_then(Kind::from_code), Some(kind));
+        }
+        assert_eq!(Kind::Number.code(), None);
+        assert_eq!(Kind::from_code(0), None);
+        assert_eq!(Kind::Number.lesson(), Lesson::Word);
+        assert_eq!(Kind::Symbol.lesson(), Lesson::Preference);
+        assert_eq!(Kind::Date.lesson(), Lesson::Nothing);
+    }
+}

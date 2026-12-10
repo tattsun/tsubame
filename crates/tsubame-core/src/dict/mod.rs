@@ -39,6 +39,9 @@
 //!   META  UTF-8              free-form `key=value` lines describing the source
 //!   CLSF  u8 × classes       optional: what kind of word each class is
 //!                            (see [`class`]); absent in older files
+//!   SPCL                     optional: symbols, 顔文字 and emoji by reading
+//!   ZIPC                     optional: postal codes and their addresses
+//!                            (both described in [`special`])
 //! ```
 //!
 //! A reader ignores sections it does not know, so optional sections can be
@@ -53,6 +56,8 @@
 
 pub mod builder;
 pub mod source;
+pub mod special;
+pub mod special_source;
 #[cfg(test)]
 mod tests;
 
@@ -79,6 +84,8 @@ pub(crate) const TAG_SURFACES: [u8; 4] = *b"SURF";
 pub(crate) const TAG_CONNECTION: [u8; 4] = *b"CONN";
 pub(crate) const TAG_META: [u8; 4] = *b"META";
 pub(crate) const TAG_CLASS_FLAGS: [u8; 4] = *b"CLSF";
+pub(crate) const TAG_SPECIAL: [u8; 4] = *b"SPCL";
+pub(crate) const TAG_POSTAL: [u8; 4] = *b"ZIPC";
 
 /// What kind of word a context class is, as far as phrase segmentation needs
 /// to know. Bits of [`Dictionary::class_flags`].
@@ -174,6 +181,10 @@ pub struct Dictionary {
     meta: Range<usize>,
     /// Empty if the file has no `CLSF` section.
     class_flags: Range<usize>,
+    /// Empty if the file has no `SPCL` section.
+    special: Range<usize>,
+    /// Empty if the file has no `ZIPC` section.
+    postal: Range<usize>,
     num_classes: usize,
     num_entries: u32,
     num_nodes: u32,
@@ -347,6 +358,8 @@ impl Dictionary {
         let connection = find(TAG_CONNECTION, Some(classes * classes * 2))?;
         let meta = find(TAG_META, None)?;
         let class_flags = find_optional(TAG_CLASS_FLAGS, Some(classes))?.unwrap_or(0..0);
+        let special = find_optional(TAG_SPECIAL, None)?.unwrap_or(0..0);
+        let postal = find_optional(TAG_POSTAL, None)?.unwrap_or(0..0);
 
         for (name, id) in [
             ("BOS", bos_right_id),
@@ -369,6 +382,8 @@ impl Dictionary {
             connection,
             meta,
             class_flags,
+            special,
+            postal,
             num_classes,
             num_entries,
             num_nodes,
@@ -444,6 +459,12 @@ impl Dictionary {
         }
         if std::str::from_utf8(&bytes[self.meta.clone()]).is_err() {
             return invalid("metadata is not UTF-8");
+        }
+        if let Err(problem) = special::SpecialTable::new(&bytes[self.special.clone()]).verify() {
+            return invalid(problem);
+        }
+        if let Err(problem) = special::PostalTable::new(&bytes[self.postal.clone()]).verify() {
+            return invalid(problem);
         }
         Ok(())
     }
@@ -546,7 +567,42 @@ impl Dictionary {
             ("connection matrix", self.connection.len()),
             ("metadata", self.meta.len()),
             ("class kinds", self.class_flags.len()),
+            ("special entries", self.special.len()),
+            ("postal codes", self.postal.len()),
         ]
+    }
+
+    /// The symbols, 顔文字 and emoji the dictionary lists for `reading`, in
+    /// the order they are to be offered. Empty if the dictionary was built
+    /// without such data.
+    pub fn special_entries(&self, reading: &str) -> Vec<(crate::rewrite::Kind, String)> {
+        special::SpecialTable::new(self.section(&self.special))
+            .lookup(reading)
+            .into_iter()
+            .map(|(kind, text)| (kind, text.to_string()))
+            .collect()
+    }
+
+    /// Number of readings that have special entries.
+    pub fn special_reading_count(&self) -> usize {
+        special::SpecialTable::new(self.section(&self.special)).len()
+    }
+
+    /// Longest reading that has special entries, in characters.
+    pub fn max_special_reading_chars(&self) -> usize {
+        special::SpecialTable::new(self.section(&self.special)).max_reading_chars()
+    }
+
+    /// The addresses of the postal code `code` (its seven digits as a
+    /// number). Empty if the code is unknown or the dictionary was built
+    /// without postal data.
+    pub fn postal_addresses(&self, code: u32) -> Vec<String> {
+        special::PostalTable::new(self.section(&self.postal)).lookup(code)
+    }
+
+    /// Number of rows in the postal code table.
+    pub fn postal_row_count(&self) -> usize {
+        special::PostalTable::new(self.section(&self.postal)).len()
     }
 
     #[inline]

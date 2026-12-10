@@ -360,6 +360,10 @@ impl Tableau {
                 if span.first >= EXTRA_BASE {
                     // A word added to this lattice only.
                     let extra = &lattice.extra[(span.first - EXTRA_BASE) as usize];
+                    if extra.special && source.matched == FREE {
+                        // Nobody asked for the text this word spells.
+                        continue;
+                    }
                     let Some(matched) = advance_constraint(
                         constraint,
                         source.matched,

@@ -11,6 +11,8 @@
 //! * [`mod@convert`]: kana-kanji conversion over the dictionary (lattice +
 //!   Viterbi, N-best, prefix-constrained search, incremental updates),
 //!   commits, and phrase-by-phrase editing of a conversion;
+//! * [`rewrite`]: the stage after the search that adds the candidates no
+//!   dictionary can hold (forms of a number, dates, symbols, emoji);
 //! * [`user`]: the user's own dictionary and what is learned from their
 //!   commits.
 //!
@@ -25,6 +27,7 @@
 pub mod convert;
 pub mod dict;
 pub mod kana;
+pub mod rewrite;
 pub mod romaji;
 #[cfg(test)]
 mod testutil;
@@ -34,9 +37,14 @@ pub use convert::{
     Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Request, Segment, Session,
     convert,
 };
-pub use dict::builder::{BuildError, BuildStats, build_to_file, compile};
+pub use dict::builder::{
+    BuildError, BuildStats, build_to_file, build_to_file_with, compile, compile_with,
+};
 pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};
+pub use dict::special::{Extras, PostalEntry, SpecialEntry};
 pub use dict::{DictError, Dictionary, Entry};
+pub use rewrite::Rewriter;
+pub use rewrite::date::{Clock, Date, DateTime, FixedClock};
 pub use romaji::{Composer, RomajiTable};
 pub use user::UserData;
 pub use user::dictionary::{EntryError, ImportReport, PosKind, UserEntry};

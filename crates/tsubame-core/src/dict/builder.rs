@@ -7,10 +7,11 @@ use std::io::Write;
 use std::path::Path;
 
 use super::source::SourceData;
+use super::special::{Extras, encode_postal, encode_special};
 use super::{
     ENTRY_RECORD_LEN, FORMAT_VERSION, HEADER_LEN, MAGIC, SECTION_ENTRY_LEN, TAG_CHILDREN,
     TAG_CLASS_FLAGS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META,
-    TAG_NODE_ENTRIES, TAG_SURFACES, fnv1a64,
+    TAG_NODE_ENTRIES, TAG_POSTAL, TAG_SPECIAL, TAG_SURFACES, fnv1a64,
 };
 
 /// Errors from reading dictionary sources or compiling them.
@@ -53,6 +54,13 @@ pub struct BuildStats {
     pub classes: usize,
     /// Size of the compiled dictionary in bytes.
     pub bytes: usize,
+    /// Readings with special entries (symbols, 顔文字, emoji), and the size
+    /// of their section in bytes.
+    pub special_readings: usize,
+    pub special_bytes: usize,
+    /// Rows of the postal code table, and the size of its section in bytes.
+    pub postal_rows: usize,
+    pub postal_bytes: usize,
 }
 
 struct Compiled {
@@ -65,6 +73,15 @@ struct Compiled {
 
 /// Compiles `source` into the bytes of a dictionary file.
 pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> {
+    compile_with(source, &Extras::default())
+}
+
+/// Compiles `source` into the bytes of a dictionary file that also holds
+/// `extras`: the tables the candidate-rewriting stage looks things up in.
+pub fn compile_with(
+    source: SourceData,
+    extras: &Extras,
+) -> Result<(Vec<u8>, BuildStats), BuildError> {
     let SourceData {
         entries: raw_entries,
         num_classes,
@@ -291,7 +308,24 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect();
-    let meta = format!("format={FORMAT_VERSION}\n{description}");
+    let meta = format!(
+        "format={FORMAT_VERSION}\n{description}{}",
+        extras.description
+    );
+    let special_bytes = if extras.special.is_empty() {
+        Vec::new()
+    } else {
+        encode_special(&extras.special)?
+    };
+    let postal_bytes = if extras.postal.is_empty() {
+        Vec::new()
+    } else {
+        encode_postal(&extras.postal)?
+    };
+    stats.special_readings = super::special::SpecialTable::new(&special_bytes).len();
+    stats.special_bytes = special_bytes.len();
+    stats.postal_rows = super::special::PostalTable::new(&postal_bytes).len();
+    stats.postal_bytes = postal_bytes.len();
 
     let mut sections: Vec<([u8; 4], &[u8])> = vec![
         (TAG_LABELS, &labels_bytes),
@@ -307,6 +341,12 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
     // out, and readers treat every class as an ordinary word.
     if !class_flags.is_empty() {
         sections.push((TAG_CLASS_FLAGS, &class_flags));
+    }
+    if !special_bytes.is_empty() {
+        sections.push((TAG_SPECIAL, &special_bytes));
+    }
+    if !postal_bytes.is_empty() {
+        sections.push((TAG_POSTAL, &postal_bytes));
     }
     let section_count = sections.len();
 
@@ -351,7 +391,16 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
 /// engine that has the old file mapped keeps using it undisturbed; on Windows
 /// a mapped file cannot be replaced, and the rename fails until it is closed.
 pub fn build_to_file(source: SourceData, path: &Path) -> Result<BuildStats, BuildError> {
-    let (bytes, stats) = compile(source)?;
+    build_to_file_with(source, &Extras::default(), path)
+}
+
+/// Like [`build_to_file`], with the tables of `extras` in the file.
+pub fn build_to_file_with(
+    source: SourceData,
+    extras: &Extras,
+    path: &Path,
+) -> Result<BuildStats, BuildError> {
+    let (bytes, stats) = compile_with(source, extras)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
