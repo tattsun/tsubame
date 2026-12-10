@@ -32,8 +32,8 @@ pub const LONGEST_GAP: Duration = Duration::from_millis(1500);
 /// [`Config::pause`] is never adapted beyond this.
 pub const LONGEST_PAUSE: Duration = Duration::from_millis(1200);
 
-/// Recent measurements of the model and the typist. See the
-/// [module](self).
+/// Recent measurements of the model and the typist. See [`Live`](super::Live)
+/// for how they adapt the time constants.
 #[derive(Debug, Clone, Default)]
 pub struct Tuner {
     answers: VecDeque<Duration>,

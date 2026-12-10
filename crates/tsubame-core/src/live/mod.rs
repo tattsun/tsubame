@@ -484,7 +484,8 @@ impl Live {
 
     /// The caret as a position in the reading.
     fn caret_at(&self) -> usize {
-        self.caret.map_or(self.reading.len(), |caret| caret.min(self.reading.len()))
+        self.caret
+            .map_or(self.reading.len(), |caret| caret.min(self.reading.len()))
     }
 
     fn quiet(&self) -> Duration {
@@ -1109,8 +1110,7 @@ impl Live {
             let inherited = self.converted[word.start..word.end].iter().any(|c| *c);
             // Among the words at the cursor that are held back, or typed in
             // a burst, or too new to be trusted to stay a word.
-            let last = at_caret
-                .is_some_and(|at| index <= at && at - index < self.config.hold)
+            let last = at_caret.is_some_and(|at| index <= at && at - index < self.config.hold)
                 || burst_from.is_some_and(|from| word.end > from);
             let young = n.saturating_sub(word.born) < self.config.settle;
             word.shown = if index < self.manual.len() + self.frozen.len() {

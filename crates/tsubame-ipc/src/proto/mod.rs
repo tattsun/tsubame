@@ -474,7 +474,10 @@ pub struct Display {
 impl Display {
     /// The text shown, without the pending keys.
     pub fn text(&self) -> String {
-        self.pieces.iter().map(|piece| piece.text.as_str()).collect()
+        self.pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect()
     }
 
     /// The reading before the caret, and after it.

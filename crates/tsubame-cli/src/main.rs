@@ -49,6 +49,7 @@ USAGE:
     tsubame userdict remove <READING> <WORD>
     tsubame userdict list
     tsubame learning status|on|off|clear
+    tsubame live status|on|off|preset <NAME>|enter <MODE>|policy <SPEC>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -76,9 +77,10 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning: the user's own words, and what commits have taught.
-    Both are kept by the running engine host (tsubame-host); these commands
-    talk to it. docs/user-data.md says where the files are.
+userdict, learning, live: the user's own words, what commits have taught,
+    and live conversion. All are kept by the running engine host
+    (tsubame-host); these commands talk to it. docs/user-data.md says where
+    the files are.
   userdict import     Add the entries of a file exported by Google Japanese
                       Input or Mozc (tab-separated: reading, word, part of
                       speech, comment) and report what was done with them
@@ -92,6 +94,15 @@ userdict, learning: the user's own words, and what commits have taught.
   learning on|off     Off: nothing is learned and nothing learned is applied;
                       what was learned is kept
   learning clear      Forget everything that was learned
+  live status         Whether text converts while it is typed, and how
+                      (docs/live-conversion.md); what the host has measured
+  live on|off         Switch live conversion on or off [default: off]
+  live preset <NAME>  steady (the default), eager, calm; or held, raw
+  live enter <MODE>   What Enter does while part of the text is still kana:
+                      shown (commit what is on screen; the default),
+                      convert (convert it, then commit), twice (convert
+                      it; a second Enter commits)
+  live policy <SPEC>  A preset with settings changed, e.g. calm,pause=500
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
 
@@ -223,6 +234,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("userdict"), _) => userdata::userdict(&raw[1..]),
         (Some("learning"), _) => userdata::learning(&raw[1..]),
+        (Some("live"), _) => userdata::live(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),

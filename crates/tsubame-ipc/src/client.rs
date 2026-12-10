@@ -39,8 +39,8 @@ use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
-    LiveSettings, LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList,
-    Reply, Request, Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
+    LiveSettings, LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ,
+    PhraseList, Reply, Request, Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 

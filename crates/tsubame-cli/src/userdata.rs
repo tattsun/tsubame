@@ -1,5 +1,6 @@
-//! `tsubame userdict` and `tsubame learning`: the user's dictionary and what
-//! was learned from their commits.
+//! `tsubame userdict`, `tsubame learning` and `tsubame live`: the user's
+//! dictionary, what was learned from their commits, and the live conversion
+//! settings.
 //!
 //! Both are kept by the engine host, which holds them in memory and writes
 //! them to disk; these commands talk to the running host instead of editing
@@ -343,6 +344,108 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err("usage: tsubame learning status|on|off|clear".to_string()),
+    }
+}
+
+const LIVE_USAGE: &str =
+    "usage: tsubame live status|on|off|preset <NAME>|enter <shown|convert|twice>|policy <SPEC>";
+
+/// `tsubame live`: the live conversion settings of the running host.
+pub fn live(raw: &[String]) -> Result<(), String> {
+    let command = raw.first().map(String::as_str);
+    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
+    let argument = || -> Result<&str, String> {
+        match args.positional.as_slice() {
+            [one] => Ok(one.as_str()),
+            _ => Err(LIVE_USAGE.to_string()),
+        }
+    };
+    let client = || -> Result<Client, String> {
+        let client = connect(&args)?;
+        if client.protocol_version() < 4 {
+            return Err("the running tsubame-host is too old for live conversion".to_string());
+        }
+        Ok(client)
+    };
+    let change = |change: &dyn Fn(&mut proto::LiveSettings) -> Result<(), String>| {
+        let client = client()?;
+        let mut settings = client.live_settings().map_err(explain)?.settings;
+        change(&mut settings)?;
+        client
+            .set_live_settings(&settings)
+            .map_err(|error| match error {
+                ClientError::Host(ErrorCode::InvalidSetting) => {
+                    format!("the host refused the policy `{}`", settings.policy)
+                }
+                other => explain(other),
+            })?;
+        print_live(&client.live_settings().map_err(explain)?);
+        Ok(())
+    };
+    match command {
+        Some("status") if args.positional.is_empty() => {
+            print_live(&client()?.live_settings().map_err(explain)?);
+            Ok(())
+        }
+        Some(switch @ ("on" | "off")) if args.positional.is_empty() => change(&|settings| {
+            settings.enabled = switch == "on";
+            Ok(())
+        }),
+        Some("preset") => {
+            let name = argument()?;
+            if !tsubame_core::live::PRESETS.contains(&name) {
+                return Err(format!(
+                    "unknown preset `{name}` (presets: {})",
+                    tsubame_core::live::PRESETS.join(", ")
+                ));
+            }
+            change(&|settings| {
+                settings.policy = name.to_string();
+                Ok(())
+            })
+        }
+        Some("enter") => {
+            let name = argument()?;
+            let mode = proto::EnterMode::from_name(name)
+                .ok_or_else(|| format!("`{name}`: expected shown, convert or twice"))?;
+            change(&|settings| {
+                settings.enter = mode;
+                Ok(())
+            })
+        }
+        Some("policy") => {
+            let spec = argument()?;
+            // Checked here first, so that the message says what is wrong.
+            tsubame_core::live::Config::parse(spec)?;
+            change(&|settings| {
+                settings.policy = spec.to_string();
+                Ok(())
+            })
+        }
+        _ => Err(LIVE_USAGE.to_string()),
+    }
+}
+
+fn print_live(status: &proto::LiveStatus) {
+    let settings = &status.settings;
+    println!(
+        "live conversion     {}",
+        if settings.enabled { "on" } else { "off" }
+    );
+    println!("enter               {}", settings.enter.name());
+    println!("policy              {}", settings.policy);
+    if settings.enabled {
+        match status.patience_millis {
+            0 => println!("waits for the model no: the host converts without one"),
+            ms => println!(
+                "waits for the model {ms} ms at most (from {} answers measured)",
+                status.answers
+            ),
+        }
+        println!(
+            "a pause is          {} ms (from {} gaps between keys measured)",
+            status.pause_millis, status.gaps
+        );
     }
 }
 

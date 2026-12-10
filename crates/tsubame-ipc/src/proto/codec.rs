@@ -16,13 +16,12 @@ use std::fmt;
 use super::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EnterMode,
     EntryList, ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveSettings, LiveStatus,
-    MAX_CANDIDATES,
-    MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
-    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES,
-    MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES,
-    MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus,
-    Phrase, PhraseList, PieceState, Reply, Request, Segment, Setting, Status, TextList, Update,
-    UpdateSource, UserDataStatus, UserEntry, Want,
+    MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE,
+    MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES,
+    MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES,
+    MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES,
+    MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, PieceState, Reply, Request,
+    Segment, Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -1962,7 +1961,11 @@ mod tests {
             with(T_SET_LIVE_SETTINGS, &[2, 0, 0, 0]),
             with(T_SET_LIVE_SETTINGS, &[1, 0, 1, 0, b'\t']),
         ] {
-            assert_eq!(decode_request(&body), Err(DecodeError::InvalidValue), "{body:?}");
+            assert_eq!(
+                decode_request(&body),
+                Err(DecodeError::InvalidValue),
+                "{body:?}"
+            );
         }
         assert_eq!(
             decode_request(&with(T_EDIT, &[E_CARET, 1])),
@@ -2012,7 +2015,11 @@ mod tests {
             display(0, "あい", &[(2, 0, 2, "あい")]),
             display(3, "あい", &[(2, 0, 0, "あい")]),
         ] {
-            assert_eq!(decode_reply(&body), Err(DecodeError::InvalidValue), "{body:?}");
+            assert_eq!(
+                decode_reply(&body),
+                Err(DecodeError::InvalidValue),
+                "{body:?}"
+            );
         }
         let mut body = display(0, "", &[]);
         let count_at = body.len() - 2;
@@ -2045,12 +2052,12 @@ mod tests {
                 let body = std::fs::read(&path).unwrap();
                 let mut out = Vec::new();
                 if request {
-                    let (seq, message) = decode_request(&body)
-                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    let (seq, message) =
+                        decode_request(&body).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                     encode_request(seq, &message, &mut out).unwrap();
                 } else {
-                    let (seq, message) = decode_reply(&body)
-                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    let (seq, message) =
+                        decode_reply(&body).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                     encode_reply(seq, &message, &mut out).unwrap();
                 }
                 assert_eq!(out[FRAME_HEADER_LEN..], body[..], "{}", path.display());

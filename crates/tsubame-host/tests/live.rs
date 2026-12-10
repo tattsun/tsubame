@@ -116,7 +116,10 @@ fn live_conversion_is_off_until_it_is_switched_on() {
     assert_eq!(marked(&display), "-ねこが");
     assert!(!display.more);
     let display = client.edit(Edit::Insert("s".to_string())).unwrap();
-    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこが", "s"));
+    assert_eq!(
+        (display.reading.as_str(), display.pending.as_str()),
+        ("ねこが", "s")
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert!(client.take_display().is_none());
 
@@ -127,7 +130,10 @@ fn live_conversion_is_off_until_it_is_switched_on() {
     let texts: Vec<&str> = phrases.phrases.iter().map(|p| p.text.as_str()).collect();
     assert_eq!(texts.concat(), "猫が");
     let display = client.edit(Edit::Caret(3)).unwrap();
-    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこがs", ""));
+    assert_eq!(
+        (display.reading.as_str(), display.pending.as_str()),
+        ("ねこがs", "")
+    );
     client.cancel().unwrap();
     let composition = client.input("neko", Want::BEST).unwrap();
     assert_eq!(composition.candidates[0].text, "猫");
@@ -149,7 +155,9 @@ fn a_live_composition_converts_while_typing_and_when_the_user_pauses() {
     assert_eq!(marked(&display), "+猫 -が");
     assert!(display.more, "the pause is still to come");
     // The pause: the host converts the rest by itself and pushes it.
-    let display = pushed(&client, |display| !display.text().contains('が') || display.pieces.iter().all(|p| p.state != PieceState::Kana));
+    let display = pushed(&client, |display| {
+        !display.text().contains('が') || display.pieces.iter().all(|p| p.state != PieceState::Kana)
+    });
     assert_eq!(display.text(), "猫が");
     assert!(display.changed);
     assert!(!display.more);
@@ -175,7 +183,12 @@ fn keys_that_come_faster_than_anybody_types_are_converted_once_they_stop() {
     enable(&client, "steady,burst=15,pause=2000");
     // A test types in microseconds: a burst.
     let display = typed(&client, "nekogasakanawotaberu");
-    assert!(display.pieces.iter().all(|piece| piece.state == PieceState::Kana));
+    assert!(
+        display
+            .pieces
+            .iter()
+            .all(|piece| piece.state == PieceState::Kana)
+    );
     assert!(display.more);
     // Once the keys have stopped the burst is converted, all but the word
     // at the caret (no pause yet).
@@ -219,9 +232,15 @@ fn the_caret_moves_inside_the_composition_and_typing_goes_there() {
     // A pending key is settled where the caret leaves it.
     client.edit(Edit::Insert("n".to_string())).unwrap();
     let display = client.edit(Edit::Caret(0)).unwrap();
-    assert_eq!((display.reading.as_str(), display.pending.as_str()), ("ねこがたべるん", ""));
+    assert_eq!(
+        (display.reading.as_str(), display.pending.as_str()),
+        ("ねこがたべるん", "")
+    );
     let display = client.edit(Edit::Backspace).unwrap();
-    assert_eq!(display.reading, "ねこがたべるん", "nothing before the caret");
+    assert_eq!(
+        display.reading, "ねこがたべるん",
+        "nothing before the caret"
+    );
 
     // A reading set directly, with its caret.
     let display = client
@@ -312,7 +331,10 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
             refused,
             Err(ClientError::Host(ErrorCode::InvalidSetting))
         ));
-        assert_eq!(client.live_settings().unwrap().settings, LiveSettings::default());
+        assert_eq!(
+            client.live_settings().unwrap().settings,
+            LiveSettings::default()
+        );
         let wanted = LiveSettings {
             enabled: true,
             enter: EnterMode::Twice,
@@ -322,7 +344,10 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
         let path = user_dir(&fixture).join(LIVE_FILE);
         assert!(wait_for(WAIT, || path.exists()));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("enabled=on\nenter=twice\npolicy=calm,pause=500\n"), "{text}");
+        assert!(
+            text.contains("enabled=on\nenter=twice\npolicy=calm,pause=500\n"),
+            "{text}"
+        );
     }
     // A restarted host has them.
     {

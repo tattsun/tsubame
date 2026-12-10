@@ -41,8 +41,8 @@ use tsubame_ipc::proto::{
     PhraseList, PieceState, Reply, Request, Segment, Setting, Status, TextList, Update,
     UpdateSource, UserDataStatus, UserEntry, Want,
 };
-use tsubame_neural::Verified;
 use tsubame_ipc::transport::Connection;
+use tsubame_neural::Verified;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
@@ -820,7 +820,10 @@ impl State {
     fn display_reply(&mut self) -> Display {
         let mut display = self.display();
         if let Some(composing) = &mut self.live {
-            display.changed = composing.shown.as_ref().is_none_or(|old| !same(old, &display));
+            display.changed = composing
+                .shown
+                .as_ref()
+                .is_none_or(|old| !same(old, &display));
             composing.shown = Some(display.clone());
         }
         display
@@ -830,7 +833,11 @@ impl State {
     fn display_to_push(&mut self) -> Option<Display> {
         let display = self.display();
         let composing = self.live.as_mut()?;
-        if composing.shown.as_ref().is_some_and(|old| same(old, &display)) {
+        if composing
+            .shown
+            .as_ref()
+            .is_some_and(|old| same(old, &display))
+        {
             return None;
         }
         composing.shown = Some(Display {
@@ -934,7 +941,10 @@ impl State {
         let verification = self.verification(shared);
         let generation = self.generation;
         let core = self.core.as_mut().expect("the core exists");
-        let composing = self.live.as_mut().expect("the composition was just started");
+        let composing = self
+            .live
+            .as_mut()
+            .expect("the composition was just started");
         let now = Instant::now();
         if key {
             if let Some(last) = composing.last_key {
@@ -1454,7 +1464,18 @@ impl State {
             Request::LiveSettings => match shared.engine_state() {
                 // The settings are read with the user's data.
                 EngineState::Warming => Outcome::error(ErrorCode::NotReady),
-                _ => Outcome::reply(Reply::LiveSettings(shared.live.status())),
+                _ => {
+                    let mut status = shared.live.status();
+                    // Without a model nothing waits for one.
+                    if !shared
+                        .neural
+                        .as_ref()
+                        .is_some_and(|lane| lane.is_available())
+                    {
+                        status.patience_millis = 0;
+                    }
+                    Outcome::reply(Reply::LiveSettings(status))
+                }
             },
             Request::SetLiveSettings(settings) => {
                 if shared.engine_state() == EngineState::Warming {

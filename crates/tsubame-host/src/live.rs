@@ -281,11 +281,7 @@ pub(crate) fn decode(text: &str) -> LiveSettings {
                     settings.enter = mode;
                 }
             }
-            "policy" => {
-                if parse_policy(value).is_some() {
-                    settings.policy = value.to_string();
-                }
-            }
+            "policy" if parse_policy(value).is_some() => settings.policy = value.to_string(),
             _ => {}
         }
     }
@@ -435,7 +431,10 @@ mod tests {
         );
         assert_eq!(composing.ordered.len(), 1);
         assert_eq!(composing.answered(1, start), None);
-        assert_eq!(composing.answered(3, start + Duration::from_millis(80)), Some(Duration::from_millis(60)));
+        assert_eq!(
+            composing.answered(3, start + Duration::from_millis(80)),
+            Some(Duration::from_millis(60))
+        );
         assert!(!composing.expects_more());
     }
 }
