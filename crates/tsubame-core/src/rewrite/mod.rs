@@ -436,9 +436,20 @@ impl Rewriter {
     /// this stage cannot follow (the candidate is then left alone).
     fn runs(scene: &Scene<'_>, draft: &Draft) -> Option<Vec<Run>> {
         let pieces = &draft.pieces;
+        // A dictionary lists some numbers as plain nouns too (`三百`), and
+        // the search may have preferred that entry: a word that is numerals
+        // from end to end and is read as the number it writes is a number
+        // whatever its class.
+        let spelled_out = |piece: &Piece| {
+            numeral_prefix(&piece.surface) == piece.surface.len()
+                && number::written(&piece.surface).is_some_and(|number| {
+                    reads_as(&scene.chars[piece.start..piece.end], &number).is_some()
+                })
+        };
         let eligible = |piece: &Piece| {
             piece.surface.chars().next().is_some_and(|c| {
-                number::ascii_digit(c).is_some() || (piece.number && number::is_numeral(c))
+                number::ascii_digit(c).is_some()
+                    || (number::is_numeral(c) && (piece.number || spelled_out(piece)))
             })
         };
         // A number typed with its separators (`1,234`, `3.14`) is one

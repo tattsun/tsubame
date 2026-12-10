@@ -82,6 +82,8 @@ fn source() -> crate::dict::source::SourceData {
         ("あした", "明日", NOUN, 3000),
         ("ことし", "今年", NOUN, 3000),
         ("ふたり", "二人", NOUN, 3000),
+        // A number that the dictionary also lists as a plain noun.
+        ("ろくせん", "六千", NOUN, 2500),
         ("さんじ", "惨事", NOUN, 5500),
         ("あう", "会う", VERB, 3000),
         ("で", "で", PARTICLE, 400),
@@ -328,6 +330,11 @@ fn rule_4_number_forms_follow_the_candidate_they_are_forms_of() {
     assert_eq!(
         strs(&list(&mut session, "ふたり", 4)),
         ["二人", "2人", "２人", "ふたり"]
+    );
+    // A number that the dictionary lists as a noun is still a number.
+    assert_eq!(
+        strs(&list(&mut session, "ろくせん", 3)),
+        ["六千", "6000", "６０００"]
     );
     // Typed with separators.
     assert_eq!(
