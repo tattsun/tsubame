@@ -59,6 +59,10 @@ fn main() {
             verified_results_are_pushed_and_lead_the_candidates,
         ),
         (
+            "a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work",
+            a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work,
+        ),
+        (
             "a_reading_that_moved_on_is_abandoned",
             a_reading_that_moved_on_is_abandoned,
         ),
@@ -440,6 +444,38 @@ fn verified_results_are_pushed_and_lead_the_candidates() {
     assert_eq!(list.candidates[0].text, "猫");
     assert!(list.candidates.iter().all(|c| c.text != "ネコ"));
 
+    // A key that is not a kana yet is not the model's business: a new
+    // revision, whose answer already starts with the verified conversion
+    // of the kana before it, and nothing verified again.
+    let before = status(&client);
+    let pending = client.input("g", Want::top(2)).unwrap();
+    assert_eq!(
+        (pending.reading.as_str(), pending.pending.as_str()),
+        ("ねこg", "g")
+    );
+    assert_ne!(pending.revision, composition.revision);
+    let got: Vec<&str> = pending.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(got, ["ネコg", "猫g"]);
+    let list = client.candidates(Want::top(2), "").unwrap();
+    assert_eq!(list.candidates[0].text, "ネコg");
+    // Taking the key back gives the verified conversion as it was.
+    let back = client.backspace(Want::top(2)).unwrap();
+    let got: Vec<&str> = back.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        (back.reading.as_str(), &got[..]),
+        ("ねこ", &["ネコ", "猫"][..])
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let after = status(&client);
+    assert_eq!(
+        (after.verified, after.abandoned),
+        (before.verified, before.abandoned)
+    );
+    assert!(client.take_update().is_none());
+    // The kana it becomes is a new reading, answered by the dictionary.
+    let next = client.input("ga", Want::BEST).unwrap();
+    assert_eq!(next.candidates[0].text, "猫が");
+
     // A reading the oracle agrees with is confirmed: an update that says
     // the same as the draft.
     client.cancel().unwrap();
@@ -452,6 +488,37 @@ fn verified_results_are_pushed_and_lead_the_candidates() {
     assert!(after.changed >= 1, "{after:?}");
     assert!(after.last_micros > 0);
     assert_eq!(after.timeouts, 0);
+}
+
+fn a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:300"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    // The consonant arrives while the kana before it are being verified.
+    let composition = client.input("neko", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+    let pending = client.input("g", Want::BEST).unwrap();
+    assert_eq!(pending.candidates[0].text, "猫g");
+    assert_eq!(pending.revision, composition.revision.wrapping_add(1));
+
+    // The verification is neither abandoned nor started again, and its
+    // result is pushed for the reading as it is by then.
+    let update = update_for(&client, pending.revision);
+    assert_eq!(texts(&update)[..2], ["ネコg", "猫g"]);
+    let after = status(&client);
+    assert_eq!((after.verified, after.abandoned), (1, 0), "{after:?}");
+
+    // The same when the key completes a kana while the model is busy:
+    // that is a new reading, and the old one's verification is dropped.
+    let next = client.input("a", Want::BEST).unwrap();
+    assert_eq!(next.reading, "ねこが");
+    let update = update_for(&client, next.revision);
+    // (The oracle has no opinion on this reading: the draft is confirmed.)
+    assert_eq!(update.candidates[0].text, "猫が");
+    let after = status(&client);
+    assert_eq!((after.verified, after.abandoned), (2, 0), "{after:?}");
 }
 
 fn a_reading_that_moved_on_is_abandoned() {
@@ -903,7 +970,11 @@ fn verification_does_not_undo_what_the_user_taught() {
     let teach = |client: &Client| {
         client.set_reading("さかな", Want::BEST).unwrap();
         client.commit("肴").unwrap();
-        let composition = typed(client, "sakana");
+        // In one request: the oracle agrees with every draft it has no
+        // opinion about, and what it agreed with for `さ` and `さか` would
+        // be carried into this reading. That is the loop's business
+        // (tested in `tsubame-neural`), not what this test is about.
+        let composition = client.input("sakana", Want::BEST).unwrap();
         assert_eq!(
             composition.candidates[0].text, "肴",
             "the dictionary lane learned"

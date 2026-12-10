@@ -13,11 +13,19 @@
 //! application is being typed into.
 //!
 //! The loop that turns those answers into a result (`tsubame_neural`'s
-//! verifier) runs here, on one thread of the host, against the lattice of
-//! the connection that asked. So the result is always a path through the
-//! lattice the dictionary lane built, with the user's dictionary and what
-//! they taught in it, and the inference process, whatever it says, can only
-//! choose between conversions the host would have offered anyway.
+//! verifier) runs here, on one thread of the host, against a lattice of
+//! the reading of the connection that asked: the lane's own, built from
+//! what the connection's is built from (the dictionary, the user's
+//! dictionary and what they taught, the text before the cursor). So the
+//! result is always a path through a lattice the dictionary lane would
+//! build, and the inference process, whatever it says, can only choose
+//! between conversions the host could have offered anyway (plus the few
+//! words the loop admits after deriving their reading itself).
+//!
+//! What is verified is the kana of the composition. Keys that are not a
+//! kana yet (the `k` of a `か` to come) are left out: they neither start a
+//! verification nor end the one that is running, and the verified
+//! conversion of the kana before them is shown with them appended.
 //!
 //! # What a frontend sees
 //!
@@ -41,8 +49,8 @@
 //! | the machine is busy right now | a verification is abandoned when its time is up; after a few in a row the lane rests |
 //!
 //! In every case the dictionary lane is untouched: it never waits for this
-//! thread, and this thread holds a connection's lock only for the
-//! microseconds a lattice search takes.
+//! thread, and this thread takes a connection's lock only to hand over a
+//! finished result.
 //!
 //! Nothing here sleeps on a timer while the user is not typing: a model
 //! that is missing is looked for again when a key is pressed, not every
@@ -57,16 +65,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use tsubame_core::{Dictionary, Entry, Position, Session};
 use tsubame_ipc::proto::{NeuralState, NeuralStatus};
 use tsubame_ipc::transport::Connection;
 use tsubame_ipc::worker::Worker;
 use tsubame_neural::wire::StartFailure;
 use tsubame_neural::{
-    DEFAULT_MODEL, Fault, Interrupter, ModelSpec, RemoteOptions, RemoteScorer, StartError, Status,
-    Verifier, VerifyOptions, VerifyRequest,
+    DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, RemoteOptions, RemoteScorer, StartError,
+    Status, Verifier, VerifyOptions, VerifyRequest,
 };
 
-use crate::conn::{Conn, ConnLattice};
+use crate::conn::Conn;
 use crate::event::Event;
 use crate::{Shared, lock};
 
@@ -188,8 +197,52 @@ impl NeuralOptions {
 
 /// A reading to verify, as handed over by a connection.
 pub(crate) struct NeuralRequest {
+    /// The kana of the composition; see `conn::lane_part`.
     pub reading: String,
-    pub left_context: String,
+    /// What is before the cursor, as the connection's session knows it.
+    pub position: Position,
+}
+
+/// The lane's own lattice of a connection's reading, as the verification
+/// loop sees it.
+///
+/// The loop runs on another thread than the one that answers the frontend,
+/// and the frontend types on while it runs. The loop therefore searches a
+/// lattice of its own, built from what the connection's is built from (the
+/// dictionary, the user's data, the text before the cursor and the class of
+/// the word there), and never holds the connection's lock: a keystroke is
+/// answered as fast with a verification running as without. The lattice is
+/// stale as soon as the connection has moved on, and the loop gives up.
+struct LaneLattice<'a> {
+    session: &'a mut Session,
+    conn: &'a Conn,
+    generation: u64,
+}
+
+impl Lattice for LaneLattice<'_> {
+    fn dictionary(&self) -> Arc<Dictionary> {
+        Lattice::dictionary(&*self.session)
+    }
+
+    fn best(&mut self) -> Option<tsubame_core::Candidate> {
+        Lattice::best(self.session)
+    }
+
+    fn constrained(&mut self, prefix: &str) -> Option<tsubame_core::Candidate> {
+        Lattice::constrained(self.session, prefix)
+    }
+
+    fn add_word(&mut self, start: usize, end: usize, surface: &str, class: Entry) -> bool {
+        Lattice::add_word(self.session, start, end, surface, class)
+    }
+
+    fn taught(&mut self, reading: &str, surface: &str) -> i32 {
+        Lattice::taught(self.session, reading, surface)
+    }
+
+    fn is_stale(&mut self) -> bool {
+        self.conn.is_outdated(self.generation)
+    }
 }
 
 struct Job {
@@ -646,6 +699,12 @@ impl NeuralLane {
         }
         let interrupter = scorer.interrupter();
         let mut verifier = Verifier::new(Arc::clone(&dictionary), scorer, options);
+        // The lane's lattice: the same dictionary and the same user data as
+        // every connection's. It never commits, so it never learns.
+        let mut session = match shared.store() {
+            Some(store) => Session::with_user_data(Arc::clone(&store.user)),
+            None => Session::new(Arc::clone(&dictionary)),
+        };
         {
             let mut inner = lock(&self.inner);
             inner.interrupter = Some(interrupter);
@@ -675,21 +734,28 @@ impl NeuralLane {
                     };
                 }
             };
-            if last_conn != Some(job.conn.id) {
+            if last_conn != Some(job.conn.id) || session.position() != job.request.position {
                 // What was confirmed for one composition says nothing
-                // about another connection's.
+                // about another's, and the words added to one are not
+                // words of another.
                 verifier.reset();
+                session.set_reading("");
                 last_conn = Some(job.conn.id);
             }
             let request = VerifyRequest {
                 revision: job.generation,
-                left_context: job.request.left_context,
+                left_context: job.request.position.left_context().to_string(),
                 reading: job.request.reading,
             };
             let began = Instant::now();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut lattice =
-                    ConnLattice::new(&job.conn, job.generation, Arc::clone(&dictionary));
+                session.set_position(&job.request.position);
+                session.set_reading(&request.reading);
+                let mut lattice = LaneLattice {
+                    session: &mut session,
+                    conn: &job.conn,
+                    generation: job.generation,
+                };
                 verifier.verify_on(&mut lattice, &request)
             }));
             lock(&self.inner).running = None;
@@ -709,7 +775,13 @@ impl NeuralLane {
                     served = true;
                     let changed = verified.changed();
                     let delivered = verified.candidate.is_some_and(|candidate| {
-                        job.conn.deliver_verified(shared, job.generation, candidate)
+                        job.conn.deliver_verified(
+                            shared,
+                            job.generation,
+                            &request.reading,
+                            candidate,
+                            &session.added_words(),
+                        )
                     });
                     let mut inner = lock(&self.inner);
                     let status = &mut inner.status;

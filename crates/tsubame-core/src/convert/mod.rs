@@ -187,6 +187,58 @@ struct Context {
     anchor: String,
 }
 
+/// Where a composition stands in the text: what is before the cursor and,
+/// if the session knows it, the class of the word there.
+///
+/// Taken from one session ([`Session::position`]) and given to another
+/// ([`Session::set_position`]) it makes the second convert a reading exactly
+/// as the first does, without the second having committed anything. The
+/// engine host uses it to verify a connection's conversion on a lattice of
+/// its own, off the thread that answers keystrokes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Position {
+    left_context: String,
+    context: Option<Context>,
+}
+
+/// The context is what the user typed: its size only.
+impl std::fmt::Debug for Position {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Position")
+            .field("left_context_bytes", &self.left_context.len())
+            .field("knows_left_class", &self.context.is_some())
+            .finish()
+    }
+}
+
+impl Position {
+    /// The text before the cursor.
+    pub fn left_context(&self) -> &str {
+        &self.left_context
+    }
+}
+
+/// A word that was added to a reading with [`Session::add_word`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AddedWord {
+    /// The word covers characters `start..end` of the reading.
+    pub start: usize,
+    pub end: usize,
+    pub surface: String,
+    pub class: Entry,
+}
+
+/// The word may be something the user typed: where it is, not what it is.
+impl std::fmt::Debug for AddedWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddedWord")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("surface_bytes", &self.surface.len())
+            .finish()
+    }
+}
+
 /// What the last commit changed, kept so that it can be taken back.
 #[derive(Clone)]
 struct LastCommit {
@@ -354,6 +406,28 @@ impl Session {
         &self.left_context
     }
 
+    /// Where this session's composition stands; see [`Position`].
+    pub fn position(&self) -> Position {
+        Position {
+            left_context: self.left_context.clone(),
+            context: self.context.clone(),
+        }
+    }
+
+    /// Puts this session where another one stands: the same text before
+    /// the cursor and the same knowledge of the class of the word there.
+    /// The reading is kept and converted again from that class if it
+    /// differs. Nothing that could be taken back is carried over.
+    pub fn set_position(&mut self, position: &Position) {
+        if self.left_context != position.left_context {
+            self.left_context.clear();
+            self.left_context.push_str(&position.left_context);
+        }
+        if self.context != position.context {
+            self.set_context(position.context.clone());
+        }
+    }
+
     /// Whether the session knows the class of the word before the cursor.
     pub fn knows_left_class(&self) -> bool {
         self.context.is_some()
@@ -484,6 +558,29 @@ impl Session {
             right_id: class.right_id,
             cost: i32::from(class.cost),
         })
+    }
+
+    /// The words that were added to the current reading and are still part
+    /// of it, in the order they were added. Given to
+    /// [`Session::add_word`] of another session with the same reading (or a
+    /// longer one that starts with it), they make that session able to
+    /// produce what this one produces.
+    pub fn added_words(&self) -> Vec<AddedWord> {
+        self.lattice
+            .extras_within(self.lattice.len())
+            .into_iter()
+            .map(|word| AddedWord {
+                start: word.start as usize,
+                end: word.end as usize,
+                surface: word.surface,
+                class: Entry {
+                    left_id: word.left_id,
+                    right_id: word.right_id,
+                    // It was an `i16` when it was added.
+                    cost: i16::try_from(word.cost).unwrap_or(i16::MAX),
+                },
+            })
+            .collect()
     }
 
     /// The best candidate for the current reading, or `None` if it is empty.

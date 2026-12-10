@@ -377,6 +377,48 @@ fn a_private_session_learns_and_keeps_nothing() {
 }
 
 #[test]
+fn another_session_can_be_put_where_one_stands() {
+    let dict = mini_dict();
+    let mut typing = Session::new(Arc::clone(&dict));
+    let mut other = Session::new(Arc::clone(&dict));
+    other.set_reading("わ");
+    assert_eq!(other.best().unwrap().text, "輪");
+
+    // The first commits a noun; the second, told where the first stands,
+    // converts as after a noun without having committed anything.
+    typing.set_reading("にわとり");
+    assert!(typing.commit("鶏").recognized);
+    let position = typing.position();
+    assert_eq!(position.left_context(), "鶏");
+    assert!(!format!("{position:?}").contains('鶏'));
+    other.set_position(&position);
+    assert!(other.knows_left_class());
+    assert_eq!(other.left_context(), "鶏");
+    // The reading it already had is converted again from that class.
+    assert_eq!(other.best().unwrap().text, "わ");
+    for reading in READINGS {
+        typing.set_reading(reading);
+        other.set_reading(reading);
+        let (a, b) = (typing.candidates(3), other.candidates(3));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!((&a.text, a.cost), (&b.text, b.cost), "{reading}");
+        }
+    }
+    assert!(
+        !other.undo_commit(),
+        "nothing to take back was carried over"
+    );
+
+    // And back to the beginning of a sentence.
+    typing.set_left_context("庭には二羽鶏。");
+    other.set_position(&typing.position());
+    assert!(!other.knows_left_class());
+    assert_eq!(best(&mut other, "わ"), "輪");
+    assert_eq!(other.position(), typing.position());
+}
+
+#[test]
 fn the_class_of_the_committed_word_is_the_left_context() {
     let dict = mini_dict();
     let mut session = Session::new(Arc::clone(&dict));

@@ -55,6 +55,12 @@ serve: listen for frontends of the current user and convert for them
                                 [default: half the processors, at most 4]
         --neural-budget-ms <MS> Time one verification may take; 0: no limit
                                 [default: 500]
+        --neural-shown-after-ms <MS>
+                                A verified conversion counts as seen by the
+                                user once the frontend has had it this long
+                                [default: 250]
+        --neural-ignore-taught  Experiments only: let the model overrule what
+                                the user taught
         --user-data-dir <DIR>   Where the user dictionary and the learning
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
@@ -93,6 +99,8 @@ struct Args {
     model: Option<String>,
     neural_threads: Option<usize>,
     neural_budget_ms: Option<u64>,
+    neural_shown_after_ms: Option<u64>,
+    neural_ignore_taught: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
     quiet: bool,
@@ -140,6 +148,10 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--neural-budget-ms" => {
                 args.neural_budget_ms = Some(number(name, value(name)?)?);
             }
+            "--neural-shown-after-ms" => {
+                args.neural_shown_after_ms = Some(number(name, value(name)?)?);
+            }
+            "--neural-ignore-taught" => args.neural_ignore_taught = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
             "-q" | "--quiet" => args.quiet = true,
@@ -290,6 +302,13 @@ fn neural_options(args: &Args) -> Option<NeuralOptions> {
     }
     if let Some(budget) = args.neural_budget_ms {
         options.budget = (budget > 0).then(|| Duration::from_millis(budget));
+    }
+    if let Some(millis) = args.neural_shown_after_ms {
+        options.shown_after = Duration::from_millis(millis);
+    }
+    if args.neural_ignore_taught {
+        options.verify.taught_margin = options.verify.min_margin;
+        options.verify.refuse_corrected = false;
     }
     Some(options)
 }
