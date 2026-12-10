@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Oldest Rust the workspace promises to build with (`rust-version`).
+  MSRV: "1.88.0"
+
+jobs:
+  lint-and-test:
+    name: fmt, clippy, tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Minimum supported Rust version
+        run: |
+          rustup toolchain install "$MSRV" --profile minimal --no-self-update
+          cargo "+$MSRV" check --workspace --all-targets --locked
+
+  build-and-test:
+    name: build + tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  benchmarks:
+    name: accuracy + latency benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # The data is pinned by commit and checksum inside the script, so the
+      # script's hash identifies it. A restored cache is still re-verified
+      # file by file by the script itself.
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/ajimee
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Fetch pinned data
+        run: scripts/fetch-data.sh data
+      - name: Build
+        run: cargo build --release --locked -p tsubame-cli
+      - name: Build the dictionary
+        run: |
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame dict info data/tsubame.dic --verify
+      - name: Accuracy (AJIMEE-Bench)
+        run: |
+          # Fails the job if accuracy drops below the floor; raise the floor
+          # when accuracy improves.
+          target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
+            --fail-under 53 | tee accuracy.txt
+      - name: Latency
+        run: |
+          target/release/tsubame bench latency --data data/ajimee/evaluation_items.json \
+            | tee latency.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Accuracy'
+            echo '```'
+            cat accuracy.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### Latency (shared CI runner; expect noise)'
+            echo '```'
+            cat latency.txt 2>/dev/null || echo 'not run'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  dependencies:
+    name: licenses + advisories (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --all-features --locked
