@@ -14,10 +14,12 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, EngineState, ErrorCode, FRAME_HEADER_LEN, HELLO_MAGIC,
-    MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES,
-    MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES, MAX_SEGMENTS, MAX_TEXT_BYTES,
-    MAX_VERSION_BYTES, Reply, Request, Segment, Setting, Status, Update, UpdateSource, Want,
+    Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FRAME_HEADER_LEN,
+    FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
+    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
+    MAX_KEYS_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_ROMAJI_TABLE_BYTES,
+    MAX_SEGMENTS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, Phrase, PhraseList, Reply, Request, Segment,
+    Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -31,6 +33,16 @@ const T_COMMIT: u8 = 0x14;
 const T_CANCEL: u8 = 0x15;
 const T_SET_LEFT_CONTEXT: u8 = 0x16;
 const T_CONFIGURE: u8 = 0x17;
+// Protocol 2.
+const T_UNDO_COMMIT: u8 = 0x18;
+const T_PHRASES: u8 = 0x19;
+const T_PHRASE_CANDIDATES: u8 = 0x1a;
+const T_USER_DATA: u8 = 0x20;
+const T_SET_LEARNING: u8 = 0x21;
+const T_CLEAR_LEARNING: u8 = 0x22;
+const T_ADD_ENTRY: u8 = 0x23;
+const T_REMOVE_ENTRY: u8 = 0x24;
+const T_LIST_ENTRIES: u8 = 0x25;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -38,16 +50,28 @@ const T_STATUS_REPLY: u8 = 0x82;
 const T_COMPOSITION: u8 = 0x90;
 const T_CANDIDATE_LIST: u8 = 0x91;
 const T_ACK: u8 = 0x92;
+// Protocol 2.
+const T_PHRASE_LIST: u8 = 0x93;
+const T_TEXT_LIST: u8 = 0x94;
+const T_COUNT: u8 = 0x95;
+const T_ENTRY_LIST: u8 = 0x96;
+const T_USER_DATA_STATUS: u8 = 0x97;
 const T_UPDATE: u8 = 0xa0;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.
 const S_LATE_UPDATES: u8 = 1;
 const S_ROMAJI_TABLE: u8 = 2;
+const S_SECURE_INPUT: u8 = 3;
 
 const FLAG_SEGMENTS: u8 = 0x01;
 const FLAG_TRUNCATED: u8 = 0x01;
 const FLAG_LAST: u8 = 0x02;
+const FLAG_HAS_TEXT: u8 = 0x01;
+const FLAG_FOUND: u8 = 0x01;
+const FLAG_AVAILABLE: u8 = 0x01;
+const FLAG_LEARNING: u8 = 0x02;
+const FLAG_SECURE: u8 = 0x04;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -195,6 +219,37 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn fixed(&mut self, fixed: &[FixedPhrase]) -> Result<(), EncodeError> {
+        if fixed.len() > MAX_PHRASES {
+            return Err(EncodeError::FieldTooLong("fixed"));
+        }
+        self.u16(fixed.len() as u16);
+        for phrase in fixed {
+            if phrase.chars == 0 {
+                return Err(EncodeError::InvalidValue("fixed.chars"));
+            }
+            self.u16(phrase.chars);
+            match &phrase.text {
+                Some(text) => {
+                    self.u8(FLAG_HAS_TEXT);
+                    self.string("fixed.text", text, MAX_TEXT_BYTES)?;
+                }
+                None => self.u8(0),
+            }
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, entry: &UserEntry) -> Result<(), EncodeError> {
+        if !entry.is_valid() {
+            return Err(EncodeError::InvalidValue("entry"));
+        }
+        self.string("entry.reading", &entry.reading, MAX_ENTRY_FIELD_BYTES)?;
+        self.string("entry.word", &entry.word, MAX_ENTRY_FIELD_BYTES)?;
+        self.string("entry.pos", &entry.pos, MAX_ENTRY_POS_BYTES)?;
+        self.string("entry.comment", &entry.comment, MAX_ENTRY_FIELD_BYTES)
+    }
+
     fn finish(self) -> Result<(), EncodeError> {
         let body = self.out.len() - self.start - FRAME_HEADER_LEN;
         if body > MAX_FRAME_LEN {
@@ -272,6 +327,35 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
                 w.u8(S_ROMAJI_TABLE);
                 w.string("romaji table", table, MAX_ROMAJI_TABLE_BYTES)
             }
+            Setting::SecureInput(on) => {
+                w.u8(S_SECURE_INPUT);
+                w.u8(u8::from(*on));
+                Ok(())
+            }
+        }),
+        Request::UndoCommit => framed(out, T_UNDO_COMMIT, seq, |_| Ok(())),
+        Request::Phrases { fixed } => framed(out, T_PHRASES, seq, |w| w.fixed(fixed)),
+        Request::PhraseCandidates { fixed, count } => framed(out, T_PHRASE_CANDIDATES, seq, |w| {
+            if usize::from(*count) > MAX_CANDIDATES {
+                return Err(EncodeError::FieldTooLong("count"));
+            }
+            w.u8(*count);
+            w.fixed(fixed)
+        }),
+        Request::UserData => framed(out, T_USER_DATA, seq, |_| Ok(())),
+        Request::SetLearning { on } => framed(out, T_SET_LEARNING, seq, |w| {
+            w.u8(u8::from(*on));
+            Ok(())
+        }),
+        Request::ClearLearning => framed(out, T_CLEAR_LEARNING, seq, |_| Ok(())),
+        Request::AddEntry(entry) => framed(out, T_ADD_ENTRY, seq, |w| w.entry(entry)),
+        Request::RemoveEntry { reading, word } => framed(out, T_REMOVE_ENTRY, seq, |w| {
+            w.string("reading", reading, MAX_ENTRY_FIELD_BYTES)?;
+            w.string("word", word, MAX_ENTRY_FIELD_BYTES)
+        }),
+        Request::ListEntries { start } => framed(out, T_LIST_ENTRIES, seq, |w| {
+            w.u32(*start);
+            Ok(())
         }),
     }
 }
@@ -329,11 +413,106 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u8(flags);
             w.candidates(&update.candidates)
         }),
+        Reply::Phrases(list) => framed(out, T_PHRASE_LIST, seq, |w| {
+            if list.phrases.len() > MAX_PHRASES {
+                return Err(EncodeError::FieldTooLong("phrases"));
+            }
+            if !list.found && !list.phrases.is_empty() {
+                return Err(EncodeError::InvalidValue("phrases"));
+            }
+            w.u32(list.revision);
+            w.u8(if list.found { FLAG_FOUND } else { 0 });
+            w.u16(list.phrases.len() as u16);
+            for phrase in &list.phrases {
+                w.string("phrase.reading", &phrase.reading, MAX_TEXT_BYTES)?;
+                w.string("phrase.text", &phrase.text, MAX_TEXT_BYTES)?;
+            }
+            Ok(())
+        }),
+        Reply::Texts(list) => framed(out, T_TEXT_LIST, seq, |w| {
+            if list.texts.len() > MAX_CANDIDATES {
+                return Err(EncodeError::FieldTooLong("texts"));
+            }
+            w.u32(list.revision);
+            w.u8(if list.truncated { FLAG_TRUNCATED } else { 0 });
+            w.u8(list.texts.len() as u8);
+            for text in &list.texts {
+                w.string("text", text, MAX_TEXT_BYTES)?;
+            }
+            Ok(())
+        }),
+        Reply::Count { count } => framed(out, T_COUNT, seq, |w| {
+            w.u32(*count);
+            Ok(())
+        }),
+        Reply::Entries(list) => framed(out, T_ENTRY_LIST, seq, |w| {
+            if list.entries.len() > MAX_ENTRIES_PER_MESSAGE {
+                return Err(EncodeError::FieldTooLong("entries"));
+            }
+            w.u32(list.total);
+            w.u32(list.start);
+            w.u16(list.entries.len() as u16);
+            for entry in &list.entries {
+                w.entry(entry)?;
+            }
+            Ok(())
+        }),
+        Reply::UserData(status) => framed(out, T_USER_DATA_STATUS, seq, |w| {
+            let mut flags = 0;
+            if status.available {
+                flags |= FLAG_AVAILABLE;
+            }
+            if status.learning {
+                flags |= FLAG_LEARNING;
+            }
+            if status.secure_input {
+                flags |= FLAG_SECURE;
+            }
+            w.u8(flags);
+            w.u32(status.entries);
+            w.u32(status.lessons);
+            Ok(())
+        }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
             Ok(())
         }),
     }
+}
+
+/// Encoded size of one user-dictionary entry.
+pub fn entry_len(entry: &UserEntry) -> usize {
+    8 + entry.reading.len() + entry.word.len() + entry.pos.len() + entry.comment.len()
+}
+
+/// Body bytes of a [`Reply::Entries`] besides its entries.
+pub const ENTRY_LIST_OVERHEAD: usize = 5 + 4 + 4 + 2;
+/// Body bytes of a [`Reply::Phrases`] besides its phrases.
+pub const PHRASE_LIST_OVERHEAD: usize = 5 + 4 + 1 + 2;
+/// Body bytes of a [`Reply::Texts`] besides its texts.
+pub const TEXT_LIST_OVERHEAD: usize = 5 + 4 + 1 + 1;
+
+/// Encoded size of one phrase of a [`Reply::Phrases`].
+pub fn phrase_len(phrase: &Phrase) -> usize {
+    4 + phrase.reading.len() + phrase.text.len()
+}
+
+/// Shortens `texts` so that a [`Reply::Texts`] holding them fits in a frame,
+/// and returns whether anything was dropped.
+pub fn fit_texts(texts: &mut Vec<String>) -> bool {
+    let mut used = TEXT_LIST_OVERHEAD;
+    let mut keep = 0;
+    for text in texts.iter().take(MAX_CANDIDATES) {
+        let len = 2 + text.len();
+        if text.len() > MAX_TEXT_BYTES || used + len > MAX_FRAME_LEN {
+            break;
+        }
+        used += len;
+        keep += 1;
+    }
+    let dropped = keep < texts.len();
+    texts.truncate(keep);
+    dropped
 }
 
 fn state_to_wire(state: EngineState) -> u8 {
@@ -515,6 +694,45 @@ impl<'a> Reader<'a> {
         Ok(candidates)
     }
 
+    fn fixed(&mut self) -> Result<Vec<FixedPhrase>, DecodeError> {
+        let count = usize::from(self.u16()?);
+        if count > MAX_PHRASES {
+            return Err(DecodeError::TooLong);
+        }
+        // A fixed phrase is at least 3 bytes: a count the remaining bytes
+        // cannot hold is rejected before allocating for it.
+        if count > self.bytes.len() / 3 {
+            return Err(DecodeError::Truncated);
+        }
+        let mut fixed = Vec::with_capacity(count);
+        for _ in 0..count {
+            let chars = self.u16()?;
+            if chars == 0 {
+                return Err(DecodeError::InvalidValue);
+            }
+            let text = if self.flags(FLAG_HAS_TEXT)? & FLAG_HAS_TEXT != 0 {
+                Some(self.string(MAX_TEXT_BYTES)?)
+            } else {
+                None
+            };
+            fixed.push(FixedPhrase { chars, text });
+        }
+        Ok(fixed)
+    }
+
+    fn entry(&mut self) -> Result<UserEntry, DecodeError> {
+        let entry = UserEntry {
+            reading: self.string(MAX_ENTRY_FIELD_BYTES)?,
+            word: self.string(MAX_ENTRY_FIELD_BYTES)?,
+            pos: self.string(MAX_ENTRY_POS_BYTES)?,
+            comment: self.string(MAX_ENTRY_FIELD_BYTES)?,
+        };
+        if !entry.is_valid() {
+            return Err(DecodeError::InvalidValue);
+        }
+        Ok(entry)
+    }
+
     fn finish(self) -> Result<(), DecodeError> {
         if self.bytes.is_empty() {
             Ok(())
@@ -589,8 +807,30 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             S_ROMAJI_TABLE => {
                 Request::Configure(Setting::RomajiTable(r.string(MAX_ROMAJI_TABLE_BYTES)?))
             }
+            S_SECURE_INPUT => Request::Configure(Setting::SecureInput(r.boolean()?)),
             _ => return Err(DecodeError::UnknownSetting { seq }),
         },
+        T_UNDO_COMMIT => Request::UndoCommit,
+        T_PHRASES => Request::Phrases { fixed: r.fixed()? },
+        T_PHRASE_CANDIDATES => {
+            let count = r.u8()?;
+            if usize::from(count) > MAX_CANDIDATES {
+                return Err(DecodeError::TooLong);
+            }
+            Request::PhraseCandidates {
+                fixed: r.fixed()?,
+                count,
+            }
+        }
+        T_USER_DATA => Request::UserData,
+        T_SET_LEARNING => Request::SetLearning { on: r.boolean()? },
+        T_CLEAR_LEARNING => Request::ClearLearning,
+        T_ADD_ENTRY => Request::AddEntry(r.entry()?),
+        T_REMOVE_ENTRY => Request::RemoveEntry {
+            reading: r.string(MAX_ENTRY_FIELD_BYTES)?,
+            word: r.string(MAX_ENTRY_FIELD_BYTES)?,
+        },
+        T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -646,6 +886,83 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 truncated: flags & FLAG_TRUNCATED != 0,
                 last: flags & FLAG_LAST != 0,
                 candidates: r.candidates()?,
+            })
+        }
+        T_PHRASE_LIST => {
+            let revision = r.u32()?;
+            let found = r.flags(FLAG_FOUND)? & FLAG_FOUND != 0;
+            let count = usize::from(r.u16()?);
+            if count > MAX_PHRASES {
+                return Err(DecodeError::TooLong);
+            }
+            if !found && count != 0 {
+                return Err(DecodeError::InvalidValue);
+            }
+            // A phrase is at least 4 bytes.
+            if count > r.bytes.len() / 4 {
+                return Err(DecodeError::Truncated);
+            }
+            let mut phrases = Vec::with_capacity(count);
+            for _ in 0..count {
+                phrases.push(Phrase {
+                    reading: r.string(MAX_TEXT_BYTES)?,
+                    text: r.string(MAX_TEXT_BYTES)?,
+                });
+            }
+            Reply::Phrases(PhraseList {
+                revision,
+                found,
+                phrases,
+            })
+        }
+        T_TEXT_LIST => {
+            let revision = r.u32()?;
+            let truncated = r.flags(FLAG_TRUNCATED)? & FLAG_TRUNCATED != 0;
+            let count = usize::from(r.u8()?);
+            if count > MAX_CANDIDATES {
+                return Err(DecodeError::TooLong);
+            }
+            let mut texts = Vec::with_capacity(count);
+            for _ in 0..count {
+                texts.push(r.string(MAX_TEXT_BYTES)?);
+            }
+            Reply::Texts(TextList {
+                revision,
+                texts,
+                truncated,
+            })
+        }
+        T_COUNT => Reply::Count { count: r.u32()? },
+        T_ENTRY_LIST => {
+            let total = r.u32()?;
+            let start = r.u32()?;
+            let count = usize::from(r.u16()?);
+            if count > MAX_ENTRIES_PER_MESSAGE {
+                return Err(DecodeError::TooLong);
+            }
+            // An entry is at least 10 bytes (two of its strings are not
+            // empty).
+            if count > r.bytes.len() / 10 {
+                return Err(DecodeError::Truncated);
+            }
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                entries.push(r.entry()?);
+            }
+            Reply::Entries(EntryList {
+                total,
+                start,
+                entries,
+            })
+        }
+        T_USER_DATA_STATUS => {
+            let flags = r.flags(FLAG_AVAILABLE | FLAG_LEARNING | FLAG_SECURE)?;
+            Reply::UserData(UserDataStatus {
+                available: flags & FLAG_AVAILABLE != 0,
+                learning: flags & FLAG_LEARNING != 0,
+                secure_input: flags & FLAG_SECURE != 0,
+                entries: r.u32()?,
+                lessons: r.u32()?,
             })
         }
         T_ERROR => Reply::Error(ErrorCode::from_wire(r.u16()?)),
@@ -720,7 +1037,51 @@ mod tests {
             },
             Request::Configure(Setting::LateUpdates(Want::top(5))),
             Request::Configure(Setting::RomajiTable("ka\tか\nkk\tっ\tk\n".to_string())),
+            Request::Configure(Setting::SecureInput(true)),
+            Request::Configure(Setting::SecureInput(false)),
+            Request::UndoCommit,
+            Request::Phrases { fixed: Vec::new() },
+            Request::Phrases {
+                fixed: vec![
+                    FixedPhrase {
+                        chars: 4,
+                        text: Some("今日は".to_string()),
+                    },
+                    FixedPhrase {
+                        chars: 2,
+                        text: None,
+                    },
+                ],
+            },
+            Request::PhraseCandidates {
+                fixed: vec![FixedPhrase {
+                    chars: 65_535,
+                    text: None,
+                }],
+                count: 64,
+            },
+            Request::UserData,
+            Request::SetLearning { on: true },
+            Request::SetLearning { on: false },
+            Request::ClearLearning,
+            Request::AddEntry(entry("つばめ", "燕", "名詞", "鳥")),
+            Request::AddEntry(entry("あ", "亜", "", "")),
+            Request::RemoveEntry {
+                reading: "つばめ".to_string(),
+                word: "燕".to_string(),
+            },
+            Request::ListEntries { start: 0 },
+            Request::ListEntries { start: u32::MAX },
         ]
+    }
+
+    fn entry(reading: &str, word: &str, pos: &str, comment: &str) -> UserEntry {
+        UserEntry {
+            reading: reading.to_string(),
+            word: word.to_string(),
+            pos: pos.to_string(),
+            comment: comment.to_string(),
+        }
     }
 
     pub(crate) fn sample_replies() -> Vec<Reply> {
@@ -768,6 +1129,51 @@ mod tests {
             }),
             Reply::Error(ErrorCode::NotReady),
             Reply::Error(ErrorCode::Other(4242)),
+            Reply::Error(ErrorCode::UserDataUnavailable),
+            Reply::Phrases(PhraseList {
+                revision: 3,
+                found: true,
+                phrases: vec![
+                    Phrase {
+                        reading: "きょうは".to_string(),
+                        text: "今日は".to_string(),
+                    },
+                    Phrase {
+                        reading: "いい".to_string(),
+                        text: "いい".to_string(),
+                    },
+                ],
+            }),
+            Reply::Phrases(PhraseList::default()),
+            Reply::Texts(TextList {
+                revision: 3,
+                texts: vec!["今日".to_string(), "京".to_string(), String::new()],
+                truncated: true,
+            }),
+            Reply::Texts(TextList::default()),
+            Reply::Count { count: 0 },
+            Reply::Count { count: u32::MAX },
+            Reply::Entries(EntryList {
+                total: 2,
+                start: 0,
+                entries: vec![
+                    entry("つばめ", "燕", "名詞", "鳥"),
+                    entry("あ", "亜", "", ""),
+                ],
+            }),
+            Reply::Entries(EntryList {
+                total: 2,
+                start: 2,
+                entries: Vec::new(),
+            }),
+            Reply::UserData(UserDataStatus {
+                available: true,
+                learning: true,
+                secure_input: false,
+                entries: 12,
+                lessons: 345,
+            }),
+            Reply::UserData(UserDataStatus::default()),
         ]
     }
 
@@ -934,6 +1340,153 @@ mod tests {
         let mut body = vec![T_CANDIDATE_LIST, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
         body.extend_from_slice(&[0, 0, 0, 0, 0xff, 0x03]);
         assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn invalid_content_of_protocol_2_is_rejected() {
+        let header = |message_type: u8| vec![message_type, 1, 0, 0, 0];
+        let with = |message_type: u8, rest: &[u8]| {
+            let mut body = header(message_type);
+            body.extend_from_slice(rest);
+            body
+        };
+        // Booleans are 0 or 1.
+        for body in [
+            with(T_SET_LEARNING, &[2]),
+            with(T_CONFIGURE, &[S_SECURE_INPUT, 2]),
+        ] {
+            assert_eq!(decode_request(&body), Err(DecodeError::InvalidValue));
+        }
+        // A fixed phrase of no characters; an unknown flag; more phrases
+        // than the body holds, or than the protocol allows.
+        for (rest, error) in [
+            (&[1, 0, 0, 0, 0][..], DecodeError::InvalidValue),
+            (&[1, 0, 3, 0, 2][..], DecodeError::InvalidValue),
+            (&[2, 0, 3, 0, 0][..], DecodeError::Truncated),
+            (&[0xff, 0xff][..], DecodeError::TooLong),
+        ] {
+            assert_eq!(decode_request(&with(T_PHRASES, rest)), Err(error));
+        }
+        assert_eq!(
+            decode_request(&with(T_PHRASE_CANDIDATES, &[65, 0, 0])),
+            Err(DecodeError::TooLong)
+        );
+        // An entry without a reading, without a word, with a control
+        // character, with an over-long part of speech.
+        let entry_body = |reading: &str, word: &str, pos: &str, comment: &str| {
+            let mut body = header(T_ADD_ENTRY);
+            for field in [reading, word, pos, comment] {
+                body.extend_from_slice(&(field.len() as u16).to_le_bytes());
+                body.extend_from_slice(field.as_bytes());
+            }
+            body
+        };
+        assert!(decode_request(&entry_body("よみ", "語", "名詞", "")).is_ok());
+        for body in [
+            entry_body("", "語", "名詞", ""),
+            entry_body("よみ", "", "名詞", ""),
+            entry_body("よ\tみ", "語", "名詞", ""),
+            entry_body("よみ", "語", "名詞", "a\nb"),
+        ] {
+            assert_eq!(decode_request(&body), Err(DecodeError::InvalidValue));
+        }
+        let long = "あ".repeat(MAX_ENTRY_POS_BYTES / 3 + 1);
+        assert_eq!(
+            decode_request(&entry_body("よみ", "語", &long, "")),
+            Err(DecodeError::TooLong)
+        );
+        let mut out = Vec::new();
+        let bad = Request::AddEntry(entry("", "語", "", ""));
+        assert_eq!(
+            encode_request(1, &bad, &mut out),
+            Err(EncodeError::InvalidValue("entry"))
+        );
+        let none = Request::Phrases {
+            fixed: vec![FixedPhrase {
+                chars: 0,
+                text: None,
+            }],
+        };
+        assert!(encode_request(1, &none, &mut out).is_err());
+        assert!(out.is_empty());
+
+        // Phrases without a conversion; flags that are not defined; counts
+        // the body cannot hold.
+        assert_eq!(
+            decode_reply(&with(T_PHRASE_LIST, &[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_reply(&with(T_PHRASE_LIST, &[0, 0, 0, 0, 1, 9, 0, 0, 0, 0, 0])),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            decode_reply(&with(T_USER_DATA_STATUS, &[8, 0, 0, 0, 0, 0, 0, 0, 0])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_reply(&with(T_ENTRY_LIST, &[0, 0, 0, 0, 0, 0, 0, 0, 9, 0])),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            decode_reply(&with(T_TEXT_LIST, &[0, 0, 0, 0, 0, 65])),
+            Err(DecodeError::TooLong)
+        );
+        let lost = Reply::Phrases(PhraseList {
+            revision: 1,
+            found: false,
+            phrases: vec![Phrase {
+                reading: "あ".to_string(),
+                text: "亜".to_string(),
+            }],
+        });
+        assert!(encode_reply(1, &lost, &mut out).is_err());
+    }
+
+    #[test]
+    fn texts_are_fitted_to_the_frame() {
+        let big = "漢".repeat(5000);
+        let mut texts: Vec<String> = (0..10).map(|_| big.clone()).collect();
+        assert!(fit_texts(&mut texts));
+        assert_eq!(texts.len(), 4);
+        let list = Reply::Texts(TextList {
+            revision: 1,
+            texts,
+            truncated: true,
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &list, &mut frame).unwrap();
+        assert_eq!(decode_reply(body(&frame)).unwrap().1, list);
+        let mut few = vec!["a".to_string()];
+        assert!(!fit_texts(&mut few));
+
+        // The sizes the host budgets with are the sizes on the wire.
+        let entries = vec![
+            entry("つばめ", "燕", "名詞", "鳥"),
+            entry("あ", "亜", "", ""),
+        ];
+        let size: usize = entries.iter().map(entry_len).sum();
+        let list = Reply::Entries(EntryList {
+            total: 2,
+            start: 0,
+            entries,
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &list, &mut frame).unwrap();
+        assert_eq!(body(&frame).len(), ENTRY_LIST_OVERHEAD + size);
+        let phrases = vec![Phrase {
+            reading: "きょうは".to_string(),
+            text: "今日は".to_string(),
+        }];
+        let size: usize = phrases.iter().map(phrase_len).sum();
+        let list = Reply::Phrases(PhraseList {
+            revision: 1,
+            found: true,
+            phrases,
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &list, &mut frame).unwrap();
+        assert_eq!(body(&frame).len(), PHRASE_LIST_OVERHEAD + size);
     }
 
     #[test]

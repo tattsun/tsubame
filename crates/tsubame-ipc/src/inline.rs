@@ -53,10 +53,15 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    PUSH_SEQ, Reply, Request, Setting, Status, Update, Want,
+    CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PUSH_SEQ, Reply,
+    Request, Setting, Status, Update, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
+
+/// The newest protocol version this client speaks. It makes requests of
+/// version 1 only, so that is all it offers: a host that also speaks a newer
+/// version serves it as version 1, exactly as an older host would.
+const MAX_VERSION: u16 = 1;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -141,7 +146,7 @@ impl InlineClient {
 
         let hello = Request::Hello {
             min_version: MIN_PROTOCOL_VERSION,
-            max_version: PROTOCOL_VERSION,
+            max_version: MAX_VERSION,
         };
         let budget = options
             .connect_timeout
@@ -149,7 +154,7 @@ impl InlineClient {
             .max(Duration::from_millis(1));
         match client.call_with_timeout(&hello, budget)? {
             Reply::HelloAck { version, state }
-                if (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version) =>
+                if (MIN_PROTOCOL_VERSION..=MAX_VERSION).contains(&version) =>
             {
                 client.version = version;
                 client.engine = state;
@@ -403,6 +408,13 @@ impl InlineClient {
                 Reply::Ack { revision } => self.revision = Some(*revision),
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
                 Reply::HelloAck { .. } | Reply::Status(_) | Reply::Error(_) => {}
+                // Replies of version 2. This client asks for none of them,
+                // and the call that receives one refuses it as unexpected.
+                Reply::Phrases(_)
+                | Reply::Texts(_)
+                | Reply::Count { .. }
+                | Reply::Entries(_)
+                | Reply::UserData(_) => {}
             }
             return Ok(Some(reply));
         }

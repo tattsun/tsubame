@@ -23,8 +23,8 @@
 //! per-keystroke call incremental.
 
 use super::lattice::{
-    BOS_WORD, EXTRA_BASE, Lattice, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST, UNKNOWN_KATAKANA,
-    UNKNOWN_KATAKANA_COST,
+    BOS_WORD, EXTRA_BASE, Lattice, SUPPRESS, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST, UNKNOWN_KATAKANA,
+    UNKNOWN_KATAKANA_COST, USER_BASE,
 };
 use crate::dict::{Dictionary, decode_entry, row_cost};
 
@@ -143,12 +143,41 @@ pub(crate) struct Tableau {
     first_state: Vec<u32>,
     /// UTF-8 bytes every result must start with (empty: no constraint).
     constraint: Vec<u8>,
+    /// If set, a result must be exactly the constraint, not merely start
+    /// with it.
+    exact: bool,
+    /// Positions no word may straddle, in ascending order.
+    barriers: Vec<u32>,
+    /// `(position, bytes)`: a path must have produced exactly that many
+    /// bytes of the constraint when it reaches the position. Past the last
+    /// one the constraint is satisfied.
+    checkpoints: Vec<(u32, u32)>,
+    start_right_id: u16,
 }
 
 impl Tableau {
-    /// A tableau holding only the beginning-of-sentence state.
+    /// A tableau holding only the beginning-of-sentence state. The sentence
+    /// starts after a word with right id `start_right_id`: the dictionary's
+    /// beginning-of-sentence class, or the class of the word before the
+    /// cursor where that is known.
     pub fn new(start_right_id: u16, constraint: &[u8]) -> Self {
-        let matched = if constraint.is_empty() { FREE } else { 0 };
+        Self::limited(start_right_id, constraint, false, Vec::new())
+    }
+
+    /// Like [`Tableau::new`], for a search that must spell exactly
+    /// `constraint` (`exact`), or whose words must not straddle any of the
+    /// positions in `barriers` (ascending).
+    pub fn limited(
+        start_right_id: u16,
+        constraint: &[u8],
+        exact: bool,
+        barriers: Vec<u32>,
+    ) -> Self {
+        let matched = if constraint.is_empty() && !exact {
+            FREE
+        } else {
+            0
+        };
         let mut start = State::new(0, matched);
         start.add_linear(Incoming {
             forward: 0,
@@ -161,7 +190,38 @@ impl Tableau {
             states: vec![start],
             first_state: vec![0],
             constraint: constraint.to_vec(),
+            exact,
+            barriers,
+            checkpoints: Vec::new(),
+            start_right_id,
         }
+    }
+
+    /// A search for a conversion in phrases: no word straddles any of the
+    /// positions in `ends` (ascending, the ends of the phrases), and the
+    /// phrase ending at `ends[i]` is spelled exactly `texts[i]`, for as many
+    /// texts as are given.
+    pub fn phrased(start_right_id: u16, ends: Vec<u32>, texts: &[&str]) -> Self {
+        debug_assert!(texts.len() <= ends.len());
+        let mut constraint = Vec::new();
+        let mut checkpoints = Vec::with_capacity(texts.len());
+        for (text, &end) in texts.iter().zip(&ends) {
+            constraint.extend_from_slice(text.as_bytes());
+            checkpoints.push((end, constraint.len() as u32));
+        }
+        if !texts.is_empty() {
+            // A byte no text contains: a word that says more than a phrase's
+            // text contradicts the constraint instead of completing it.
+            constraint.push(0xFF);
+        }
+        let mut tableau = Self::limited(start_right_id, &constraint, false, ends);
+        tableau.checkpoints = checkpoints;
+        tableau
+    }
+
+    /// The class the sentence starts after.
+    pub fn start_right_id(&self) -> u16 {
+        self.start_right_id
     }
 
     /// Number of positions processed, not counting position 0.
@@ -198,11 +258,69 @@ impl Tableau {
 
         let records = dict.entry_record_bytes();
         let unknown_id = dict.unknown_id();
+        let (constraint, exact) = (&self.constraint[..], self.exact);
+        // Words must start at or after the last barrier before `end`.
+        let floor = self
+            .barriers
+            .iter()
+            .rev()
+            .find(|&&barrier| (barrier as usize) < end)
+            .map_or(0, |&barrier| barrier);
+        // What a path must have spelled when it arrives here, and whether
+        // that is all it has to spell.
+        let checkpoint = self
+            .checkpoints
+            .iter()
+            .position(|&(pos, _)| pos as usize == end)
+            .map(|at| (self.checkpoints[at].1, at + 1 == self.checkpoints.len()));
+        let settle = |matched: u32| match checkpoint {
+            None => Some(matched),
+            Some((required, last)) => {
+                (matched == required).then_some(if last { FREE } else { matched })
+            }
+        };
 
         for span in &lattice.ends[end] {
+            if span.start < floor {
+                continue;
+            }
             for source_index in self.states_at(span.start as usize) {
                 let source = &self.states[source_index];
                 if source.right_ids.is_empty() {
+                    continue;
+                }
+                if exact && source.matched == FREE {
+                    // The text is complete; nothing may follow it.
+                    continue;
+                }
+
+                if span.first >= USER_BASE {
+                    // The user's own words: few, each with its own class.
+                    for word in span.first..span.first + span.count {
+                        let user = lattice.user_word(word);
+                        let Some(matched) = advance_constraint(
+                            constraint,
+                            source.matched,
+                            user.surface.as_bytes(),
+                            exact,
+                        )
+                        .and_then(settle) else {
+                            continue;
+                        };
+                        let Some((connect, _)) =
+                            source.best_predecessor(dict.connection_row(user.left_id))
+                        else {
+                            continue;
+                        };
+                        let incoming = Incoming {
+                            forward: connect + user.cost,
+                            from: source_index as u32,
+                            word,
+                            left_id: user.left_id,
+                            right_id: user.right_id,
+                        };
+                        add(&mut new, scratch, generation, end as u32, matched, incoming);
+                    }
                     continue;
                 }
 
@@ -218,7 +336,8 @@ impl Tableau {
                         .encode_utf8(&mut buf)
                         .as_bytes();
                     let Some(matched) =
-                        advance_constraint(&self.constraint, source.matched, surface)
+                        advance_constraint(constraint, source.matched, surface, exact)
+                            .and_then(settle)
                     else {
                         continue;
                     };
@@ -242,10 +361,12 @@ impl Tableau {
                     // A word added to this lattice only.
                     let extra = &lattice.extra[(span.first - EXTRA_BASE) as usize];
                     let Some(matched) = advance_constraint(
-                        &self.constraint,
+                        constraint,
                         source.matched,
                         extra.surface.as_bytes(),
-                    ) else {
+                        exact,
+                    )
+                    .and_then(settle) else {
                         continue;
                     };
                     let Some((connect, _)) =
@@ -264,7 +385,10 @@ impl Tableau {
                     continue;
                 }
 
-                // Dictionary entries, grouped by left id.
+                // Dictionary entries, grouped by left id. `adjusts` holds what
+                // was learned about some of them; for nearly every span it is
+                // empty.
+                let adjusts = lattice.adjusts_of(span);
                 let mut group_left_id = u32::MAX;
                 let mut connect = 0;
                 if source.matched == FREE {
@@ -279,8 +403,15 @@ impl Tableau {
                                     None => break,
                                 };
                         }
+                        let mut forward = connect + i32::from(entry.cost);
+                        if !adjusts.is_empty() {
+                            match adjust_of(adjusts, word) {
+                                SUPPRESS => continue,
+                                change => forward += change,
+                            }
+                        }
                         let incoming = Incoming {
-                            forward: connect + i32::from(entry.cost),
+                            forward,
                             from: source_index as u32,
                             word,
                             left_id: entry.left_id,
@@ -291,10 +422,12 @@ impl Tableau {
                 } else {
                     for word in span.first..span.first + span.count {
                         let Some(matched) = advance_constraint(
-                            &self.constraint,
+                            constraint,
                             source.matched,
                             dict.surface_bytes(word),
-                        ) else {
+                            exact,
+                        )
+                        .and_then(settle) else {
                             continue;
                         };
                         let entry = decode_entry(records, word);
@@ -306,8 +439,15 @@ impl Tableau {
                                     None => break,
                                 };
                         }
+                        let mut forward = connect + i32::from(entry.cost);
+                        if !adjusts.is_empty() {
+                            match adjust_of(adjusts, word) {
+                                SUPPRESS => continue,
+                                change => forward += change,
+                            }
+                        }
                         let incoming = Incoming {
-                            forward: connect + i32::from(entry.cost),
+                            forward,
                             from: source_index as u32,
                             word,
                             left_id: entry.left_id,
@@ -326,6 +466,14 @@ impl Tableau {
     /// if any path does.
     pub fn final_state(&self) -> Option<usize> {
         let index = self.first_state[self.len()] as usize;
+        let state = &self.states[index];
+        (state.matched == FREE && !state.right_ids.is_empty()).then_some(index)
+    }
+
+    /// The state at position `pos` whose paths have satisfied the
+    /// constraint, if any path has.
+    pub fn free_state_at(&self, pos: usize) -> Option<usize> {
+        let index = *self.first_state.get(pos)? as usize;
         let state = &self.states[index];
         (state.matched == FREE && !state.right_ids.is_empty()).then_some(index)
     }
@@ -355,14 +503,28 @@ impl Tableau {
     }
 }
 
-/// Applies a word's surface to the constraint. Returns the new `matched`
-/// value, or `None` if the word contradicts the constraint.
+/// The learned cost change of dictionary entry `word`, from a list sorted by
+/// entry id. Lists are a handful of items long.
 #[inline]
-fn advance_constraint(constraint: &[u8], matched: u32, surface: &[u8]) -> Option<u32> {
+fn adjust_of(adjusts: &[(u32, i32)], word: u32) -> i32 {
+    adjusts
+        .iter()
+        .find(|&&(entry, _)| entry == word)
+        .map_or(0, |&(_, change)| change)
+}
+
+/// Applies a word's surface to the constraint. Returns the new `matched`
+/// value, or `None` if the word contradicts the constraint. With `exact`, a
+/// word may not reach beyond the end of the constraint either.
+#[inline]
+fn advance_constraint(constraint: &[u8], matched: u32, surface: &[u8], exact: bool) -> Option<u32> {
     if matched == FREE {
-        return Some(FREE);
+        return (!exact).then_some(FREE);
     }
     let rest = &constraint[matched as usize..];
+    if exact && surface.len() > rest.len() {
+        return None;
+    }
     let overlap = rest.len().min(surface.len());
     if rest[..overlap] != surface[..overlap] {
         return None;

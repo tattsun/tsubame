@@ -33,12 +33,15 @@ use unix as sys;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 use windows as sys;
 
 #[cfg(windows)]
 pub use windows::{IntegrityClass, integrity_class};
+
+#[cfg(unix)]
+pub(crate) use unix::effective_uid;
 
 use std::ffi::OsString;
 use std::fmt;

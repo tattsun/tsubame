@@ -1,0 +1,509 @@
+//! The user dictionary: the user's own words, and the text format they are
+//! kept in.
+//!
+//! The format is the tab-separated one that Google Japanese Input and Mozc
+//! export, so that a dictionary can be brought over, and taken back, without
+//! conversion:
+//!
+//! ```text
+//! reading <TAB> word <TAB> part of speech <TAB> comment
+//! ```
+//!
+//! The part of speech is one of the Japanese names those programs show
+//! (`名詞`, `人名`, `動詞ラ行五段`, …). [`pos_kind`] maps each to a class of the
+//! Mozc dictionary data tsubame converts with; see there for what happens to
+//! the ones that do not map.
+
+use std::fmt;
+
+use crate::kana::to_hiragana;
+
+/// Longest reading or word of an entry, in bytes of UTF-8 (the limit Mozc
+/// uses).
+pub const MAX_FIELD_BYTES: usize = 300;
+/// Longest part-of-speech name, in bytes.
+pub const MAX_POS_BYTES: usize = 64;
+/// Most entries a user dictionary may hold.
+pub const MAX_ENTRIES: usize = 100_000;
+/// Largest user-dictionary file that is read, in bytes.
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+/// First line of a file written by tsubame. A comment as far as Mozc's
+/// importer is concerned.
+const HEADER: &str = "# tsubame user dictionary: reading<TAB>word<TAB>part of speech<TAB>comment";
+
+/// One entry of the user dictionary.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserEntry {
+    /// How the word is typed, in hiragana.
+    pub reading: String,
+    /// How the word is written.
+    pub word: String,
+    /// The part of speech as the user's dictionary names it (`名詞`, `人名`,
+    /// …). Kept verbatim, also when tsubame does not know the name.
+    pub pos: String,
+    /// Free text; not used for conversion.
+    pub comment: String,
+}
+
+/// The user's words are the user's typing: print sizes, never contents.
+impl fmt::Debug for UserEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserEntry")
+            .field("reading_bytes", &self.reading.len())
+            .field("word_bytes", &self.word.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why an entry was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryError {
+    /// The reading or the word is empty.
+    Empty,
+    /// A field is longer than [`MAX_FIELD_BYTES`] (or [`MAX_POS_BYTES`]).
+    TooLong,
+    /// A field contains a tab, a line break or another control character.
+    ControlCharacter,
+    /// The dictionary already holds [`MAX_ENTRIES`] entries.
+    Full,
+}
+
+impl fmt::Display for EntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            EntryError::Empty => "the reading and the word must not be empty",
+            EntryError::TooLong => "a field is too long",
+            EntryError::ControlCharacter => "a field contains a control character",
+            EntryError::Full => "the user dictionary is full",
+        })
+    }
+}
+
+impl std::error::Error for EntryError {}
+
+impl UserEntry {
+    /// An entry with the given reading, word and part of speech, and no
+    /// comment. Katakana in the reading is folded to hiragana.
+    pub fn new(reading: &str, word: &str, pos: &str) -> Result<Self, EntryError> {
+        Self::with_comment(reading, word, pos, "")
+    }
+
+    /// Like [`UserEntry::new`], with a comment.
+    pub fn with_comment(
+        reading: &str,
+        word: &str,
+        pos: &str,
+        comment: &str,
+    ) -> Result<Self, EntryError> {
+        let entry = UserEntry {
+            reading: to_hiragana(reading.trim()),
+            word: word.trim().to_string(),
+            pos: pos.trim().to_string(),
+            comment: comment.trim().to_string(),
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+
+    fn validate(&self) -> Result<(), EntryError> {
+        if self.reading.is_empty() || self.word.is_empty() {
+            return Err(EntryError::Empty);
+        }
+        if self.reading.len() > MAX_FIELD_BYTES
+            || self.word.len() > MAX_FIELD_BYTES
+            || self.comment.len() > MAX_FIELD_BYTES
+            || self.pos.len() > MAX_POS_BYTES
+        {
+            return Err(EntryError::TooLong);
+        }
+        let fields = [&self.reading, &self.word, &self.pos, &self.comment];
+        if fields.iter().any(|f| f.chars().any(char::is_control)) {
+            return Err(EntryError::ControlCharacter);
+        }
+        Ok(())
+    }
+
+    /// What the entry's part of speech means to tsubame.
+    pub fn kind(&self) -> PosKind {
+        pos_kind(&self.pos)
+    }
+}
+
+/// What a part-of-speech name of a user dictionary means to tsubame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PosKind {
+    /// An ordinary word of the class the dictionary's metadata lists under
+    /// this name (`pos.<name>`; see `MOZC_POS_CLASSES`).
+    Class(&'static str),
+    /// `サジェストのみ`: a word to suggest while typing but never to convert
+    /// to. tsubame has no suggestions, so the entry is kept in the file and
+    /// not used.
+    SuggestionOnly,
+    /// `抑制単語`: not a word to add but one to take away. The system
+    /// dictionary's entries with this reading and this spelling are never
+    /// offered.
+    Suppress,
+    /// A name tsubame does not know. The entry is kept under its name and
+    /// converted as a plain noun.
+    Unknown,
+}
+
+/// Maps a part-of-speech name as Google Japanese Input and Mozc export it.
+///
+/// Every name of their list is known. What tsubame does with each:
+///
+/// * Nouns, names, numerals, symbols, adverbs, prefixes, suffixes and the
+///   other words that do not conjugate get the class Mozc gives them.
+/// * `品詞なし` is a noun that takes する and `短縮よみ` a plain noun, as in
+///   Mozc; `顔文字` and `独立語` are general symbols, as in Mozc.
+/// * **Verbs and adjectives are registered in the form they are written in,
+///   with the class of the dictionary form.** Mozc generates every
+///   conjugated form from such an entry; tsubame does not, so `走る` entered
+///   as a verb converts as `走る` but does not make `走った` available.
+/// * `サジェストのみ` is kept and not used; `抑制単語` hides system entries
+///   ([`PosKind`]).
+/// * An empty name is a noun. **Any other name is kept as written and
+///   treated as a noun** ([`PosKind::Unknown`]); imports count these and
+///   report the names.
+pub fn pos_kind(name: &str) -> PosKind {
+    let class = match name {
+        "" | "名詞" | "短縮よみ" => "noun",
+        "品詞なし" | "名詞サ変" => "suru-noun",
+        "固有名詞" => "proper",
+        "人名" => "person",
+        "姓" => "family-name",
+        "名" => "given-name",
+        "組織" => "organization",
+        "地名" => "place",
+        "名詞形動" => "adjectival-noun",
+        "数" => "number",
+        "アルファベット" => "alphabet",
+        "記号" | "顔文字" | "独立語" => "symbol",
+        "副詞" => "adverb",
+        "連体詞" => "adnominal",
+        "接続詞" => "conjunction",
+        "感動詞" => "interjection",
+        "接頭語" => "prefix",
+        "助数詞" => "counter",
+        "接尾一般" => "suffix",
+        "接尾人名" => "person-suffix",
+        "接尾地名" => "place-suffix",
+        "動詞ワ行五段" => "verb-wa",
+        // One class for these rows, as in Mozc.
+        "動詞カ行五段" | "動詞サ行五段" | "動詞タ行五段" | "動詞ナ行五段" | "動詞マ行五段"
+        | "動詞ラ行五段" | "動詞ガ行五段" | "動詞バ行五段" | "動詞ハ行四段" => {
+            "verb-godan"
+        }
+        "動詞一段" => "verb-ichidan",
+        "動詞カ変" => "verb-kuru",
+        "動詞サ変" | "動詞ザ変" => "verb-suru",
+        "動詞ラ変" => "verb-ra",
+        "形容詞" => "adjective",
+        "終助詞" => "final-particle",
+        "句読点" => "punctuation",
+        "サジェストのみ" => return PosKind::SuggestionOnly,
+        "抑制単語" => return PosKind::Suppress,
+        _ => return PosKind::Unknown,
+    };
+    PosKind::Class(class)
+}
+
+/// What reading a file of entries came to.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Entries added.
+    pub added: usize,
+    /// Entries that were already there (same reading, word and part of
+    /// speech).
+    pub duplicates: usize,
+    /// Lines that are not an entry: too few fields, an empty or over-long
+    /// field, a control character.
+    pub invalid_lines: usize,
+    /// Entries left out because the dictionary was full.
+    pub over_limit: usize,
+    /// Of the entries added, how many are kept but not used (`サジェストのみ`).
+    pub unused: usize,
+    /// Of the entries added, how many hide system entries (`抑制単語`).
+    pub suppressions: usize,
+    /// Part-of-speech names that are not known, with how many added entries
+    /// carry each. Those entries are treated as nouns.
+    pub unknown_pos: Vec<(String, usize)>,
+}
+
+/// Part-of-speech names are the user's text too.
+impl fmt::Debug for ImportReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportReport")
+            .field("added", &self.added)
+            .field("duplicates", &self.duplicates)
+            .field("invalid_lines", &self.invalid_lines)
+            .field("over_limit", &self.over_limit)
+            .field("unused", &self.unused)
+            .field("suppressions", &self.suppressions)
+            .field("unknown_pos_names", &self.unknown_pos.len())
+            .finish()
+    }
+}
+
+impl ImportReport {
+    pub(crate) fn count_added(&mut self, entry: &UserEntry) {
+        self.added += 1;
+        match entry.kind() {
+            PosKind::Class(_) => {}
+            PosKind::SuggestionOnly => self.unused += 1,
+            PosKind::Suppress => self.suppressions += 1,
+            PosKind::Unknown => {
+                match self
+                    .unknown_pos
+                    .iter_mut()
+                    .find(|(name, _)| *name == entry.pos)
+                {
+                    Some((_, count)) => *count += 1,
+                    None => self.unknown_pos.push((entry.pos.clone(), 1)),
+                }
+            }
+        }
+    }
+}
+
+/// Decodes the bytes of a dictionary file: UTF-8, with or without a byte
+/// order mark, or UTF-16 with one (Microsoft's input method exports that).
+/// `None` if the bytes are neither.
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    let utf16 = |bytes: &[u8], big_endian: bool| -> Option<String> {
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let units = bytes.as_chunks::<2>().0.iter().map(|&pair| {
+            if big_endian {
+                u16::from_be_bytes(pair)
+            } else {
+                u16::from_le_bytes(pair)
+            }
+        });
+        char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()
+    };
+    match bytes {
+        [0xef, 0xbb, 0xbf, rest @ ..] => std::str::from_utf8(rest).ok().map(str::to_string),
+        [0xff, 0xfe, rest @ ..] => utf16(rest, false),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, true),
+        _ => std::str::from_utf8(bytes).ok().map(str::to_string),
+    }
+}
+
+/// One line of a dictionary file.
+pub(crate) enum Line {
+    /// Empty, or a comment (`#…`, or `!…` as Microsoft's exports use).
+    Skip,
+    Entry(UserEntry),
+    Invalid,
+}
+
+pub(crate) fn parse_line(line: &str) -> Line {
+    let line = line.trim_end_matches('\r');
+    if line.trim().is_empty() || line.starts_with('#') || line.starts_with('!') {
+        return Line::Skip;
+    }
+    let mut fields = line.split('\t');
+    let (Some(reading), Some(word)) = (fields.next(), fields.next()) else {
+        return Line::Invalid;
+    };
+    let pos = fields.next().unwrap_or("");
+    let comment = fields.next().unwrap_or("");
+    match UserEntry::with_comment(reading, word, pos, comment) {
+        Ok(entry) => Line::Entry(entry),
+        Err(_) => Line::Invalid,
+    }
+}
+
+/// The entries of a dictionary file, in the order of the file, and the
+/// numbers (from 1) of the lines that are neither an entry, a comment nor
+/// empty.
+///
+/// For tools that want to show what an import would do before doing it;
+/// [`crate::UserData::import_entries`] reads a file in one step.
+pub fn parse_entries(text: &str) -> (Vec<UserEntry>, Vec<usize>) {
+    let mut entries = Vec::new();
+    let mut invalid = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        match parse_line(line) {
+            Line::Skip => {}
+            Line::Entry(entry) => entries.push(entry),
+            Line::Invalid => invalid.push(number + 1),
+        }
+    }
+    (entries, invalid)
+}
+
+/// Writes entries in the format [`parse_line`] reads.
+pub(crate) fn format_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
+    let mut out = String::from(HEADER);
+    out.push('\n');
+    for entry in entries {
+        out.push_str(&entry.reading);
+        out.push('\t');
+        out.push_str(&entry.word);
+        out.push('\t');
+        out.push_str(&entry.pos);
+        out.push('\t');
+        out.push_str(&entry.comment);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_mozc_exports_is_known() {
+        // The names of Mozc's user dictionary, in the order its tool lists
+        // them.
+        let names = [
+            "品詞なし",
+            "名詞",
+            "短縮よみ",
+            "サジェストのみ",
+            "固有名詞",
+            "人名",
+            "姓",
+            "名",
+            "組織",
+            "地名",
+            "名詞サ変",
+            "名詞形動",
+            "数",
+            "アルファベット",
+            "記号",
+            "顔文字",
+            "副詞",
+            "連体詞",
+            "接続詞",
+            "感動詞",
+            "接頭語",
+            "助数詞",
+            "接尾一般",
+            "接尾人名",
+            "接尾地名",
+            "動詞ワ行五段",
+            "動詞カ行五段",
+            "動詞サ行五段",
+            "動詞タ行五段",
+            "動詞ナ行五段",
+            "動詞マ行五段",
+            "動詞ラ行五段",
+            "動詞ガ行五段",
+            "動詞バ行五段",
+            "動詞ハ行四段",
+            "動詞一段",
+            "動詞カ変",
+            "動詞サ変",
+            "動詞ザ変",
+            "動詞ラ変",
+            "形容詞",
+            "終助詞",
+            "句読点",
+            "独立語",
+            "抑制単語",
+        ];
+        for name in names {
+            assert_ne!(pos_kind(name), PosKind::Unknown, "{name}");
+        }
+        // Every class name used is one the dictionary builder records.
+        let recorded: Vec<&str> = crate::dict::source::MOZC_POS_CLASSES
+            .iter()
+            .map(|(key, _)| *key)
+            .collect();
+        for name in names {
+            if let PosKind::Class(key) = pos_kind(name) {
+                assert!(recorded.contains(&key), "{name} maps to unrecorded {key}");
+            }
+        }
+        assert_eq!(pos_kind("名詞"), PosKind::Class("noun"));
+        assert_eq!(pos_kind(""), PosKind::Class("noun"));
+        assert_eq!(pos_kind("抑制単語"), PosKind::Suppress);
+        assert_eq!(pos_kind("サジェストのみ"), PosKind::SuggestionOnly);
+        assert_eq!(pos_kind("さ変名詞"), PosKind::Unknown);
+    }
+
+    #[test]
+    fn entries_are_validated_and_normalised() {
+        let entry = UserEntry::with_comment(" ツバメ ", "燕", "名詞", " 鳥 ").unwrap();
+        assert_eq!(
+            (&*entry.reading, &*entry.word, &*entry.pos, &*entry.comment),
+            ("つばめ", "燕", "名詞", "鳥")
+        );
+        assert_eq!(UserEntry::new("", "x", ""), Err(EntryError::Empty));
+        assert_eq!(UserEntry::new("あ", " ", ""), Err(EntryError::Empty));
+        assert_eq!(
+            UserEntry::new("あ", &"漢".repeat(101), ""),
+            Err(EntryError::TooLong)
+        );
+        assert_eq!(
+            UserEntry::new("あ", "a\u{7}b", ""),
+            Err(EntryError::ControlCharacter)
+        );
+        assert_eq!(
+            UserEntry::new("あ", "a", &"名".repeat(30)),
+            Err(EntryError::TooLong)
+        );
+        // Contents never reach a debug print.
+        let printed = format!("{entry:?}");
+        assert!(
+            !printed.contains("つばめ") && !printed.contains('燕'),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn lines_parse_as_mozc_writes_them() {
+        let entry = |line: &str| match parse_line(line) {
+            Line::Entry(entry) => Some(entry),
+            _ => None,
+        };
+        let full = entry("つばめ\t燕\t名詞\t鳥の名前\r").unwrap();
+        assert_eq!(full.comment, "鳥の名前");
+        // The comment, and even the part of speech, may be missing.
+        assert_eq!(entry("つばめ\t燕\t名詞").unwrap().comment, "");
+        assert_eq!(entry("つばめ\t燕").unwrap().pos, "");
+        // Further columns are ignored.
+        assert!(entry("つばめ\t燕\t名詞\tc\tmore").is_some());
+        assert!(matches!(parse_line("つばめ"), Line::Invalid));
+        assert!(matches!(parse_line("\t燕\t名詞"), Line::Invalid));
+        for skipped in ["", "   ", "# comment", "!Microsoft IME Dictionary Tool"] {
+            assert!(matches!(parse_line(skipped), Line::Skip), "{skipped:?}");
+        }
+        let text = format_entries([full.clone()].iter());
+        let mut lines = text.lines();
+        assert!(matches!(parse_line(lines.next().unwrap()), Line::Skip));
+        assert_eq!(entry(lines.next().unwrap()).unwrap(), full);
+    }
+
+    #[test]
+    fn decodes_the_encodings_exports_come_in() {
+        let text = "つばめ\t燕\t名詞\t\n";
+        assert_eq!(decode_text(text.as_bytes()).as_deref(), Some(text));
+        let mut bom = vec![0xef, 0xbb, 0xbf];
+        bom.extend_from_slice(text.as_bytes());
+        assert_eq!(decode_text(&bom).as_deref(), Some(text));
+        let mut little = vec![0xff, 0xfe];
+        let mut big = vec![0xfe, 0xff];
+        for unit in text.encode_utf16() {
+            little.extend_from_slice(&unit.to_le_bytes());
+            big.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_text(&little).as_deref(), Some(text));
+        assert_eq!(decode_text(&big).as_deref(), Some(text));
+        assert_eq!(decode_text(&[0xff, 0xfe, 0x00]), None);
+        assert_eq!(decode_text(&[0xff, 0xfe, 0x00, 0xd8]), None);
+        assert_eq!(
+            decode_text(&[0x82, 0xa0]),
+            None,
+            "Shift_JIS is not accepted"
+        );
+    }
+}

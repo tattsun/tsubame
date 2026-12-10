@@ -11,10 +11,34 @@ use crate::dict::Dictionary;
 use crate::kana::char_to_katakana;
 use crate::testutil::mini_dict;
 
+/// What a user's data adds to the dictionary, spelled out for the
+/// brute-force enumeration.
+#[derive(Default)]
+pub(super) struct Model {
+    /// Words of their own: (reading, surface, class, cost).
+    pub words: Vec<(String, String, u16, i32)>,
+    /// Cost changes of dictionary entries, by (reading, surface).
+    pub adjust: HashMap<(String, String), i32>,
+    /// Dictionary entries that are hidden, by (reading, surface).
+    pub suppressed: std::collections::HashSet<(String, String)>,
+    /// The class the sentence starts after, if not the beginning of one.
+    pub start: Option<u16>,
+}
+
 /// Every way to write `reading`, as (cost, text), by exhaustive recursion.
 fn all_paths(dict: &Dictionary, reading: &str) -> Vec<(i32, String)> {
+    all_paths_with(dict, &Model::default(), reading)
+}
+
+pub(super) fn all_paths_with(
+    dict: &Dictionary,
+    model: &Model,
+    reading: &str,
+) -> Vec<(i32, String)> {
+    #[allow(clippy::too_many_arguments)]
     fn go(
         dict: &Dictionary,
+        model: &Model,
         chars: &[char],
         pos: usize,
         previous_right_id: u16,
@@ -32,10 +56,33 @@ fn all_paths(dict: &Dictionary, reading: &str) -> Vec<(i32, String)> {
             let sub: String = chars[pos..end].iter().collect();
             for id in dict.lookup(&sub) {
                 let entry = dict.entry(id);
-                let step =
-                    dict.connection_cost(previous_right_id, entry.left_id) + i32::from(entry.cost);
+                let key = (sub.clone(), dict.surface(id).to_string());
+                if model.suppressed.contains(&key) {
+                    continue;
+                }
+                let step = dict.connection_cost(previous_right_id, entry.left_id)
+                    + i32::from(entry.cost)
+                    + model.adjust.get(&key).copied().unwrap_or(0);
                 text.push_str(dict.surface(id));
-                go(dict, chars, end, entry.right_id, cost + step, text, out);
+                go(
+                    dict,
+                    model,
+                    chars,
+                    end,
+                    entry.right_id,
+                    cost + step,
+                    text,
+                    out,
+                );
+                text.truncate(saved);
+            }
+            for (word_reading, surface, class, word_cost) in &model.words {
+                if *word_reading != sub {
+                    continue;
+                }
+                let step = dict.connection_cost(previous_right_id, *class) + word_cost;
+                text.push_str(surface);
+                go(dict, model, chars, end, *class, cost + step, text, out);
                 text.truncate(saved);
             }
         }
@@ -50,6 +97,7 @@ fn all_paths(dict: &Dictionary, reading: &str) -> Vec<(i32, String)> {
             text.push(surface);
             go(
                 dict,
+                model,
                 chars,
                 pos + 1,
                 unknown,
@@ -65,15 +113,32 @@ fn all_paths(dict: &Dictionary, reading: &str) -> Vec<(i32, String)> {
     if !chars.is_empty() {
         go(
             dict,
+            model,
             &chars,
             0,
-            dict.bos_right_id(),
+            model.start.unwrap_or(dict.bos_right_id()),
             0,
             &mut String::new(),
             &mut out,
         );
     }
     out
+}
+
+/// The cheapest cost of each distinct text under `model`, best first.
+pub(super) fn reference_with(
+    dict: &Dictionary,
+    model: &Model,
+    reading: &str,
+) -> Vec<(i32, String)> {
+    let mut best: HashMap<String, i32> = HashMap::new();
+    for (cost, text) in all_paths_with(dict, model, reading) {
+        let slot = best.entry(text).or_insert(cost);
+        *slot = (*slot).min(cost);
+    }
+    let mut list: Vec<(i32, String)> = best.into_iter().map(|(text, cost)| (cost, text)).collect();
+    list.sort();
+    list
 }
 
 /// The cheapest cost of each distinct text, best first.
@@ -131,7 +196,7 @@ fn assert_matches_reference(
     }
 }
 
-const READINGS: &[&str] = &[
+pub(super) const READINGS: &[&str] = &[
     "きょう",
     "きょうは",
     "きょうはいい",
@@ -348,10 +413,10 @@ fn requests_are_reflected_in_the_session() {
 
 /// A tiny deterministic generator, so that the test needs no dependency and
 /// fails reproducibly.
-struct Rng(u64);
+pub(super) struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self, bound: usize) -> usize {
+    pub fn next(&mut self, bound: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

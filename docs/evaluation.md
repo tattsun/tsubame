@@ -39,6 +39,21 @@ target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --baseline 
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --failures | less
 ```
 
+The same file measures learning. It names the author of every sentence
+(`cluster`) and keeps each author's sentences in the order they were
+written, so a user can be played: convert, score, commit the author's own
+text, go on.
+
+```sh
+# What learning from commits recovers, against the same run without it.
+target/release/tsubame bench learning --data data/eval/knbc-dev.json
+# What remembering the class of the last committed word does inside a sentence.
+target/release/tsubame bench context --data data/eval/knbc-dev.json
+```
+
+[learning.md](learning.md) describes the method and has the results. Both
+run on the dev half only, in CI too.
+
 **The held-out set is for confirming, not for looking.** Run it with
 `--summary` when a change that helped on dev is about to be kept, and do not
 read its failures or tune against it. CI runs it only on pushes to `main`,
@@ -349,7 +364,13 @@ What this says about what to work on:
   long sentences make exact match low (17% above 60 characters) and the
   measure coarse there. Per-phrase items could be cut from the same corpus,
   which also marks phrase boundaries.
-* **Left context is the article's text**, which the dictionary lane ignores;
-  `--no-context` gives the paired ablation once something uses it.
+* **Left context is the article's text**, which the dictionary lane ignores
+  (it uses only the class of a word it committed itself, which the accuracy
+  benchmark never does); `--no-context` gives the paired ablation once
+  something uses the text.
+* **As a test of learning, the authors are few and their histories short**:
+  39 authors with a median of 36 sentences, seven with more than 50 and one
+  with more than 200. How learning behaves after months of use cannot be
+  read from it.
 * **Typed form is a rule, not an observation.** Nobody recorded keystrokes;
   rule 2 is a judgement about how digits and letters are entered.

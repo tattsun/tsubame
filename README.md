@@ -9,7 +9,10 @@ N-best, prefix-constrained search and an incremental per-keystroke API; and
 the engine host, the process that frontends will talk to, with its IPC
 protocol, on Linux, macOS and Windows. Milestone 2 adds the neural lane: a
 small local language model, run through llama.cpp, verifies each draft and
-corrects it through constraints on the lattice. There are no OS frontends
+corrects it through constraints on the lattice. It also adds what makes an
+input method the user's own: a user dictionary (with import from Google
+Japanese Input and Mozc), learning from what the user commits, and editing
+a conversion phrase by phrase. There are no OS frontends
 yet, so tsubame cannot be installed as an input method today; what you can
 run is the command-line tool, the engine host and the benchmarks.
 
@@ -75,6 +78,7 @@ comparing two numbers.
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; not yet used by a person, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
+| `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
@@ -92,7 +96,10 @@ Inside the core:
   `DictionarySource` trait; Mozc's open-source dictionary is the first one.
 * **`convert`**: lattice construction and Viterbi search over the mapped
   dictionary, exact N-best, prefix constraints, and a `Session` that reuses
-  work between keystrokes.
+  work between keystrokes, splits a conversion into phrases whose
+  boundaries and spellings can be changed, and learns from commits.
+* **`user`**: the user dictionary and what was learned, merged into the
+  lattice next to the system dictionary's words.
 
 ## Quick start
 
@@ -139,6 +146,30 @@ By default llama.cpp is compiled for the CPU of the machine that builds it.
 Set `TSUBAME_LLAMA_CPU=baseline` for a build that runs on any x86-64 machine;
 [the crate's README](crates/tsubame-neural/README.md) has the details.
 
+### Your own words
+
+The user dictionary and what tsubame learns from your choices are kept by
+the engine host, so these commands talk to a running host
+(`target/release/tsubame-host serve --dict data/tsubame.dic`; see
+[Engine host](#engine-host)):
+
+```sh
+# Bring a dictionary over from Google Japanese Input or Mozc
+# (Dictionary Tool → Tools → Export writes this tab-separated file).
+target/release/tsubame userdict import exported.txt --dry-run   # look first
+target/release/tsubame userdict import exported.txt
+target/release/tsubame userdict add つばめ 燕 --pos 名詞
+target/release/tsubame userdict list
+target/release/tsubame learning status     # also: on, off, clear
+```
+
+`import` reports what it did with every part of speech that does not map
+cleanly: verbs and adjectives are registered in the form written and their
+other forms are not generated; `サジェストのみ` is kept but not used; names
+tsubame does not know are kept and treated as nouns.
+[`docs/user-data.md`](docs/user-data.md) has the table, where the files are
+and how to delete them.
+
 ### As a library
 
 ```rust
@@ -183,7 +214,9 @@ background shows nothing; its output appears when redirected, for example
 
 * **Protocol.** Versioned, length-prefixed binary messages: keys or a reading
   in, the composition and candidates out, commit, cancel, left context,
-  settings. The host can also push *updates*, better candidates for a reading
+  settings; and, since version 2, phrases (文節) with movable boundaries, the
+  user dictionary, the learning switches and secure input. A version 1
+  frontend keeps working. The host can also push *updates*, better candidates for a reading
   it has already answered, tagged with the revision of the reading they
   belong to; a frontend drops an update if the user has typed on. That is the
   seam the neural lane will use; today a stub source exercises it in tests.
@@ -205,8 +238,19 @@ background shows nothing; its output appears when redirected, for example
   dictionary (checksum and internal references) before it answers its first
   conversion, so a damaged file means "no conversion", not a crash while
   typing.
+* **The user's data.** The host keeps the user dictionary and what it
+  learned from commits, in memory and in one directory that only the user
+  can read (mode `0700`/`0600` on Unix, a protected single-entry
+  access-control list on Windows; both checked at every start). A commit
+  of a candidate that was not the first one makes it the first next time;
+  deleting what was just committed takes the lesson back; learning can be
+  switched off and cleared. Writes happen on a thread of their own,
+  atomically, and never delay a keystroke; a damaged file is set aside and
+  costs the user data, not the host. A frontend marks *secure input* (a
+  password field) on its connection, and nothing typed there is learned or
+  stored. [`docs/user-data.md`](docs/user-data.md).
 * **Privacy.** The host has no log statement that can carry typed or
-  converted text, in any build.
+  converted text, in any build. No network code.
 
 `tsubame-ipc` is the crate a frontend uses (`Client`, `Supervisor`).
 
@@ -350,6 +394,62 @@ How to read this:
 * CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
   53% on KNB dev.
 
+### Learning from commits
+
+There is no log of anyone's typing to test learning with. The larger
+evaluation set names the author of every sentence and keeps each author's
+sentences in the order they were written, which is enough to play a user:
+convert the author's next sentence, score it, then commit the author's own
+text for it as a user who corrects the converter would, and go on. Every
+sentence is scored before it is committed, and the run without learning
+scores the same items, so the two are compared sentence by sentence.
+
+```sh
+target/release/tsubame bench learning --data data/eval/knbc-dev.json
+```
+
+Dev set, 2,167 sentences by 39 authors, dictionary lane only (the held-out
+half was not used for any of this):
+
+| | Top-1 | Fixed | Broken | Net |
+| --- | --- | --- | --- | --- |
+| No learning | 46.5% (1007) | | | |
+| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** |
+| Learning, and the class of the last committed word as context (what the host does) | 49.6% (1075) | 107 | 39 | +3.1 points |
+
+| Sentences the author had committed before | Sentences | Authors | No learning | With learning | Net |
+| --- | --- | --- | --- | --- | --- |
+| 0–9 | 388 | 39 | 44.8% | 46.4% | +1.5 points |
+| 10–49 | 1,021 | 38 | 43.7% | 46.7% | +3.0 points |
+| 50–199 | 398 | 7 | 49.0% | 53.8% | +4.8 points |
+| 200 and more | 360 | 1 | 53.3% | 56.7% | +3.3 points |
+
+How to read it:
+
+* Learning recovers about 9% of the dictionary lane's failures here, and
+  the gain is still growing where the data ends: only seven authors have
+  more than 50 sentences and one has more than 200, so the last row is one
+  person.
+* It can only repeat a correction the user has made before. Most mistakes
+  in histories this short are first occurrences.
+* The authors wrote these sentences without tsubame. A reference text is a
+  cleaner teacher than a person picking from a candidate list.
+* Pooling all 39 authors into one "user" gains only 1.0 point (174 fixed,
+  153 broken): people spell differently, which is why this is learned per
+  user and not shipped pre-trained.
+* Remembering the word class of the last committed word, which milestone 1
+  left as the right way to use left context, is neutral: 21 sentences fixed
+  and 21 broken when sentences are committed in two halves
+  (`tsubame bench context`), −0.1 points in the table above. It no longer
+  hurts, as guessing the class from text did; it does not help either.
+* CI fails if the gain drops below 2.5 points.
+
+What is remembered is a cost change per (reading, spelling) pair, with no
+neighbouring context, which is what makes a preference carry over to new
+sentences and also what makes two legitimate spellings of one reading
+overwrite each other. [`docs/learning.md`](docs/learning.md) has the
+model, the alternatives that were measured and dropped, and its limits.
+
 ### Latency
 
 Measured by `tsubame bench latency` on the 200 AJIMEE-Bench readings (5 to 117
@@ -396,6 +496,75 @@ Cold start is measured with the dictionary file already in the operating
 system's page cache. The first launch after a reboot also pays for reading the
 touched pages from disk, which this benchmark cannot measure without
 privileges.
+
+### Latency with the user's data
+
+`bench latency` repeats the two measurements above with a session that has
+the user's data, and times commits, which is where learning happens. The
+user data is made to be in the way, not to be typical: a user dictionary of
+9,870 entries, 1,107 of them three-kana pieces of the benchmark's own
+readings (a real user dictionary mostly holds readings that rarely come up),
+and 367 learned reading-spelling pairs, from committing the second candidate
+of every reading once.
+
+From the first CI run of the pull request that added the user's data (the
+benchmark reported `AMD EPYC 7763 64-Core Processor | 4 logical cores | linux
+x86_64 | avx2`; a slower runner than the one in the table above). All three
+columns are from that one run, so they can be compared with each other. p95
+for readings of up to 30 kana:
+
+| | No user data | Empty user data (a new user) | The user data above |
+| --- | --- | --- | --- |
+| Full conversion | 68.1 µs | 64.6 µs | **76.1 µs** |
+| One keystroke | 5.5 µs | 5.5 µs | **6.4 µs** |
+
+So a large user dictionary and learned preferences on every reading cost
+about 12% of a full conversion and 16% of a keystroke here, and an empty
+store costs nothing that this benchmark can see (64.6 against 68.1 is the
+noise of one run). By length, with the user data above (p50 / p95 / p99; the
+same run without user data in brackets):
+
+| Call | Reading | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Full conversion, best candidate | 1–10 kana | 20.1 µs (16.9) | 31.3 µs (27.2) | 38.9 µs (29.5) |
+| | 11–20 kana | 39.0 µs (33.2) | 54.2 µs (46.9) | 63.9 µs (55.2) |
+| | 21–30 kana | 66.3 µs (58.1) | 84.3 µs (75.1) | 93.6 µs (89.3) |
+| | 31–60 kana | 108.7 µs (96.0) | 161.5 µs (142.6) | 174.9 µs (156.6) |
+| | 61+ kana | 192.7 µs (168.7) | 303.3 µs (270.3) | 333.8 µs (289.6) |
+| One keystroke (incremental) | 1–10 kana so far | 2.0 µs (1.7) | 5.7 µs (4.7) | 7.7 µs (6.3) |
+| | 11–20 kana so far | 3.1 µs (2.7) | 6.4 µs (5.5) | 8.2 µs (6.9) |
+| | 21–30 kana so far | 3.8 µs (3.3) | 7.4 µs (6.4) | 10.6 µs (8.5) |
+| | 31–60 kana so far | 5.0 µs (4.6) | 8.9 µs (7.9) | 11.5 µs (9.9) |
+| | 61+ kana so far | 7.2 µs (6.7) | 11.3 µs (10.4) | 14.9 µs (13.7) |
+
+A commit is not a keystroke, but it is on the typing path. It searches once
+more for the committed text, and when that was not the first candidate it
+adjusts weights and searches again, a few times at most. It never touches
+the disk; the host's saving thread does that.
+
+| Commit of a whole reading | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- |
+| The first candidate (nothing to learn) | 40.9 µs | 139.9 µs | 190.9 µs | 237.0 µs |
+| Another candidate (the session learns) | 95.1 µs | 408.9 µs | 1.15 ms | 2.18 ms |
+
+**Before and after, without user data.** The fair comparison is the same
+benchmark on the code before this change, on the same machine, and CI does
+not offer that: every run gets another virtual machine. The nearest thing is
+the run on `main` that started within seconds of the one above and reported
+the same processor model. It ran the code before the change and measured
+60.0 µs and 4.9 µs at p95, against the 68.1 µs and 5.5 µs above: the code
+after the change was 13% and 12% slower there. The measurements this change
+does not touch agreed between the two runs to within about 5%, some faster
+and some slower (ten candidates for a typed reading, opening the dictionary,
+process launch, the host's round trips). So either part of the difference
+is the change itself (the lattice and the search now look for the user's
+words and for learned adjustments even when there are none), or the two
+virtual machines differed in what these two measurements depend on most,
+which is walking a 56 MiB dictionary in memory. Alternating the two builds
+on one development machine did not show a difference (it was within that
+machine's noise of about 3%; an AI ran this, on an old processor that is
+not representative). It is recorded here as an open question, not as a
+result.
 
 ### Latency through the engine host
 
@@ -606,11 +775,31 @@ caller decides what to do. Every position also offers the typed kana and its
 katakana form as expensive fallback words, so a constraint can always ask for
 plain kana.
 
+**The user's words and what was learned** live in a second, small trie of
+readings that is built in memory and walked alongside the dictionary's.
+A reading found there contributes extra words (user dictionary entries,
+learned words) and cost changes for dictionary entries with that reading
+(what was learned, and suppressed words). They are copied into the lattice
+when they match, so a conversion in progress is never looking at data that
+changes under it; when the user's data does change, sessions notice a
+counter and rebuild their lattice at the next call.
+
+**Phrases.** `Session::phrases` splits the best conversion into phrases
+(文節: a content word with the particles and endings after it, decided by
+the word classes) and takes a list of phrases fixed from the left, each a
+length and optionally a spelling. The search is the constrained one: the
+required text is the fixed spellings one after another, and at each fixed
+boundary a path must have produced exactly the text up to there, so no word
+straddles a boundary the user set. The rest of the reading is converted
+freely under that.
+
 **Limits of the dictionary lane.** No number, date or symbol rewriting
 (`さんびゃく` becomes `三百`, not `300`); unknown words fall back to single kana
-rather than katakana runs; no learning from user choices; no
-segment-by-segment candidate editing API yet; left context is carried but not
-scored (the neural lane is what uses it).
+rather than katakana runs (until one is committed once and learned as a
+word); user dictionary verbs are not conjugated; learning has no
+neighbouring context ([`docs/learning.md`](docs/learning.md)); the left
+context is used only as the class of the word tsubame itself committed
+last (the neural lane is what reads the text).
 
 ### The neural lane
 
@@ -710,7 +899,8 @@ boundary) is left to the frontends.
   There is no async runtime and no serialization framework; the codec is a
   few hundred lines in this repository. `Cargo.lock` has four third-party
   packages: `memmap2`, `libc`, `windows-sys`, `windows-link`. The neural
-  lane did not add any.
+  lane did not add any, and neither did the user dictionary and learning:
+  their files are plain text read and written by code in this repository.
 * **llama.cpp** is the one large dependency, and it is not a crate. It is
   compiled from source at one pinned commit, only when the `neural` feature
   is asked for; no prebuilt binary is downloaded or linked. The source is
@@ -735,10 +925,12 @@ boundary) is left to the frontends.
   model through the same file handle the runtime then reads from, and refuses
   to load a file whose hash is not the pinned one. The SHA-256 is a small
   module in this repository, tested against the standard vectors.
-* `unsafe` is confined to four places: the call that maps the dictionary
+* `unsafe` is confined to five places: the call that maps the dictionary
   file (all reads from the map are bounds-checked); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
-  comment saying why it is sound; the module that calls the llama.cpp
+  comment saying why it is sound; the Windows half of the private data
+  directory (`tsubame-ipc/src/store/windows.rs`: owner and access-control
+  list); the module that calls the llama.cpp
   shim (`tsubame-neural/src/llama.rs`; the rest of that crate denies
   `unsafe`); and the Windows text service, which is `unsafe` where the
   Windows API requires it. The protocol, the clients, the host and the
@@ -792,14 +984,17 @@ No code was taken from other input methods.
 * **M2 (this milestone):** neural verification lane: local inference through
   llama.cpp, the verify → constrain → re-search loop, reuse of the model's
   cache between keystrokes, results tagged for the frontends to patch the
-  displayed draft.
+  displayed draft. Also: the user dictionary with import, learning from
+  commits, phrase editing, secure input in the protocol.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but
   has not been used by a person yet; the options for sandboxed
   (AppContainer) applications are laid out in
   [`docs/windows-frontend.md`](docs/windows-frontend.md) for a decision.
-* **Later:** learning from history, and training tsubame's own model.
+* **Later:** conjugation of user dictionary verbs, learning that knows its
+  context, the neural lane inside the engine host, and training tsubame's
+  own model.
 
 ## License
 

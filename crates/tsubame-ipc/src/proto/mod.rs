@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, version 1: message types and limits.
+//! The tsubame IPC protocol, versions 1 and 2: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -51,6 +51,15 @@ pub const MAX_SEGMENTS: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 32_768;
 /// Longest version string in a status reply, in bytes.
 pub const MAX_VERSION_BYTES: usize = 32;
+
+/// Most phrases in one message.
+pub const MAX_PHRASES: usize = 1024;
+/// Longest reading, word or comment of a user-dictionary entry, in bytes.
+pub const MAX_ENTRY_FIELD_BYTES: usize = 300;
+/// Longest part-of-speech name of a user-dictionary entry, in bytes.
+pub const MAX_ENTRY_POS_BYTES: usize = 64;
+/// Most user-dictionary entries in one message.
+pub const MAX_ENTRIES_PER_MESSAGE: usize = 1024;
 
 /// Sequence number of messages the host sends without being asked.
 pub const PUSH_SEQ: u32 = 0;
@@ -102,6 +111,11 @@ pub enum Setting {
     /// `input<TAB>output[<TAB>pending]` lines). An empty string restores the
     /// built-in table. The current composition is cleared.
     RomajiTable(String),
+    /// Protocol 2. Whether this connection is in a place whose text must not
+    /// be kept: a password field, a private browsing window. While set,
+    /// nothing committed on this connection is learned from, and the host
+    /// keeps nothing of it. Off by default.
+    SecureInput(bool),
 }
 
 impl fmt::Debug for Setting {
@@ -111,6 +125,7 @@ impl fmt::Debug for Setting {
             Setting::RomajiTable(table) => {
                 f.debug_tuple("RomajiTable").field(&Size(table)).finish()
             }
+            Setting::SecureInput(on) => f.debug_tuple("SecureInput").field(on).finish(),
         }
     }
 }
@@ -171,6 +186,55 @@ pub enum Request {
     },
     /// Changes a setting of this connection.
     Configure(Setting),
+    /// Protocol 2. Takes back the last [`Request::Commit`] of this
+    /// connection: what it taught is unlearned and the left context is what
+    /// it was before. For when the user deletes what they just committed.
+    UndoCommit,
+    /// Protocol 2. Asks for the current reading as phrases (文節), the first
+    /// ones as the user fixed them. Replied to with [`Reply::Phrases`].
+    Phrases {
+        /// The phrases whose extent, and possibly spelling, are decided.
+        fixed: Vec<FixedPhrase>,
+    },
+    /// Protocol 2. Asks for ways to write the last phrase of `fixed`, given
+    /// the ones before it. Replied to with [`Reply::Texts`].
+    PhraseCandidates {
+        /// The phrases up to and including the one asked about.
+        fixed: Vec<FixedPhrase>,
+        /// How many candidates, at most [`MAX_CANDIDATES`].
+        count: u8,
+    },
+    /// Protocol 2. Asks what the host keeps for the user. Replied to with
+    /// [`Reply::UserData`].
+    UserData,
+    /// Protocol 2. Switches learning on or off, for every connection of
+    /// this host. Off means nothing is learned and nothing learned is
+    /// applied; what was learned is kept.
+    SetLearning {
+        /// The new state.
+        on: bool,
+    },
+    /// Protocol 2. Forgets everything that was learned, for every
+    /// connection of this host, and deletes it from disk.
+    ClearLearning,
+    /// Protocol 2. Adds an entry to the user dictionary. Replied to with
+    /// [`Reply::Count`]: 1, or 0 if the entry was already there.
+    AddEntry(UserEntry),
+    /// Protocol 2. Removes every user-dictionary entry with this reading
+    /// and word. Replied to with [`Reply::Count`]: how many there were.
+    RemoveEntry {
+        /// The entry's reading.
+        reading: String,
+        /// The entry's word.
+        word: String,
+    },
+    /// Protocol 2. Asks for the user dictionary from entry `start` on.
+    /// Replied to with [`Reply::Entries`], which holds as many entries as
+    /// fit in a frame.
+    ListEntries {
+        /// Index of the first entry wanted.
+        start: u32,
+    },
 }
 
 impl Request {
@@ -186,6 +250,32 @@ impl Request {
                 | Request::Cancel
                 | Request::Configure(Setting::RomajiTable(_))
         )
+    }
+
+    /// The oldest protocol version that has this request.
+    pub fn min_version(&self) -> u16 {
+        match self {
+            Request::Hello { .. }
+            | Request::Status
+            | Request::Input { .. }
+            | Request::Backspace { .. }
+            | Request::SetReading { .. }
+            | Request::Candidates { .. }
+            | Request::Commit { .. }
+            | Request::Cancel
+            | Request::SetLeftContext { .. }
+            | Request::Configure(Setting::LateUpdates(_) | Setting::RomajiTable(_)) => 1,
+            Request::Configure(Setting::SecureInput(_))
+            | Request::UndoCommit
+            | Request::Phrases { .. }
+            | Request::PhraseCandidates { .. }
+            | Request::UserData
+            | Request::SetLearning { .. }
+            | Request::ClearLearning
+            | Request::AddEntry(_)
+            | Request::RemoveEntry { .. }
+            | Request::ListEntries { .. } => 2,
+        }
     }
 }
 
@@ -226,8 +316,188 @@ impl fmt::Debug for Request {
                 .field("text", &Size(text))
                 .finish(),
             Request::Configure(setting) => f.debug_tuple("Configure").field(setting).finish(),
+            Request::UndoCommit => f.write_str("UndoCommit"),
+            Request::Phrases { fixed } => f.debug_struct("Phrases").field("fixed", fixed).finish(),
+            Request::PhraseCandidates { fixed, count } => f
+                .debug_struct("PhraseCandidates")
+                .field("fixed", fixed)
+                .field("count", count)
+                .finish(),
+            Request::UserData => f.write_str("UserData"),
+            Request::SetLearning { on } => f.debug_struct("SetLearning").field("on", on).finish(),
+            Request::ClearLearning => f.write_str("ClearLearning"),
+            Request::AddEntry(entry) => f.debug_tuple("AddEntry").field(entry).finish(),
+            Request::RemoveEntry { reading, word } => f
+                .debug_struct("RemoveEntry")
+                .field("reading", &Size(reading))
+                .field("word", &Size(word))
+                .finish(),
+            Request::ListEntries { start } => {
+                f.debug_struct("ListEntries").field("start", start).finish()
+            }
         }
     }
+}
+
+/// A phrase whose extent the user has decided (protocol 2).
+#[derive(Clone, PartialEq, Eq)]
+pub struct FixedPhrase {
+    /// Length of the phrase in characters of the reading; at least 1.
+    pub chars: u16,
+    /// How the phrase is written, if the user has decided that too. Only
+    /// the leading phrases of a list can have one.
+    pub text: Option<String>,
+}
+
+impl fmt::Debug for FixedPhrase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FixedPhrase")
+            .field("chars", &self.chars)
+            .field("text", &self.text.as_deref().map(Size))
+            .finish()
+    }
+}
+
+/// One phrase (文節) of a conversion (protocol 2).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Phrase {
+    /// The part of the reading the phrase covers.
+    pub reading: String,
+    /// How the phrase is written.
+    pub text: String,
+}
+
+impl fmt::Debug for Phrase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Phrase")
+            .field("reading", &Size(&self.reading))
+            .field("text", &Size(&self.text))
+            .finish()
+    }
+}
+
+/// The reply to [`Request::Phrases`].
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct PhraseList {
+    /// The revision of the reading the phrases are for.
+    pub revision: u32,
+    /// False if there is no conversion with the phrases as fixed (they are
+    /// longer than the reading, or ask for a spelling the reading does not
+    /// have). `phrases` is empty then.
+    pub found: bool,
+    /// The whole reading in phrases, in order.
+    pub phrases: Vec<Phrase>,
+}
+
+impl fmt::Debug for PhraseList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhraseList")
+            .field("revision", &self.revision)
+            .field("found", &self.found)
+            .field("phrases", &self.phrases.len())
+            .finish()
+    }
+}
+
+/// The reply to [`Request::PhraseCandidates`].
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct TextList {
+    /// The revision of the reading the texts are for.
+    pub revision: u32,
+    /// Ways to write the phrase, best first.
+    pub texts: Vec<String>,
+    /// True if the list was cut short to fit a frame.
+    pub truncated: bool,
+}
+
+impl fmt::Debug for TextList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextList")
+            .field("revision", &self.revision)
+            .field("texts", &self.texts.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// An entry of the user dictionary (protocol 2).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct UserEntry {
+    /// How the word is typed, in kana. Not empty.
+    pub reading: String,
+    /// How the word is written. Not empty.
+    pub word: String,
+    /// The part of speech, by the name Google Japanese Input and Mozc use
+    /// (`名詞`, `人名`, …). Empty means a noun.
+    pub pos: String,
+    /// Free text.
+    pub comment: String,
+}
+
+impl UserEntry {
+    /// Whether the entry can be sent: reading and word are not empty, no
+    /// field is over its limit or contains a control character.
+    pub fn is_valid(&self) -> bool {
+        let fields = [&self.reading, &self.word, &self.pos, &self.comment];
+        !self.reading.is_empty()
+            && !self.word.is_empty()
+            && self.reading.len() <= MAX_ENTRY_FIELD_BYTES
+            && self.word.len() <= MAX_ENTRY_FIELD_BYTES
+            && self.comment.len() <= MAX_ENTRY_FIELD_BYTES
+            && self.pos.len() <= MAX_ENTRY_POS_BYTES
+            && !fields.iter().any(|f| f.chars().any(char::is_control))
+    }
+}
+
+/// The user's words are the user's typing: sizes only.
+impl fmt::Debug for UserEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserEntry")
+            .field("reading", &Size(&self.reading))
+            .field("word", &Size(&self.word))
+            .field("pos", &Size(&self.pos))
+            .field("comment", &Size(&self.comment))
+            .finish()
+    }
+}
+
+/// The reply to [`Request::ListEntries`].
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct EntryList {
+    /// Number of entries in the user dictionary.
+    pub total: u32,
+    /// Index of the first entry in `entries`.
+    pub start: u32,
+    /// As many entries from `start` on as fit in a frame. Empty once
+    /// `start` has reached `total`.
+    pub entries: Vec<UserEntry>,
+}
+
+impl fmt::Debug for EntryList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EntryList")
+            .field("total", &self.total)
+            .field("start", &self.start)
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+/// The reply to [`Request::UserData`]: what the host keeps for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UserDataStatus {
+    /// Whether the host has a user dictionary and learning at all. A host
+    /// started without a data directory, or whose directory failed its
+    /// checks, converts with the system dictionary alone.
+    pub available: bool,
+    /// Whether learning is on.
+    pub learning: bool,
+    /// Whether this connection is in secure input.
+    pub secure_input: bool,
+    /// Entries in the user dictionary.
+    pub entries: u32,
+    /// (reading, spelling) pairs learned.
+    pub lessons: u32,
 }
 
 /// One word of a candidate.
@@ -444,6 +714,13 @@ pub enum ErrorCode {
     /// The host hit an internal error handling this request. The host closes
     /// the connection.
     Internal,
+    /// Protocol 2. The host keeps no user data (it was started without, or
+    /// its data directory failed the checks), so there is no user
+    /// dictionary to change and no learning to control.
+    UserDataUnavailable,
+    /// Protocol 2. A user-dictionary entry was refused: the dictionary is
+    /// full.
+    DictionaryFull,
     /// A code this build does not know.
     Other(u16),
 }
@@ -460,6 +737,8 @@ impl ErrorCode {
             ErrorCode::LimitExceeded => 7,
             ErrorCode::InvalidSetting => 8,
             ErrorCode::Internal => 9,
+            ErrorCode::UserDataUnavailable => 10,
+            ErrorCode::DictionaryFull => 11,
             ErrorCode::Other(code) => code,
         }
     }
@@ -475,6 +754,8 @@ impl ErrorCode {
             7 => ErrorCode::LimitExceeded,
             8 => ErrorCode::InvalidSetting,
             9 => ErrorCode::Internal,
+            10 => ErrorCode::UserDataUnavailable,
+            11 => ErrorCode::DictionaryFull,
             other => ErrorCode::Other(other),
         }
     }
@@ -503,6 +784,8 @@ impl fmt::Display for ErrorCode {
             ErrorCode::LimitExceeded => "the request exceeds a protocol limit",
             ErrorCode::InvalidSetting => "the host rejected the setting's value",
             ErrorCode::Internal => "the host hit an internal error",
+            ErrorCode::UserDataUnavailable => "the host keeps no user data",
+            ErrorCode::DictionaryFull => "the user dictionary is full",
             ErrorCode::Other(code) => return write!(f, "host error code {code}"),
         };
         f.write_str(text)
@@ -535,6 +818,20 @@ pub enum Reply {
     /// A push: better candidates for an earlier revision. Always sent with
     /// sequence number [`PUSH_SEQ`].
     Update(Update),
+    /// Protocol 2. Reply to [`Request::Phrases`].
+    Phrases(PhraseList),
+    /// Protocol 2. Reply to [`Request::PhraseCandidates`].
+    Texts(TextList),
+    /// Protocol 2. Reply to [`Request::AddEntry`] and
+    /// [`Request::RemoveEntry`]: how many entries were added or removed.
+    Count {
+        /// The number.
+        count: u32,
+    },
+    /// Protocol 2. Reply to [`Request::ListEntries`].
+    Entries(EntryList),
+    /// Protocol 2. Reply to [`Request::UserData`].
+    UserData(UserDataStatus),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -552,12 +849,18 @@ impl fmt::Debug for Reply {
             Reply::Candidates(list) => list.fmt(f),
             Reply::Ack { revision } => f.debug_struct("Ack").field("revision", revision).finish(),
             Reply::Update(update) => update.fmt(f),
+            Reply::Phrases(list) => list.fmt(f),
+            Reply::Texts(list) => list.fmt(f),
+            Reply::Count { count } => f.debug_struct("Count").field("count", count).finish(),
+            Reply::Entries(list) => list.fmt(f),
+            Reply::UserData(status) => status.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
 }
 
 /// Prints the length of a string instead of its contents.
+#[derive(Clone, Copy)]
 struct Size<'a>(&'a str);
 
 impl fmt::Debug for Size<'_> {
@@ -584,6 +887,15 @@ mod tests {
         }
     }
 
+    fn entry() -> UserEntry {
+        UserEntry {
+            reading: SECRET.to_string(),
+            word: SECRET.to_string(),
+            pos: SECRET.to_string(),
+            comment: SECRET.to_string(),
+        }
+    }
+
     #[test]
     fn debug_output_never_contains_text() {
         let want = Want::BEST;
@@ -607,6 +919,24 @@ mod tests {
                 text: SECRET.to_string(),
             },
             Request::Configure(Setting::RomajiTable(SECRET.to_string())),
+            Request::Phrases {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some(SECRET.to_string()),
+                }],
+            },
+            Request::PhraseCandidates {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some(SECRET.to_string()),
+                }],
+                count: 5,
+            },
+            Request::AddEntry(entry()),
+            Request::RemoveEntry {
+                reading: SECRET.to_string(),
+                word: SECRET.to_string(),
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -629,6 +959,24 @@ mod tests {
                 truncated: false,
                 last: true,
             }),
+            Reply::Phrases(PhraseList {
+                revision: 7,
+                found: true,
+                phrases: vec![Phrase {
+                    reading: SECRET.to_string(),
+                    text: SECRET.to_string(),
+                }],
+            }),
+            Reply::Texts(TextList {
+                revision: 7,
+                texts: vec![SECRET.to_string()],
+                truncated: false,
+            }),
+            Reply::Entries(EntryList {
+                total: 1,
+                start: 0,
+                entries: vec![entry()],
+            }),
         ];
         let mut printed = String::new();
         for request in &requests {
@@ -638,6 +986,7 @@ mod tests {
             printed.push_str(&format!("{reply:?}\n{reply:#?}\n"));
         }
         printed.push_str(&format!("{:?}{:?}", candidate(), candidate().segments));
+        printed.push_str(&format!("{:?}", entry()));
         for needle in ["hunter2", "ひみつ", "秘密"] {
             assert!(!printed.contains(needle), "{printed}");
         }

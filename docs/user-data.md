@@ -1,0 +1,258 @@
+# The user's data: user dictionary and learning
+
+tsubame keeps two things for a user: the words they added themselves (the
+*user dictionary*) and what their commits have taught the converter (the
+*learning data*, see [learning.md](learning.md)). Both are the user's
+typing. This document says where they are, who can read them, how to delete
+them, and what happens when a file is damaged.
+
+In short:
+
+* The data never leaves the machine. tsubame has no network code.
+* It is in one directory that only the user can read, kept by the engine
+  host (`tsubame-host`) and by nothing else.
+* Nothing typed or learned is ever written to a log.
+* Learning can be switched off, and cleared, at any time.
+* In a secure-input context (a password field) nothing is learned and
+  nothing is stored.
+
+## Where it is
+
+| System | Directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/tsubame` |
+| Linux | `$XDG_DATA_HOME/tsubame`, or `~/.local/share/tsubame` if that variable is not set |
+| Windows | `%LOCALAPPDATA%\tsubame` |
+
+`tsubame-host serve --user-data-dir <DIR>` uses another directory, and
+`--no-user-data` none: the host then converts with the system dictionary
+alone and reads and writes no other file. Two cases keep no user data
+without being asked:
+
+* a host started with `--instance` (a test or development host), unless it
+  is given a directory: it must not touch the real one by accident;
+* an elevated host on Windows (the one that serves applications running as
+  administrator), unless it is given a directory: what is typed into those
+  is not mixed into the user's everyday data, and that data is not handed
+  to them.
+
+The directory holds:
+
+| File | Contents |
+| --- | --- |
+| `user-dictionary.tsv` | The user dictionary, as text (format below). |
+| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
+| `learning.off` | Empty. Present while learning is switched off. |
+| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
+
+There is no cache, no history of sentences and no copy anywhere else.
+
+## Who can read it
+
+The host checks the directory every time it starts, the same way the IPC
+code checks its socket directory ([ipc-security.md](ipc-security.md)):
+
+* **macOS and Linux.** The directory must be a real directory (a symbolic
+  link in its place is refused) owned by the user. It is created with mode
+  `0700`; one found with wider permissions is narrowed to that before use.
+  Files are created with mode `0600`. A file that is a symbolic link, is
+  not a regular file, or belongs to someone else is not read, and a file
+  found readable by others is narrowed.
+* **Windows.** The directory must be owned by the user (or by the
+  Administrators group, which is what Windows records for anything an
+  elevated process of the user creates) and is given a *protected*
+  access-control list with one entry: full control for the user, inherited
+  by the files in it. Protected means nothing is inherited from the folder
+  above, so a permissive parent does not open it.
+
+If a check fails the host says so in its log (a fixed phrase naming the
+reason) and runs **without** user data rather than with data somebody
+else may have written; conversions with the system dictionary are
+unaffected.
+
+What this does not protect against: the administrator (root) of the
+machine, other programs running as the same user, backups, and anyone with
+the disk in their hands if it is not encrypted. The files are not
+encrypted by tsubame.
+
+## Switching learning off, and deleting
+
+With the host running:
+
+```sh
+tsubame learning status   # on or off, and how much is remembered
+tsubame learning off      # learn nothing and apply nothing learned; keeps the data
+tsubame learning on
+tsubame learning clear    # forget everything that was learned, in memory and on disk
+```
+
+Off survives a restart (that is what `learning.off` is for). Frontends use
+the same switches through the protocol (`SET_LEARNING`, `CLEAR_LEARNING`).
+
+To delete everything, stop the host and delete the directory. To delete
+only what was learned, `tsubame learning clear`, or stop the host and
+delete `learning.tsv`. The host does not need either file to exist.
+
+If the user deletes or retypes what they have just committed, the frontend
+tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
+
+## Secure input
+
+A frontend that knows the user is in a place whose text must not be kept (a
+password field; the operating system's secure input mode; a private browser
+window, if the frontend can tell) switches *secure input* on for its
+connection (`CONFIGURE` setting 3 in [the protocol](ipc-protocol.md)). While
+it is on:
+
+* commits on that connection teach nothing and cannot be taken back,
+  because there is nothing to take back;
+* the committed text is not kept as context for the next conversion;
+* nothing typed on that connection is written anywhere.
+
+Conversion still works, with the user dictionary and what was learned
+before. The setting belongs to one connection: the user's other
+applications are not affected.
+
+The flag is in the protocol and the host honours it; the frontends that
+will send it (macOS, Windows) do not exist yet. Until they do, nothing
+detects a password field.
+
+## Never logged
+
+The host's log is a list of events, and the type that carries an event has
+no field that can hold text: it records that the user data was loaded, how
+many entries and learned pairs there are, that a file was damaged, that a
+save failed and why (a fixed phrase). Not a word, a reading or a path.
+Debug output of the types that hold text prints sizes only. A test types
+through the real host process, adds a dictionary entry, and searches its
+whole log for any of it.
+
+## Saving
+
+Keystrokes and commits change the data in memory only. A thread of its own
+looks every two seconds for changes and writes the file that changed:
+
+* to a temporary file in the same directory, flushed to disk, then renamed
+  over the old file. A crash, a kill or a full disk leaves the old file or
+  the new one, never half of one;
+* never on the thread that answers a keystroke, so a slow disk cannot delay
+  typing;
+* the files are read whole into memory and never memory-mapped: Windows
+  cannot replace a file that is mapped, and these files are small.
+
+A host that is killed loses at most the last two seconds of learning.
+(Clearing, and the learning switch, are written without waiting for the
+two seconds.)
+
+## Damaged files
+
+Neither file can stop the host or change how it converts with the system
+dictionary.
+
+* `learning.tsv` ends in a line with a count and a checksum. A file that is
+  cut short, altered or not a learning file is moved aside to
+  `learning.tsv.damaged` and learning starts empty. Nothing is half-used.
+* `user-dictionary.tsv` is read line by line, and lines that are not an
+  entry are skipped, so that a hand-edited file loses only its bad lines.
+  Before the host writes the file again without them, it keeps the original
+  as `user-dictionary.tsv.before-repair`. A file that is not text at all is
+  moved aside to `user-dictionary.tsv.damaged`.
+
+Both cases are tested with truncated files and with garbage, through the
+running host.
+
+## The user dictionary
+
+### Format
+
+Tab-separated text, UTF-8, one entry per line, the format that Google
+Japanese Input and Mozc export and import:
+
+```text
+reading <TAB> word <TAB> part of speech <TAB> comment
+```
+
+Lines starting with `#` (and with `!`, as Microsoft's exports use) and
+empty lines are skipped. The part of speech and the comment may be missing.
+Readings in katakana are folded to hiragana. A file in UTF-16 with a byte
+order mark is read too. Limits: 300 bytes for a reading, a word or a
+comment (Mozc's limit), 100,000 entries.
+
+### Bringing a dictionary over
+
+In Google Japanese Input: Dictionary Tool → Tools → Export, which writes a
+text file. Then, with the host running:
+
+```sh
+tsubame userdict import exported.txt --dry-run   # what is in the file, nothing changed
+tsubame userdict import exported.txt
+tsubame userdict list > backup.txt               # the same format, to take back
+tsubame userdict add つばめ 燕 --pos 名詞
+tsubame userdict remove つばめ 燕
+```
+
+`import` reports how many entries were added and how many were already
+there, the numbers of the lines it could not read, and what it did with
+parts of speech that need saying (below). Importing the same file twice
+changes nothing.
+
+Words are used from the next keystroke on, in every application, without a
+restart.
+
+### Parts of speech
+
+Each name is mapped to a word class of the Mozc dictionary data tsubame
+converts with, which decides how the word connects to its neighbours. The
+classes are found by name when the dictionary is compiled
+(`MOZC_POS_CLASSES` in `crates/tsubame-core/src/dict/source.rs`) and
+recorded in it, so they follow the data and are not numbers written into
+the code.
+
+| Name in the export | What tsubame does |
+| --- | --- |
+| `名詞`, `短縮よみ`, or no name | Noun (`名詞,一般`) |
+| `品詞なし`, `名詞サ変` | Noun that takes する (`名詞,サ変接続`), as in Mozc |
+| `固有名詞`, `人名`, `姓`, `名`, `組織`, `地名` | The matching proper-noun class |
+| `名詞形動` | `名詞,形容動詞語幹` |
+| `数`, `アルファベット`, `記号`, `顔文字`, `独立語` | Number, alphabet, and general symbol (the last three, as in Mozc) |
+| `副詞`, `連体詞`, `接続詞`, `感動詞`, `接頭語`, `終助詞`, `句読点` | The class of that name |
+| `助数詞`, `接尾一般`, `接尾人名`, `接尾地名` | The matching suffix class |
+| `動詞ワ行五段`, the other `動詞…五段` and `動詞ハ行四段` (one class for all of those, as in Mozc), `動詞一段`, `動詞カ変`, `動詞サ変`, `動詞ザ変`, `動詞ラ変`, `形容詞` | **Registered in the form written, with the class of the dictionary form. Other forms are not generated** (see below) |
+| `抑制単語` | Not a word to add but one to take away: the system dictionary's words with this reading and this spelling are no longer offered |
+| `サジェストのみ` | Kept in the file, **not used**: tsubame has no suggestions |
+| Anything else | Kept under its name, **converted as a noun**; `import` lists these names and how many entries have each |
+
+Every name of Mozc's list is in the table (a test checks the list), so
+"anything else" means a name from another program or a typing mistake.
+Nothing is dropped: an entry tsubame does not use or does not understand
+is still kept, listed and exported under the name it came with.
+
+What does not carry over:
+
+* **Conjugation.** Mozc generates every conjugated form from a verb or
+  adjective entry. tsubame does not: `走る` entered as `動詞ラ行五段`
+  converts as `走る` and does not make `走った` available. Most user
+  dictionaries are names and nouns, where this does not matter; a user
+  with many verb entries will notice. `import` reports how many entries
+  this concerns.
+* **The cost of a word** is the same for every user entry (a fairly common
+  word), not derived from its part of speech as in Mozc. A user word
+  competes with the system dictionary's words for the same reading; if it
+  is not first, committing it once teaches the converter.
+
+## What is verified, and what is not
+
+* The checks of the directory and the files, the atomic replacement, the
+  narrowing of permissions and the refusal of symbolic links are tested on
+  Linux and macOS in CI. The Windows access-control list is tested in CI on
+  Windows (the directory's list is read back and must hold exactly one
+  entry, the user's).
+* The Windows and macOS code was written without access to either system:
+  what is known about it is what those CI jobs show.
+* The checks are made on paths. Between a check and the use that follows
+  it, a program running as the same user could swap a file; such a program
+  can read the data anyway. With the default directory nobody else can
+  write there. With `--user-data-dir` pointing somewhere others can write
+  (a shared folder), a parent directory could be swapped by them: do not
+  point it there.
+* Nobody outside the project has reviewed this.

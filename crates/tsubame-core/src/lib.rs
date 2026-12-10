@@ -9,7 +9,10 @@
 //!   builder with pluggable sources (Mozc's open-source dictionary to start
 //!   with);
 //! * [`mod@convert`]: kana-kanji conversion over the dictionary (lattice +
-//!   Viterbi, N-best, prefix-constrained search, incremental updates).
+//!   Viterbi, N-best, prefix-constrained search, incremental updates),
+//!   commits, and phrase-by-phrase editing of a conversion;
+//! * [`user`]: the user's own dictionary and what is learned from their
+//!   commits.
 //!
 //! This is the synchronous lane of tsubame's two-lane design: it answers every
 //! keystroke immediately from the dictionary alone. The asynchronous lane, a
@@ -25,9 +28,16 @@ pub mod kana;
 pub mod romaji;
 #[cfg(test)]
 mod testutil;
+pub mod user;
 
-pub use convert::{Candidate, MAX_READING_CHARS, Request, Segment, Session, convert};
+pub use convert::{
+    Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Request, Segment, Session,
+    convert,
+};
 pub use dict::builder::{BuildError, BuildStats, build_to_file, compile};
 pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};
 pub use dict::{DictError, Dictionary, Entry};
 pub use romaji::{Composer, RomajiTable};
+pub use user::UserData;
+pub use user::dictionary::{EntryError, ImportReport, PosKind, UserEntry};
+pub use user::learning::{LearningFileError, LearningParams};

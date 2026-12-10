@@ -5,7 +5,8 @@
 //! text a user typed or text a conversion produced, so no log line can
 //! contain either, in any build profile. (The one free-form string, in
 //! [`Event::DictionaryFailed`], is the description of a dictionary file
-//! error and is produced before any client is served.)
+//! error and is produced before any client is served.) The events about
+//! the user's data say how much of it there is, never what it is.
 
 use std::fmt;
 
@@ -107,6 +108,43 @@ pub enum Event {
     /// The endpoint no longer leads to this host (its socket was deleted or
     /// replaced). The host stops, so that another can start.
     EndpointLost,
+    /// The user dictionary and the learning data were loaded.
+    UserDataReady {
+        /// Entries in the user dictionary.
+        entries: usize,
+        /// (reading, spelling) pairs learned.
+        lessons: usize,
+    },
+    /// The host runs without user data: its directory, or a file in it,
+    /// failed the checks or could not be read. Nothing was changed.
+    UserDataUnavailable {
+        /// What was wrong.
+        reason: &'static str,
+    },
+    /// A data file could not be used and was moved aside; that data starts
+    /// empty.
+    UserDataDamaged {
+        /// The file.
+        file: &'static str,
+        /// Whether moving it aside worked.
+        set_aside: bool,
+    },
+    /// The user dictionary file had lines that are not entries. They were
+    /// skipped.
+    UserDictionaryRepaired {
+        /// How many lines.
+        skipped_lines: usize,
+        /// Whether a copy of the file as it was has been kept.
+        original_kept: bool,
+    },
+    /// Writing a data file failed. The data in memory is unaffected and the
+    /// write is tried again; reported once until a write succeeds.
+    UserDataSaveFailed {
+        /// The file.
+        file: &'static str,
+        /// What was wrong.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for Event {
@@ -136,6 +174,37 @@ impl fmt::Display for Event {
             }
             Event::LateSourcePanicked => {
                 f.write_str("the late-update source failed; update dropped")
+            }
+            Event::UserDataReady { entries, lessons } => write!(
+                f,
+                "user data ready: {entries} dictionary entries, {lessons} learned spellings"
+            ),
+            Event::UserDataUnavailable { reason } => {
+                write!(f, "running without user data: {reason}")
+            }
+            Event::UserDataDamaged { file, set_aside } => write!(
+                f,
+                "{file} could not be used and starts empty{}",
+                if *set_aside {
+                    "; the file was moved aside"
+                } else {
+                    ""
+                }
+            ),
+            Event::UserDictionaryRepaired {
+                skipped_lines,
+                original_kept,
+            } => write!(
+                f,
+                "the user dictionary had {skipped_lines} unreadable lines, which were skipped{}",
+                if *original_kept {
+                    "; a copy of the file as it was has been kept"
+                } else {
+                    ""
+                }
+            ),
+            Event::UserDataSaveFailed { file, reason } => {
+                write!(f, "saving {file} failed: {reason}")
             }
         }
     }
