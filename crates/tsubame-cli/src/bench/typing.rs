@@ -218,6 +218,7 @@ fn type_unhurried<S: Scorer>(
                 revision,
                 left_context: item.context.clone(),
                 reading: kana.clone(),
+                ..VerifyRequest::default()
             });
             let elapsed = started.elapsed();
             pass.time[bucket_of(chars(&kana))].add(elapsed);
@@ -372,6 +373,7 @@ fn type_paced(
                         revision,
                         left_context: item.context.clone(),
                         reading: kana.to_string(),
+                        ..VerifyRequest::default()
                     });
                     out.submitted += 1;
                     submitted_at = started;
@@ -404,10 +406,12 @@ fn type_paced(
     out
 }
 
-/// Runs the simulation and prints the report.
-pub fn run<S: Scorer + Send + 'static>(
+/// Types the sentences with every result arriving before the next key, and
+/// prints the time to the verified result, what the key-value cache saves
+/// and the churn of the two baseline displays.
+pub fn timings<S: Scorer>(
     dict: &Arc<Dictionary>,
-    mut verifier: Verifier<S>,
+    verifier: &mut Verifier<S>,
     items: &[Item],
     options: &Options,
     model: &str,
@@ -431,7 +435,7 @@ pub fn run<S: Scorer + Send + 'static>(
     println!("model       {model}");
     println!("backend     {backend}");
 
-    let mut pass = type_unhurried(dict, &mut verifier, &typist, items);
+    let mut pass = type_unhurried(dict, verifier, &typist, items);
     println!(
         "typed       {} sentences, {} keys, {} of them produced new kana and were verified",
         pass.sentences, pass.keys, pass.verifications
@@ -462,9 +466,9 @@ pub fn run<S: Scorer + Send + 'static>(
     if options.cache_items > 0 {
         let subset = &items[..options.cache_items.min(items.len())];
         verifier.scorer_mut().set_cache_reuse(true);
-        let mut with = type_unhurried(dict, &mut verifier, &typist, subset);
+        let mut with = type_unhurried(dict, verifier, &typist, subset);
         verifier.scorer_mut().set_cache_reuse(false);
-        let mut without = type_unhurried(dict, &mut verifier, &typist, subset);
+        let mut without = type_unhurried(dict, verifier, &typist, subset);
         verifier.scorer_mut().set_cache_reuse(true);
         println!(
             "\nkey-value cache reuse, on the first {} sentences ({} verified keys)",
@@ -521,8 +525,22 @@ pub fn run<S: Scorer + Send + 'static>(
         "\nafter the last key: {}/{} sentences correct (dictionary draft: {}/{})",
         pass.correct_verified, pass.sentences, pass.correct_dictionary, pass.sentences
     );
+    Ok(())
+}
 
-    if options.paced_items > 0 {
+/// Types against the real clock with the verifier on its own thread, and
+/// prints what that does to the keystroke path.
+pub fn paced<S: Scorer + Send + 'static>(
+    dict: &Arc<Dictionary>,
+    verifier: Verifier<S>,
+    items: &[Item],
+    options: &Options,
+) -> Result<(), String> {
+    let typist = Typist {
+        table: Arc::new(RomajiTable::default_table()),
+    };
+    let items = &items[..options.items.min(items.len())];
+    if options.paced_items > 0 && !items.is_empty() {
         let subset = &items[..options.paced_items.min(items.len())];
         let interval = options.key_interval;
         let mut idle = type_paced(dict, None, &typist, subset, interval);

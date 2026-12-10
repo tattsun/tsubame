@@ -298,6 +298,7 @@ fn the_loop_runs_on_the_real_model() {
         revision: 3,
         left_context: String::new(),
         reading: "きょうはいいてんき".to_string(),
+        ..VerifyRequest::default()
     });
     assert_eq!(result.revision, 3);
     assert_eq!(result.text(), "今日はいい天気");

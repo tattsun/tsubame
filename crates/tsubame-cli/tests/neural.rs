@@ -150,13 +150,114 @@ fn an_oracle_shows_what_the_lattice_allows() {
 }
 
 #[test]
+fn the_display_policies_are_simulated_without_a_model() {
+    let ws = Workspace::new("display");
+    // The dictionary lane alone: every preset, one pace.
+    let alone = stdout(&tsubame(&[
+        "bench", "typing", "--dict", &ws.dict, "--data", &ws.items,
+    ]));
+    for expected in [
+        "display simulation",
+        "dictionary lane only",
+        "120 ms per key, no model",
+        "\n  steady ",
+        "\n  eager ",
+        "\n  calm ",
+        "\n  held ",
+        "\n  raw ",
+        "rewrites per 100 kana",
+        "went back to kana 0 times",
+    ] {
+        assert!(
+            alone.contains(expected),
+            "missing {expected:?} in:\n{alone}"
+        );
+    }
+    // The model's own timings need the model.
+    assert!(!alone.contains("tsubame typing benchmark"), "{alone}");
+
+    // A stand-in model at two speeds, two paces, chosen policies, and the
+    // displays of the first sentence one by one.
+    let oracle = stdout(&tsubame(&[
+        "bench",
+        "typing",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &ws.items,
+        "--oracle",
+        "--policy",
+        "steady",
+        "--policy",
+        "eager,hold=1,window=off",
+        "--pace",
+        "60,bursty",
+        "--model-speed",
+        "1,10,none",
+        "--trace",
+        "0",
+    ]));
+    for expected in [
+        "a stand-in model that knows the reference",
+        "model cost  x1 = 9.5 ms per forward pass + 0.43 ms per token evaluated",
+        "60 ms per key, model cost x1\n",
+        "60 ms per key, model cost x10\n",
+        "60 ms per key, no model",
+        "bursts and pauses, model cost x10",
+        "\n  eager,hold=1,window=off ",
+        "went back to kana 0 times",
+        "sentence 0, display by display",
+    ] {
+        assert!(
+            oracle.contains(expected),
+            "missing {expected:?} in:\n{oracle}"
+        );
+    }
+    assert!(!oracle.contains("\n  calm "), "{oracle}");
+}
+
+#[test]
 fn neural_options_are_checked() {
     let ws = Workspace::new("options");
     let missing = ws.path("no-such-model.gguf");
     for (args, expected) in [
         (
-            &["bench", "typing", "--dict", &ws.dict, "--data", &ws.items][..],
-            "add `--neural`",
+            &[
+                "bench",
+                "typing",
+                "--dict",
+                &ws.dict,
+                "--data",
+                &ws.items,
+                "--model-speed",
+                "2",
+            ][..],
+            "`--model-speed` needs a model",
+        ),
+        (
+            &[
+                "bench", "typing", "--dict", &ws.dict, "--data", &ws.items, "--policy", "fast",
+            ],
+            "unknown preset `fast`",
+        ),
+        (
+            &[
+                "bench",
+                "typing",
+                "--dict",
+                &ws.dict,
+                "--data",
+                &ws.items,
+                "--policy",
+                "steady,hold=many",
+            ],
+            "`hold=many`",
+        ),
+        (
+            &[
+                "bench", "typing", "--dict", &ws.dict, "--data", &ws.items, "--pace", "0",
+            ],
+            "not a pace",
         ),
         (
             &["convert", "--dict", &ws.dict, "--model", &missing, "ねこ"],
@@ -291,6 +392,8 @@ fn the_model_verifies_conversions() {
         "per key: ",
         "key-value cache reuse",
         "after the last key: ",
+        "display simulation",
+        "went back to kana 0 times",
         "typing against the clock",
     ] {
         assert!(

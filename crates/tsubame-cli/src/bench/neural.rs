@@ -104,6 +104,7 @@ pub fn evaluate<S: Scorer>(
             revision: number as u64,
             left_context: context.to_string(),
             reading: item.reading.clone(),
+            ..VerifyRequest::default()
         };
         let started = Instant::now();
         let verified = verifier.verify(&request);
