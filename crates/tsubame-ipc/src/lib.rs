@@ -12,6 +12,8 @@
 //!   on Windows, Unix domain sockets on macOS and Linux) and the rules about
 //!   who may connect to whom. This is the only part with `unsafe` code, all
 //!   of it calls into the operating system. There is no network code.
+//! * [`settings`]: the names, values and defaults of the user's settings,
+//!   which the host keeps and frontends read over the protocol.
 //! * [`store`]: files that only the user may read, for the host's user data
 //!   (the user dictionary and what was learned). It is here because it needs
 //!   the same operating-system checks as the transport.
@@ -41,6 +43,7 @@ pub mod client;
 pub mod clock;
 pub mod inline;
 pub mod proto;
+pub mod settings;
 pub mod store;
 pub mod transport;
 pub mod worker;

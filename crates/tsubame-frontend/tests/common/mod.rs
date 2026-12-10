@@ -375,6 +375,18 @@ impl Rig {
             .expect("the host answers")
     }
 
+    /// Changes a setting of the user's in the host, as `tsubame settings
+    /// set` does: over a connection of its own.
+    #[allow(dead_code)]
+    pub fn set_setting(&self, name: &str, value: &str) {
+        let client = tsubame_ipc::client::Client::connect(
+            &self.endpoint,
+            tsubame_ipc::client::ClientOptions::default(),
+        )
+        .expect("the host is there");
+        client.set_setting(name, value).expect("the host takes it");
+    }
+
     /// Number of (reading, spelling) pairs the host has learned.
     pub fn lessons(&mut self) -> u32 {
         let status = self.user_data();

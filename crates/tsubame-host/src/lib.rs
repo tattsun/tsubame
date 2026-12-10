@@ -47,6 +47,7 @@ pub mod event;
 pub mod late;
 pub mod neural;
 mod sandbox;
+pub mod settings;
 pub mod userdata;
 
 use std::collections::HashMap;

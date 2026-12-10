@@ -236,7 +236,7 @@ fn a_sandboxed_client_may_reconvert_and_teaches_nothing_by_it() {
     assert!(ordinary.add_entry(&entry("つばめ", "燕")).unwrap());
     let before = ordinary.user_data().unwrap();
     let client = sandboxed(&fixture);
-    assert_eq!(client.protocol_version(), 4);
+    assert!(client.protocol_version() >= 4);
     let readings = |found: &tsubame_ipc::proto::Reconversion| -> Vec<(String, String)> {
         found
             .phrases

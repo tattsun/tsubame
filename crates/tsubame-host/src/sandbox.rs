@@ -197,6 +197,7 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -285,6 +286,25 @@ mod tests {
                 },
                 true,
             ),
+            (
+                Request::GetSetting {
+                    name: KEYS_PRESET.into(),
+                },
+                false,
+            ),
+            (
+                Request::GetSetting {
+                    name: KEYS_TABLE.into(),
+                },
+                false,
+            ),
+            (
+                Request::SetSetting {
+                    name: KEYS_PRESET.into(),
+                    value: "atok".into(),
+                },
+                false,
+            ),
         ]
     }
 
@@ -319,9 +339,11 @@ mod tests {
             Request::ListEntries { .. } => 20,
             Request::NeuralStatus => 21,
             Request::Reconvert { .. } => 22,
+            Request::GetSetting { .. } => 23,
+            Request::SetSetting { .. } => 24,
         }
     }
-    const KINDS: usize = 23;
+    const KINDS: usize = 25;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
