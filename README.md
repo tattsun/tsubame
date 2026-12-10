@@ -456,6 +456,14 @@ four threads). 60 AJIMEE-Bench sentences, 2,968 keys, 1,682 verifications:
 98.3% of the verified results were ready within 50 ms. A key needed 1.38
 forward passes on average.
 
+Runners differ, and by more than the table suggests. The next run of the same
+job, on the same code, landed on another processor (`AMD EPYC 9V74 80-Core
+Processor`) and measured p50 30.1 ms, p95 60.0 ms, max 129.2 ms, with 85.4%
+of results within 50 ms. Accuracy, passes and tokens were identical; every
+model time in this section was 35–40% higher in that run, and the keystroke
+path was the same. Read the tables as "twenty to thirty milliseconds at the
+median on four cores of a server CPU", not more precisely.
+
 | Key-value cache (first 15 sentences) | p50 | p95 | Tokens evaluated per key |
 | --- | --- | --- | --- |
 | Reused | 23.7 ms | 46.0 ms | 24.8 |
