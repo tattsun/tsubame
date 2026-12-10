@@ -82,6 +82,12 @@ been verified and by whom. For installing and trying a build, see
 * **A better answer pushed by the host** after Space replaces the first
   candidate only while the user has not touched the conversion. See
   [Pushed updates](#pushed-updates).
+* **Settings, word registration and the dictionary tool**, in a program of
+  their own, opened from the mode icon's right-click menu, with Ctrl+F7 (word
+  registration, with the selected text) and from the Start menu; the import
+  of Microsoft IME's and Google Japanese Input's dictionaries, offered once
+  after installation; a private mode for the whole engine. See
+  [The settings program](#the-settings-program).
 
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), katakana and full-width
@@ -420,8 +426,9 @@ bar when the service is activated. Its icon is あ in Japanese input and A in
 direct input, drawn at run time with GDI in the size Windows asks for, white
 with a thin dark outline as Microsoft's guidance for these icons says, so the
 DLL carries no icon resource and needs no resource compiler. A click on the
-icon switches the mode. Not there yet: a menu on right click, and tsubame's
-own icon next to the mode (the *brand icon* in the list of input methods,
+icon switches the mode; a right click opens a menu of the settings program's
+windows (see [The settings program](#the-settings-program)). Not there yet:
+mode items in that menu, and tsubame's own icon next to the mode (the *brand icon* in the list of input methods,
 which is an icon resource named at registration; the list shows a generic
 one).
 
@@ -452,6 +459,7 @@ administrators can write, `%ProgramFiles%\tsubame`:
 
 ```text
 tsubame-host.exe      the engine host (64-bit)
+tsubame-settings.exe  the settings, word registration, the dictionary tool
 tsubame.dic           the dictionary
 x64\tsubame_tsf.dll   the text service for 64-bit applications
 x86\tsubame_tsf.dll   the text service for 32-bit applications
@@ -482,6 +490,216 @@ A host started by the DLL belongs to the job of the application that happened
 to start it, if that application is in one; when that job is closed the host
 dies with it and is started again by the next application. The sign-in start
 avoids this for the common case.
+
+## The settings program
+
+The windows a user sets tsubame up with are a program of their own,
+`tsubame-settings.exe`, next to the host. Nothing of them is in the DLL: it
+has the menu of the mode button and a function that starts the program.
+
+```text
+tsubame-settings                       the settings
+tsubame-settings word                  word registration
+tsubame-settings dictionary            the dictionary tool
+tsubame-settings import [FILE]         the import window
+tsubame-settings first-run             the welcome (offers the import, once)
+```
+
+**Two layers.** What the windows show and do is a library without windows
+or operating-system calls (`crates/tsubame-settings`, which forbids
+`unsafe`): the groups and items of the settings, the word form and its
+checks, the dictionary tool's list (search, sort, selection), the steps and
+the report of an import, and every text the user sees (`text.rs`). Its tests
+run on Linux, macOS and Windows, against fakes and against a real engine
+host in the test process. The Win32 layer (`src/win`, about 3,500 lines)
+draws the windows from it and decides nothing the model does not. Everything
+is changed through the engine host, as the command-line tool does it; the
+program never writes the host's files.
+
+### From the text service
+
+* **The menu.** A right click on the あ / A item of the taskbar's input
+  indicator opens 単語の登録, 辞書ツール and 設定. Microsoft IME's menu has
+  Settings and Add Word among others (Microsoft's support page, M1 in
+  [parity.md](parity.md#sources)). Mozc opens its menu the same way tsubame
+  does: `OnClick` with the right button, `TrackPopupMenu` on the
+  application's thread, owned by the window that has the focus, the chosen
+  item returned rather than sent as a message
+  (`win32/tip/tip_lang_bar_menu.cc`). The menu has no mode items: there are
+  two modes, and the left click switches them.
+* **Ctrl+F7** opens word registration, as in Microsoft IME (a 2016 article
+  about the IME before 2020 lists it, m8 in parity.md; whether today's
+  Microsoft IME still has it is not confirmed, and Mozc's Microsoft IME key
+  map does not have it). The selected text becomes the word, and the
+  reading too if it is kana. It is a preserved key like 半角/全角, and is
+  taken only in Japanese input, with nothing being composed, in a field that
+  is not a password field; anywhere else it is the application's (Visual
+  Studio, Excel and others use it). The selection is read in a read-only
+  edit session, at once while the key is handled; the menu asks for the same
+  session and opens the window without a selection if the application does
+  not grant it soon. At most 256 UTF-16 units are read; a longer selection
+  is not a word and is not passed on.
+* **Starting the program** works like starting the host: the request goes
+  to the process's thread pool (`TrySubmitThreadpoolCallback`), so the DLL
+  still has no thread of its own and the application's thread does not wait
+  for `CreateProcess`. The program is named by its full path next to the
+  DLL's directory, like the host; nothing is searched for. It is started
+  outside the application's job if the job allows that (so that closing a
+  terminal does not close the dictionary tool), inside it otherwise.
+* **The selection** reaches the program through an anonymous pipe as its
+  standard input: written once, at most 1 KiB, then closed. It is never on
+  the command line, which other programs of the user can read and which
+  process auditing records. The read end of the pipe is the only handle the
+  program inherits (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`); without a
+  selection it inherits none.
+* **Where it may be started from.** Only from an ordinary program (medium
+  integrity, not in an AppContainer, no restricted token). Everywhere else
+  the three items are greyed, a last greyed line says why, and Ctrl+F7 is
+  left to the application:
+  * **Elevated programs** (「管理者として実行中のアプリからは開けません」).
+    Started from there, the settings program would run elevated, talk to
+    the elevated host (which keeps no user data, so the user's dictionary
+    would not be there) and offer file dialogs with an administrator's
+    rights that nobody asked for. Starting it at medium integrity from an
+    elevated process can be done (through the shell's own process), but it
+    is more code in every elevated program than it is worth; the program is
+    in the Start menu.
+  * **Sandboxed programs and system processes** (「このアプリからは開けません」).
+    A program started from a sandbox stays in it, where it may not reach a
+    host, and many sandboxes allow no new process at all. Windows does not
+    load tsubame into AppContainer programs today (see
+    [Sandboxed applications](#sandboxed-applications)); the check is there
+    for when it does, and for low-integrity programs that are not
+    AppContainers. On the secure desktop (sign-in, UAC prompts) tsubame is
+    not loaded; if it were, the same check would refuse.
+  * **No program to start** (「設定プログラムが見つかりません」): a DLL
+    copied out of an installation, or the ARM64 DLL, whose package has no
+    settings program yet.
+* **The welcome.** The first time the text service is activated in an
+  ordinary program, it reads one value, `HKCU\Software\tsubame\WelcomeShown`,
+  and if it is not set starts `tsubame-settings first-run` (once per
+  process). The program sets the value before it shows anything, shows the
+  welcome only if the host keeps user data and the user dictionary is
+  empty, and does not take the focus: the window appears and flashes in the
+  taskbar. A named mutex keeps it to one window when several programs start
+  it at once. This is the only per-user value the DLL reads, and it only
+  decides whether to start a program that checks again. Google Japanese
+  Input offers its import at first run as well (G1 in parity.md); it reads
+  Microsoft IME's dictionary directly, tsubame needs an exported file.
+
+### The windows
+
+* **Settings**: the user dictionary (how many words; word registration, the
+  dictionary tool, the import), learning (on and off; clearing it, after a
+  confirmation), private mode, and the language model: the state the host
+  reports (ready, resting, no model, the wrong model, and so on) and,
+  without a model, how to get one, with the command for `fetch-model.ps1`
+  in a field that can be selected and copied. The program downloads
+  nothing. The window asks the host again every two seconds and whenever it
+  is activated, so a change made elsewhere shows.
+* **Word registration**: word, reading, part of speech (Google's names, as
+  the import uses them; one that the engine does not know is said to be
+  converted as a noun), comment. It stays open after a word is registered,
+  with a line saying so, for the next word.
+* **The dictionary tool**: the words in a list (a virtual list, so a large
+  dictionary costs nothing to show), search as one types, sorting by any
+  column, add, change, delete (several at once, after a confirmation),
+  import, and export to Google Japanese Input's format (UTF-8), which
+  tsubame and Google Japanese Input read.
+* **Import**: Microsoft IME's export (UTF-16 or Shift-JIS; its parts of
+  speech mapped as Mozc maps them) and Google Japanese Input's. Before
+  anything is added the window says what the file holds: how many words,
+  lines that are not words, parts of speech that are renamed or that
+  tsubame does not have, verbs that are not conjugated, suppressed words.
+  Then a progress bar and a button to stop, and at the end what was added,
+  what was there already and what the engine refused. Reading the file is
+  the core's (`tsubame_core::user::import`), with its limits on size, line
+  length and number of entries, and its fuzz target.
+
+One window of a kind: asking for the settings or the dictionary tool while
+one is open brings that one forward (a named mutex, and the window's
+title), since two dictionary tools would each show a list the other one
+changes. Word registration may be open several times, each with its own
+selection.
+
+**Private mode** is a switch in the settings for the whole engine host
+(protocol version 4, `PRIVATE_MODE`): while it is on, every connection is
+treated as secure input (nothing learned, no left context kept, no neural
+lane), whatever the program. It is kept in memory only and is off whenever
+the host starts. Microsoft IME has private mode in its menu and on
+Ctrl+Shift+F10; tsubame has neither yet.
+
+### Plain Win32, done properly
+
+* **DPI.** The program is per-monitor aware (version 2, in its manifest and
+  at start). Every window is a dialog template built in memory, in dialog
+  units, from the measured size of its texts in the system's message font;
+  the dialog manager scales it for the monitor, and again when it moves to
+  another one. No position is given in pixels; the dictionary tool, the one
+  window that can be resized, lays itself out from dialog units at the DPI
+  it is shown at.
+* **Dark mode, as far as Win32 goes.** The title bar through
+  `DWMWA_USE_IMMERSIVE_DARK_MODE` (documented); backgrounds and text through
+  the `WM_CTLCOLOR*` messages and the list view's colour messages
+  (documented); scroll bars, the list's header and the file dialogs through
+  the theme names `DarkMode_Explorer` and `DarkMode_CFD` (not documented;
+  Windows' own programs use them; a name Windows does not know is ignored,
+  so the worst case is a light scroll bar). Win32 has no dark push buttons,
+  check boxes or group boxes: check boxes and group boxes are drawn without
+  a theme in dark mode so that their text can be light, and push buttons
+  stay light. Dark or light follows the user's choice for apps
+  (`AppsUseLightTheme`); in high contrast nothing is coloured at all.
+  `--theme dark` or `--theme light` overrides it, for screenshots.
+* **Keyboard and screen readers.** Only Windows' own controls. Every control
+  is reached with Tab, every label has an access key (a test checks that no
+  two in a window are the same), and every field is preceded by its label,
+  which UI Automation takes as the field's name. The list's sort order is
+  shown in its header, where a screen reader finds it.
+* **Text.** Japanese, with names such as IME, UTF-8, SHA-256 and PowerShell
+  as they are. All of it is in `text.rs`, one function per language: English
+  is a second `match` and a choice of language at start.
+* **Dependencies.** Linked with the static C runtime like everything else;
+  besides the DLLs the rest of the package uses, the program imports
+  `comctl32`, `comdlg32`, `dwmapi` and `uxtheme`, all part of Windows, which
+  the package's import check now allows. The manifest asks for version 6 of
+  the common controls, which the task dialogs need.
+
+### What another toolkit would cost
+
+The model and its tests stay whatever draws the windows; only `src/win`
+(about 3,500 lines, a third of them building and laying out dialog
+templates) would be replaced. What each option would add:
+
+* **WinUI 3 (Windows App SDK).** The look of Windows 11's Settings, with
+  dark mode, accessibility and DPI done by the toolkit. It needs the Windows
+  App SDK runtime installed or carried along (tens of MB), a C# or C++
+  project in the build (Rust bindings for XAML are not practical), and an
+  installer that can deploy the runtime; the package is a zip file with
+  scripts today.
+* **WPF or Windows Forms on .NET.** Mature and accessible; a .NET runtime
+  to install, or a self-contained build of about 60 to 150 MB, and a second
+  language and toolchain in CI. Dark mode is partial in both.
+* **A Rust GUI library (egui, iced, Slint).** Stays in Rust and in one
+  build, but brings dozens of third-party crates into the product, which
+  this project does not do without a decision. The controls are drawn by the
+  library, so accessibility rests on its AccessKit support, typing Japanese
+  into its fields goes through its own input method handling (the input
+  method's own windows would be where it is least well integrated), and the
+  windows do not look like Windows.
+* **A web view (WebView2).** HTML and CSS, dark mode and DPI for nothing;
+  the runtime is part of Windows 11 but not of every Windows 10, the bridge
+  to the host would be hand-written COM, and a browser engine is a large
+  thing to put in front of private data.
+* **Qt.** Native-looking and accessible; C++ in the build, the LGPL's
+  obligations, and DLLs that use the dynamic Visual C++ runtime unless Qt is
+  built statically, against the rule that the package runs on a freshly
+  installed Windows.
+
+Plain Win32 adds none of that. What it costs instead: the windows look like
+the classic control panel, not like Windows 11's Settings; push buttons stay
+light in dark mode; and there is layout code that a toolkit would make
+unnecessary. The choice is the owner's. Until it is made nothing here is
+wasted, since the model is what any toolkit would show.
 
 ## Registration
 
@@ -817,11 +1035,14 @@ in a way that assumes they will not come:
 
 * **Sandboxed applications** (above; next).
 * **ARM64** (above).
-* **A settings window.** Today there are no settings at all; the choices a
-  setting should cover are written down where they are made (the starting
-  mode, the space bar's full-width space, the keys). The DLL deliberately
-  reads no per-user settings yet: a settings store that a text service in an
-  elevated or sandboxed process reads needs its own design.
+* **Settings that the text service follows.** The settings program exists
+  (see [The settings program](#the-settings-program)), but what it sets is
+  kept by the engine host: learning, private mode, the user dictionary. The
+  choices that belong to the text service are written down where they are
+  made (the starting mode, the space bar's full-width space, the keys) and
+  are not settings yet. Apart from the welcome's mark, the DLL reads no
+  per-user value: a settings store that a text service in an elevated or
+  sandboxed process reads needs its own design.
 * **Input modes beyond two**: katakana and full-width alphanumeric input,
   with the keys that select them (ひらがな/カタカナ, 英数), kana-layout
   input.
@@ -963,6 +1184,55 @@ two different icons is known, and that Windows shows it next to the clock
 is not; the screenshots in the run's artifacts are the only look anyone has
 had at the composition and the candidate window.
 
+**The settings program, on the same runner (automation).** Two programs
+look at it, both written by the same AI model as the windows.
+
+* *The probe*, in each of its three runs: text is put into the rich edit
+  control and selected, and Ctrl+F7 is pressed. In the ordinary run the
+  word registration window must open with the selection as its word, and
+  is closed again; in direct input Ctrl+F7 must open nothing. Then the
+  probe calls the mode item's click method with the right button, reads
+  the menu while it is open (texts, greyed or not), photographs it
+  (`medium-menu.png`, `x64-menu.png`, `x86-menu.png` in the artifacts) and
+  presses the access key of 設定; the settings window must open. In the
+  two elevated runs Ctrl+F7 must open nothing and leave the text as it
+  was, and the menu must have its three items greyed and the line for
+  elevated programs.
+* *`tsubame-settings-check`* (`crates/tsubame-settings/src/bin/check.rs`),
+  at medium integrity, against the installed program and the user's host:
+  the welcome (appears without taking the focus, sets its mark, a second
+  start ends without a window); the settings (the language model's state
+  is shown, the learning box agrees with the host, the private mode box
+  switches the host's private mode on and off); word registration with a
+  selection on standard input (the word field holds it; registering adds
+  the word to the host's user dictionary); the dictionary tool (as many
+  rows as the host has entries; searching narrows them); the import of a
+  made-up Microsoft IME export in UTF-16 (the window describes it, the
+  import runs, the words are in the host). For each window it asks UI
+  Automation for the names of the controls and fails on a nameless one,
+  and it photographs the windows, also with `--theme dark`. Then it tries
+  to set the display to 200% (through an undocumented call that Windows'
+  Settings app makes, after raising the display's resolution if 200% is
+  not offered at the current one), opens the windows again, checks the DPI
+  they were made for and photographs them; the step's log says what scale
+  was reached. Everything it added is removed at the end.
+
+What this cannot show: what the windows look like to a person (only the
+screenshots, of one display, show that); the mouse; moving through a window
+with Tab and the access keys (they are only checked to be distinct); a
+screen reader reading the windows aloud (the names are what Narrator would
+read, nobody listened); dark mode chosen in Windows' own settings (it is
+forced with `--theme`) and high contrast; a window moved to a monitor with
+another DPI; the file dialogs and the confirmation dialogs (exporting,
+deleting, clearing learning); the welcome started by the text service
+itself (the mark is set before the probe runs, so that it stays out of the
+typing tests; the program is started directly instead); a right click on
+the real taskbar (the probe calls the item's method; that Windows 11 passes
+a right click on the input indicator to it is what Mozc relies on, and is
+unverified here); whether a window started from the menu or with Ctrl+F7
+comes to the front (Windows' foreground rules decide; the probe only looks
+for the window); a real export from Microsoft IME.
+
 **Ran on Linux, macOS and Windows runners (unit and integration tests).** The
 state machine and the thread-free client, through real in-process hosts:
 every key of the table in the testing guide, a host that dies, hangs,
@@ -1042,9 +1312,10 @@ Stated plainly, for whoever reviews this:
 * **Two modes.** Japanese (hiragana) and direct input. The ひらがな,
   カタカナ and 英数 keys do nothing useful, and there is no katakana or
   full-width alphanumeric mode.
-* **The mode indicator has no menu and tsubame has no icon of its own**,
-  and that the indicator shows up on a real taskbar, in all the places
-  Windows has one, is unverified. Its icon is drawn at run time, which on
+* **The mode indicator's menu has no modes and no private mode, and tsubame
+  has no icon of its own**; that the indicator and its menu show up on a
+  real taskbar, in all the places Windows has one, is unverified (the probe
+  calls the item's click method itself). Its icon is drawn at run time, which on
   a system that has drawn no Japanese yet is slow the first time (up to a
   quarter of a second on a runner).
 * **No left context from the document.** The host's left context is only
@@ -1077,4 +1348,25 @@ Stated plainly, for whoever reviews this:
 * **The probe is the only witness.** It is a program written by the same
   AI model as the DLL, with two controls and one page in a browser. What
   it shows is that the DLL does what its author expected in the cases its
-  author thought of.
+  author thought of. The same holds for `tsubame-settings-check` and the
+  settings program.
+* **The settings program talks to the host on its window's thread.** Every
+  request is synchronous, with the client's limits (ten seconds a call,
+  five to connect); a host that hangs freezes the window that long. If no
+  host is running the program starts one and waits up to five seconds for
+  it, with the window not yet shown or not answering. An import runs in
+  steps of 200 words from a timer, so the window answers between steps.
+* **A window found by its title.** A second request for the settings or the
+  dictionary tool brings the open one forward by looking for its title;
+  another program's window with the same title could be brought forward
+  instead. Word registration opens a new window each time.
+* **Dark mode uses names Windows does not document** (`DarkMode_Explorer`,
+  `DarkMode_CFD`); a Windows that drops them shows light scroll bars and
+  file dialogs in a dark window. Push buttons stay light in any case.
+* **Private mode ends when the host restarts**, which it does after a crash
+  or at sign-in; the settings window shows the box unticked again, and
+  nothing else tells the user.
+* **The 200% screenshots depend on an undocumented call** and on the
+  runner's virtual display offering a resolution where Windows allows that
+  scale. When either fails, the step says so and there are no pictures at
+  200%; the check does not fail for it.

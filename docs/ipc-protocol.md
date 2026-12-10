@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 3
+# The tsubame IPC protocol, versions 1 to 4
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 3. A later version may add message
+This document describes versions 1 to 4. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -91,6 +91,11 @@ frontend that has switched late updates on (possible since version 1) now
 gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
+
+**Version 4** adds one request, `PRIVATE_MODE`, marked (4) below: the
+user's switch for the whole host, which makes every connection behave as
+if it were in secure input. Nothing else changed. On an older connection it
+is answered with `ERROR Unsupported`, as above.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -144,6 +149,7 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
+| 0x27 | `PRIVATE_MODE` (4) | `set:u8` | `PRIVATE_MODE` |
 
 What they do:
 
@@ -231,6 +237,16 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
+* **`PRIVATE_MODE`** (4) asks whether private mode is on, after switching
+  it if `set` says so: 0 only asks, 1 switches it off, 2 on (any other
+  value is a frame that cannot be decoded, `InvalidMessage`). Private mode is the user's switch, for the
+  whole host and not just this connection: while it is on, every
+  connection is served as if it had secure input on (below), whatever it
+  set itself, and a connection follows a switch made on another one from
+  its next request on. It is kept in the host's memory only: it is off
+  when the host starts, so a restart of the host (or of the session) ends
+  it. The settings window and `tsubame private` send it; a text service
+  does not need it.
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -273,6 +289,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
+PRIVATE_MODE    0x99   on:u8                                                           (4)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -303,9 +320,10 @@ segment    = reading:string surface:string known:u8
   asked for more than there is).
 * `USER_DATA_STATUS`: flag bit 0 `available` (the host keeps user data at
   all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
-  connection has it on); `entries` is the size of the user dictionary and
-  `lessons` the number of reading-spelling pairs learned. Counts only: no
-  message returns what was learned.
+  connection switched it on itself; private mode does not set it);
+  `entries` is the size of the user dictionary and `lessons` the number
+  of reading-spelling pairs learned. Counts only: no message returns what
+  was learned.
 
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
@@ -350,6 +368,8 @@ segment    = reading:string surface:string known:u8
   reading had moved on. `model` and `runtime` are printable ASCII: the
   name of the model in the list the host pins, and what the inference
   process says it runs on.
+* `PRIVATE_MODE`: `on` is 1 if private mode is on (after the switch the
+  request asked for), else 0.
 
 ### Revisions
 
@@ -535,15 +555,16 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` speaks versions 1 to 3, `InlineClient` versions 1 and 2 (a
-version 3 host serves it as a version 2 frontend; nothing it needs is
+`Client` speaks versions 1 to 4, `InlineClient` versions 1 and 2 (a
+newer host serves it as a version 2 frontend; nothing it needs is
 missing there, since pushed updates are older than version 3).
 `InlineClient` has the requests the Windows
 text service needs: the version 1 requests, and of version 2 `PHRASES`,
 `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the user data status and
 pushed updates (the user dictionary and the learning switches are the
-command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3). A version 1 host
+business of the command-line tool and the settings program and stay with
+`Client`, and so do `NEURAL_STATUS` of version 3 and `PRIVATE_MODE` of
+version 4). A version 1 host
 refuses the version 2 requests as unsupported; the connection stays usable,
 and the frontend falls back to what version 1 can do.
 

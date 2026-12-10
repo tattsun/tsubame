@@ -22,6 +22,10 @@ Contents
   tsubame-infer.exe            the inference program: runs the model, in a
                                process of its own with reduced rights; does
                                nothing until a model is installed
+  tsubame-settings.exe         the settings window, word registration and
+                               the dictionary tool (opened from the input
+                               indicator's right-click menu, Ctrl+F7, or the
+                               Start menu folder "tsubame")
   tsubame.dic                  the dictionary, compiled from Mozc's
                                open-source dictionary data
   x64\tsubame_tsf.dll          the text service for 64-bit programs
@@ -42,9 +46,11 @@ The package needs nothing else installed (no Visual C++ redistributable).
 If install.ps1 fails it says why and removes what it had installed;
 docs\windows-testing.md, "If the installation fails", says what to do then.
 
-Your own words (ordinary PowerShell, not elevated; the file is the text
-file that Microsoft IME's user dictionary tool or Google Japanese Input's
-Dictionary Tool writes when you export, in UTF-16, Shift_JIS or UTF-8;
+Your own words: the dictionary tool imports them (the import button), and
+so does the window that offers it the first time tsubame is used. Or, in
+ordinary PowerShell, not elevated (the file is the text file that
+Microsoft IME's user dictionary tool or Google Japanese Input's Dictionary
+Tool writes when you export, in UTF-16, Shift_JIS or UTF-8;
 docs\windows-testing.md, "Your own words", names the menu items):
 
   & "$env:ProgramFiles\tsubame\tools\tsubame.exe" userdict import exported.txt --dry-run

@@ -78,7 +78,9 @@ in the tables):
    from, is in the engine host, but the 74 MB model is not in the package,
    and its result shows only after Space, on a conversion the user has not
    touched.
-8. There is no settings screen and no window for adding a word.
+8. Settings, word registration and the dictionary tool are plain Windows
+   dialogs that only automation has opened, and there is little to set:
+   learning, private mode, the user dictionary.
 9. tsubame is absent from the Start menu's search box and from Store
    applications.
 10. It is installed by an unsigned script, and nothing updates it.
@@ -110,7 +112,7 @@ On macOS there is nothing to switch to yet.
 | Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ engine: a table can be replaced over the protocol; there is no way for a user to do it | P2 | M11, m5; Z `gui/config_dialog/roman_table_editor.cc`; A14; R5 |
 | Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only by replacing the romaji table | P2 | m1, M2; Z `protocol/config.proto`; A1 |
 | Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ only by replacing the romaji table | P3 | Z `protocol/config.proto`; A1 |
-| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ Win: an あ / A item for the taskbar's input indicator, clickable; no menu, no icon of tsubame's own, never seen on a real taskbar | **P1** | M1, M2; Z `win32/tip/tip_lang_bar.cc`, `mac/Info.plist`; A18, A21; R2, R3 |
+| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ Win: an あ / A item for the taskbar's input indicator, clickable; a right-click menu with word registration, the dictionary tool and the settings (greyed in elevated and sandboxed programs), opened as Mozc opens its own; no modes or private mode in the menu, no icon of tsubame's own; the probe calls the item, nobody has seen it on a real taskbar | **P1** | M1, M2; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A18, A21; R2, R3 |
 | Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ Win: a thread starts in direct input unless Windows' own record of the mode says otherwise, and keeps its mode; not a setting | **P1** | M17; Z `win32/tip/tip_thread_context.cc`; A18; R2 |
 | A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m6; Z `renderer/win32/indicator_window.cc`; A2 |
 | Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M16, M8; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P2 |
@@ -210,13 +212,13 @@ after the search) and should be built as one.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Adding a word from the input method's menu | ✅ 単語の追加 | ✅ a dialog that takes the selected text and guesses the reading | ✅ through Text Replacements | ◐ command line only (`tsubame userdict add`) | **P1** | M1, M2; Z `gui/word_register_dialog/`; A7; R4 |
-| A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ◐ command line: list, add, remove | P2 | M1; Z `gui/dictionary_tool/`; A7; R4 |
+| Adding a word from the input method's menu | ✅ 単語の追加; sec.: Ctrl+F7 opens it (the IME before 2020) | ✅ a dialog that takes the selected text and guesses the reading | ✅ through Text Replacements | ✅ Win: a window, from the indicator's menu and with Ctrl+F7 in Japanese input; the selected text becomes the word, and the reading only if it is kana (no guess for kanji); not from elevated or sandboxed programs. Also `tsubame userdict add`. Only automation has used it | — | M1, M2, m8; Z `gui/word_register_dialog/`, `data/keymap/ms-ime.tsv`; A7; R2, R4 |
+| A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ✅ Win: a window: list, search, sort, add, change, delete, import, export (Google's format); from the indicator's menu, the settings and the Start menu. Also the command line. Only automation has used it | — | M1; Z `gui/dictionary_tool/`; A7; R2, R4 |
 | Parts of speech | ✅ old IME source: 名詞, 短縮よみ, 人名, 地名, 顔文字, その他 | ✅ 45 | ◐ none in Text Replacements; a full list in additional dictionaries | ✅ every Mozc name is mapped | — | M23; Z `protocol/user_dictionary_storage.proto`; A9; R4 |
 | Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A9; R4 |
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A7; R4 |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R4 |
-| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ command line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code page 932, checked against Windows in CI) and UTF-8; the header recognised; Microsoft's part-of-speech names given Google's as Mozc maps them, the rest reported and treated as nouns. No window yet. **Never tried with a real export** | **P1** | m4, m9; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
+| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ command line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code page 932, checked against Windows in CI) and UTF-8; the header recognised; Microsoft's part-of-speech names given Google's as Mozc maps them, the rest reported and treated as nouns. Win: also a window that says what the file holds before importing, with progress and a report, offered once after installation. **Never tried with a real export** | **P1** | m4, m9; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
 | Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
 | Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m6; Z `gui/dictionary_tool/dictionary_tool.cc`; A7; R4 |
 | Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A1 |
@@ -234,10 +236,10 @@ dictionary has to come along in one step.
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
 | Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M1; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A1; R1, R7 |
-| Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine and command line; no screen for it | P2 | M1; G1 (166765); A1; R4 |
+| Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M1; G1 (166765); A1; R2, R4 |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M3; G1 (166765); A1; R4 |
 | Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ❌ what was learned cannot be listed (the file is plain text) | P3 | M1, m5; Z `data/keymap/ms-ime.tsv`; R5 |
-| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ engine: "secure input" per connection in protocol version 2, which Win uses for fields that declare themselves private; nothing a user can switch | P2 | M1; Z `protocol/config.proto`; G2; A10; R4, R5 |
+| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ a switch for the whole engine host (protocol version 4) in the settings window and on the command line (`tsubame private on`); off again when the host restarts; no key and not in the indicator's menu. Per connection, "secure input" (protocol version 2) for fields that declare themselves private | P2 | M1; Z `protocol/config.proto`; G2; A10; R2, R4, R5 |
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ Win: a field with the private input scope teaches nothing. Compiled, never exercised | — | M9; Z `win32/tip/tip_input_mode_manager.cc`; R2 |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R2 |
 | Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | — no suggestions yet | P3 | Z `protocol/config.proto` |
@@ -295,13 +297,13 @@ measured against.
 | An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ❌ a zip file and PowerShell scripts run as administrator | **P1** | M1; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R3 |
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P11; R3 |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ registered but not enabled; the user adds it in Settings, or the script does it for the installing account | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R2, R3 |
-| Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ❌ | **P1** | G1 (166752); R4 |
+| Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ offers the import window once, when tsubame is first used in an ordinary program and the user dictionary is empty; the user exports the old dictionary to a file first (Microsoft IME's dictionary is not read directly). The offer from the text service is not exercised by CI | **P1** | G1 (166752); R2, R4 |
 | Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none | P2 | M11; Z `docs/about_branding.md`; R3 |
 | Uninstalling | — | ✅ | — | ◐ a script, tested by automation; running programs keep the DLL until they exit | P2 | Z `win32/installer/installer_64bit.wxs`; R3 |
-| A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ❌ none | **P1** | M1, m1; Z `gui/config_dialog/`; A1; R2 |
+| A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ a window of its own (plain Win32; per-monitor DPI, dark mode as far as Win32 allows, accessible names), from the indicator's menu and the Start menu: learning, private mode, the user dictionary, the language model's state and how to get the model. Nothing else can be set yet (input modes, keys, the romaji table are on the command line or nowhere) | **P1** | M1, m1; Z `gui/config_dialog/`; A1; R2 |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M3, M4; Z `win32/installer/`; A21 |
 | Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ❌ none stated; has run only on Windows Server 2025 runners | P2 | M1; G1 (166752); Z `win32/installer/installer_64bit.wxs`; R2 |
-| Help and settings in Japanese | ✅ | ✅ | ✅ | ❌ documentation is in English; there is no user-facing text yet | P2 | M1; G1; A1 |
+| Help and settings in Japanese | ✅ | ✅ | ✅ | ◐ the settings program and the indicator's menu are in Japanese (all their text in one file, ready for a second language); the documentation is in English | P2 | M1; G1; A1; R2 |
 
 Why the top tier: nobody outside the project can try tsubame until there is
 an installer that Windows will let run, and every option in the tables above
@@ -462,14 +464,17 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    symbols first, then dates and times, emoji, postal codes, the rest.
    *Depends on:* data with clear licences, fetched and pinned like the
    dictionary (*decision* on sources).
-9. **Settings screen and dictionary windows**, opened from the indicator's
-   menu: options, adding a word, the dictionary tool, learning on/off/clear,
-   private mode; and import of a Microsoft IME export, offered at first run.
-   Reading Microsoft IME's export (Shift-JIS, UTF-16, its part-of-speech
-   names) is done, on the command line, and so is a model of the windows
-   with no user interface in it; the windows are next. *Depends on:* items
-   2 and 4; which UI toolkit a project with four dependencies will accept
-   (*decision*; plain Win32 for now).
+9. **Settings screen and dictionary windows.** Built, in plain Win32, and
+   so far opened only by automation: the settings (learning, private mode,
+   the user dictionary, the language model's state), word registration
+   (the indicator's menu, Ctrl+F7), the dictionary tool, the import window,
+   offered once after installation. What is left: a person using them; the
+   modes and private mode in the indicator's menu and a key for private
+   mode; the settings that other work adds (input modes, kana input, key
+   presets, the romaji table) as pages of the same window. *Depends on:*
+   which UI toolkit a project with four dependencies will accept
+   (*decision*; plain Win32 for now, with what a change would cost in
+   [windows-frontend.md](windows-frontend.md#what-another-toolkit-would-cost)).
 10. **Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
     an update mechanism as a separate program. *Depends on:* a signing
@@ -510,8 +515,8 @@ source. Each is a ❓ in the tables.
 its settings for bracket style, `¥`/`\` and the numeric keypad; whether
 Shift gives temporary alphanumeric input; an initial-mode setting and
 whether Windows 11 keeps the mode per window; phrase movement and resizing,
-partial commit and Ctrl+Backspace (documented only for the IME before
-2020); editing inside the composition; code-point input; labels on
+partial commit, Ctrl+Backspace and Ctrl+F7 for adding a word (documented
+only for the IME before 2020); editing inside the composition; code-point input; labels on
 environment-dependent characters; number forms and era-year conversion; a
 katakana-to-English dictionary and name dictionaries; the full list of
 system dictionaries; suppression of a word; several user dictionaries;
@@ -555,8 +560,9 @@ they are treated in password fields.
 **tsubame.** Everything about the Windows frontend that
 [windows-frontend.md](windows-frontend.md#what-has-been-verified) lists as
 only compiled or never tried. In particular: what Windows does in Store
-applications when tsubame is the selected input method, and whether the
-Windows emoji panel works alongside it.
+applications when tsubame is the selected input method, whether the
+Windows emoji panel works alongside it, and whether a right click on the
+real input indicator opens tsubame's menu.
 
 ## Sources
 

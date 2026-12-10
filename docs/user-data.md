@@ -113,9 +113,31 @@ Conversion still works, with the user dictionary and what was learned
 before. The setting belongs to one connection: the user's other
 applications are not affected.
 
-The flag is in the protocol and the host honours it; the frontends that
-will send it (macOS, Windows) do not exist yet. Until they do, nothing
-detects a password field.
+The Windows text service sends it in password and PIN fields and when
+Windows starts it in secure mode (the sign-in screen, the elevation
+prompt); [windows-frontend.md](windows-frontend.md#password-and-private-fields)
+says how it tells. There is no macOS frontend yet.
+
+## Private mode
+
+When the user, rather than the field, decides that nothing should be kept
+(typing something they would rather not have learned, lending the
+computer), they switch *private mode* on: in the settings window
+(「プライベート モード」), or with `tsubame private on` (`off`, `status`).
+It is one switch for the whole host (`PRIVATE_MODE` in
+[the protocol](ipc-protocol.md), version 4). While it is on, every
+connection is served as if it had secure input on: nothing is learned,
+no context is kept, nothing typed reaches the disk, and the neural lane
+is not asked. Conversions still use the user dictionary and what was
+learned before, and the user dictionary can still be edited.
+
+It is kept in the host's memory only and is off when the host starts: a
+restart of the host, or signing out, ends it. That is deliberate (a switch
+that survives forgotten would quietly stop learning for good) and it is a
+weakness too: the host can be restarted behind the user's back (it is
+restarted when it fails), and then private mode is off without the user
+having said so. The settings window shows the state the host reports
+whenever it is opened.
 
 ## Never logged
 
