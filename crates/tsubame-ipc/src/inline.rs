@@ -57,18 +57,19 @@ use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MIN_PROTOCOL_VERSION,
-    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, Status, TextList, Update,
-    UserDataStatus, Want,
+    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, SettingValue, Status, TextList,
+    Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
-/// 4: reconversion; version 5: suggestions) are answered with
+/// 4: reconversion; version 5: the user's settings; version 6:
+/// suggestions) are answered with
 /// [`ErrorCode::Unsupported`] and the connection stays usable;
 /// [`InlineClient::protocol_version`] says which it is. Version 3 added
 /// nothing a frontend sends.
-const MAX_VERSION: u16 = 5;
+const MAX_VERSION: u16 = 6;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -353,7 +354,7 @@ impl InlineClient {
         self.configure(Setting::SecureInput(on))
     }
 
-    /// Protocol 5. Removes `text` for `reading` from the user's input
+    /// Protocol 6. Removes `text` for `reading` from the user's input
     /// history: Ctrl+Delete on a suggestion. Returns how many entries went,
     /// 0 or 1.
     pub fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, ClientError> {
@@ -373,6 +374,19 @@ impl InlineClient {
         match self.call(&Request::UserData)? {
             Reply::UserData(status) => Ok(status),
             _ => Err(self.protocol_error("unexpected reply to a user data request")),
+        }
+    }
+
+    /// A setting of the user's (protocol 5; [`crate::settings`] lists
+    /// them). A frontend reads the ones it needs when it connects and when
+    /// [`SettingValue::generation`] says they may have changed.
+    pub fn setting(&mut self, name: &str) -> Result<SettingValue, ClientError> {
+        let request = Request::GetSetting {
+            name: name.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Setting(setting) => Ok(setting),
+            _ => Err(self.protocol_error("unexpected reply to a setting request")),
         }
     }
 
@@ -542,13 +556,16 @@ impl InlineClient {
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
                 | Reply::Error(_)
-                | Reply::UserData(_)
-                | Reply::Count { .. } => {}
+                | Reply::UserData(_) => {}
+                Reply::Setting(_) => {}
                 // The user dictionary, the state of the neural lane and the
                 // user's suggestion settings are not a frontend's business:
                 // this client asks for none of them, and the call that
                 // receives one refuses it as unexpected.
-                Reply::Entries(_) | Reply::NeuralStatus(_) | Reply::Suggestions(_) => {}
+                Reply::Count { .. }
+                | Reply::Entries(_)
+                | Reply::NeuralStatus(_)
+                | Reply::Suggestions(_) => {}
             }
             return Ok(Some(reply));
         }

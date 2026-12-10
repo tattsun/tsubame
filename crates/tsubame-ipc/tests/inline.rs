@@ -1117,19 +1117,19 @@ fn a_link_keeps_away_from_a_host_that_hangs_and_tries_it_with_a_short_deadline()
 }
 
 // ---------------------------------------------------------------------------
-// Version 5
+// Version 6
 // ---------------------------------------------------------------------------
 
 #[test]
 fn suggestions_arrive_with_compositions_and_older_hosts_are_not_asked() {
-    // A host of version 5 is asked for suggestions, sends them with the
+    // A host of version 6 is asked for suggestions, sends them with the
     // composition, and is told to forget one.
     let test = TestEndpoint::new();
     let mut options = link_options(&test);
     options.settings = vec![Setting::Suggestions(5)];
     let (seen, requests) = mpsc::channel::<Request>();
     let _host = FakeHost::start(&test.endpoint, move |mut peer: Peer| {
-        peer.greet_as(5);
+        peer.greet_as(6);
         while let Some((seq, request)) = peer.recv() {
             let reply = match &request {
                 Request::Configure(Setting::Suggestions(5)) => Reply::Ack { revision: 0 },
@@ -1154,7 +1154,7 @@ fn suggestions_arrive_with_compositions_and_older_hosts_are_not_asked() {
     let mut link = Link::new(options);
     let t = Instant::now();
     assert_eq!(link.poll(t), LinkState::Connected);
-    assert_eq!(link.client().unwrap().protocol_version(), 5);
+    assert_eq!(link.client().unwrap().protocol_version(), 6);
     let typed = link
         .with(t, |client| client.input("k", Want::BEST))
         .unwrap();
@@ -1170,14 +1170,14 @@ fn suggestions_arrive_with_compositions_and_older_hosts_are_not_asked() {
     ));
     drop(link);
 
-    // A host of version 4, which has reconversion but no suggestions,
-    // never hears of the setting, and the connection is made all the same.
+    // A host of version 5, which has settings but no suggestions, never
+    // hears of the setting, and the connection is made all the same.
     let test = TestEndpoint::new();
     let mut options = link_options(&test);
     options.settings = vec![Setting::LateUpdates(Want::BEST), Setting::Suggestions(5)];
     let (seen, requests) = mpsc::channel::<Request>();
     let _host = FakeHost::start(&test.endpoint, move |mut peer: Peer| {
-        peer.greet_as(4);
+        peer.greet_as(5);
         while let Some((seq, request)) = peer.recv() {
             let reply = match &request {
                 Request::Configure(Setting::LateUpdates(_)) => Reply::Ack { revision: 0 },

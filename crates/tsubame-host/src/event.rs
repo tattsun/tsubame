@@ -145,6 +145,14 @@ pub enum Event {
         /// What was wrong.
         reason: &'static str,
     },
+    /// A settings file, or a line of one, could not be used; the settings
+    /// concerned have their defaults.
+    SettingIgnored {
+        /// The file.
+        file: &'static str,
+        /// Why, in a fixed phrase.
+        reason: &'static str,
+    },
     /// An inference process is being started for the neural lane.
     NeuralStarting,
     /// The inference process has loaded its model; conversions are verified
@@ -247,6 +255,9 @@ impl fmt::Display for Event {
             ),
             Event::UserDataSaveFailed { file, reason } => {
                 write!(f, "saving {file} failed: {reason}")
+            }
+            Event::SettingIgnored { file, reason } => {
+                write!(f, "a setting in {file} was ignored: {reason}")
             }
             Event::NeuralStarting => f.write_str("neural lane: starting the inference process"),
             Event::NeuralReady {

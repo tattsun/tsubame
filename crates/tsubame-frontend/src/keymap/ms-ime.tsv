@@ -1,0 +1,211 @@
+# Key bindings: Microsoft IME (the default preset).
+#
+# The format is Google Japanese Input's keymap export: status, key,
+# command, separated by tabs (see src/keymap/mod.rs). What each key does
+# follows Microsoft's documentation of its IME's "Microsoft IME" key
+# template where that documentation says (support.microsoft.com, "Microsoft
+# Japanese IME", keyboard shortcuts), and tsubame's own choices elsewhere;
+# docs/windows-frontend.md lists which is which. Several keys do the same
+# whatever modifier is held, so they are listed with each.
+status	key	command
+DirectInput	Hankaku/Zenkaku	IMEOn
+Precomposition	Hankaku/Zenkaku	IMEOff
+Composition	Hankaku/Zenkaku	IMEOff
+Conversion	Hankaku/Zenkaku	IMEOff
+DirectInput	ON	IMEOn
+DirectInput	OFF	IMEOff
+Precomposition	ON	IMEOn
+Precomposition	OFF	IMEOff
+Composition	ON	IMEOn
+Composition	OFF	IMEOff
+Conversion	ON	IMEOn
+Conversion	OFF	IMEOff
+# 変換: in direct input, Japanese input on and the selection, if any,
+# reconverted; with nothing typed, reconversion of the selection or of the
+# phrase at the caret, as in Microsoft's template.
+DirectInput	Henkan	IMEOnAndReconvertSelection
+DirectInput	Shift Henkan	IMEOnAndReconvertSelection
+Precomposition	Henkan	Reconvert
+# Ctrl with the ImeOn (あ) key of newer keyboards: reconversion, as in
+# Microsoft's template. Ctrl with it while typing, and Ctrl with ImeOff, do
+# what the key does alone.
+DirectInput	Ctrl ON	Reconvert
+Precomposition	Ctrl ON	Reconvert
+Precomposition	Space	InsertSpace
+Precomposition	Ctrl Backspace	Undo
+# Input modes: the keys of Microsoft's "Microsoft IME" key template.
+DirectInput	Hiragana	InputModeHiragana
+DirectInput	Katakana	InputModeFullKatakana
+DirectInput	Eisu	ToggleAlphanumericMode
+DirectInput	Ctrl CapsLock	InputModeHiragana
+DirectInput	Shift Muhenkan	ToggleAlphanumericWidth
+Precomposition	Hiragana	InputModeHiragana
+Precomposition	Katakana	InputModeFullKatakana
+Precomposition	Eisu	ToggleAlphanumericMode
+Precomposition	Ctrl CapsLock	InputModeHiragana
+Precomposition	Muhenkan	InputModeSwitchKanaType
+Precomposition	Shift Muhenkan	ToggleAlphanumericWidth
+Composition	Hiragana	InputModeHiragana
+Composition	Katakana	InputModeFullKatakana
+Composition	Eisu	ToggleAlphanumericMode
+Composition	Ctrl CapsLock	InputModeHiragana
+Conversion	Hiragana	InputModeHiragana
+Conversion	Katakana	InputModeFullKatakana
+Conversion	Eisu	ToggleAlphanumericMode
+Conversion	Ctrl CapsLock	InputModeHiragana
+Composition	Backspace	Backspace
+Composition	Shift Backspace	Backspace
+Composition	Ctrl Backspace	Backspace
+Composition	Ctrl Shift Backspace	Backspace
+Composition	Ctrl h	Backspace
+Composition	Delete	Delete
+Composition	Shift Delete	Delete
+Composition	Ctrl Delete	Delete
+Composition	Ctrl Shift Delete	Delete
+Composition	Left	MoveCursorLeft
+Composition	Right	MoveCursorRight
+Composition	Home	MoveCursorToBeginning
+Composition	End	MoveCursorToEnd
+Composition	Enter	Commit
+Composition	Shift Enter	Commit
+Composition	Ctrl Enter	Commit
+Composition	Ctrl Shift Enter	Commit
+Composition	Ctrl m	Commit
+Composition	ESC	Cancel
+Composition	Shift ESC	Cancel
+Composition	Ctrl ESC	Cancel
+Composition	Ctrl Shift ESC	Cancel
+Composition	Space	Convert
+Composition	Shift Space	Convert
+Composition	Henkan	Convert
+Composition	Shift Henkan	Convert
+Composition	Ctrl Henkan	Convert
+Composition	Ctrl Shift Henkan	Convert
+Composition	F6	ConvertToHiragana
+Composition	Shift F6	ConvertToHiragana
+Composition	Ctrl F6	ConvertToHiragana
+Composition	Ctrl Shift F6	ConvertToHiragana
+Composition	Ctrl u	ConvertToHiragana
+Composition	F7	ConvertToFullKatakana
+Composition	Shift F7	ConvertToFullKatakana
+Composition	Ctrl F7	ConvertToFullKatakana
+Composition	Ctrl Shift F7	ConvertToFullKatakana
+Composition	Ctrl i	ConvertToFullKatakana
+Composition	F8	ConvertToHalfWidth
+Composition	Shift F8	ConvertToHalfWidth
+Composition	Ctrl F8	ConvertToHalfWidth
+Composition	Ctrl Shift F8	ConvertToHalfWidth
+Composition	Ctrl o	ConvertToHalfWidth
+Composition	F9	ConvertToFullAlphanumeric
+Composition	Shift F9	ConvertToFullAlphanumeric
+Composition	Ctrl F9	ConvertToFullAlphanumeric
+Composition	Ctrl Shift F9	ConvertToFullAlphanumeric
+Composition	Ctrl p	ConvertToFullAlphanumeric
+Composition	F10	ConvertToHalfAlphanumeric
+Composition	Shift F10	ConvertToHalfAlphanumeric
+Composition	Ctrl F10	ConvertToHalfAlphanumeric
+Composition	Ctrl Shift F10	ConvertToHalfAlphanumeric
+Composition	Ctrl t	ConvertToHalfAlphanumeric
+Composition	Muhenkan	SwitchKanaType
+Composition	Shift Muhenkan	SwitchKanaType
+Composition	Ctrl Muhenkan	SwitchKanaType
+Composition	Ctrl Shift Muhenkan	SwitchKanaType
+Conversion	Space	ConvertNext
+Conversion	Shift Space	ConvertPrev
+Conversion	Henkan	ConvertNext
+Conversion	Shift Henkan	ConvertPrev
+Conversion	Ctrl Henkan	ConvertNext
+Conversion	Ctrl Shift Henkan	ConvertPrev
+Conversion	Tab	CandidateNext
+Conversion	Shift Tab	CandidatePrev
+Conversion	Ctrl Tab	CandidateNext
+Conversion	Ctrl Shift Tab	CandidatePrev
+Conversion	Down	CandidateNext
+Conversion	Shift Down	CandidateNext
+Conversion	Ctrl Down	CandidateNext
+Conversion	Ctrl Shift Down	CandidateNext
+Conversion	Up	CandidatePrev
+Conversion	Shift Up	CandidatePrev
+Conversion	Ctrl Up	CandidatePrev
+Conversion	Ctrl Shift Up	CandidatePrev
+Conversion	PageDown	ConvertNextPage
+Conversion	Shift PageDown	ConvertNextPage
+Conversion	Ctrl PageDown	ConvertNextPage
+Conversion	Ctrl Shift PageDown	ConvertNextPage
+Conversion	PageUp	ConvertPrevPage
+Conversion	Shift PageUp	ConvertPrevPage
+Conversion	Ctrl PageUp	ConvertPrevPage
+Conversion	Ctrl Shift PageUp	ConvertPrevPage
+Conversion	Left	SegmentFocusLeft
+Conversion	Shift Left	SegmentWidthShrink
+Conversion	Ctrl Left	SegmentFocusLeft
+Conversion	Ctrl Shift Left	SegmentWidthShrink
+Conversion	Right	SegmentFocusRight
+Conversion	Shift Right	SegmentWidthExpand
+Conversion	Ctrl Right	SegmentFocusRight
+Conversion	Ctrl Shift Right	SegmentWidthExpand
+Conversion	Home	SegmentFocusFirst
+Conversion	Shift Home	SegmentFocusFirst
+Conversion	Ctrl Home	SegmentFocusFirst
+Conversion	Ctrl Shift Home	SegmentFocusFirst
+Conversion	End	SegmentFocusLast
+Conversion	Shift End	SegmentFocusLast
+Conversion	Ctrl End	SegmentFocusLast
+Conversion	Ctrl Shift End	SegmentFocusLast
+Conversion	F6	ConvertToHiragana
+Conversion	Shift F6	ConvertToHiragana
+Conversion	Ctrl F6	ConvertToHiragana
+Conversion	Ctrl Shift F6	ConvertToHiragana
+Conversion	Ctrl u	ConvertToHiragana
+Conversion	F7	ConvertToFullKatakana
+Conversion	Shift F7	ConvertToFullKatakana
+Conversion	Ctrl F7	ConvertToFullKatakana
+Conversion	Ctrl Shift F7	ConvertToFullKatakana
+Conversion	Ctrl i	ConvertToFullKatakana
+Conversion	F8	ConvertToHalfWidth
+Conversion	Shift F8	ConvertToHalfWidth
+Conversion	Ctrl F8	ConvertToHalfWidth
+Conversion	Ctrl Shift F8	ConvertToHalfWidth
+Conversion	Ctrl o	ConvertToHalfWidth
+Conversion	F9	ConvertToFullAlphanumeric
+Conversion	Shift F9	ConvertToFullAlphanumeric
+Conversion	Ctrl F9	ConvertToFullAlphanumeric
+Conversion	Ctrl Shift F9	ConvertToFullAlphanumeric
+Conversion	Ctrl p	ConvertToFullAlphanumeric
+Conversion	F10	ConvertToHalfAlphanumeric
+Conversion	Shift F10	ConvertToHalfAlphanumeric
+Conversion	Ctrl F10	ConvertToHalfAlphanumeric
+Conversion	Ctrl Shift F10	ConvertToHalfAlphanumeric
+Conversion	Ctrl t	ConvertToHalfAlphanumeric
+Conversion	Muhenkan	SwitchKanaType
+Conversion	Shift Muhenkan	SwitchKanaType
+Conversion	Ctrl Muhenkan	SwitchKanaType
+Conversion	Ctrl Shift Muhenkan	SwitchKanaType
+Conversion	Enter	Commit
+Conversion	Shift Enter	Commit
+Conversion	Ctrl Enter	Commit
+Conversion	Ctrl Shift Enter	Commit
+Conversion	Ctrl m	Commit
+Conversion	ESC	StepBack
+Conversion	Shift ESC	StepBack
+Conversion	Ctrl ESC	StepBack
+Conversion	Ctrl Shift ESC	StepBack
+Conversion	Backspace	Cancel
+Conversion	Shift Backspace	Cancel
+Conversion	Ctrl Backspace	Cancel
+Conversion	Ctrl Shift Backspace	Cancel
+Conversion	Ctrl h	Cancel
+# The list of suggestions under the composition. Microsoft documents that
+# Tab, Shift+Tab, Down and Up select from it and Ctrl+Delete removes an
+# entry; Google Japanese Input's Microsoft IME keymap binds Tab and Down
+# the same way. With an entry selected, a key without a line here does
+# what it does while converting (Space, Tab and Down: the next entry; Enter:
+# commit it; ESC and Backspace: back to what was typed).
+# Shift+Enter commits what was typed, as without suggestions: Microsoft does
+# not document it, and Google's keymap has it commit the first suggestion
+# (CommitFirstSuggestion, which a table of the user's can bind).
+Composition	Tab	PredictAndConvert
+Composition	Shift Tab	PredictAndConvertPrev
+Suggestion	Down	PredictAndConvert
+Suggestion	Up	PredictAndConvertPrev
+Prediction	Ctrl Delete	DeleteSelectedCandidate

@@ -38,8 +38,14 @@ On Windows:
 * **An application can ask** for a reconversion (a menu item of its own)
   through the framework's reconversion function, which tsubame offers. It
   then behaves as if the user had pressed 変換.
-* Key bindings other than Microsoft IME's can give reconversion to another
-  key: the state machine has it as a named action (`Key::Reconvert`).
+* The key is a line of the key table: `Reconvert` (with nothing typed, or
+  from direct input, where a caret alone is reconverted too) and
+  `IMEOnAndReconvertSelection` (変換 in direct input, as above). Microsoft
+  IME's template also has Ctrl with the ImeOn (あ) key of newer keyboards,
+  and so does the default preset. The ATOK preset has Shift+変換, as in
+  Microsoft's ATOK template and Google Japanese Input's ATOK table, the
+  Kotoeri preset Ctrl+Shift+R
+  ([windows-frontend.md](windows-frontend.md#key-tables)).
 
 Nothing happens (the key does nothing visible) in these cases:
 

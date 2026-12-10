@@ -39,8 +39,8 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
-    Reply, Request, Setting, Status, SuggestionSettings, SuggestionStatus, TextList, Update,
-    UserDataStatus, UserEntry, Want,
+    Reply, Request, Setting, SettingValue, Status, SuggestionSettings, SuggestionStatus, TextList,
+    Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -473,6 +473,27 @@ impl Client {
         }
     }
 
+    /// A setting of the user's (protocol 5; [`crate::settings`] lists
+    /// them).
+    pub fn setting(&self, name: &str) -> Result<SettingValue, ClientError> {
+        let request = Request::GetSetting {
+            name: name.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Setting(setting) => Ok(setting),
+            _ => Err(self.protocol_error("unexpected reply to a setting request")),
+        }
+    }
+
+    /// Changes a setting of the user's, for every connection of the host
+    /// (protocol 5). An empty value goes back to the default.
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<(), ClientError> {
+        self.ack(&Request::SetSetting {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
+    }
+
     /// Tells the host whether this connection is in a place whose text must
     /// not be kept (a password field, a private window). While it is,
     /// nothing committed here is learned from or kept.
@@ -505,13 +526,13 @@ impl Client {
         })
     }
 
-    /// Protocol 5. How many suggestions this connection can show with each
+    /// Protocol 6. How many suggestions this connection can show with each
     /// composition: 0 (the default) for none.
     pub fn set_suggestions(&self, count: u8) -> Result<(), ClientError> {
         self.configure(Setting::Suggestions(count))
     }
 
-    /// Protocol 5. The user's suggestion settings and the size of the input
+    /// Protocol 6. The user's suggestion settings and the size of the input
     /// history.
     pub fn suggestion_settings(&self) -> Result<SuggestionStatus, ClientError> {
         match self.call(&Request::SuggestionSettings)? {
@@ -520,13 +541,13 @@ impl Client {
         }
     }
 
-    /// Protocol 5. Changes the user's suggestion settings, for every
+    /// Protocol 6. Changes the user's suggestion settings, for every
     /// connection.
     pub fn set_suggestion_settings(&self, settings: SuggestionSettings) -> Result<(), ClientError> {
         self.ack(&Request::SetSuggestionSettings(settings))
     }
 
-    /// Protocol 5. Removes `text` for `reading` from the input history.
+    /// Protocol 6. Removes `text` for `reading` from the input history.
     /// Returns how many entries went: 0 or 1.
     pub fn forget_suggestion(&self, reading: &str, text: &str) -> Result<u32, ClientError> {
         self.count(&Request::ForgetSuggestion {
@@ -535,7 +556,7 @@ impl Client {
         })
     }
 
-    /// Protocol 5. Forgets the whole input history.
+    /// Protocol 6. Forgets the whole input history.
     pub fn clear_history(&self) -> Result<(), ClientError> {
         self.ack(&Request::ClearHistory)
     }
@@ -791,6 +812,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::Entries(_)
         | Reply::UserData(_)
         | Reply::NeuralStatus(_)
+        | Reply::Setting(_)
         | Reply::Suggestions(_)
         | Reply::Error(_) => {}
     }

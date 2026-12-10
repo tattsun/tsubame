@@ -1,4 +1,4 @@
-# The user's data: user dictionary, learning and input history
+# The user's data: user dictionary, learning, input history and settings
 
 tsubame keeps three things for a user, all of them made from the user's
 typing:
@@ -9,9 +9,9 @@ typing:
 * the phrases they committed, offered back as they type them again: the
   *input history* ([suggestions.md](suggestions.md)).
 
-It also keeps their settings for suggestions. This document says where
-all of this is, who can read it, how to delete it, and what happens when
-a file is damaged.
+Next to them it keeps the user's *settings* ([Settings](#settings)), which
+are not their typing. This document says where all of this is, who can
+read it, how to delete it, and what happens when a file is damaged.
 
 In short:
 
@@ -53,6 +53,8 @@ The directory holds:
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `suggestions.txt` | The suggestion settings, as `name=value` lines ([suggestions.md](suggestions.md#settings)). Nothing typed is in it. Not there until a setting is changed. |
+| `settings.tsv` | The settings that are a choice, one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). |
+| `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 
 There is no cache and no copy anywhere else. The only record of sentences
@@ -222,6 +224,56 @@ with garbage, through the running host. The history is tested two ways:
 * through the running host, with a file that has no checksum, and with a
   settings file that has a bad line;
 * in the core's tests, cut at every byte and with every byte altered.
+
+## Settings
+
+The settings are kept by the host with the rest of the user's data, read
+by the text service over the protocol (`GET_SETTING`, version 5 of
+[the protocol](ipc-protocol.md)) and changed with the command-line tool.
+There is no settings window yet; one is planned, and will change the same
+settings the same way.
+
+| Name | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
+| `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+
+```sh
+tsubame settings                      # every setting, its value and what it takes
+tsubame settings set keys.preset atok
+tsubame settings reset keys.preset
+tsubame keys show                     # the key table in use, preset and the user's lines together
+tsubame keys import keymap.txt        # a keymap exported from Google Japanese Input, over the preset
+tsubame keys import keymap.txt --complete   # ... that says everything: over no preset
+tsubame keys import keymap.txt --dry-run    # only report what the file does
+tsubame keys export                   # the user's own lines
+tsubame keys reset                    # back to Microsoft IME's keys
+```
+
+`keys import` lists the lines it leaves out and why (a command tsubame does
+not have, such as `ConvertWithoutHistory`; a stage it does not have,
+`ZeroQuerySuggestion`), and warns when the result has no key that switches Japanese
+input on or none that commits. A change reaches applications that are
+open when they next get the focus.
+
+The values are checked where they arrive (the host refuses a value the
+setting does not take, a table that is too long, and control characters)
+and again where they are used: the text service reads a key table with
+bounds of its own, and a line it cannot use is skipped, never the table.
+The table is untrusted input to the text service, which runs inside every
+application; nothing in it can make a key press slower or fail.
+
+The files can be edited with the host stopped. A line of `settings.tsv`
+that is not a setting with a value it takes is skipped, and a `keys.tsv`
+that is too long, not UTF-8 or has control characters in it is not used:
+the setting has its default, and the host's log says which file (not what
+is in it). Changes are written by the same thread, at the same moments, as
+the rest of the user's data ([Saving](#saving)).
+
+A host that keeps no user data (the elevated one on Windows, a host started
+with `--no-user-data`) has every setting at its default and refuses to
+change them: elevated applications get Microsoft IME's keys whatever the
+user chose.
 
 ## The user dictionary
 

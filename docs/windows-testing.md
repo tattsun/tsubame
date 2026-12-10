@@ -224,9 +224,10 @@ Please try, and note:
 
 ## What to try
 
-Keys in this milestone. "Typing" is while kana are being typed (dotted
-underline), "converting" after Space (solid underline, the focused phrase
-bold).
+Keys in this milestone, with the default key table (Microsoft IME's; see
+[Other key tables](#other-key-tables) for ATOK's and your own). "Typing" is
+while kana are being typed (dotted underline), "converting" after Space
+(solid underline, the focused phrase bold).
 
 | Key | Nothing being typed | Typing | Converting |
 |---|---|---|---|
@@ -248,9 +249,15 @@ bold).
 | Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
 | F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
 | F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
-| 無変換 | | katakana, then half-width katakana, then hiragana | the same, for the focused phrase |
+| 無変換 | katakana mode, then half-width katakana, then hiragana | katakana, then half-width katakana, then hiragana | the same, for the focused phrase |
 | 半角/全角, Alt+\` | switch between Japanese and direct input | | |
 | 変換, in direct input | switch Japanese input on; a selection is reconverted as well | | |
+| ひらがな (カタカナ/ひらがな key) | hiragana mode | the same; what was typed is shown in hiragana | the same |
+| Shift+ひらがな | katakana mode | the same; what was typed is shown in katakana | the same |
+| 英数 | hiragana ↔ direct input | | |
+| Shift+無変換 | full-width ↔ half-width alphanumeric (direct input) | | |
+| Ctrl+Caps Lock | hiragana mode | | |
+| Ctrl+あ (the ImeOn key, newer Japanese keyboards only) | reconvert, as 変換 does; also from direct input | | |
 | Ctrl+Z, or Backspace over all of it, right after a commit | the application undoes or deletes it, and tsubame unlearns what the commit taught | | |
 
 Please try, and note what happens in each. The first group is new in this
@@ -273,47 +280,64 @@ milestone; nobody has seen any of it on a real machine.
    password manager's field): some applications switch the input method off
    for these. Does the indicator follow?
 
+5. **The five input modes** (a Japanese keyboard helps; on another
+   keyboard only Ctrl+Caps Lock and the mode button reach them). Shift+
+   カタカナ/ひらがな: the indicator shows カ and `neko` Enter gives ネコ.
+   無変換 with nothing typed: カ, then ｶ, then あ. Shift+無変換: Ａ, and
+   `ok` gives ｏｋ; again: A, plain letters. 英数: あ and back to A.
+   Ctrl+Caps Lock: あ; **does Caps Lock also switch on** (the letters you
+   type afterwards in direct input in capitals)? Switch the mode in the
+   middle of typing `kyou`: is what tsubame shows what Microsoft IME shows?
+   Does the indicator's tooltip name the mode? Which of these keys does
+   something different in Microsoft IME on your machine?
+6. **Other key tables** ([below](#other-key-tables)): if you use ATOK's
+   keys in Microsoft IME, or Google Japanese Input with its ATOK, MS-IME or
+   Kotoeri keymap, choose that preset and type as you always do. Which key
+   does something else, or nothing? If you have a keymap exported from
+   Google Japanese Input, import it: which lines does `keys import` leave
+   out, and do you miss them?
+
 **Typing**
 
-5. **Symbols and digits.** `?`, `!`, `(`, `)`, `"`, `1` in Japanese input:
+7. **Symbols and digits.** `?`, `!`, `(`, `)`, `"`, `1` in Japanese input:
    full-width (`？！（）”１`). Convert `2024nen`: the digits should come out
    half-width (`2024年`), with the full-width form further down the list. Do
    `1,000` and `3.14` come out the way you want? (Today: `１、０００` and
    `３。１４`; say what Microsoft IME gives you.)
-6. **A Latin word in a sentence.** `Windows` with a capital W, in the middle
+8. **A Latin word in a sentence.** `Windows` with a capital W, in the middle
    of Japanese text: it should stay `Windows`, and convert with the rest
    (`Windows11wotukau` Space). `PCwokau` should give `PCを買う`. Is this what
    Microsoft IME and Google Japanese Input do for you? Where it differs,
    which do you want?
-7. **The cursor inside what you type.** Type `nekosakana`, press ← three
+9. **The cursor inside what you type.** Type `nekosakana`, press ← three
    times, type `ga`: ねこがさかな, and the cursor should be visible where
    you type. Delete, Backspace, Home, End. Does every program show the
    cursor in the right place?
-8. **Taking a commit back.** Convert something, press Enter, then
+10. **Taking a commit back.** Convert something, press Enter, then
    Ctrl+Backspace at once: the conversion should be back, with the phrases
    and choices it had. Choose something else, Enter. In which programs does
    it work? (It needs the program to let tsubame read its text; Notepad and
    browsers should, old-style text boxes do not, and there the key does
    nothing.)
-9. **A slow or busy program**: type fast into something that is busy (a
+11. **A slow or busy program**: type fast into something that is busy (a
    large document, a web page that is loading). Does anything arrive out of
    order, or twice?
-10. **A read-only field**: nothing should be composed, and shortcuts should
+12. **A read-only field**: nothing should be composed, and shortcuts should
     work as in direct input.
 
 **Converting**
 
-11. **Phrases.** `kyouhaharedesu` Space: two phrases. → and ← move between
+13. **Phrases.** `kyouhaharedesu` Space: two phrases. → and ← move between
    them; Space on each shows its own candidates. Shift+← makes the first one
    shorter (今日 | は | …) and Shift+→ longer again. Enter commits all of it.
-12. **F6 to F10, 無変換**, while typing and on one phrase of a conversion.
+14. **F6 to F10, 無変換**, while typing and on one phrase of a conversion.
    Does F10 open the program's menu instead? (It must not while something is
    being typed.)
-13. **Esc, three times** from an open candidate list: list closes, back to
+15. **Esc, three times** from an open candidate list: list closes, back to
    kana, gone.
-14. **The space bar with nothing typed**: a full-width space. Shift+Space: an
+16. **The space bar with nothing typed**: a full-width space. Shift+Space: an
    ordinary one. Tell us if you want the ordinary one by default.
-15. **Learning.** Convert something, pick the second or third candidate,
+17. **Learning.** Convert something, pick the second or third candidate,
    commit. Type it again: your choice should come first, in every program.
    Then commit a wrong choice and press Ctrl+Z at once (or delete it with
    Backspace): the next time, the old first candidate should be back.
@@ -321,26 +345,26 @@ milestone; nobody has seen any of it on a real machine.
 
 **Reconversion (再変換)**
 
-16. **A selection.** Commit something (`kyouhaharedesu` Space Enter), select
+18. **A selection.** Commit something (`kyouhaharedesu` Space Enter), select
     it with the mouse or Shift+←, and press 変換. It should become a
     conversion that reads exactly the same, with the candidate list open.
     Choose another candidate, Enter: only what was selected changes.
-17. **Escape, three times**, instead: the list closes, the reading shows in
+19. **Escape, three times**, instead: the list closes, the reading shows in
     kana, and the text is back as it was. Is anything lost, doubled, or
     moved? In a rich editor (WordPad, Word, a webmail editor) select
     **bold or coloured** text: does it keep its formatting when you Escape
     or commit it unchanged?
-18. **Only the cursor.** Put the cursor inside a word and press 変換: that
+20. **Only the cursor.** Put the cursor inside a word and press 変換: that
     phrase alone should be taken. Then put it between two phrases: tsubame
     takes the one before. Which does Microsoft IME take? And Windows key +
     / (Microsoft IME's other reconversion key): what does it do with
     tsubame?
-19. **Where it should not do anything**: a password field (the key must
+21. **Where it should not do anything**: a password field (the key must
     change nothing), a selection over two lines, a selection that includes
     a picture, an old-style text box (the Run dialog's, for example; there
     the key does nothing yet). If a program offers reconversion in a menu
     of its own, try that too.
-20. **Nothing learned by looking.** `tools\tsubame.exe learning status`,
+22. **Nothing learned by looking.** `tools\tsubame.exe learning status`,
     then reconvert something and press Escape three times, and reconvert
     something and press Enter without changing it: the number of things
     learned must not change. Change a phrase and commit: then it may grow.
@@ -348,84 +372,114 @@ milestone; nobody has seen any of it on a real machine.
 
 **Places**
 
-21. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
-22. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
+23. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
+24. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
     bar, a rich editor (webmail, a document editor).
-23. **Windows Terminal** and the classic console window (`conhost`).
-24. **A password field** (a web login form, the Windows credential prompt):
+25. **Windows Terminal** and the classic console window (`conhost`).
+26. **A password field** (a web login form, the Windows credential prompt):
     typing must go in as plain letters, with no composition.
-25. **A private/InPrivate browser window**: should work normally, and
+27. **A private/InPrivate browser window**: should work normally, and
     nothing you choose there should be learned (check with `learning
     status` before and after).
-26. **The first key in a new place**: click into a text field (or Alt+Tab to
+28. **The first key in a new place**: click into a text field (or Alt+Tab to
     another program) and type at once, in Japanese input. The first letter
     must not come out as a plain letter. This was a defect; if you see it,
     say in which program.
-27. **An elevated program** (an administrator PowerShell, Registry Editor's
+29. **An elevated program** (an administrator PowerShell, Registry Editor's
     Find box). The first key may go in unconverted while a separate host for
     elevated programs starts. Nothing is learned there, and your user
     dictionary is not used.
-28. **Office**, an Electron application (VS Code, Slack), a chat program.
-29. **The candidate window**: is it next to the text? On a second monitor
+30. **Office**, an Electron application (VS Code, Slack), a chat program.
+31. **The candidate window**: is it next to the text? On a second monitor
     with a different scaling? In a program that is not DPI-aware (it will look
     blurry there; is it in the right place)?
-30. **A game or a full-screen program**: can you still type? (The candidate
+32. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
-31. **The Start menu's search box and a Store app**: these are sandboxed, and
+33. **The Start menu's search box and a Store app**: these are sandboxed, and
     tsubame is not offered there yet (it will be). What does Windows do
     instead: fall back to its own Japanese input, or something worse?
 
 **When things go wrong**
 
-32. **Killing the host**: with a composition on screen, end
+34. **Killing the host**: with a composition on screen, end
     `tsubame-host.exe` in Task Manager and keep typing. Nothing should freeze;
     what you typed should not be lost; conversion should come back within a
     few seconds.
-33. **A host that hangs** (if you want to go that far: suspend
+35. **A host that hangs** (if you want to go that far: suspend
     `tsubame-host.exe` with Process Explorer or Resource Monitor, then type).
     One key may take a tenth of a second; after that keys must go through as
     plain letters without delay, and conversion must come back within about
     a minute of resuming the host (sooner if it was suspended only briefly).
-34. **Switching away** with Win+Space in the middle of a composition, clicking
+36. **Switching away** with Win+Space in the middle of a composition, clicking
     elsewhere in the middle of a composition, Alt+Tab while the candidate
     window is open. What was on screen should stay where it was typed.
-35. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
+37. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
 **Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
 they work and how they differ from Microsoft IME's)
 
-36. **The list.** In Notepad, type `arigatou` without pressing Space. A
+38. **The list.** In Notepad, type `arigatou` without pressing Space. A
     list should appear under the text. Is it in the right place, readable,
     and out of the way of what you type? Microsoft IME shows its list from
     the first character, with five entries: does tsubame's feel the same?
-37. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+39. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
     on: the suggestion should be committed and the new letter start the
     next word. Shift+Tab or ↑ to start from the bottom. Space inside the
     list. Esc and Backspace inside the list: you should be back to what you
     typed. Which of these differ from what your hands expect?
-38. **Your own phrases.** Commit a phrase you often type, say
+40. **Your own phrases.** Commit a phrase you often type, say
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-39. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+41. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
     next key there should be no list, in every program. `suggest on`
     brings it back. Also try `suggest set --count 3 --min-chars 2`, and
     `suggest status`.
-40. **Private places.** In an InPrivate window, nothing should be suggested
+42. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
     later. A password field should show no list.
-41. **Learning off and cleared.** After `learning off`, your own phrases
+43. **Learning off and cleared.** After `learning off`, your own phrases
     should no longer be suggested, though dictionary words still are.
     After `learning clear`, `suggest status` should show an empty history.
-42. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+44. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
     you feel any difference?
+45. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
+    enters the list, ↓ and ↑ walk it, Shift+Enter or Ctrl+Enter commits the
+    first suggestion without entering the list, Ctrl+Delete removes an
+    entry. With `keys preset kotoeri`: ↓, Tab or Ctrl+N enters it, and
+    Shift+Enter commits the first suggestion. Is that what ATOK, Kotoeri or
+    Google Japanese Input with that keymap does for you?
 
 Not in the build yet, so not worth reporting: the conversion appearing while
-you type (live conversion), katakana or full-width letters as modes of their
-own, a menu on the mode indicator, clicking in the candidate window or the
-suggestion list, an × button on a suggestion, the suggestion list growing
-past its setting when entered, settings of any kind except from the
-command line.
+you type (live conversion), kana-layout input (typing with the kana printed
+on a Japanese keyboard), your own romaji table, a menu on the mode
+indicator, clicking in the candidate window or the suggestion list, an ×
+button on a suggestion, the suggestion list growing past its setting when
+entered, a settings window.
+
+### Other key tables
+
+tsubame starts with Microsoft IME's keys. ATOK's and Kotoeri's (the macOS
+input method's) can be chosen instead, and you can lay keys of your own
+over any of them. With tsubame installed, in a PowerShell window:
+
+```powershell
+& "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys preset atok    # or kotoeri, ms-ime
+& "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys show           # the keys in use, as a table
+& "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys import keymap.txt --dry-run
+& "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys import keymap.txt
+& "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys reset          # back to Microsoft IME's keys
+```
+
+`keymap.txt` is a keymap exported from Google Japanese Input (the export
+command of the key settings editor in its properties; the exact menu names
+were not checked), or lines you write yourself, one per key, separated by tabs: the stage (`DirectInput`,
+`Precomposition`, `Composition`, `Conversion`, and for the list of
+suggestions `Suggestion` and `Prediction`), the key (`Ctrl Shift Henkan`)
+and the command (`ConvertToHiragana`; `None` takes a key away).
+An exported keymap says every key: import it with `--complete` so that
+nothing of tsubame's preset is left under it. A program that is open takes
+the new keys when you switch to it from another one.
 
 ## Your own words
 

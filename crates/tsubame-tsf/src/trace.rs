@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use tsubame_frontend::{Phase, Policy};
+use tsubame_frontend::{InputMode, Phase, Policy};
 use tsubame_ipc::client::LinkState;
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows_sys::Win32::System::Registry::{
@@ -110,6 +110,9 @@ pub enum Counter {
     /// The host made a conversion of the text and the application would
     /// not have a composition over it: the text stayed as it was.
     ReconversionsFailed,
+    /// The key table the user set was taken from the host (once per
+    /// connection, and again when it changed).
+    KeyTables,
     /// The list of suggestions was shown or moved.
     SuggestionsShown,
     /// A suggestion was committed.
@@ -156,6 +159,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "reconversions",
     "reconversions_empty",
     "reconversions_failed",
+    "key_tables",
     "suggestions_shown",
     "suggestions_committed",
     "suggestions_forgotten",
@@ -249,6 +253,7 @@ pub fn time(timer: Timer, took: Duration) {
 static LINK: AtomicU8 = AtomicU8::new(0);
 static ENGINE: AtomicU8 = AtomicU8::new(0);
 static OPEN: AtomicU8 = AtomicU8::new(0);
+static INPUT_MODE: AtomicU8 = AtomicU8::new(0);
 static PHASE: AtomicU8 = AtomicU8::new(0);
 static POLICY: AtomicU8 = AtomicU8::new(0);
 static INDICATOR: AtomicU8 = AtomicU8::new(0);
@@ -264,6 +269,8 @@ pub struct Gauges {
     pub engine: bool,
     /// Japanese input (true) or direct input.
     pub open: bool,
+    /// What typing produces while Japanese input is on.
+    pub input_mode: InputMode,
     /// What the state machine is doing.
     pub phase: Phase,
     /// What may be done where the focus is.
@@ -295,6 +302,14 @@ pub fn gauges(now: Gauges) {
     LINK.store(link, Ordering::Relaxed);
     ENGINE.store(1 + u8::from(now.engine), Ordering::Relaxed);
     OPEN.store(1 + u8::from(now.open), Ordering::Relaxed);
+    let input_mode = match now.input_mode {
+        InputMode::Hiragana => 1,
+        InputMode::FullKatakana => 2,
+        InputMode::HalfKatakana => 3,
+        InputMode::FullAlphanumeric => 4,
+        InputMode::HalfAlphanumeric => 5,
+    };
+    INPUT_MODE.store(input_mode, Ordering::Relaxed);
     PHASE.store(phase, Ordering::Relaxed);
     POLICY.store(policy, Ordering::Relaxed);
     INDICATOR.store(1 + u8::from(now.indicator), Ordering::Relaxed);
@@ -332,6 +347,21 @@ pub fn report() -> String {
         out,
         "mode={}",
         pick(&OPEN, &["unknown", "direct", "japanese"])
+    );
+    let _ = writeln!(
+        out,
+        "input_mode={}",
+        pick(
+            &INPUT_MODE,
+            &[
+                "unknown",
+                "hiragana",
+                "full-katakana",
+                "half-katakana",
+                "full-alphanumeric",
+                "half-alphanumeric"
+            ]
+        )
     );
     let _ = writeln!(
         out,

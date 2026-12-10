@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -70,9 +70,13 @@ pub const MAX_RECONVERT_BYTES: usize = 4096;
 /// Maximum length of the text of a [`Request::Reconvert`], in characters:
 /// the offsets in it are 16-bit.
 pub const MAX_RECONVERT_CHARS: usize = 2048;
-/// Most suggestions in one message (protocol 5).
+/// Longest name of a user setting (protocol 5).
+pub const MAX_SETTING_NAME_BYTES: usize = 64;
+/// Longest value of a user setting (protocol 5): a table fits.
+pub const MAX_SETTING_VALUE_BYTES: usize = 49_152;
+/// Most suggestions in one message (protocol 6).
 pub const MAX_SUGGESTIONS: usize = 16;
-/// Longest reading or text of a suggestion, in bytes (protocol 5).
+/// Longest reading or text of a suggestion, in bytes (protocol 6).
 pub const MAX_SUGGESTION_BYTES: usize = 1024;
 
 /// Sequence number of messages the host sends without being asked.
@@ -130,7 +134,7 @@ pub enum Setting {
     /// nothing committed on this connection is learned from, and the host
     /// keeps nothing of it. Off by default.
     SecureInput(bool),
-    /// Protocol 5. How many suggestions this frontend can show while the
+    /// Protocol 6. How many suggestions this frontend can show while the
     /// user types, at most [`MAX_SUGGESTIONS`]; 0 (the default) for none.
     /// The host sends at most this many, and fewer, or none, as the user's
     /// [`SuggestionSettings`] say.
@@ -275,7 +279,22 @@ pub enum Request {
         /// Where it ends; `start` for a caret.
         end: u16,
     },
-    /// Protocol 5. Forgets a suggestion: removes `text` for `reading` from
+    /// Protocol 5. Asks for a setting of the user's (see
+    /// [`crate::settings`]). Replied to with [`Reply::Setting`].
+    GetSetting {
+        /// The setting's name: printable ASCII.
+        name: String,
+    },
+    /// Protocol 5. Changes a setting of the user's, for every connection
+    /// of this host, and saves it. An empty value goes back to the
+    /// default. Replied to with [`Reply::Ack`].
+    SetSetting {
+        /// The setting's name: printable ASCII.
+        name: String,
+        /// The new value.
+        value: String,
+    },
+    /// Protocol 6. Forgets a suggestion: removes `text` for `reading` from
     /// the user's input history (Ctrl+Delete on a suggestion). Replied to
     /// with [`Reply::Count`]: how many entries went, 0 or 1.
     ForgetSuggestion {
@@ -284,13 +303,13 @@ pub enum Request {
         /// The suggestion's text.
         text: String,
     },
-    /// Protocol 5. Asks for the user's suggestion settings and the size of
+    /// Protocol 6. Asks for the user's suggestion settings and the size of
     /// the input history. Replied to with [`Reply::Suggestions`].
     SuggestionSettings,
-    /// Protocol 5. Changes the user's suggestion settings, for every
+    /// Protocol 6. Changes the user's suggestion settings, for every
     /// connection. Replied to with [`Reply::Ack`].
     SetSuggestionSettings(SuggestionSettings),
-    /// Protocol 5. Forgets the whole input history, in memory and on disk.
+    /// Protocol 6. Forgets the whole input history, in memory and on disk.
     /// Replied to with [`Reply::Ack`].
     ClearHistory,
 }
@@ -336,11 +355,12 @@ impl Request {
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
             Request::Reconvert { .. } => 4,
+            Request::GetSetting { .. } | Request::SetSetting { .. } => 5,
             Request::Configure(Setting::Suggestions(_))
             | Request::ForgetSuggestion { .. }
             | Request::SuggestionSettings
             | Request::SetSuggestionSettings(_)
-            | Request::ClearHistory => 5,
+            | Request::ClearHistory => 6,
         }
     }
 }
@@ -407,6 +427,14 @@ impl fmt::Debug for Request {
                 .field("text", &Size(text))
                 .field("start", start)
                 .field("end", end)
+                .finish(),
+            Request::GetSetting { name } => {
+                f.debug_struct("GetSetting").field("name", name).finish()
+            }
+            Request::SetSetting { name, value } => f
+                .debug_struct("SetSetting")
+                .field("name", name)
+                .field("value", &Size(value))
                 .finish(),
             Request::ForgetSuggestion { reading, text } => f
                 .debug_struct("ForgetSuggestion")
@@ -618,7 +646,7 @@ pub struct UserDataStatus {
     pub lessons: u32,
 }
 
-/// The user's settings for suggestions while typing (protocol 5). They
+/// The user's settings for suggestions while typing (protocol 6). They
 /// belong to the user, not to a connection: the host keeps them with the
 /// user's data, and a frontend says only how many it can show
 /// ([`Setting::Suggestions`]).
@@ -664,7 +692,7 @@ impl SuggestionSettings {
     }
 }
 
-/// The reply to [`Request::SuggestionSettings`] (protocol 5).
+/// The reply to [`Request::SuggestionSettings`] (protocol 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SuggestionStatus {
     /// The settings in effect.
@@ -679,7 +707,7 @@ pub struct SuggestionStatus {
     pub history: u32,
 }
 
-/// Where a [`Suggestion`] comes from (protocol 5).
+/// Where a [`Suggestion`] comes from (protocol 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionSource {
     /// What the user committed before: it can be forgotten
@@ -714,7 +742,7 @@ impl SuggestionSource {
 }
 
 /// Something the user may be about to type, offered while they type it
-/// (protocol 5).
+/// (protocol 6).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Suggestion {
     /// The text to commit.
@@ -912,7 +940,7 @@ pub struct Composition {
     /// True if fewer candidates than available were sent because the frame
     /// would have been too large.
     pub truncated: bool,
-    /// Protocol 5: what the user may be about to type, best first. Empty
+    /// Protocol 6: what the user may be about to type, best first. Empty
     /// unless the connection asked for suggestions ([`Setting::Suggestions`]).
     pub suggestions: Vec<Suggestion>,
 }
@@ -1148,6 +1176,29 @@ impl fmt::Display for ErrorCode {
     }
 }
 
+/// The value of a user setting (protocol 4).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct SettingValue {
+    /// Counts the changes to the user's settings since the host started;
+    /// the same number in two replies means nothing changed in between.
+    /// 0 from a host that keeps no user data.
+    pub generation: u32,
+    /// Whether the user set it. If not, `value` is the default.
+    pub user_set: bool,
+    /// The value.
+    pub value: String,
+}
+
+impl fmt::Debug for SettingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingValue")
+            .field("generation", &self.generation)
+            .field("user_set", &self.user_set)
+            .field("value", &Size(&self.value))
+            .finish()
+    }
+}
+
 /// A message from the host to a frontend: the reply to a request, or a push.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Reply {
@@ -1161,7 +1212,7 @@ pub enum Reply {
     /// Reply to [`Request::Status`].
     Status(Status),
     /// Reply to [`Request::Input`], [`Request::Backspace`] and
-    /// [`Request::SetReading`]. With suggestions (protocol 5) it travels as
+    /// [`Request::SetReading`]. With suggestions (protocol 6) it travels as
     /// a message type of its own.
     Composition(Composition),
     /// Reply to [`Request::Candidates`].
@@ -1193,7 +1244,9 @@ pub enum Reply {
     NeuralStatus(NeuralStatus),
     /// Protocol 4. Reply to [`Request::Reconvert`].
     Reconversion(Reconversion),
-    /// Protocol 5. Reply to [`Request::SuggestionSettings`].
+    /// Protocol 5. Reply to [`Request::GetSetting`].
+    Setting(SettingValue),
+    /// Protocol 6. Reply to [`Request::SuggestionSettings`].
     Suggestions(SuggestionStatus),
     /// The request was refused.
     Error(ErrorCode),
@@ -1219,6 +1272,7 @@ impl fmt::Debug for Reply {
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
             Reply::Reconversion(reconversion) => reconversion.fmt(f),
+            Reply::Setting(setting) => setting.fmt(f),
             Reply::Suggestions(status) => status.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }

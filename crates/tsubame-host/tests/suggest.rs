@@ -118,16 +118,16 @@ fn suggestions_come_with_the_composition_once_asked_for() {
 }
 
 #[test]
-fn a_frontend_of_version_4_is_refused_suggestions_and_keeps_its_connection() {
+fn a_frontend_of_version_5_is_refused_suggestions_and_keeps_its_connection() {
     let fixture = Fixture::new();
     let host = host(&fixture);
     let options = InlineOptions {
         call_timeout: Duration::from_secs(10),
         connect_timeout: Duration::from_secs(10),
     };
-    // Version 4 has reconversion but no suggestions.
-    let mut frontend = InlineClient::connect_up_to(&fixture.endpoint, options, 4).unwrap();
-    assert_eq!(frontend.protocol_version(), 4);
+    // Version 5 has the user's settings but no suggestions.
+    let mut frontend = InlineClient::connect_up_to(&fixture.endpoint, options, 5).unwrap();
+    assert_eq!(frontend.protocol_version(), 5);
     for refused in [
         frontend.configure(Setting::Suggestions(5)),
         frontend.forget_suggestion("にほん", "日本").map(drop),

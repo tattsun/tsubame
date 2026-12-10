@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 4
+# The tsubame IPC protocol, versions 1 to 6
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 5. A later version may add message
+This document describes versions 1 to 6. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -102,8 +102,15 @@ reconversion is treated as such (below). Their codes were chosen away from
 the next free numbers, which other additions in progress take, so that
 those merge without renumbering; a gap in the numbers means nothing.
 
-**Version 5** adds suggestions while typing ([suggestions.md](suggestions.md)),
-marked (5) below. It works as follows:
+**Version 5** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
+and their reply `SETTING`, marked (5) below. They are new message types in
+a block of their own (0x40 and 0xC0), away from the numbers other additions
+in progress take; nothing existing was renumbered or changed. On an older
+connection they are refused with `Unsupported`, as version 2's requests are
+on a version 1 connection.
+
+**Version 6** adds suggestions while typing ([suggestions.md](suggestions.md)),
+marked (6) below. It works as follows:
 
 * A connection asks for suggestions with a new setting.
 * After that, a keystroke whose composition has suggestions is answered
@@ -118,7 +125,7 @@ Nothing existing was renumbered or reshaped. Clients do not send the new
 setting or requests on a connection that agreed on an older version. A
 host that receives them there answers `ERROR Unsupported` and the
 connection stays open. The codes are in a block of their own (0x70 and
-0xf0 on), like version 4's.
+0xf0 on), like versions 4 and 5's.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -173,10 +180,12 @@ just typing.
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
 | 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
-| 0x70 | `FORGET_SUGGESTION` (5) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
-| 0x71 | `SUGGESTION_SETTINGS` (5) | none | `SUGGESTION_STATUS` |
-| 0x72 | `SET_SUGGESTION_SETTINGS` (5) | `settings` | `ACK` |
-| 0x73 | `CLEAR_HISTORY` (5) | none | `ACK` |
+| 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
+| 0x70 | `FORGET_SUGGESTION` (6) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
+| 0x71 | `SUGGESTION_SETTINGS` (6) | none | `SUGGESTION_STATUS` |
+| 0x72 | `SET_SUGGESTION_SETTINGS` (6) | `settings` | `ACK` |
+| 0x73 | `CLEAR_HISTORY` (6) | none | `ACK` |
 
 What they do:
 
@@ -292,15 +301,32 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
-* **`FORGET_SUGGESTION`** (5) removes one (reading, text) pair from the
+* **`GET_SETTING`** (5) reads one of the user's settings, and
+  **`SET_SETTING`** (5) changes it for every connection of the host and
+  keeps it with the user's data. An empty value puts the setting back to
+  its default. The settings, their values and defaults are listed in
+  [user-data.md](user-data.md#settings); the list is `settings::ALL` in
+  `tsubame-ipc`, so that host, frontend and command-line tool check a
+  value by the same rules. A name the host does not know is refused with
+  `Unsupported`, a value the setting does not take with `InvalidSetting`,
+  and the setting is unchanged. A host that keeps no user data answers
+  `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
+  with `UserDataUnavailable`; one that is still reading the user's data
+  answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
+  choices, not the connection's: the text service reads them, the
+  command-line tool changes them (`tsubame settings`, `tsubame keys`).
+  Nothing is pushed when one changes; a frontend reads them again when
+  the generation in a reply may have moved (on Windows: when the focus
+  moves, and at the first key release on a new connection).
+* **`FORGET_SUGGESTION`** (6) removes one (reading, text) pair from the
   user's input history. A frontend sends it on Ctrl+Delete in the list.
   The reply counts the pairs removed: 1, or 0 if there was none.
   Dictionary words cannot be removed this way.
-* **`SUGGESTION_SETTINGS`** (5) asks for the user's suggestion settings,
+* **`SUGGESTION_SETTINGS`** (6) asks for the user's suggestion settings,
   whether they are stored, whether this connection is in secure input,
   and how many pairs the history holds. It is answered with
   `ERROR NotReady` while the host is warming.
-* **`SET_SUGGESTION_SETTINGS`** (5) changes the settings for the user,
+* **`SET_SUGGESTION_SETTINGS`** (6) changes the settings for the user,
   that is, for every connection from the next keystroke on:
 
   ```
@@ -314,7 +340,7 @@ What they do:
 
   A host that keeps user data stores the settings, and they survive a
   restart. A host without user data keeps them until it stops.
-* **`CLEAR_HISTORY`** (5) forgets the whole input history, in memory and
+* **`CLEAR_HISTORY`** (6) forgets the whole input history, in memory and
   on disk. `CLEAR_LEARNING` does this too.
 * **`CONFIGURE`** changes a setting of this connection:
 
@@ -323,7 +349,7 @@ What they do:
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
   | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
-  | 8 | suggestions (5) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
+  | 8 | suggestions (6) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
 
 ### Secure input
 
@@ -361,14 +387,15 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        cancel_micros:u32 model:string(64) runtime:string(255)
 RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
                        (reading:string text:string)*
-SUGGESTED       0xF0   the body of COMPOSITION, then suggestions                       (5)
-SUGGESTION_STATUS 0xF1 settings history:u32                                            (5)
+SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
+SUGGESTED       0xF0   the body of COMPOSITION, then suggestions                       (6)
+SUGGESTION_STATUS 0xF1 settings history:u32                                            (6)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
 candidate  = text:string cost:u32 segment_count:u16 segment*
 segment    = reading:string surface:string known:u8
-suggestions = count:u8 suggestion*                                                     (5)
+suggestions = count:u8 suggestion*                                                     (6)
 suggestion  = text:string reading:string source:u8
 ```
 
@@ -410,7 +437,14 @@ suggestion  = text:string reading:string source:u8
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
-* `SUGGESTED` (5): `count` is 1 to 16. An empty list is sent as
+* `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
+  not, `value` is the default. `generation` counts the changes to any of
+  the user's settings since the host started, from 1; the same generation
+  in two replies means that nothing changed in between. It is 0 from a
+  host that keeps no user data, whose settings never change. A new
+  connection may be to a new host whose count started again: a frontend
+  compares generations within one connection only.
+* `SUGGESTED` (6): `count` is 1 to 16. An empty list is sent as
   `COMPOSITION`, never as `SUGGESTED`. `text` and `reading` are 1 to 1024
   bytes each.
   * `reading` is the whole reading of the suggestion, which begins with
@@ -423,7 +457,7 @@ suggestion  = text:string reading:string source:u8
   host then takes it for the suggestion's whole reading, as long as the
   composition is still the one the suggestion came with. So the commit is
   learned and recorded like a conversion.
-* `SUGGESTION_STATUS` (5): the `settings` as in `SET_SUGGESTION_SETTINGS`.
+* `SUGGESTION_STATUS` (6): the `settings` as in `SET_SUGGESTION_SETTINGS`.
   Two more flag bits come with them: bit 3 `stored` (the host keeps user
   data) and bit 4 `secure_input` (this connection has it on). `history`
   is the number of (reading, text) pairs in the input history. These are
@@ -603,7 +637,7 @@ reading, without a model.
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
-| 8 | `InvalidSetting` | The value of a setting was not acceptable | stays open |
+| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 5, of `SET_SETTING`) | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
@@ -655,18 +689,19 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 5. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 6. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
-user data status and pushed updates; `RECONVERT` of version 4; and of
-version 5 the suggestions setting and `FORGET_SUGGESTION` (the user
-dictionary, the learning switches and the suggestion settings are the
-command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3, which a frontend does not need). An older
-host refuses the newer requests as unsupported; the connection stays
-usable, and the frontend falls back to what that version can do (without
-version 4, 変換 with nothing composed does nothing; without version 5, no
-list of suggestions appears).
+user data status and pushed updates; `RECONVERT` of version 4;
+`GET_SETTING` of version 5; and of version 6 the suggestions setting and
+`FORGET_SUGGESTION` (the user dictionary, the learning switches, changing
+a setting and the suggestion settings are the command-line tool's business
+and stay with `Client`, and so does `NEURAL_STATUS` of version 3, which a
+frontend does not need). An older host refuses the newer requests as
+unsupported; the connection stays usable, and the frontend falls back to
+what that version can do (without version 4, 変換 with nothing composed
+does nothing; without version 5, the settings are their defaults; without
+version 6, no list of suggestions appears).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up

@@ -1,0 +1,347 @@
+//! The user's settings (`tsubame_ipc::settings` says which there are):
+//! loaded with the rest of the user data, changed by `SET_SETTING`, written
+//! by the saving thread.
+//!
+//! Files in the user-data directory, both optional:
+//!
+//! * `settings.tsv`: one `name<TAB>value` line per setting that is a
+//!   choice (`keys.preset<TAB>atok`). Lines starting with `#` are comments.
+//!   A line that is not a known setting with a value it takes is ignored,
+//!   and reported (without its content).
+//! * one file per setting that is a table (`keys.tsv`): the table as the
+//!   user gave it. One that is too long or has control characters in it is
+//!   ignored and reported.
+//!
+//! Neither can stop the host or affect anything but the setting itself:
+//! what is wrong falls back to the default.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use tsubame_ipc::settings::{self, Invalid, Kind, Spec};
+use tsubame_ipc::store::{PrivateDir, StoreError};
+
+use crate::lock;
+
+/// The file of the settings that are a choice.
+pub const SETTINGS_FILE: &str = "settings.tsv";
+/// Longest `settings.tsv` read.
+const MAX_SETTINGS_FILE_BYTES: usize = 16 * 1024;
+
+/// A setting the host could not use when it loaded them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ignored {
+    /// The file.
+    pub(crate) file: &'static str,
+    /// Why, in a fixed phrase.
+    pub(crate) reason: &'static str,
+}
+
+/// Why a change was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// There is no setting of that name.
+    Unknown,
+    /// The setting does not take that value.
+    Invalid(Invalid),
+}
+
+/// The user's settings in memory.
+pub(crate) struct Settings {
+    state: Mutex<State>,
+}
+
+struct State {
+    /// What the user set; a setting that is not here has its default.
+    values: BTreeMap<&'static str, String>,
+    /// Counts changes; starts at 1.
+    generation: u32,
+}
+
+impl Settings {
+    /// Reads the files, keeping what is valid. `ignored` hears about the
+    /// rest.
+    pub(crate) fn load(dir: &PrivateDir, mut ignored: impl FnMut(Ignored)) -> Settings {
+        let mut values = BTreeMap::new();
+        match read_text(dir, SETTINGS_FILE, MAX_SETTINGS_FILE_BYTES) {
+            Ok(Some(text)) => {
+                let mut bad = false;
+                for line in text.lines() {
+                    let line = line.trim_end_matches('\r');
+                    if line.trim().is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let parsed = line.split_once('\t').and_then(|(name, value)| {
+                        let spec = settings::spec(name.trim())?;
+                        let value = value.trim();
+                        let choice = matches!(spec.kind, Kind::Choice(_));
+                        (choice && spec.check(value).is_ok()).then_some((spec.name, value))
+                    });
+                    match parsed {
+                        Some((name, value)) => {
+                            values.insert(name, value.to_string());
+                        }
+                        None => bad = true,
+                    }
+                }
+                if bad {
+                    ignored(Ignored {
+                        file: SETTINGS_FILE,
+                        reason: "a line is not a setting with a value it takes",
+                    });
+                }
+            }
+            Ok(None) => {}
+            Err(reason) => ignored(Ignored {
+                file: SETTINGS_FILE,
+                reason,
+            }),
+        }
+        for spec in settings::ALL {
+            let Kind::Table { max_bytes, file } = spec.kind else {
+                continue;
+            };
+            match read_text(dir, file, max_bytes) {
+                Ok(Some(text)) if text.is_empty() => {}
+                Ok(Some(text)) => match spec.check(&text) {
+                    Ok(()) => {
+                        values.insert(spec.name, text);
+                    }
+                    Err(_) => ignored(Ignored {
+                        file,
+                        reason: "it has control characters in it",
+                    }),
+                },
+                Ok(None) => {}
+                Err(reason) => ignored(Ignored { file, reason }),
+            }
+        }
+        Settings {
+            state: Mutex::new(State {
+                values,
+                generation: 1,
+            }),
+        }
+    }
+
+    /// The value of a setting, whether the user set it, and the
+    /// generation; `None` for a name that is not a setting.
+    pub(crate) fn get(&self, name: &str) -> Option<(String, bool, u32)> {
+        let spec = settings::spec(name)?;
+        let state = lock(&self.state);
+        Some(match state.values.get(spec.name) {
+            Some(value) => (value.clone(), true, state.generation),
+            None => (spec.default.to_string(), false, state.generation),
+        })
+    }
+
+    /// Changes a setting; the empty value goes back to the default.
+    pub(crate) fn set(&self, name: &str, value: &str) -> Result<(), Refused> {
+        let spec = settings::spec(name).ok_or(Refused::Unknown)?;
+        let value = match spec.kind {
+            Kind::Choice(_) => value.trim(),
+            Kind::Table { .. } => value,
+        };
+        if !value.is_empty() {
+            spec.check(value).map_err(Refused::Invalid)?;
+        }
+        let mut state = lock(&self.state);
+        let before = if value.is_empty() || (value == spec.default && is_choice(spec)) {
+            state.values.remove(spec.name)
+        } else {
+            state.values.insert(spec.name, value.to_string())
+        };
+        if before.as_deref() != Some(value) {
+            state.generation = state.generation.wrapping_add(1).max(1);
+        }
+        Ok(())
+    }
+
+    /// The number of changes so far.
+    pub(crate) fn generation(&self) -> u32 {
+        lock(&self.state).generation
+    }
+
+    /// The files as they should be now, and their contents: `None` for a
+    /// file that should not be there.
+    pub(crate) fn files(&self) -> Vec<(&'static str, Option<String>)> {
+        let state = lock(&self.state);
+        let mut choices = String::new();
+        let mut files = Vec::new();
+        for spec in settings::ALL {
+            let value = state.values.get(spec.name);
+            match spec.kind {
+                Kind::Choice(_) => {
+                    if let Some(value) = value {
+                        choices.push_str(spec.name);
+                        choices.push('\t');
+                        choices.push_str(value);
+                        choices.push('\n');
+                    }
+                }
+                Kind::Table { file, .. } => files.push((file, value.cloned())),
+            }
+        }
+        let choices = (!choices.is_empty()).then(|| {
+            format!("# tsubame's settings: `tsubame settings` shows and changes them.\n{choices}")
+        });
+        files.push((SETTINGS_FILE, choices));
+        files
+    }
+}
+
+fn is_choice(spec: &Spec) -> bool {
+    matches!(spec.kind, Kind::Choice(_))
+}
+
+/// A file as text, if it is there; a fixed phrase if it cannot be used.
+fn read_text(
+    dir: &PrivateDir,
+    file: &'static str,
+    max_bytes: usize,
+) -> Result<Option<String>, &'static str> {
+    match dir.read(file, max_bytes) {
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "it is not UTF-8 text"),
+        Err(StoreError::TooLarge) => Err("it is longer than the setting allows"),
+        Err(_) => Err("it cannot be read"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+
+    fn dir() -> (tempdir::Dir, PrivateDir) {
+        let temp = tempdir::Dir::new();
+        let dir = PrivateDir::open(temp.path.join("data")).unwrap();
+        (temp, dir)
+    }
+
+    /// A directory under the system's temporary directory, removed at the
+    /// end of the test.
+    mod tempdir {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        pub struct Dir {
+            pub path: PathBuf,
+        }
+
+        impl Dir {
+            pub fn new() -> Dir {
+                static NEXT: AtomicU32 = AtomicU32::new(0);
+                let path = std::env::temp_dir().join(format!(
+                    "tsubame-settings-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::SeqCst)
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Dir { path }
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    fn save(settings: &Settings, dir: &PrivateDir) {
+        for (file, contents) in settings.files() {
+            match contents {
+                Some(text) => dir.write(file, text.as_bytes()).unwrap(),
+                None => {
+                    dir.remove(file).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_until_set_and_back_with_the_empty_value() {
+        let (_temp, dir) = dir();
+        let settings = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(
+            settings.get(KEYS_PRESET),
+            Some(("ms-ime".to_string(), false, 1))
+        );
+        assert_eq!(settings.get("keys"), None);
+        settings.set(KEYS_PRESET, "atok").unwrap();
+        assert_eq!(
+            settings.get(KEYS_PRESET),
+            Some(("atok".to_string(), true, 2))
+        );
+        // The same value again is no change.
+        settings.set(KEYS_PRESET, "atok").unwrap();
+        assert_eq!(settings.generation(), 2);
+        settings.set(KEYS_PRESET, "").unwrap();
+        assert_eq!(
+            settings.get(KEYS_PRESET),
+            Some(("ms-ime".to_string(), false, 3))
+        );
+        assert_eq!(settings.set("keys", "x"), Err(Refused::Unknown));
+        assert_eq!(
+            settings.set(KEYS_PRESET, "emacs"),
+            Err(Refused::Invalid(Invalid::NotAChoice))
+        );
+        assert_eq!(
+            settings.set(KEYS_TABLE, "a\u{7}"),
+            Err(Refused::Invalid(Invalid::ControlCharacter))
+        );
+        assert_eq!(settings.generation(), 3, "refusals change nothing");
+    }
+
+    #[test]
+    fn what_is_saved_is_loaded() {
+        let (_temp, dir) = dir();
+        let settings = Settings::load(&dir, |_| panic!());
+        let table = "Composition\tCtrl k\tCommit\nConversion\tCtrl k\tCommit\n";
+        settings.set(KEYS_PRESET, "kotoeri").unwrap();
+        settings.set(KEYS_TABLE, table).unwrap();
+        save(&settings, &dir);
+        let again = Settings::load(&dir, |_| panic!());
+        assert_eq!(again.get(KEYS_PRESET).unwrap().0, "kotoeri");
+        assert_eq!(again.get(KEYS_TABLE).unwrap(), (table.to_string(), true, 1));
+        // Back to the defaults: no files.
+        again.set(KEYS_PRESET, "").unwrap();
+        again.set(KEYS_TABLE, "").unwrap();
+        save(&again, &dir);
+        assert_eq!(dir.read(SETTINGS_FILE, 1024).unwrap(), None);
+        assert_eq!(dir.read("keys.tsv", 1024).unwrap(), None);
+    }
+
+    #[test]
+    fn what_cannot_be_used_is_ignored_and_reported() {
+        let (_temp, dir) = dir();
+        dir.write(
+            SETTINGS_FILE,
+            b"# comment\r\nkeys.preset\tatok\r\nkeys.preset\tnothing\nkeys.table\tx\nnonsense\n",
+        )
+        .unwrap();
+        dir.write("keys.tsv", &vec![b'x'; settings::MAX_KEY_TABLE_BYTES + 1])
+            .unwrap();
+        let mut reported = Vec::new();
+        let settings = Settings::load(&dir, |ignored| reported.push(ignored));
+        // The valid line counts; the others are ignored, once.
+        assert_eq!(settings.get(KEYS_PRESET).unwrap().0, "atok");
+        assert_eq!(settings.get(KEYS_TABLE).unwrap(), (String::new(), false, 1));
+        assert_eq!(
+            reported.iter().map(|i| i.file).collect::<Vec<_>>(),
+            [SETTINGS_FILE, "keys.tsv"]
+        );
+
+        dir.write(SETTINGS_FILE, &[0xff, 0xfe, 0x00]).unwrap();
+        dir.write("keys.tsv", b"Composition\tCtrl k\tCommit\x00\n")
+            .unwrap();
+        let mut reported = Vec::new();
+        let settings = Settings::load(&dir, |ignored| reported.push(ignored));
+        assert_eq!(settings.get(KEYS_PRESET).unwrap().0, "ms-ime");
+        assert!(!settings.get(KEYS_TABLE).unwrap().1);
+        assert_eq!(reported.len(), 2);
+    }
+}

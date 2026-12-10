@@ -22,6 +22,9 @@
 //! * `suggestions.txt`: the suggestion settings, `key=value` lines. A line
 //!   that is not understood is passed over and that setting keeps its
 //!   default. It is not there until a setting is changed.
+//! * `settings.tsv` and `keys.tsv`: the user's settings (see
+//!   [`crate::settings`]). They are read here with the rest and written by
+//!   the same thread.
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -44,6 +47,7 @@ use tsubame_ipc::proto::SuggestionSettings;
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
+use crate::settings::Settings;
 use crate::{Shared, lock};
 
 /// File of the user dictionary.
@@ -159,6 +163,7 @@ impl Default for UserDataOptions {
 /// The user data of a running host, and where it is saved.
 pub(crate) struct Store {
     pub(crate) user: Arc<UserData>,
+    pub(crate) settings: Settings,
     dir: PrivateDir,
     /// What is on disk.
     saved: Mutex<Saved>,
@@ -179,6 +184,8 @@ struct Saved {
     learning_on: bool,
     history: u64,
     suggestions: u64,
+    /// The generation of the settings on disk.
+    settings: u32,
 }
 
 fn reason(error: &StoreError) -> &'static str {
@@ -299,6 +306,13 @@ impl Store {
         let learning_on = matches!(dir.read(LEARNING_OFF_FILE, 0), Ok(None));
         user.set_learning(learning_on);
 
+        let settings = Settings::load(&dir, |ignored| {
+            shared.emit(&Event::SettingIgnored {
+                file: ignored.file,
+                reason: ignored.reason,
+            })
+        });
+
         shared.emit(&Event::UserDataReady {
             entries: user.entry_count(),
             lessons: user.lesson_count(),
@@ -311,8 +325,10 @@ impl Store {
                 learning_on,
                 history: user.history_revision(),
                 suggestions: shared.suggestions_revision.load(Ordering::SeqCst),
+                settings: settings.generation(),
             }),
             user,
+            settings,
             dir,
             hurry: Mutex::new(false),
             wake: Condvar::new(),
@@ -354,6 +370,23 @@ impl Store {
             {
                 Ok(()) => saved.dictionary = revision,
                 Err(e) => failed = Some((DICTIONARY_FILE, reason(&e))),
+            }
+        }
+        let generation = self.settings.generation();
+        if generation != saved.settings {
+            let mut ok = true;
+            for (file, contents) in self.settings.files() {
+                let result = match contents {
+                    Some(text) => self.dir.write(file, text.as_bytes()),
+                    None => self.dir.remove(file).map(|_| ()),
+                };
+                if let Err(e) = result {
+                    failed = Some((file, reason(&e)));
+                    ok = false;
+                }
+            }
+            if ok {
+                saved.settings = generation;
             }
         }
         let revision = self.user.learning_revision();

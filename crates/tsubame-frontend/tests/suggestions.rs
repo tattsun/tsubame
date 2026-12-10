@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Call, Rig};
-use tsubame_frontend::{Key, KeyEvent, Phase, Policy};
+use tsubame_frontend::{InputMode, Key, KeyEvent, Keymap, Phase, Policy, Preset};
 
 fn with(key: Key, ctrl: bool, shift: bool) -> KeyEvent {
     KeyEvent {
@@ -260,4 +260,162 @@ fn leaving_the_field_commits_the_suggestion_on_screen() {
         rig.take_calls()
             .contains(&Call::Commit("日本語".to_string()))
     );
+}
+
+#[test]
+fn atok_and_kotoeri_keys_work_the_list_as_google_japanese_input_binds_them() {
+    for preset in [Preset::Atok, Preset::Kotoeri] {
+        let name = preset.name();
+        let mut rig = Rig::with_suggestions();
+        rig.machine.set_keymap(preset.keymap());
+        // Down and Tab enter the list; in it, Space and Tab move on.
+        rig.type_keys("niho");
+        rig.key(Key::Down);
+        assert_eq!(listed(&rig), ["[日本]", "日本語"], "{name}");
+        rig.key(Key::Space);
+        assert_eq!(listed(&rig), ["日本", "[日本語]"], "{name}");
+        rig.key(Key::Tab);
+        assert_eq!(listed(&rig), ["[日本]", "日本語"], "{name}");
+        // Escape is Cancel in both: back to what was typed.
+        rig.key(Key::Escape);
+        assert_eq!(rig.typing(), "にほ^", "{name}");
+        rig.key(Key::Tab);
+        assert_eq!(listed(&rig), ["[日本]", "日本語"], "{name}");
+        rig.key(Key::Enter);
+        assert_eq!(rig.document, "日本", "{name}");
+
+        // Shift+Enter commits the first suggestion without entering the
+        // list.
+        rig.document.clear();
+        rig.type_keys("niho");
+        assert_eq!(listed(&rig), ["日本", "日本語"], "{name}");
+        rig.press(with(Key::Enter, false, true));
+        assert_eq!(rig.document, "日本", "{name}");
+        assert_eq!(rig.machine.phase(), Phase::Idle, "{name}");
+
+        // Ctrl+Delete in the list forgets an entry of the history.
+        rig.type_keys("niho");
+        rig.key(Key::Down);
+        rig.take_calls();
+        rig.press(with(Key::Delete, true, false));
+        assert_eq!(
+            rig.take_calls(),
+            [Call::ForgetSuggestion(
+                "にほん".to_string(),
+                "日本".to_string()
+            )],
+            "{name}"
+        );
+        rig.key(Key::Escape);
+        rig.key(Key::Escape);
+    }
+
+    // ATOK: Up and Down walk the list, Ctrl+Enter commits the first.
+    let mut rig = Rig::with_suggestions();
+    rig.machine.set_keymap(Preset::Atok.keymap());
+    rig.type_keys("niho");
+    rig.key(Key::Down);
+    rig.key(Key::Down);
+    assert_eq!(listed(&rig), ["日本", "[日本語]"]);
+    rig.key(Key::Up);
+    assert_eq!(listed(&rig), ["[日本]", "日本語"]);
+    rig.key(Key::Escape);
+    rig.press(with(Key::Enter, true, false));
+    assert_eq!(rig.document, "日本");
+    // Without suggestions, Down commits what was typed, as in ATOK.
+    rig.document.clear();
+    rig.machine.set_keymap(Preset::Atok.keymap());
+    rig.type_keys("xyz");
+    assert!(rig.machine.suggestions().is_none());
+    rig.key(Key::Down);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+
+    // Kotoeri: Ctrl+N enters the list.
+    let mut rig = Rig::with_suggestions();
+    rig.machine.set_keymap(Preset::Kotoeri.keymap());
+    rig.type_keys("niho");
+    rig.press(with(Key::Char('n'), true, false));
+    assert_eq!(listed(&rig), ["[日本]", "日本語"]);
+}
+
+#[test]
+fn the_users_table_rebinds_the_suggestion_keys() {
+    let mut rig = Rig::with_suggestions();
+    let (keymap, problems) = Preset::MsIme.keymap().overlaid(
+        "Suggestion\tShift Enter\tCommitFirstSuggestion\n\
+         Composition\tTab\tNone\n\
+         Composition\tShift Tab\tNone\n\
+         Suggestion\tCtrl Down\tPredictAndConvert\n\
+         Prediction\tCtrl Delete\tNone\n\
+         Prediction\tDelete\tDeleteSelectedCandidate\n",
+    );
+    assert_eq!(problems, []);
+    rig.machine.set_keymap(std::sync::Arc::new(keymap));
+    rig.type_keys("niho");
+    rig.press(with(Key::Enter, false, true));
+    assert_eq!(rig.document, "日本");
+    // Tab does nothing now; Ctrl+Down enters the list.
+    rig.type_keys("niho");
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.press(with(Key::Down, true, false));
+    assert_eq!(listed(&rig), ["[日本]", "日本語"]);
+    // Ctrl+Delete leaves the list (it is no list key any more) and then
+    // deletes nothing at the end of the composition; Delete forgets.
+    rig.take_calls();
+    rig.press(with(Key::Delete, true, false));
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    assert!(rig.take_calls().is_empty());
+    rig.key(Key::Down);
+    rig.key(Key::Delete);
+    assert_eq!(
+        rig.take_calls(),
+        [Call::ForgetSuggestion(
+            "にほん".to_string(),
+            "日本".to_string()
+        )]
+    );
+    // An empty table: no key enters the list.
+    let mut rig = Rig::with_suggestions();
+    rig.machine
+        .set_keymap(std::sync::Arc::new(Keymap::default()));
+    rig.type_keys("niho");
+    rig.key(Key::Tab);
+    rig.key(Key::Down);
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+}
+
+#[test]
+fn the_list_is_only_for_hiragana() {
+    let mut rig = Rig::with_suggestions();
+    rig.type_keys("niho");
+    rig.key(Key::Tab);
+    assert_eq!(rig.preedit(), "日本");
+    // A mode key mid-composition: the list goes, the reading stays.
+    let out = rig.key(Key::KatakanaKey);
+    assert!(out.mode_changed);
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    assert!(rig.machine.suggestions().is_none());
+    assert_eq!(rig.typing(), "ニホ^");
+    // Tab does nothing then.
+    rig.key(Key::Tab);
+    assert_eq!(rig.typing(), "ニホ^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ニホ");
+}
+
+#[test]
+fn tab_while_converting_is_the_next_candidate_in_atok_and_kotoeri() {
+    for preset in [Preset::Atok, Preset::Kotoeri] {
+        let mut rig = Rig::with_suggestions();
+        rig.machine.set_keymap(preset.keymap());
+        rig.type_keys("nihon");
+        rig.key(Key::Space);
+        assert_eq!(rig.machine.phase(), Phase::Converting);
+        let first = rig.preedit();
+        rig.key(Key::Tab);
+        assert_ne!(rig.preedit(), first, "{}", preset.name());
+        rig.press(with(Key::Tab, false, true));
+        assert_eq!(rig.preedit(), first, "{}", preset.name());
+    }
 }

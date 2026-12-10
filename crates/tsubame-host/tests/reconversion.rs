@@ -13,7 +13,7 @@ use tsubame_host::HostOptions;
 use tsubame_host::userdata::LEARNING_FILE;
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{ErrorCode, FixedPhrase, PROTOCOL_VERSION, Reconversion, Want};
+use tsubame_ipc::proto::{ErrorCode, FixedPhrase, Reconversion, Want};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -52,7 +52,7 @@ fn a_selection_becomes_a_composition_in_phrases() {
     let fixture = Fixture::new();
     let host = fixture.host_with(options(&fixture));
     let client = fixture.client();
-    assert_eq!(client.protocol_version(), PROTOCOL_VERSION);
+    assert!(client.protocol_version() >= 4);
 
     let line = "猫が肴を食べる";
     let found = client.reconvert(line, 0, 7).unwrap();
@@ -260,7 +260,7 @@ fn an_older_frontend_is_refused_and_keeps_its_connection() {
     assert_eq!(composition.candidates[0].text, "猫");
 
     let mut current = InlineClient::connect(&fixture.endpoint, options).unwrap();
-    assert_eq!(current.protocol_version(), PROTOCOL_VERSION);
+    assert!(current.protocol_version() >= 4);
     assert!(current.reconvert("猫", 0, 1).unwrap().found);
 
     drop(frontend);

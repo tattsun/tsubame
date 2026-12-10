@@ -26,6 +26,7 @@ mod args;
 mod bench;
 mod json;
 mod neural;
+mod settings;
 mod userdata;
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -51,6 +52,9 @@ USAGE:
     tsubame userdict remove <READING> <WORD>
     tsubame userdict list
     tsubame learning status|on|off|clear
+    tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>
+    tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run]
+    tsubame keys export | reset
     tsubame suggest status|on|off|clear
     tsubame suggest set [--count <N>] [--min-chars <N>] [--history on|off]
                         [--dictionary on|off]
@@ -128,6 +132,25 @@ userdict, learning, suggest: the user's own words, what commits have taught,
   suggest forget      Remove one entry, as Ctrl+Delete on it does
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
+
+settings, keys: the user's settings, also kept by the host and read from it
+    by the text service. docs/user-data.md lists them, with their values.
+  settings list       Every setting, its value, and the values it takes
+  settings get        Print a setting's value
+  settings set        Change a setting
+  settings reset      Put a setting back to its default
+  keys show           Print the key table in use: the preset with the user's
+                      own lines laid over it
+  keys preset         Print the preset, or choose one: ms-ime (the default),
+                      atok, kotoeri, none (no keys)
+  keys import         Use a key table, in the format Google Japanese Input
+                      exports (status, key, command), laid over the preset;
+                      report the lines that are left out
+        --complete    The file says every key: lay it over no preset
+        --dry-run     Only report what the file does
+  keys export         Print the user's own lines, in the format `import` reads
+  keys reset          Back to the ms-ime preset with no lines of the user's
+        --instance, --runtime-dir as above
 
 bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
@@ -279,6 +302,8 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("userdict"), _) => userdata::userdict(&raw[1..]),
         (Some("learning"), _) => userdata::learning(&raw[1..]),
+        (Some("settings"), _) => settings::settings(&raw[1..]),
+        (Some("keys"), _) => settings::keys(&raw[1..]),
         (Some("suggest"), _) => userdata::suggest(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
