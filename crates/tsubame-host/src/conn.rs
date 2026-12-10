@@ -69,21 +69,6 @@ pub(crate) fn to_wire(candidate: tsubame_core::Candidate, segments: bool) -> Can
     }
 }
 
-/// The kana that keys not yet a kana can still become: the first character
-/// of every rule of `table` that begins with them (`k` → か, き, く, け, こ,
-/// っ, …). Empty if no rule does, as for a Latin letter that no rule
-/// starts with.
-fn next_kana(table: &RomajiTable, pending: &str) -> Vec<char> {
-    let mut next: Vec<char> = table
-        .rules()
-        .filter(|(input, _, _)| input.starts_with(pending))
-        .filter_map(|(_, output, _)| output.chars().next())
-        .collect();
-    next.sort_unstable();
-    next.dedup();
-    next
-}
-
 /// Converts a suggestion from the core's type to the protocol's.
 fn suggestion_to_wire(suggestion: tsubame_core::Suggestion) -> Suggestion {
     Suggestion {
@@ -628,7 +613,7 @@ impl State {
         if !settings.on {
             return Vec::new();
         }
-        let next = (!pending.is_empty()).then(|| next_kana(&self.table, pending));
+        let next = (!pending.is_empty()).then(|| self.table.next_kana(pending));
         let options = SuggestOptions {
             count: usize::from(settings.count.min(self.suggest)),
             min_chars: usize::from(settings.min_chars),
