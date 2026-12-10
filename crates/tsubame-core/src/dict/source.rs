@@ -86,6 +86,11 @@ impl MozcSource {
             extra_description: String::new(),
         }
     }
+
+    /// The directory the source reads from.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
 }
 
 fn read_text(path: &Path) -> Result<String, BuildError> {

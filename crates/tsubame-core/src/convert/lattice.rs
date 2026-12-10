@@ -84,6 +84,15 @@ pub(crate) struct ExtraWord {
     pub left_id: u16,
     pub right_id: u16,
     pub cost: i32,
+    /// A word of the candidate-rewriting stage ([`crate::rewrite`]): only a
+    /// search for a text that it spells may use it, never the search for
+    /// the best conversion.
+    pub special: bool,
+    /// Whether committing a text that contains the word teaches it.
+    pub learned: bool,
+    /// Whether committing a text that contains the word is remembered as a
+    /// preference for it (see `rewrite::Lesson`).
+    pub preferred: bool,
 }
 
 #[derive(Debug, Default)]
