@@ -218,6 +218,35 @@ fn closing_a_listener_unblocks_accept() {
     assert!(started.elapsed() < TIMEOUT);
 }
 
+#[test]
+fn what_a_peer_sent_before_leaving_is_still_delivered() {
+    // A host that refuses a frontend says why and closes at once. The
+    // frontend's first read comes after that, and must still see the
+    // reply (macOS refuses to set a timeout on such a socket, which once
+    // turned the reply into a bare disconnect).
+    let test = TestEndpoint::new();
+    let listener = Listener::bind(&test.endpoint).unwrap();
+    let serving = std::thread::spawn(move || {
+        let connection = listener.accept().unwrap();
+        connection.write_all(b"goodbye", TIMEOUT).unwrap();
+    });
+    let client = Connection::connect(&test.endpoint, TIMEOUT).unwrap();
+    serving.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+
+    let mut received = Vec::new();
+    let mut buf = [0u8; 4];
+    loop {
+        match client.read(&mut buf, Some(TIMEOUT)).unwrap() {
+            0 => break,
+            n => received.extend_from_slice(&buf[..n]),
+        }
+    }
+    assert_eq!(received, b"goodbye");
+    // Writing to the departed peer is an error, not a signal or a hang.
+    assert!(client.write_all(b"anyone?", TIMEOUT).is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Tests with a second user
 // ---------------------------------------------------------------------------

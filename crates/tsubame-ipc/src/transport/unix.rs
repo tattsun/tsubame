@@ -586,7 +586,9 @@ impl Connection {
             if *current != Some(timeout) {
                 match self.stream.set_read_timeout(timeout) {
                     Ok(()) => *current = Some(timeout),
-                    Err(e) if peer_is_gone(&e) => return Ok(0),
+                    // The peer has closed, but what it sent before that is
+                    // still to be read: its last reply, typically.
+                    Err(e) if peer_is_gone(&e) => return self.read_what_is_left(buf),
                     Err(e) => return Err(e),
                 }
             }
@@ -605,6 +607,33 @@ impl Connection {
                     _ if self.closed.load(Ordering::SeqCst) => return Ok(0),
                     _ => return Err(e),
                 },
+            }
+        }
+    }
+
+    /// Reads without waiting: for a connection whose peer is gone, where no
+    /// timeout can be set any more and nothing further will arrive.
+    fn read_what_is_left(&self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            // SAFETY: the descriptor is a live socket owned by `self.stream`;
+            // `buf` is writable for the length passed. MSG_DONTWAIT makes
+            // this one call non-blocking without changing the socket.
+            let n = unsafe {
+                libc::recv(
+                    self.stream.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if n >= 0 {
+                return Ok(n as usize);
+            }
+            let e = io::Error::last_os_error();
+            match e.kind() {
+                io::ErrorKind::Interrupted => continue,
+                // Nothing left, or the connection was reset: the end.
+                _ => return Ok(0),
             }
         }
     }
