@@ -1,0 +1,510 @@
+# The Windows frontend
+
+tsubame on Windows is a text service for the Text Services Framework (TSF):
+a DLL, `tsubame_tsf.dll`, that Windows loads into every application the user
+types in while tsubame is the selected input method. This document describes
+how it is built, the decisions behind it, and, at the end, exactly what has
+been verified and by whom. For installing and trying a build, see
+[`windows-testing.md`](windows-testing.md).
+
+> **Status.** First milestone. It was written by an AI model without access
+> to a Windows machine. It has been compiled, and exercised end to end on
+> GitHub's Windows runner by a test program that types into two kinds of edit
+> control. **No person has used it, and it has not run inside any real
+> application.** See [What has been verified](#what-has-been-verified).
+
+## Shape
+
+```text
+ application process (any; 64-bit or 32-bit)             engine host process
+┌─────────────────────────────────────────────────┐     ┌──────────────────────┐
+│ Text Services Framework                         │     │ tsubame-host.exe     │
+│   │ keys, focus, edit sessions                  │     │  dictionary, engine  │
+│   ▼                                             │     │  (later: learning,   │
+│ tsubame_tsf.dll                                 │     │   the neural lane)   │
+│  ├ TSF layer (crates/tsubame-tsf)               │     │                      │
+│  │   translates; no decisions                   │     │                      │
+│  ├ state machine (crates/tsubame-frontend)      │     │                      │
+│  │   what a key does, what is displayed         │     │                      │
+│  └ thread-free IPC client (tsubame-ipc::inline) │◄───►│  named pipe, one     │
+│      short deadlines, no threads                │     │  connection per      │
+└─────────────────────────────────────────────────┘     │  typing thread       │
+                                                        └──────────────────────┘
+```
+
+* **`tsubame-frontend`** is pure, safe Rust with no operating-system calls.
+  It holds the composition state machine: idle, composing (kana being
+  typed), converting (segments and candidates). Its tests type through a real
+  in-process engine host on every platform, including the cases that are hard
+  to stage on a desktop: the host dying mid-composition, a host that is still
+  loading, a refused request, random key sequences.
+* **`tsubame-tsf`** is the part that only exists on Windows. It turns key
+  messages into the state machine's key events, the state machine's outcome
+  into edits of the application's document, and its candidate page into a
+  window. It makes no decision about what a key does.
+* **The engine host** does all conversion. The DLL does not link the engine
+  and does not map the dictionary, which keeps it small (see the CI summary
+  for sizes) and keeps conversion bugs out of other people's processes.
+
+### What works in this milestone
+
+The classic flow: romaji → kana composition, Space to convert, a candidate
+window for the focused segment (↑ ↓ PageUp PageDown, digits to pick), ← → to
+move between segments, Enter to commit, Esc and Backspace to step back, F6/F7
+for hiragana/katakana, 半角/全角 (or Alt+\`) to switch between Japanese and
+direct input. The key table is in [`windows-testing.md`](windows-testing.md).
+
+Not in this milestone: resizing segments, a mode indicator in the taskbar,
+settings, clicking in the candidate window, kana-layout input, reconversion,
+drawing the candidates inside applications that ask for that (UI-less mode).
+Nothing here makes live conversion harder: the state machine already keeps a
+copy of the reading, requests are tagged with reading revisions by the
+protocol, and the document is updated by "make it show the current state"
+rather than by replaying keys, which is what a pushed update needs.
+
+## Being a guest in every process
+
+This is the part that was designed first. A text service that misbehaves
+takes other people's programs down with it.
+
+### No panic leaves the DLL
+
+Every function that Windows calls and that does more than read a flag runs
+inside `guard::run`: the COM methods of every object, the exported functions,
+the window procedure of the candidate window, the thread-pool callback. A panic is caught there and a
+harmless value is returned (for a key: "not consumed"). After a panic the DLL
+marks itself *poisoned* and from then on lets every key through untouched: its
+state can no longer be trusted, and an input method that is absent is better
+than one that is confused. The panic hook of the DLL's own copy of the Rust
+runtime is replaced by an empty one, so nothing is written to the
+application's standard error.
+
+What this does not cover: a stack overflow and memory exhaustion abort the
+process in Rust; they cannot be caught. Nothing in the DLL recurses deeply or
+allocates in proportion to anything but the composition (which the protocol
+limits), but this is an argument, not a guarantee.
+
+### No unbounded wait, and no thread
+
+The original IPC client has a reader thread per connection. A DLL that
+creates threads in other people's processes makes their shutdown, their
+sandbox policies and their debugging harder, and a thread cannot be cleaned up
+safely when the process exits. So `tsubame-ipc` gained a second client,
+`inline`, that has **no thread and never sleeps**: it does all its I/O inside
+the caller's call, with a deadline, and is told the time by the caller. The
+protocol is unchanged and both clients are tested against the same hosts. The
+fuzz targets are unaffected (they cover the codec, which both clients share).
+
+| Situation | What the user sees | Cost on the application's thread |
+|---|---|---|
+| Host running | conversion | one request per key; see the CI summary for measured times |
+| No host | keys pass through as direct input; the DLL asks the thread pool to start the host; conversion begins a moment later | one failed `CreateFile` per attempt; attempts are spaced out |
+| Host slow or hung | the key that hits the deadline passes through or is kept unconverted in the composition | at most **100 ms** for a request, **50 ms** for connecting; after a failure the next attempt waits (50 ms, doubling to 5 s), so a hung host costs occasional bounded stalls, never a freeze |
+| Host refuses the connection (wrong owner, failed trust checks) | direct input | retried every 5 s |
+| This process may not use a host (sandboxed, system account) | direct input | decided once; never retried |
+| Host dies mid-composition | the composition stays on screen; the next keys are added to it unconverted; when a new host is up the composition is sent to it again and conversion continues | as "no host" |
+
+The last row is a decision: the frontend keeps its own copy of the reading
+(kana plus pending romaji) and re-sends it to a new host, rather than
+committing or discarding what is on screen. If the host stays away, the
+composition is committed as it stands after 24 more keys, so that it cannot
+grow without bound. The protocol makes the re-send exact (`SET_READING` then
+`INPUT`), and the state machine's tests kill the host at every point of a
+composition.
+
+The DLL never creates a thread. The one piece of work that is too slow for a
+key event, starting the host process, is handed to the process's existing
+thread pool (`TrySubmitThreadpoolCallback`).
+
+### Nothing typed is logged
+
+The DLL has no log file. Its diagnostics (`trace.rs`) are counters, timings
+and a handful of states; the functions that record them accept no text, so
+there is no path from a document or a key to the diagnostics. With an
+administrator-only registry switch they are also written to the debug output,
+as fixed messages with a number. Types that hold text print their length under
+`Debug`, in the frontend as in the protocol.
+
+### Other precautions
+
+* **The DLL is never unloaded** once the text service has been created (it
+  pins itself). Code of the DLL can be called at times nobody can cancel (the
+  candidate window's class, a queued thread-pool callback); ruling unloading
+  out is simpler and safer than making it safe.
+* **One thread per instance.** A text service belongs to the thread it was
+  created on. A call from another thread is refused before it touches any
+  state, and an object released on another thread is leaked rather than
+  destroyed there.
+* **No state is borrowed across a call into the framework**, because such a
+  call can re-enter the DLL. A re-entrant call that would find the state in
+  use is turned away and counted, not trusted to be impossible.
+* **No environment variables, no per-user settings** decide what the DLL
+  loads or starts. The DLL also runs inside elevated programs, where a path an
+  unprivileged program can influence would be a privilege escalation.
+
+## Keys and documents
+
+TSF asks two questions about a key: *would you consume it?* (`OnTestKeyDown`)
+and then *here it is* (`OnKeyDown`). An application may act on the first
+answer, so the two must agree, and the document may only be changed inside an
+*edit session* that the application grants, possibly later.
+
+* Both answers come from `Machine::would_eat`, a function of the state that
+  changes nothing. The state machine only changes "is there an engine" at
+  moments that cannot fall between the two questions (key release, focus
+  change). In addition the TSF layer remembers the answer it gave to the test
+  and honours it when the key arrives: a key that was declined is declined
+  again, and a key that was accepted but can no longer be handled is consumed
+  and does nothing.
+* `OnKeyDown` updates the state machine (which talks to the host) and
+  *requests* an edit session. The session does not replay the key: it makes
+  the document show what the state machine says **at the time the session
+  runs**: committed text first, in order, then the composition text with its
+  display attributes, then the candidate window. Sessions that are granted
+  late, or after the application ended the composition on its own, therefore
+  cannot write stale text.
+* If the application refuses edits three times in a row, or will not accept a
+  composition, tsubame stops composing in that place and passes keys through
+  until the focus moves.
+* When the focus moves in the middle of a composition, the composition is
+  committed where it is. When the application ends it (a click elsewhere),
+  the text stays as displayed and the host is told what was left in the
+  document.
+
+Display attributes: typed text gets a dotted underline, converted text a solid
+one, the focused segment a bold one. No colours are set, so applications'
+themes and high-contrast modes are respected.
+
+### Candidate window
+
+A small GDI pop-up owned by the DLL, never activated (the application must
+keep the keyboard), topmost, without an owner window.
+
+* **Position** comes from `ITfContextView::GetTextExt` for the focused
+  segment. When the application answers `TS_E_NOLAYOUT` (it has not laid the
+  new text out yet) the window is placed at the last known position, else at
+  the system caret, else at the corner of the application's window, and it is
+  moved when the application announces a layout change
+  (`ITfTextLayoutSink`), through a read-only edit session.
+* **Mixed-DPI setups.** The window is created on the application's thread and
+  so has the thread's DPI awareness; the rectangle the application reports
+  and the coordinates the window is placed with are therefore in the same
+  space, whatever that space is, without arithmetic of our own. Sizes are
+  computed from the DPI Windows reports for the window once it is on the
+  monitor the text is on. A per-monitor-aware application gets a sharp window
+  of the right size on each monitor; a DPI-unaware application gets one that
+  Windows scales (blurrily) along with the application. The window is kept
+  inside the work area of the monitor the text is on, below the text if it
+  fits and above it otherwise.
+* This reasoning has **not been checked on a multi-monitor machine**. The CI
+  runner has one display at 100%.
+
+### Password and private fields
+
+Nothing is composed and nothing is sent to the host in a place that is
+*disabled*:
+
+* until the place that received the focus has been looked at (so the first
+  key after a focus change can never be converted by mistake);
+* when the application declares one of the password or PIN input scopes
+  (`IS_PASSWORD`, `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`,
+  `IS_ALPHANUMERIC_PIN`), which is how browsers and modern frameworks mark
+  such fields;
+* when the document is read-only, or the framework's "keyboard disabled" or
+  "empty context" flags are set;
+* when the window is a standard edit control with the password style (Windows
+  normally keeps input methods away from those by itself; this is a second
+  check);
+* when the text service was activated on a secure desktop (it is not
+  registered for that, so this should not happen).
+
+A field with the *private* input scope (`IS_PRIVATE`, used by private browsing
+windows) is composed in normally, but the host is told the composition was
+cancelled rather than what was committed, so that it has nothing to learn
+from. The protocol flag for "do not learn" that another change is adding was
+not on `main` when this was written; when it lands, the private policy should
+set it instead of using `CANCEL`.
+
+### Japanese and direct input
+
+The mode is kept in TSF's per-thread compartment for it
+(`GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`), where Windows and other components
+can read and change it; tsubame follows changes from outside. A thread that
+has never had a mode starts in Japanese input. In direct input no key is
+consumed except the keys that switch back.
+
+## Starting and finding the host
+
+**Layout.** Everything is installed into one directory that only
+administrators can write, `%ProgramFiles%\tsubame`:
+
+```text
+tsubame-host.exe      the engine host (64-bit)
+tsubame.dic           the dictionary
+x64\tsubame_tsf.dll   the text service for 64-bit applications
+x86\tsubame_tsf.dll   the text service for 32-bit applications
+```
+
+The DLL finds the host and the dictionary relative to its own file
+(`..\tsubame-host.exe`, `..\tsubame.dic`) and nowhere else. A 32-bit
+application loads the 32-bit DLL and talks to the same 64-bit host.
+
+**When the host starts: both at sign-in and on demand.**
+
+* The installer adds the host to the machine's sign-in programs (`Run` key),
+  so it is normally up, with the dictionary verified, before the first key.
+  Starting on demand alone would leave the first key or two of a session
+  unconverted while the host starts.
+* The DLL also starts the host whenever it finds none: after a crash, after
+  the user ended it, and always for elevated applications. Those talk to a
+  separate, elevated host (a rule of the IPC layer: an elevated program must
+  not trust a host that ordinary programs can control, see
+  `ipc-security.md`), and nothing else starts that one. Starts are rate
+  limited by the link (at once the first time, then pauses doubling from one
+  second to a minute).
+* On Windows the host is built as a program without a console window, since
+  a console program started at sign-in would show one. Its output is still
+  available when redirected, which is what `diagnose.ps1` does.
+
+A host started by the DLL belongs to the job of the application that happened
+to start it, if that application is in one; when that job is closed the host
+dies with it and is started again by the next application. The sign-in start
+avoids this for the common case.
+
+## Registration
+
+`regsvr32` calls `DllRegisterServer`, which writes, machine-wide: the COM
+class (`InprocServer32`, apartment threading), the language profile for
+Japanese (`0x0411`, shown as "tsubame"), and the categories. 64-bit and
+32-bit programs see different registry views, so each DLL is registered by the
+`regsvr32` of its kind; the install script does both.
+
+The profile is registered **not enabled by default**: a user gets tsubame by
+adding it to their keyboards. A test build that misbehaves then only reaches
+accounts that chose it.
+
+Categories claimed: *keyboard text service*, *display attribute provider*,
+*COM-less* (the DLL does not rely on COM being initialized in the
+application). Categories deliberately **not** claimed, with the consequence
+that Windows does not load tsubame there:
+
+* *secure mode*: the sign-in screen and other secure desktops;
+* *immersive support*: AppContainer applications, see below;
+* *UI-less mode*: applications that draw candidates themselves.
+
+## COM bindings: hand-written vtables
+
+TSF is a COM API. `windows-sys`, which tsubame already used, has functions,
+structures and constants but no COM interfaces. The choice was:
+
+| | What it adds to `Cargo.lock` | |
+|---|---|---|
+| Microsoft's **`windows`** crate with `#[implement]`/`#[interface]` | 16 packages: `windows`, `windows-core`, `windows-collections`, `windows-future`, `windows-numerics`, `windows-reference`, `windows-threading`, `windows-time`, `windows-implement`, `windows-interface`, `windows-result`, `windows-strings` (Microsoft's), and `proc-macro2`, `quote`, `syn`, `unicode-ident` (not Microsoft's; they run at build time) | generated, complete, maintained; reference counting and `QueryInterface` are written for you |
+| **Hand-written vtables over `windows-sys`** (chosen) | nothing | about 700 lines in `com.rs`; correctness is ours to show |
+
+The product has four third-party packages; the first option would have made
+it twenty, including build-time code from outside the platform vendor, for a
+DLL that is loaded into every process. A COM interface is a table of function
+pointers in a fixed order that has been frozen since Windows XP, so writing
+the tables out is tractable. What makes it acceptable is how the risk of a
+wrong table is handled:
+
+* every interface is declared in one uniform notation (`interface!`) with
+  **all** of its methods in order; methods tsubame never calls are `skip`
+  entries that hold their slot without a signature that could be wrong;
+* `scripts/check-com-vtables.py` compares every declaration with the tables
+  in Microsoft's `windows` crate (generated from the Windows SDK's metadata):
+  the interface identifier, all method names in vtable order, and for each
+  method with a signature the parameter count, each parameter's ABI type and
+  the return type. CI runs it on every change, against a checksum-verified
+  copy of that crate that is downloaded as data and never built. Currently:
+  30 interfaces, 165 vtable slots, 79 signatures, all matching;
+* for the interfaces tsubame *implements*, the vtable is a struct literal, so
+  the compiler checks every implemented function against the declaration;
+* the end-to-end test calls through the tables in a 64-bit and a 32-bit
+  process.
+
+The comparison script and the choice of what to compare were written by the
+same AI model that wrote the declarations. It was checked that the script
+fails on a swapped pair of methods, a changed parameter, an extra parameter
+and a wrong identifier.
+
+## `unsafe`
+
+`tsubame-frontend` forbids `unsafe`. In `tsubame-tsf` it is used where the
+Windows API requires it and nowhere else, and every block says why it is
+sound:
+
+* `com.rs`: calling through COM vtables; the reference-counted object
+  wrapper; `QueryInterface`/`AddRef`/`Release` for objects we implement;
+* `service.rs`, `attrs.rs`, `dll.rs`: the `extern "system"` entry points
+  (dereferencing the framework's pointers after null checks), the object with
+  two interfaces (one pointer adjustment), looking up one function of
+  `msctf.dll` by name;
+* `edit.rs`: TSF calls inside edit sessions; reading the `VARIANT` union;
+* `window.rs`: window and GDI calls; the window's data pointer;
+* `host.rs`, `register.rs`, `trace.rs`, `keys.rs`: registry, module path,
+  thread pool, keyboard state;
+* `bin/probe.rs`: the test program.
+
+## Sandboxed applications
+
+*This section is an analysis for a product decision. None of it has been
+tried on a machine.*
+
+**What happens today.**
+
+* **AppContainer applications** (Store/UWP applications, the Start menu's
+  search box, the Settings application, parts of the shell). Windows offers
+  such applications only text services that claim the *immersive support*
+  category. tsubame does not, so it is not loaded there. What the user then
+  gets, as far as the documentation goes, is the system's own Japanese input
+  method inside those applications; **what Windows 11 really does should be
+  checked by the owner** (item 10 of the testing guide).
+* **Low-integrity processes that are not AppContainers** (older sandboxes).
+  The DLL is loaded; the IPC layer refuses to connect from a sandboxed token
+  and says so once; the link is then blocked for the life of the process and
+  every key passes through as direct input. No retries, no host start.
+* **Browsers.** Chrome, Edge and Firefox do text input in their unsandboxed
+  main process; the sandboxed renderers never load an input method. They
+  should behave like ordinary applications (untested).
+* **Packaged desktop applications** (Windows 11 Notepad, Windows Terminal) run
+  with full trust at medium integrity; they are ordinary applications here.
+
+**Why it is not simply switched on.** Three things would have to be true:
+
+1. *The DLL works inside an AppContainer.* Its files are readable there
+   (`Program Files` grants that) and it uses no API that is forbidden, but
+   the candidate window is an ordinary top-level window, and showing one from
+   inside an immersive application has rules of its own that cannot be
+   explored without a machine.
+2. *The sandboxed process can reach a host.* The host's pipe admits only the
+   user at medium integrity or above. Letting a sandbox in means a pipe whose
+   access list names "all application packages" (and "all restricted
+   application packages" for the stricter kind) and whose integrity label
+   admits low-integrity writers.
+3. *Reaching the host does not weaken the sandbox or the user's privacy.*
+   The host would be parsing bytes from sandboxed code at medium integrity:
+   that is a sandbox-escape surface (today a small one: the codec is safe Rust
+   and fuzzed; once the neural lane's C++ runs in the host it is not small).
+   And a host that learns from the user must not let a sandboxed application
+   read that history back through candidate order, or poison it.
+
+**Options.**
+
+| | What it is | Cost | Risk |
+|---|---|---|---|
+| **A. Leave as is** | tsubame is absent from AppContainer applications; direct input in other sandboxes | none | inconsistent experience in the Start menu search, Settings and Store applications |
+| **B. A second, untrusted endpoint in the same host** | a second pipe that admits AppContainer and low-integrity clients; connections on it get no learning and no user dictionary, in either direction, and tighter limits; the DLL claims immersive support and gets a candidate window that works there | contained in `tsubame-ipc` (a second listener with its own security descriptor), `tsubame-host` (a per-connection "untrusted" flag) and the DLL; perhaps a week, most of it on a real machine getting the window right | the medium-integrity host parses sandboxed input; acceptable only while the host is all safe Rust |
+| **C. A separate, sandboxed host for sandboxed clients** | the main host starts a second host process that itself runs at low integrity with read access to the dictionary only, and serves the untrusted pipe | B plus process supervision; no personalization for sandboxed applications by construction | lowest: a compromised sandboxed application gains nothing it did not have |
+
+**Recommendation.** A for now, because the frontend has not yet been used by
+a person anywhere and the applications affected by A are few (most of what
+people type into, including browsers, Office, editors and terminals, is not in
+an AppContainer). If the gap matters in use, go to C rather than B once the
+neural lane exists; B is the reasonable stepping stone while the host is pure
+Rust. The fact needed for the decision is which sandboxed applications the
+owner actually types Japanese into.
+
+## ARM64
+
+The DLL builds for `aarch64-pc-windows-msvc` in CI and the result is in the
+package under `unsupported\arm64`. It has never been loaded. Making ARM64
+Windows work takes more than that file:
+
+* On ARM64 Windows, native ARM64 programs and emulated x64 programs share
+  **one** 64-bit registry view, so the one `InprocServer32` path must work
+  for both. The supported way is an ARM64X file: either one DLL that contains
+  both ARM64 and ARM64EC code, or a small ARM64X *forwarder* DLL (built by the
+  linker from a definition file, no code) that redirects to the ARM64 or the
+  x64 DLL depending on the process. The forwarder needs a link step that
+  cargo does not do by itself.
+* The host can be built natively for ARM64 (it is plain Rust) or run as x64
+  under emulation; the 32-bit DLL is used as it is.
+* The install script needs an architecture branch.
+* GitHub offers hosted `windows-11-arm` runners, so the probe could run
+  there natively and under emulation; this is what would make it verifiable.
+
+Estimated at a day or two with CI able to check the result. Left out of this
+milestone to keep it reviewable.
+
+## What has been verified
+
+Three levels, and nothing should be read as more than its level:
+
+**Ran on GitHub's Windows runner (automation, not a person).** The *Windows
+frontend* workflow builds the DLL for x64 and x86, stages the package, runs
+`install.ps1` in Windows PowerShell 5.1, and runs `tsubame-tsf-probe`, once
+as a 64-bit and once as a 32-bit program. The probe creates a rich edit
+control (which uses TSF directly) and a plain edit control (which goes through
+the framework's compatibility layer), selects tsubame for its process, and
+presses keys with `SendInput`; the DLL has to start the real host itself, with
+the full dictionary. It asserts on the text of the controls. See the workflow
+summary of a run for the list of checks and the timings measured inside the
+DLL. Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks that
+nothing is left registered.
+
+Limits of that test: the runner's account is elevated, so the whole run used
+the *elevated* host and pipe, not the ones ordinary programs use (the
+difference is in `tsubame-ipc`, whose own tests cover both); one display at
+100% scaling; whatever keyboard the runner emulates; two edit controls in a program written for
+the purpose; the screenshot in the run's artifacts is the only look anyone has
+had at the composition and the candidate window.
+
+**Ran on Linux, macOS and Windows runners (unit and integration tests).** The
+state machine and the thread-free client, through real in-process hosts.
+
+**Only compiled.** The ARM64 DLL. Everything about the DLL that the probe does
+not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows `no_layout`
+above zero), layout-change repositioning, the private input scope, behaviour
+when an application refuses or defers edit sessions, focus changes between
+documents of different kinds, re-entrancy, the poisoned state.
+
+**Nobody has tried.** Any real application: Notepad, browsers, Office,
+terminals, games, Electron applications, elevated windows, password fields in
+real programs, UWP applications. Multiple monitors and mixed DPI. A Japanese
+keyboard (the 半角/全角 key). Sign-in start of the host. Running for more than
+a minute. Smart App Control, antivirus products, applications that only load
+signed code. The recovery steps in the testing guide.
+
+## Known weaknesses of the design
+
+Stated plainly, for whoever reviews this:
+
+* **Per-segment candidates abuse `SET_READING`.** The protocol returns the
+  best segmentation but candidates only for the whole reading. To list
+  candidates for one segment the frontend sets the reading to that segment on
+  the live connection, asks, and restores the full reading before `COMMIT`.
+  It works, but it is a stateful workaround for a stateless question, it
+  costs extra round trips, and it is a trap for anything in the host that
+  watches readings (learning). The protocol should get a lookup request that
+  does not touch the composition.
+* **Segments are guessed.** The protocol has no word classes, so the frontend
+  groups the engine's words into phrases with a kana/kanji heuristic. It will
+  split wrongly on some input, and segments cannot be resized yet.
+* **No left context from the document.** The host's left context is only what
+  tsubame itself committed; it is reset when the focus moves. Reading the text
+  before the cursor is possible in an edit session and is not done.
+* **The first key after a focus change can be lost to direct input** if the
+  application defers the read lock needed to look at the field. This is the
+  price of never composing in a field that has not been checked.
+* **No mode indicator**, and the mode keys are handled as ordinary keys
+  rather than registered as preserved keys; some applications may not route
+  them. On a keyboard without 半角/全角 the only switch is Alt+\`.
+* **One connection per typing thread, kept open.** The host serves 256
+  connections; a session with very many programs could reach that, after
+  which further threads get direct input. Idle connections should be dropped.
+* **A hung host costs repeated bounded stalls** (100 ms, then 50 ms attempts
+  at growing intervals) on the thread of whichever application the user is
+  typing in. Bounded, but noticeable. The host has no watchdog.
+* **The candidate window** is not clickable, ignores dark mode, and is
+  invisible to applications that want to draw candidates themselves
+  (full-screen games).
+* **Uninstalling leaves the DLL loaded** in running programs until they exit,
+  because it pins itself.
+* **Hand-written COM** shifts a maintenance burden onto this repository: a
+  new interface means new declarations, and the mechanical check only covers
+  what the `windows` crate also has (the one `msctf.dll` function the DLL
+  looks up by name is not in it).
+* **The elevated host** is started by whichever elevated program types first
+  and runs from then on; it is never stopped.

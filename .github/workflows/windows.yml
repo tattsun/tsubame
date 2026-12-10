@@ -1,0 +1,271 @@
+name: Windows frontend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The class identifier of the text service (crates/tsubame-tsf/src/guids.rs).
+  TSUBAME_CLSID: "{5D2A4971-57DA-45F1-975C-4A413454E9F7}"
+
+jobs:
+  com-declarations:
+    name: COM declarations match Microsoft's bindings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # tsubame declares the COM interfaces it uses by hand. Microsoft's
+      # `windows` crate is not a dependency; its source is downloaded here,
+      # checked against the checksum crates.io publishes for it, and read as
+      # text by the comparison script. Nothing from it is built or run.
+      - name: Compare with the windows crate
+        run: |
+          set -euo pipefail
+          version=0.101.0
+          sha256=fa86febe1d5f623619e56067e9c6f84c368cf94f9f36df738875a0dc5affd752
+          # The reference must be the release that the windows-sys in the
+          # lockfile belongs to.
+          grep -A1 '^name = "windows-sys"$' Cargo.lock | grep -q "^version = \"$version\"$" || {
+            echo "error: Cargo.lock has another windows-sys than $version; update this step" >&2
+            exit 1
+          }
+          work="$RUNNER_TEMP/windows-crate"
+          mkdir -p "$work"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$work/windows.crate" \
+            "https://static.crates.io/crates/windows/windows-$version.crate"
+          echo "$sha256  $work/windows.crate" | sha256sum --check
+          tar -xzf "$work/windows.crate" -C "$work"
+          python3 -I scripts/check-com-vtables.py "$work/windows-$version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: build, install, type through it (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: |
+          scripts/ci-install-rust.sh
+          rustup target add i686-pc-windows-msvc aarch64-pc-windows-msvc
+
+      # Windows PowerShell 5.1 (not PowerShell 7) is what a fresh Windows
+      # has, so it is what the scripts are checked and run with.
+      - name: Scripts are ASCII-only and parse in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem packaging\windows\*.ps1 | ForEach-Object {
+            $name = $_.Name
+            $high = @([IO.File]::ReadAllBytes($_.FullName) | Where-Object { $_ -gt 127 }).Count
+            if ($high -gt 0) { Write-Host "${name}: $high non-ASCII byte(s)"; $bad++ }
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "${name}: $e"; $bad++ }
+            Write-Host "checked $name"
+          }
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          if ($bad) { exit 1 }
+
+      - name: Clippy (x64 and x86)
+        run: |
+          for target in x86_64-pc-windows-msvc i686-pc-windows-msvc; do
+            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc \
+              --all-targets --locked --target "$target" -- -D warnings
+          done
+      - name: "Build (x64: text service, probe, host, command-line tool)"
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p tsubame-tsf -p tsubame-host -p tsubame-cli
+      - name: "Build (x86: text service, probe)"
+        run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
+      # Built to show that it builds. Nothing loads it: the runner is not an
+      # ARM64 machine, and installing on one needs more than this file (see
+      # docs/windows-frontend.md).
+      - name: "Build (ARM64: text service only, not tested)"
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc -p tsubame-tsf --lib
+
+      # The data is pinned by commit and checksum inside the script, so the
+      # script's hash identifies it. A restored cache is still re-verified
+      # file by file by the script itself.
+      - name: Cache dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Fetch pinned data
+        run: scripts/fetch-data.sh data
+      - name: Build the dictionary
+        run: |
+          tsubame=target/x86_64-pc-windows-msvc/release/tsubame.exe
+          "$tsubame" dict build --mozc data/mozc --output data/tsubame.dic
+          "$tsubame" dict info data/tsubame.dic --verify
+
+      # The package is what a tester installs: the same files in the same
+      # layout are installed and tested below, then uploaded.
+      - name: Stage the package
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          out=dist/tsubame-windows
+          x64=target/x86_64-pc-windows-msvc/release
+          x86=target/i686-pc-windows-msvc/release
+          arm64=target/aarch64-pc-windows-msvc/release
+          mkdir -p "$out"/{x64,x86,tools/x86,licenses,docs,unsupported/arm64}
+          cp "$x64/tsubame-host.exe" data/tsubame.dic "$out/"
+          cp "$x64/tsubame_tsf.dll" "$out/x64/"
+          cp "$x86/tsubame_tsf.dll" "$out/x86/"
+          cp "$arm64/tsubame_tsf.dll" "$out/unsupported/arm64/"
+          cp "$x64/tsubame-tsf-probe.exe" "$x64/tsubame.exe" "$out/tools/"
+          cp "$x86/tsubame-tsf-probe.exe" "$out/tools/x86/"
+          cp packaging/windows/*.ps1 packaging/windows/README.txt "$out/"
+          # The dictionary is compiled from Mozc's data: its notices travel
+          # with it (THIRD_PARTY_NOTICES reproduces them; the upstream files
+          # are included as well).
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES "$out/licenses/"
+          cp data/mozc/LICENSE "$out/licenses/MOZC-LICENSE.txt"
+          cp data/mozc/README.txt "$out/licenses/MOZC-DICTIONARY-README.txt"
+          cp docs/windows-testing.md docs/windows-frontend.md "$out/docs/"
+          {
+            echo "commit $COMMIT"
+            echo "workflow run $GITHUB_RUN_ID"
+            echo "built by GitHub Actions on a hosted runner; unsigned"
+          } > "$out/BUILD-INFO.txt"
+          {
+            echo '### Package'
+            echo '```'
+            (cd "$out" && find . -type f -printf '%10s  %p\n' | sort -k2)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The DLLs export what Windows looks for (x64 and x86)
+        run: |
+          set -euo pipefail
+          out="$(cygpath -w "$PWD/dist/tsubame-windows")"
+          dist/tsubame-windows/tools/tsubame-tsf-probe.exe exports "$out\\x64\\tsubame_tsf.dll"
+          dist/tsubame-windows/tools/x86/tsubame-tsf-probe.exe exports "$out\\x86\\tsubame_tsf.dll"
+
+      - name: Install
+        shell: powershell
+        run: |
+          & .\dist\tsubame-windows\install.ps1 -AddToLanguageList
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: The text service is registered for 64-bit and 32-bit programs
+        shell: powershell
+        run: |
+          foreach ($view in '64', '32') {
+            reg query "HKLM\SOFTWARE\Classes\CLSID\$env:TSUBAME_CLSID\InprocServer32" /reg:$view
+            if ($LASTEXITCODE) { Write-Host "class not registered in the $view-bit view"; exit 1 }
+            reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID" /reg:$view | Out-Null
+            if ($LASTEXITCODE) { Write-Host "profile not registered in the $view-bit view"; exit 1 }
+          }
+
+      # The end-to-end test: real edit controls, synthesized key presses, the
+      # installed DLL, the real host (which the DLL has to start itself) and
+      # the full dictionary. See crates/tsubame-tsf/src/bin/probe.rs.
+      - name: Type through it (64-bit program)
+        shell: powershell
+        run: |
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          & "$dir\tools\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x64.bmp" |
+            Tee-Object -FilePath evidence\probe-x64.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Type through it (32-bit program)
+        shell: powershell
+        run: |
+          $dir = "$env:ProgramFiles\tsubame"
+          & "$dir\tools\x86\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x86.bmp" |
+            Tee-Object -FilePath evidence\probe-x86.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Key handling time
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '### Time spent in the text service per key (shared CI runner, expect noise)'
+            echo 'Measured inside the DLL while the probe typed. `key_down` is a consumed key from start to finish:'
+            echo 'the request to the engine host and, when the application grants the edit at once, updating the'
+            echo 'document and the candidate window. Percentiles are upper bounds of histogram buckets.'
+            for arch in x64 x86; do
+              if [ -f "evidence/probe-$arch.txt" ]; then
+                echo
+                echo "$arch program:"
+                echo '```'
+                grep -E '^\s+(time\.|count\.(keys|keys_eaten|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics)=|link=|engine=)' \
+                  "evidence/probe-$arch.txt" | sed 's/^ *//' || true
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Diagnostics script
+        shell: powershell
+        run: |
+          & "$env:ProgramFiles\tsubame\diagnose.ps1" | Tee-Object -FilePath evidence\diagnose.txt
+      - name: Screenshots as PNG
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem evidence\*.bmp -ErrorAction SilentlyContinue | ForEach-Object {
+            $image = [System.Drawing.Image]::FromFile($_.FullName)
+            $image.Save(($_.FullName -replace '\.bmp$', '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $image.Dispose()
+            Remove-Item $_.FullName
+          }
+
+      - name: Uninstall
+        shell: powershell
+        run: |
+          & "$env:ProgramFiles\tsubame\uninstall.ps1"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($view in '64', '32') {
+            reg query "HKLM\SOFTWARE\Classes\CLSID\$env:TSUBAME_CLSID" /reg:$view 2>$null | Out-Null
+            if (-not $LASTEXITCODE) { Write-Host "class still registered in the $view-bit view"; exit 1 }
+            reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID" /reg:$view 2>$null | Out-Null
+            if (-not $LASTEXITCODE) { Write-Host "profile still registered in the $view-bit view"; exit 1 }
+          }
+          $run = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'tsubame-host' -ErrorAction SilentlyContinue
+          if ($run) { Write-Host 'the sign-in entry is still there'; exit 1 }
+          if (Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue) { Write-Host 'a host is still running'; exit 1 }
+          Write-Host 'uninstalled cleanly'
+          exit 0
+
+      - name: Upload the package
+        if: ${{ !cancelled() && hashFiles('dist/tsubame-windows/tsubame-host.exe') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows
+          path: dist/tsubame-windows
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload what the probe saw
+        if: ${{ !cancelled() && hashFiles('evidence/*') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-probe-evidence
+          path: evidence
+          retention-days: 30

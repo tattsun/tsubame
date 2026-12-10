@@ -66,6 +66,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsubame-tsf"
+version = "0.1.0"
+dependencies = [
+ "tsubame-frontend",
+ "tsubame-ipc",
+ "windows-sys",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

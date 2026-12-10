@@ -1,0 +1,132 @@
+# Prints the state of a tsubame installation. Needs no elevation:
+#
+#     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\diagnose.ps1"
+#
+# The output contains nothing that was typed: this script reads no document,
+# no clipboard and no keyboard state, and tsubame keeps no log of input. It
+# does contain the Windows version, the file hashes of the installation, the
+# language tags and keyboard identifiers of your language list, and process
+# identifiers of the engine host. Read it before you post it anywhere.
+#
+#     -Trace On | Off    (elevated) switch the text service's debug output
+#                        on or off; it carries fixed messages and numbers
+#                        only, and is read with a debug-output viewer.
+#
+# Keep this file ASCII-only (see install.ps1).
+
+[CmdletBinding()]
+param(
+    [ValidateSet('On', 'Off')]
+    [string]$Trace
+)
+
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Continue'
+
+$Clsid = '{5D2A4971-57DA-45F1-975C-4A413454E9F7}'
+$programFiles = $env:ProgramW6432
+if (-not $programFiles) { $programFiles = $env:ProgramFiles }
+$Dest = Join-Path $programFiles 'tsubame'
+
+if ($Trace) {
+    try {
+        New-Item -Path 'HKLM:\SOFTWARE\tsubame' -Force -ErrorAction Stop | Out-Null
+        $value = 0
+        if ($Trace -eq 'On') { $value = 1 }
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\tsubame' -Name 'Trace' -Value $value -Type DWord -ErrorAction Stop
+        Write-Host "Trace is $Trace. Programs read the setting when they load tsubame: restart the one you are looking at."
+    } catch {
+        Write-Host "error: could not change the setting (run elevated): $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
+    exit 0
+}
+
+function Section([string]$Title) {
+    Write-Output ''
+    Write-Output "== $Title"
+}
+
+Section 'System'
+$os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+Write-Output ("Windows:      {0} (build {1}.{2})" -f $os.ProductName, $os.CurrentBuildNumber, $os.UBR)
+Write-Output "Architecture: $env:PROCESSOR_ARCHITECTURE"
+Write-Output "PowerShell:   $($PSVersionTable.PSVersion)"
+
+Section 'Files'
+if (Test-Path -LiteralPath (Join-Path $Dest 'BUILD-INFO.txt')) {
+    Get-Content -LiteralPath (Join-Path $Dest 'BUILD-INFO.txt') | ForEach-Object { Write-Output "build: $_" }
+}
+foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x86\tsubame_tsf.dll')) {
+    $path = Join-Path $Dest $file
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.Substring(0, 16)
+        $signature = (Get-AuthenticodeSignature -LiteralPath $path).Status
+        Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f $file, $item.Length, $hash, $signature)
+    } else {
+        Write-Output ("{0,-22} MISSING" -f $file)
+    }
+}
+
+Section 'Registration'
+foreach ($view in @(@('64-bit', 'HKLM:\SOFTWARE'), @('32-bit', 'HKLM:\SOFTWARE\WOW6432Node'))) {
+    $server = "$($view[1])\Classes\CLSID\$Clsid\InprocServer32"
+    if (Test-Path -LiteralPath $server) {
+        $dll = (Get-ItemProperty -LiteralPath $server).'(default)'
+        Write-Output ("{0} class:   {1} (file exists: {2})" -f $view[0], $dll, (Test-Path -LiteralPath $dll))
+    } else {
+        Write-Output ("{0} class:   not registered" -f $view[0])
+    }
+    $tip = "$($view[1])\Microsoft\CTF\TIP\$Clsid"
+    Write-Output ("{0} profile: {1}" -f $view[0], $(if (Test-Path -LiteralPath $tip) { 'registered' } else { 'not registered' }))
+}
+
+Section 'Keyboards of the current user'
+try {
+    foreach ($language in Get-WinUserLanguageList) {
+        foreach ($tip in $language.InputMethodTips) {
+            $mark = ''
+            if ($tip -like "*$Clsid*") { $mark = '   <- tsubame' }
+            Write-Output ("{0,-8} {1}{2}" -f $language.LanguageTag, $tip, $mark)
+        }
+    }
+} catch {
+    Write-Output "could not read the language list: $($_.Exception.Message)"
+}
+
+Section 'Engine host'
+$run = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'tsubame-host' -ErrorAction SilentlyContinue
+if ($run) { Write-Output "starts at sign-in: $($run.'tsubame-host')" } else { Write-Output 'starts at sign-in: no' }
+$processes = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue)
+if ($processes.Count -eq 0) { Write-Output 'running: no' }
+foreach ($process in $processes) {
+    Write-Output ("running: pid {0}, session {1}, {2:N0} MB" -f $process.Id, $process.SessionId, ($process.WorkingSet64 / 1MB))
+}
+try {
+    # The pipe's name contains the account's identifier, so only the part
+    # that says which kind of pipe it is gets printed.
+    $pipes = @([System.IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -like '*tsubame-host-*' })
+    foreach ($pipe in $pipes) {
+        $kind = 'for ordinary programs'
+        if ($pipe.EndsWith('-h')) { $kind = 'for elevated programs' }
+        Write-Output "pipe: present ($kind)"
+    }
+    if ($pipes.Count -eq 0) { Write-Output 'pipe: none' }
+} catch {
+    Write-Output 'pipe: could not list pipes'
+}
+$hostExe = Join-Path $Dest 'tsubame-host.exe'
+if (Test-Path -LiteralPath $hostExe) {
+    # The host has no console window; its output is only visible through a
+    # pipe, as here. It answers for the kind of program that asks: run this
+    # script from an ordinary (not elevated) PowerShell to see the host that
+    # ordinary programs use.
+    $answer = & $hostExe status 2>&1 | Out-String
+    Write-Output ("status (exit code {0}):" -f $LASTEXITCODE)
+    Write-Output $answer.TrimEnd()
+}
+
+Section 'Trace'
+$trace = Get-ItemProperty -Path 'HKLM:\SOFTWARE\tsubame' -Name 'Trace' -ErrorAction SilentlyContinue
+if ($trace -and $trace.Trace -eq 1) { Write-Output 'debug output: on' } else { Write-Output 'debug output: off' }
