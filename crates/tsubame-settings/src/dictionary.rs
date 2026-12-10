@@ -383,7 +383,11 @@ pub(crate) mod tests {
             Err(HostError::TooOld)
         }
 
-        fn private_mode(&self, _set: Option<bool>) -> Result<bool, HostError> {
+        fn setting(&self, _name: &str) -> Result<String, HostError> {
+            Err(HostError::TooOld)
+        }
+
+        fn set_setting(&self, _name: &str, _value: &str) -> Result<(), HostError> {
             Err(HostError::TooOld)
         }
     }

@@ -4,17 +4,18 @@
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL,
-    ES_READONLY, IDCANCEL, KillTimer, SetTimer, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL, ES_READONLY,
+    IDCANCEL, KillTimer, SendMessageW, SetTimer, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_settings::settings::{Action, Item, LaneSummary, PAGES, Settings};
 use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
-use super::dialog::{self, BUTTON, EDIT, Handler, STATIC, Template};
-use super::{Single, Ui, ask, checked, enable, set_checked, set_text, tell};
+use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, STATIC, Template};
+use super::{Single, Ui, ask, checked, enable, item, set_checked, set_text, tell, wide};
 
 /// Width of the content, in dialog units.
 const WIDTH: i16 = 300;
@@ -164,6 +165,43 @@ impl Window {
                             y += h + 6;
                         }
                     }
+                    Item::Choice(_) => {
+                        // The label first: it is the list's accessible
+                        // name, and its access key moves to the list.
+                        let label = text::item_label(ui.lang, item);
+                        let label_width = m.width(label);
+                        t.add(
+                            STATIC,
+                            label,
+                            0,
+                            WS_CHILD | WS_VISIBLE | SS_LEFT,
+                            inner_x,
+                            y + 3,
+                            label_width,
+                            8,
+                        );
+                        let x = inner_x + label_width + 4;
+                        t.add(
+                            COMBOBOX,
+                            "",
+                            id,
+                            WS_CHILD
+                                | WS_VISIBLE
+                                | WS_TABSTOP
+                                | WS_VSCROLL
+                                | CBS_DROPDOWNLIST as u32,
+                            x,
+                            y,
+                            (inner_x + inner - x).min(130),
+                            80,
+                        );
+                        y += 14 + 3;
+                        if let Some(help) = text::item_help(ui.lang, item) {
+                            let h = m.height(help, inner);
+                            t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
+                            y += h + 4;
+                        }
+                    }
                     Item::NeuralLane => {
                         let state = text::neural_state(ui.lang, self.settings.neural());
                         // Two lines: the longest state there is.
@@ -281,6 +319,12 @@ impl Window {
                 Item::Toggle(toggle) => {
                     set_checked(dialog, shown.id, self.settings.toggle(toggle) == Some(true));
                 }
+                Item::Choice(choice) => {
+                    // -1: nothing shown, while the value is not known.
+                    let index = self.settings.choice(choice).unwrap_or(usize::MAX);
+                    // SAFETY: a combo box message.
+                    unsafe { SendMessageW(item(dialog, shown.id), CB_SETCURSEL, index, 0) };
+                }
                 Item::Count(count) => {
                     set_text(
                         dialog,
@@ -313,13 +357,25 @@ impl Window {
 
 impl Handler for Window {
     fn init(&mut self, ui: &Ui, dialog: HWND) -> bool {
+        for shown in &self.shown {
+            let Item::Choice(choice) = shown.item else {
+                continue;
+            };
+            let combo = item(dialog, shown.id);
+            for value in choice.values() {
+                let text = wide(text::choice_value(ui.lang, choice, value));
+                // SAFETY: a combo box message with a NUL-terminated
+                // string, which the control copies.
+                unsafe { SendMessageW(combo, CB_ADDSTRING, 0, text.as_ptr() as isize) };
+            }
+        }
         self.update(ui, dialog);
         // SAFETY: a timer of this dialog, killed when it ends.
         unsafe { SetTimer(dialog, REFRESH_TIMER, 2000, None) };
         true
     }
 
-    fn command(&mut self, ui: &Ui, dialog: HWND, id: u16, _code: u16) -> bool {
+    fn command(&mut self, ui: &Ui, dialog: HWND, id: u16, code: u16) -> bool {
         if i32::from(id) == IDCANCEL {
             // SAFETY: the timer set in `init`.
             unsafe { KillTimer(dialog, REFRESH_TIMER) };
@@ -338,6 +394,24 @@ impl Handler for Window {
                 if let Err(error) = result {
                     ui.after(error);
                     self.refresh(ui);
+                }
+            }
+            Item::Choice(choice) => {
+                // A list tells of its focus and of opening too.
+                if u32::from(code) != CBN_SELCHANGE {
+                    return true;
+                }
+                // SAFETY: a combo box message.
+                let index = unsafe { SendMessageW(super::item(dialog, id), CB_GETCURSEL, 0, 0) };
+                if let Ok(index) = usize::try_from(index) {
+                    let result = match ui.host() {
+                        Ok(host) => self.settings.choose(&*host, choice, index),
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = result {
+                        ui.after(error);
+                        self.refresh(ui);
+                    }
                 }
             }
             Item::Action(Action::ClearLearning) => {

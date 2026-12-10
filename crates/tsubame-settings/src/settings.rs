@@ -6,13 +6,16 @@
 //! window code does not change. Settings take effect when they are changed
 //! (there is no OK button), as in Windows' own settings.
 //!
-//! What exists today is what the engine host offers over its protocol:
-//! learning on and off, clearing what was learned, private mode, the user
-//! dictionary, and the state of the neural lane. Settings that live elsewhere (input modes, keys and the
-//! romaji table, which another change is adding for the command line) get
-//! their own kind of [`Item`] and their own store when they arrive.
+//! Everything is the engine host's: learning on and off and clearing it
+//! (protocol version 2), the state of the neural lane (3), and the user's
+//! settings of `tsubame_ipc::settings` (`GET_SETTING` and `SET_SETTING`,
+//! 5), which the command line changes too (`tsubame settings`): private
+//! mode and the key preset. A new setting of that list that is a choice is
+//! a [`Choice`] here and its texts; the user's own key table, a table of up
+//! to 32 KB, stays with `tsubame keys`.
 
 use tsubame_ipc::proto::NeuralState;
+use tsubame_ipc::settings::{self as user_settings, KEYS_PRESET, PRIVATE};
 
 use crate::host::{HostError, Neural, Status, UserDataHost};
 use crate::text::T;
@@ -22,9 +25,30 @@ use crate::text::T;
 pub enum Toggle {
     /// Learning from the user's choices (`SET_LEARNING`).
     Learning,
-    /// Private mode (`PRIVATE_MODE`): nothing typed anywhere is learned or
-    /// kept until it is switched off.
+    /// Private mode (the setting `private`): nothing typed anywhere is
+    /// learned or kept until it is switched off or the host restarts.
     PrivateMode,
+}
+
+/// One of several values: one of the user's settings that is a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The key table the user's own lines are laid over (`keys.preset`).
+    KeyPreset,
+}
+
+impl Choice {
+    /// The name of the setting.
+    pub fn name(self) -> &'static str {
+        match self {
+            Choice::KeyPreset => KEYS_PRESET,
+        }
+    }
+
+    /// The values it takes, in the order the window lists them.
+    pub fn values(self) -> &'static [&'static str] {
+        user_settings::spec(self.name()).map_or(&[], |spec| spec.choices())
+    }
 }
 
 /// A button.
@@ -51,6 +75,7 @@ pub enum Count {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Toggle(Toggle),
+    Choice(Choice),
     Action(Action),
     Count(Count),
     /// The state of the neural lane, with how to get the model when it has
@@ -98,6 +123,10 @@ pub const PAGES: &[Page] = &[Page {
             items: &[Item::Toggle(Toggle::PrivateMode)],
         },
         Group {
+            title: T::GroupKeys,
+            items: &[Item::Choice(Choice::KeyPreset)],
+        },
+        Group {
             title: T::GroupNeural,
             items: &[Item::NeuralLane],
         },
@@ -139,6 +168,7 @@ impl LaneSummary {
 pub struct Settings {
     status: Option<Status>,
     private_mode: Option<bool>,
+    key_preset: Option<String>,
     neural: Option<Neural>,
     error: Option<HostError>,
 }
@@ -153,8 +183,10 @@ impl Settings {
         // The lane is the host's, not the user's: it is shown even by a
         // host that keeps no user data.
         self.neural = host.neural().ok();
-        // Private mode, too, is the host's and works without user data.
-        self.private_mode = host.private_mode(None).ok();
+        // The user's settings: a host that keeps no user data answers with
+        // the defaults, and changes none (they are disabled below).
+        self.private_mode = host.setting(PRIVATE).ok().map(|value| value == "on");
+        self.key_preset = host.setting(KEYS_PRESET).ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -175,6 +207,7 @@ impl Settings {
     pub fn unreachable(&mut self, error: HostError) {
         self.status = None;
         self.private_mode = None;
+        self.key_preset = None;
         self.neural = None;
         self.error = Some(error);
     }
@@ -188,7 +221,10 @@ impl Settings {
     /// Whether an item can be used now.
     pub fn enabled(&self, item: Item) -> bool {
         match item {
-            Item::Toggle(Toggle::PrivateMode) => self.private_mode.is_some(),
+            Item::Toggle(Toggle::PrivateMode) => {
+                self.status.is_some() && self.private_mode.is_some()
+            }
+            Item::Choice(choice) => self.status.is_some() && self.choice(choice).is_some(),
             Item::Count(_) | Item::Toggle(Toggle::Learning) | Item::Action(_) => {
                 self.status.is_some()
             }
@@ -213,6 +249,31 @@ impl Settings {
         }
     }
 
+    /// Which of [`Choice::values`] is chosen; `None` while it is not known,
+    /// or if the host has a value this program does not list.
+    pub fn choice(&self, choice: Choice) -> Option<usize> {
+        let value = match choice {
+            Choice::KeyPreset => self.key_preset.as_deref()?,
+        };
+        choice.values().iter().position(|v| *v == value)
+    }
+
+    /// Chooses one of [`Choice::values`], then reads the values back from
+    /// the host.
+    pub fn choose(
+        &mut self,
+        host: &dyn UserDataHost,
+        choice: Choice,
+        index: usize,
+    ) -> Result<(), HostError> {
+        let result = match choice.values().get(index) {
+            Some(value) => host.set_setting(choice.name(), value),
+            None => Err(HostError::Refused),
+        };
+        self.refresh(host);
+        result
+    }
+
     pub fn count(&self, count: Count) -> Option<u32> {
         let status = self.status?;
         Some(match count {
@@ -231,7 +292,7 @@ impl Settings {
     ) -> Result<(), HostError> {
         let result = match toggle {
             Toggle::Learning => host.set_learning(on),
-            Toggle::PrivateMode => host.private_mode(Some(on)).map(|_| ()),
+            Toggle::PrivateMode => host.set_setting(PRIVATE, if on { "on" } else { "off" }),
         };
         self.refresh(host);
         result

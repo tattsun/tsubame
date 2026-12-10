@@ -1,0 +1,416 @@
+//! `tsubame settings` and `tsubame keys`: the user's settings, and the key
+//! table among them.
+//!
+//! The settings are kept by the engine host with the rest of the user's
+//! data and read from it by the text service; these commands talk to the
+//! running host, as `tsubame userdict` does. Their names, values and
+//! defaults are listed in `docs/user-data.md` and come from
+//! [`tsubame_ipc::settings`].
+
+use std::io::Read as _;
+
+use tsubame_core::user::dictionary::decode_text;
+use tsubame_frontend::keymap::{Action, Keymap, Preset, Problem, Stage};
+use tsubame_ipc::client::{Client, ClientError};
+use tsubame_ipc::proto::ErrorCode;
+use tsubame_ipc::settings::{self, KEYS_PRESET, KEYS_TABLE, Kind, MAX_KEY_TABLE_BYTES, Spec};
+
+use crate::args::{Args, flag};
+use crate::userdata::{connect, explain, spec};
+
+const SETTINGS_USAGE: &str =
+    "usage: tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>";
+const KEYS_USAGE: &str = "usage: tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run] | export | reset";
+
+/// A connection to a host that keeps settings (protocol 5).
+fn connect_settings(args: &Args) -> Result<Client, String> {
+    let client = connect(args)?;
+    if client.protocol_version() < 5 {
+        return Err("the running tsubame-host is too old to keep settings; \
+             update tsubame and start it again"
+            .to_string());
+    }
+    Ok(client)
+}
+
+fn explain_setting(error: ClientError) -> String {
+    match error {
+        ClientError::Host(ErrorCode::InvalidSetting) => {
+            "tsubame-host refused the value (see `tsubame settings list` for what it takes)"
+                .to_string()
+        }
+        ClientError::Host(ErrorCode::Unsupported) => {
+            "the running tsubame-host does not know this setting".to_string()
+        }
+        other => explain(other),
+    }
+}
+
+fn find(name: &str) -> Result<&'static Spec, String> {
+    settings::spec(name).ok_or_else(|| {
+        let names: Vec<&str> = settings::ALL.iter().map(|s| s.name).collect();
+        format!(
+            "there is no setting `{name}`; the settings are {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// `tsubame settings ...`
+pub fn settings(raw: &[String]) -> Result<(), String> {
+    // `tsubame settings` alone, also with options, lists them.
+    let (command, rest) = match raw.split_first() {
+        Some((first, rest)) if !first.starts_with('-') => (Some(first.as_str()), rest),
+        _ => (None, raw),
+    };
+    let args = Args::parse(rest, &spec(&[]))?;
+    match (command, args.positional.as_slice()) {
+        (None, []) | (Some("list"), []) => {
+            let client = connect_settings(&args)?;
+            for spec in settings::ALL {
+                let setting = client.setting(spec.name).map_err(explain_setting)?;
+                print!("{}", describe(spec, setting.user_set, &setting.value));
+            }
+            if client
+                .setting(KEYS_PRESET)
+                .map_err(explain_setting)?
+                .generation
+                == 0
+            {
+                println!(
+                    "\n(the running tsubame-host keeps no user data: these are the defaults, \
+                     and they cannot be changed there)"
+                );
+            }
+            Ok(())
+        }
+        (Some("get"), [name]) => {
+            let spec = find(name)?;
+            let setting = connect_settings(&args)?
+                .setting(spec.name)
+                .map_err(explain_setting)?;
+            print!("{}", setting.value);
+            if !setting.value.is_empty() && !setting.value.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        (Some("set"), [name, value]) => {
+            let spec = find(name)?;
+            let value = normalize(spec, value);
+            spec.check(&value)
+                .map_err(|why| format!("{}: `{value}` is {why}", spec.name))?;
+            connect_settings(&args)?
+                .set_setting(spec.name, &value)
+                .map_err(explain_setting)?;
+            println!("{} is now {}", spec.name, shown(spec, &value));
+            Ok(())
+        }
+        (Some("reset"), [name]) => {
+            let spec = find(name)?;
+            connect_settings(&args)?
+                .set_setting(spec.name, "")
+                .map_err(explain_setting)?;
+            println!("{} is back to its default", spec.name);
+            Ok(())
+        }
+        _ => Err(SETTINGS_USAGE.to_string()),
+    }
+}
+
+/// Choices are words in lower case; `ATOK` is taken for `atok`.
+fn normalize(spec: &Spec, value: &str) -> String {
+    match spec.kind {
+        Kind::Choice(_) => value.trim().to_ascii_lowercase(),
+        Kind::Table { .. } => value.to_string(),
+    }
+}
+
+/// A value as a line can show it: a table by its size.
+fn shown(spec: &Spec, value: &str) -> String {
+    match spec.kind {
+        Kind::Choice(_) => value.to_string(),
+        Kind::Table { .. } if value.is_empty() => "empty".to_string(),
+        Kind::Table { .. } => format!(
+            "a table of {} lines ({} bytes)",
+            value.lines().count(),
+            value.len()
+        ),
+    }
+}
+
+/// What `settings list` prints for one setting.
+fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
+    let origin = if user_set { "" } else { " (the default)" };
+    let mut out = format!(
+        "{} = {}{origin}\n    {}\n",
+        spec.name,
+        shown(spec, value),
+        spec.summary
+    );
+    match spec.kind {
+        Kind::Choice(words) => {
+            out.push_str(&format!(
+                "    one of: {} (default {})\n",
+                words.join(", "),
+                spec.default
+            ));
+            if !spec.saved {
+                out.push_str("    not saved: back to the default whenever tsubame-host starts\n");
+            }
+        }
+        Kind::Table { max_bytes, file } => {
+            out.push_str(&format!(
+                "    at most {max_bytes} bytes, kept in {file}; `tsubame keys` edits it\n"
+            ));
+        }
+    }
+    out
+}
+
+/// `tsubame keys ...`
+pub fn keys(raw: &[String]) -> Result<(), String> {
+    let command = raw.first().map(String::as_str);
+    let rest = raw.get(1..).unwrap_or(&[]);
+    match command {
+        Some("show") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(KEYS_USAGE.to_string());
+            }
+            let client = connect_settings(&args)?;
+            let (preset, table) = current(&client)?;
+            let (keymap, problems) = preset.keymap().overlaid(&table);
+            eprintln!(
+                "the {} preset{}",
+                preset.name(),
+                if table.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " with the user's table over it ({} lines)",
+                        table.lines().count()
+                    )
+                }
+            );
+            report(&problems);
+            print!("{}", keymap.to_table());
+            Ok(())
+        }
+        Some("preset") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            let client = connect_settings(&args)?;
+            match args.positional.as_slice() {
+                [] => {
+                    let (preset, table) = current(&client)?;
+                    println!("{}", preset.name());
+                    if !table.is_empty() {
+                        println!(
+                            "with the user's table over it ({} lines; `tsubame keys export` prints it)",
+                            table.lines().count()
+                        );
+                    }
+                    Ok(())
+                }
+                [name] => {
+                    let preset = Preset::parse(name).ok_or_else(|| {
+                        let names: Vec<&str> = Preset::ALL.iter().map(|p| p.name()).collect();
+                        format!(
+                            "there is no preset `{name}`; the presets are {}",
+                            names.join(", ")
+                        )
+                    })?;
+                    client
+                        .set_setting(KEYS_PRESET, preset.name())
+                        .map_err(explain_setting)?;
+                    println!("the key table is now the {} preset", preset.name());
+                    let table = client.setting(KEYS_TABLE).map_err(explain_setting)?.value;
+                    warn(&preset.keymap().overlaid(&table).0);
+                    Ok(())
+                }
+                _ => Err(KEYS_USAGE.to_string()),
+            }
+        }
+        Some("import") => import(rest),
+        Some("export") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(KEYS_USAGE.to_string());
+            }
+            let table = connect_settings(&args)?
+                .setting(KEYS_TABLE)
+                .map_err(explain_setting)?
+                .value;
+            print!("{table}");
+            if !table.is_empty() && !table.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        Some("reset") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(KEYS_USAGE.to_string());
+            }
+            let client = connect_settings(&args)?;
+            client
+                .set_setting(KEYS_TABLE, "")
+                .map_err(explain_setting)?;
+            client
+                .set_setting(KEYS_PRESET, "")
+                .map_err(explain_setting)?;
+            println!(
+                "the key table is back to the {} preset, with no lines of the user's",
+                Preset::default().name()
+            );
+            Ok(())
+        }
+        _ => Err(KEYS_USAGE.to_string()),
+    }
+}
+
+/// The preset and the user's table the host has.
+fn current(client: &Client) -> Result<(Preset, String), String> {
+    let preset = client.setting(KEYS_PRESET).map_err(explain_setting)?.value;
+    let table = client.setting(KEYS_TABLE).map_err(explain_setting)?.value;
+    // The host only keeps names it knows; an unknown one would be from a
+    // newer host, and the text service falls back to the default too.
+    Ok((Preset::parse(&preset).unwrap_or_default(), table))
+}
+
+fn import(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(raw, &spec(&[flag("dry-run"), flag("complete")]))?;
+    let [file] = args.positional.as_slice() else {
+        return Err(KEYS_USAGE.to_string());
+    };
+    let table = read_table(file)?;
+    let complete = args.flag("complete");
+    let dry_run = args.flag("dry-run");
+
+    // What the table is laid over: nothing for a complete table, else the
+    // preset the host has (the default if a dry run finds no host).
+    let client = match connect_settings(&args) {
+        Ok(client) => Some(client),
+        Err(_) if dry_run => None,
+        Err(e) => return Err(e),
+    };
+    let preset = if complete {
+        Preset::None
+    } else if let Some(client) = &client {
+        current(client)?.0
+    } else {
+        eprintln!(
+            "(tsubame-host is not running: assuming the {} preset)",
+            Preset::default().name()
+        );
+        Preset::default()
+    };
+    let (own, problems) = Keymap::default().overlaid(&table);
+    let (keymap, _) = preset.keymap().overlaid(&table);
+    println!(
+        "{file}: {} bindings, laid over the {} preset: {} bindings in all",
+        own.len(),
+        preset.name(),
+        keymap.len()
+    );
+    report(&problems);
+    warn(&keymap);
+    if dry_run {
+        println!("nothing was changed (--dry-run)");
+        return Ok(());
+    }
+    let Some(client) = client else {
+        unreachable!("connected unless this is a dry run")
+    };
+    client
+        .set_setting(KEYS_TABLE, &table)
+        .map_err(explain_setting)?;
+    if complete {
+        client
+            .set_setting(KEYS_PRESET, Preset::None.name())
+            .map_err(explain_setting)?;
+    }
+    println!(
+        "the key table is now {file} over the {} preset; programs that are open pick it up \
+         when they are next switched to",
+        preset.name()
+    );
+    Ok(())
+}
+
+/// Reads a key table: text, UTF-8 or UTF-16 with a byte order mark, no
+/// longer than the setting takes.
+fn read_table(file: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| {
+            // Twice the limit: UTF-16 takes two bytes for what UTF-8 takes one.
+            f.take(2 * MAX_KEY_TABLE_BYTES as u64 + 4)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| format!("{file}: {e}"))?;
+    let text = decode_text(&bytes).ok_or_else(|| {
+        format!("{file}: not text (expected UTF-8, or UTF-16 with a byte order mark)")
+    })?;
+    let table = text.replace("\r\n", "\n");
+    let spec = settings::spec(KEYS_TABLE).expect("a setting of the registry");
+    spec.check(&table).map_err(|why| match why {
+        settings::Invalid::TooLong => {
+            format!("{file}: longer than a key table may be ({MAX_KEY_TABLE_BYTES} bytes)")
+        }
+        why => format!("{file}: {why}"),
+    })?;
+    Ok(table)
+}
+
+/// Lists the lines that are left out.
+fn report(problems: &[Problem]) {
+    if problems.is_empty() {
+        return;
+    }
+    eprintln!("lines that are left out:");
+    for problem in problems {
+        eprintln!("    {problem}");
+    }
+}
+
+/// Says what a table cannot do that a user would miss.
+fn warn(keymap: &Keymap) {
+    let has = |stage: Stage, wanted: &dyn Fn(Action) -> bool| {
+        keymap.bindings().any(|(s, _, a)| s == stage && wanted(a))
+    };
+    if !has(Stage::Direct, &|a| {
+        a == Action::ImeOn || a.name().starts_with("InputMode")
+    }) {
+        eprintln!(
+            "warning: no key turns Japanese input on; only the mode button of the \
+             taskbar does"
+        );
+    }
+    if !has(Stage::Composing, &|a| a == Action::Commit) {
+        eprintln!("warning: no key commits what is typed");
+    }
+    if !has(Stage::Converting, &|a| a == Action::Commit) {
+        eprintln!("warning: no key commits a conversion");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_described_with_its_values() {
+        let preset = settings::spec(KEYS_PRESET).unwrap();
+        let text = describe(preset, false, "ms-ime");
+        assert!(text.starts_with("keys.preset = ms-ime (the default)\n"));
+        assert!(text.contains("one of: ms-ime, atok, kotoeri, none (default ms-ime)"));
+        let table = settings::spec(KEYS_TABLE).unwrap();
+        assert!(
+            describe(table, true, "a\tb\tc\nd\te\tf\n")
+                .starts_with("keys.table = a table of 2 lines (12 bytes)\n")
+        );
+        assert_eq!(normalize(preset, " ATOK "), "atok");
+        assert_eq!(normalize(table, " x "), " x ");
+    }
+}

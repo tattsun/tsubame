@@ -86,7 +86,10 @@ impl UserDataHost for Unreachable {
     fn neural(&self) -> Result<Neural, HostError> {
         Err(self.0)
     }
-    fn private_mode(&self, _set: Option<bool>) -> Result<bool, HostError> {
+    fn setting(&self, _name: &str) -> Result<String, HostError> {
+        Err(self.0)
+    }
+    fn set_setting(&self, _name: &str, _value: &str) -> Result<(), HostError> {
         Err(self.0)
     }
 }

@@ -102,12 +102,12 @@ reconversion is treated as such (below). Their codes were chosen away from
 the next free numbers, which other additions in progress take, so that
 those merge without renumbering; a gap in the numbers means nothing.
 
-**Version 5** adds one request, `PRIVATE_MODE`, marked (5) below: the
-user's switch for the whole host, which makes every connection behave as
-if it were in secure input. It and its reply are new message types in a
-block of their own (0x50 and 0xD0), away from the numbers other additions
+**Version 5** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
+and their reply `SETTING`, marked (5) below. They are new message types in
+a block of their own (0x40 and 0xC0), away from the numbers other additions
 in progress take; nothing existing was renumbered or changed. On an older
-connection it is answered with `ERROR Unsupported`, as above.
+connection they are refused with `Unsupported`, as version 2's requests are
+on a version 1 connection.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -162,7 +162,8 @@ just typing.
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
 | 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
-| 0x50 | `PRIVATE_MODE` (5) | `set:u8` | `PRIVATE_MODE` |
+| 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 
 What they do:
 
@@ -278,16 +279,28 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
-* **`PRIVATE_MODE`** (5) asks whether private mode is on, after switching
-  it if `set` says so: 0 only asks, 1 switches it off, 2 on (any other
-  value is a frame that cannot be decoded, `InvalidMessage`). Private mode is the user's switch, for the
-  whole host and not just this connection: while it is on, every
-  connection is served as if it had secure input on (below), whatever it
-  set itself, and a connection follows a switch made on another one from
-  its next request on. It is kept in the host's memory only: it is off
-  when the host starts, so a restart of the host (or of the session) ends
-  it. The settings window and `tsubame private` send it; a text service
-  does not need it.
+* **`GET_SETTING`** (5) reads one of the user's settings, and
+  **`SET_SETTING`** (5) changes it for every connection of the host and
+  keeps it with the user's data. An empty value puts the setting back to
+  its default. The settings, their values and defaults are listed in
+  [user-data.md](user-data.md#settings); the list is `settings::ALL` in
+  `tsubame-ipc`, so that host, frontend and command-line tool check a
+  value by the same rules. A name the host does not know is refused with
+  `Unsupported`, a value the setting does not take with `InvalidSetting`,
+  and the setting is unchanged. One setting, `private` (private mode), is
+  kept in the host's memory only and is `off` whenever the host starts;
+  while it is `on`, every connection is served as if it had secure input
+  on (below), whatever it set itself, and a connection follows a change
+  made on another one from its next request on. A host that keeps no user data answers
+  `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
+  with `UserDataUnavailable`; one that is still reading the user's data
+  answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
+  choices, not the connection's: the text service reads them, the
+  command-line tool and the settings window change them (`tsubame
+  settings`, `tsubame keys`).
+  Nothing is pushed when one changes; a frontend reads them again when
+  the generation in a reply may have moved (on Windows: when the focus
+  moves, and at the first key release on a new connection).
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -332,7 +345,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        cancel_micros:u32 model:string(64) runtime:string(255)
 RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
                        (reading:string text:string)*
-PRIVATE_MODE    0xD0   on:u8                                                           (5)
+SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -379,6 +392,13 @@ segment    = reading:string surface:string known:u8
   of reading-spelling pairs learned. Counts only: no message returns what
   was learned.
 
+* `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
+  not, `value` is the default. `generation` counts the changes to any of
+  the user's settings since the host started, from 1; the same generation
+  in two replies means that nothing changed in between. It is 0 from a
+  host that keeps no user data, whose settings never change. A new
+  connection may be to a new host whose count started again: a frontend
+  compares generations within one connection only.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -422,8 +442,6 @@ segment    = reading:string surface:string known:u8
   reading had moved on. `model` and `runtime` are printable ASCII: the
   name of the model in the list the host pins, and what the inference
   process says it runs on.
-* `PRIVATE_MODE`: `on` is 1 if private mode is on (after the switch the
-  request asked for), else 0.
 
 ### Revisions
 
@@ -556,7 +574,7 @@ reading, without a model.
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
-| 8 | `InvalidSetting` | The value of a setting was not acceptable | stays open |
+| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 5, of `SET_SETTING`) | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
@@ -610,17 +628,17 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` speaks versions 1 to 5, `InlineClient` versions 1 to 4.
-`InlineClient` has the requests the Windows text service needs: the
-version 1 requests; of version 2 `PHRASES`, `PHRASE_CANDIDATES`,
-`UNDO_COMMIT`, secure input, the user data status and pushed updates; and
-`RECONVERT` of version 4 (the user dictionary and the learning switches are
-the business of the command-line tool and the settings program and stay
-with `Client`, and so do `NEURAL_STATUS` of version 3, which a frontend does
-not need, and `PRIVATE_MODE` of version 5). An older host refuses the newer
-requests as unsupported; the connection stays usable, and the frontend falls
-back to what that version can do (without version 4, 変換 with nothing
-composed does nothing).
+`Client` and `InlineClient` speak versions 1 to 5. `InlineClient` has the
+requests the Windows text service needs: the version 1 requests; of
+version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
+user data status and pushed updates; `RECONVERT` of version 4; and
+`GET_SETTING` of version 5 (the user dictionary, the learning switches and
+changing a setting are the command-line tool's business and stay with
+`Client`, and so does `NEURAL_STATUS` of version 3, which a frontend does
+not need). An older host refuses the newer requests as unsupported; the
+connection stays usable, and the frontend falls back to what that version
+can do (without version 4, 変換 with nothing composed does nothing; without
+version 5, the settings are their defaults).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up

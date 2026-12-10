@@ -15,7 +15,7 @@ use crate::dictionary::{Column, EditError};
 use crate::host::HostError;
 use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
-use crate::settings::{Action, Count, Item, LaneSummary, Toggle};
+use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle};
 use crate::word::FormError;
 use tsubame_ipc::proto::NeuralState;
 
@@ -42,6 +42,9 @@ pub enum T {
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
+    GroupKeys,
+    KeyPresetLabel,
+    KeyPresetHelp,
     NeuralHelp,
     NeuralHowToGet,
     LearningToggle,
@@ -125,6 +128,13 @@ impl T {
                 "オンの間は、どのアプリで入力した内容も学習せず、エンジンに残しません(パスワード欄と\
                  同じ扱いです)。これまでに学習した内容とユーザー辞書は使います。エンジンが起動し直すと\
                  オフに戻ります。"
+            }
+            T::GroupKeys => "キー操作",
+            T::KeyPresetLabel => "キー設定(&K):",
+            T::KeyPresetHelp => {
+                "変換や確定などに使うキーを、どの IME に合わせるかを選びます。自分で決めたキー設定\
+                 (Google 日本語入力のキー設定の形式)は、コマンド tsubame keys import で、ここで選んだものの\
+                 上に重ねられます。開いているアプリには、次にそのアプリに切り替えたときから使われます。"
             }
             T::NeuralHelp => {
                 "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
@@ -242,9 +252,22 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
         Item::Action(Action::ImportDictionary) => T::ImportDictionary,
+        Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
         Item::Count(Count::Entries) | Item::Count(Count::Lessons) | Item::NeuralLane => return "",
     };
     t.get(lang)
+}
+
+/// How a value of a choice is shown. A value this program has no name for
+/// (from a newer host) is shown as it is.
+pub fn choice_value(lang: Lang, choice: Choice, value: &'static str) -> &'static str {
+    match (lang, choice, value) {
+        (Lang::Ja, Choice::KeyPreset, "ms-ime") => "Microsoft IME",
+        (Lang::Ja, Choice::KeyPreset, "atok") => "ATOK",
+        (Lang::Ja, Choice::KeyPreset, "kotoeri") => "ことえり (macOS)",
+        (Lang::Ja, Choice::KeyPreset, "none") => "なし (自分のキー設定だけ)",
+        _ => value,
+    }
 }
 
 /// The explanation under a settings item, if it has one.
@@ -252,6 +275,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
     match item {
         Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
         Item::Toggle(Toggle::PrivateMode) => Some(T::PrivateModeHelp.get(lang)),
+        Item::Choice(Choice::KeyPreset) => Some(T::KeyPresetHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
@@ -568,6 +592,15 @@ mod tests {
     }
 
     #[test]
+    fn every_key_preset_has_a_name() {
+        let values = Choice::KeyPreset.values();
+        assert!(values.contains(&"ms-ime") && values.len() >= 4);
+        for value in values {
+            assert_ne!(choice_value(Lang::Ja, Choice::KeyPreset, value), *value);
+        }
+    }
+
+    #[test]
     fn numbers_are_grouped() {
         assert_eq!(number(0), "0");
         assert_eq!(number(999), "999");
@@ -581,6 +614,7 @@ mod tests {
         let all = [
             T::LearningToggle,
             T::PrivateModeToggle,
+            T::KeyPresetLabel,
             T::ClearLearning,
             T::AddWord,
             T::OpenDictionary,
@@ -618,6 +652,7 @@ mod tests {
             &[
                 T::LearningToggle,
                 T::PrivateModeToggle,
+                T::KeyPresetLabel,
                 T::ClearLearning,
                 T::AddWord,
                 T::OpenDictionary,

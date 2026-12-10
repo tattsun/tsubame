@@ -25,6 +25,7 @@ mod args;
 mod bench;
 mod json;
 mod neural;
+mod settings;
 mod userdata;
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -50,7 +51,9 @@ USAGE:
     tsubame userdict remove <READING> <WORD>
     tsubame userdict list
     tsubame learning status|on|off|clear
-    tsubame private status|on|off
+    tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>
+    tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run]
+    tsubame keys export | reset
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -94,7 +97,7 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning, private: the user's own words, and what commits have taught.
+userdict, learning: the user's own words, and what commits have taught.
     Both are kept by the running engine host (tsubame-host); these commands
     talk to it. docs/user-data.md says where the files are.
   userdict import     Add the entries of a file exported by Microsoft IME,
@@ -111,13 +114,27 @@ userdict, learning, private: the user's own words, and what commits have taught.
   learning on|off     Off: nothing is learned and nothing learned is applied;
                       what was learned is kept
   learning clear      Forget everything that was learned
-  private status      Whether private mode is on
-  private on|off      On: nothing typed anywhere is learned or kept, as in a
-                      password field; what was learned is still applied.
-                      For every program, until it is switched off or the
-                      host stops
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
+
+settings, keys: the user's settings, also kept by the host and read from it
+    by the text service. docs/user-data.md lists them, with their values.
+  settings list       Every setting, its value, and the values it takes
+  settings get        Print a setting's value
+  settings set        Change a setting
+  settings reset      Put a setting back to its default
+  keys show           Print the key table in use: the preset with the user's
+                      own lines laid over it
+  keys preset         Print the preset, or choose one: ms-ime (the default),
+                      atok, kotoeri, none (no keys)
+  keys import         Use a key table, in the format Google Japanese Input
+                      exports (status, key, command), laid over the preset;
+                      report the lines that are left out
+        --complete    The file says every key: lay it over no preset
+        --dry-run     Only report what the file does
+  keys export         Print the user's own lines, in the format `import` reads
+  keys reset          Back to the ms-ime preset with no lines of the user's
+        --instance, --runtime-dir as above
 
 bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
@@ -258,7 +275,8 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("userdict"), _) => userdata::userdict(&raw[1..]),
         (Some("learning"), _) => userdata::learning(&raw[1..]),
-        (Some("private"), _) => userdata::private(&raw[1..]),
+        (Some("settings"), _) => settings::settings(&raw[1..]),
+        (Some("keys"), _) => settings::keys(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),

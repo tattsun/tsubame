@@ -39,7 +39,8 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
-    Reply, Request, Setting, Status, TextList, Update, UserDataStatus, UserEntry, Want,
+    Reply, Request, Setting, SettingValue, Status, TextList, Update, UserDataStatus, UserEntry,
+    Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -472,14 +473,25 @@ impl Client {
         }
     }
 
-    /// Whether the user's private mode is on (protocol 5). `set` switches
-    /// it first; the answer is the state after the request. While it is
-    /// on, the host serves every connection as if it were in secure input.
-    pub fn private_mode(&self, set: Option<bool>) -> Result<bool, ClientError> {
-        match self.call(&Request::PrivateMode { set })? {
-            Reply::PrivateMode { on } => Ok(on),
-            _ => Err(self.protocol_error("unexpected reply to a private mode request")),
+    /// A setting of the user's (protocol 5; [`crate::settings`] lists
+    /// them).
+    pub fn setting(&self, name: &str) -> Result<SettingValue, ClientError> {
+        let request = Request::GetSetting {
+            name: name.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Setting(setting) => Ok(setting),
+            _ => Err(self.protocol_error("unexpected reply to a setting request")),
         }
+    }
+
+    /// Changes a setting of the user's, for every connection of the host
+    /// (protocol 5). An empty value goes back to the default.
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<(), ClientError> {
+        self.ack(&Request::SetSetting {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
     }
 
     /// Tells the host whether this connection is in a place whose text must
@@ -765,7 +777,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::Entries(_)
         | Reply::UserData(_)
         | Reply::NeuralStatus(_)
-        | Reply::PrivateMode { .. }
+        | Reply::Setting(_)
         | Reply::Error(_) => {}
     }
     state.reply = Some(reply);

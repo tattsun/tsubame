@@ -57,17 +57,18 @@ use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MIN_PROTOCOL_VERSION,
-    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, Status, TextList, Update,
-    UserDataStatus, Want,
+    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, SettingValue, Status, TextList,
+    Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
-/// 4: reconversion) are answered with [`ErrorCode::Unsupported`] and the
-/// connection stays usable; [`InlineClient::protocol_version`] says which
-/// it is. Version 3 added nothing a frontend sends.
-const MAX_VERSION: u16 = 4;
+/// 4: reconversion; version 5: the user's settings) are answered with
+/// [`ErrorCode::Unsupported`] and the connection stays usable;
+/// [`InlineClient::protocol_version`] says which it is. Version 3 added
+/// nothing a frontend sends.
+const MAX_VERSION: u16 = 5;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -361,6 +362,19 @@ impl InlineClient {
         }
     }
 
+    /// A setting of the user's (protocol 5; [`crate::settings`] lists
+    /// them). A frontend reads the ones it needs when it connects and when
+    /// [`SettingValue::generation`] says they may have changed.
+    pub fn setting(&mut self, name: &str) -> Result<SettingValue, ClientError> {
+        let request = Request::GetSetting {
+            name: name.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Setting(setting) => Ok(setting),
+            _ => Err(self.protocol_error("unexpected reply to a setting request")),
+        }
+    }
+
     /// Changes how long the calls made from now on wait for their reply.
     /// [`Link`] shortens it for a connection to a host that has just failed
     /// to answer in time.
@@ -528,14 +542,12 @@ impl InlineClient {
                 | Reply::Status(_)
                 | Reply::Error(_)
                 | Reply::UserData(_) => {}
+                Reply::Setting(_) => {}
                 // The user dictionary and the state of the neural lane are
                 // not a frontend's business: this client asks for none of
                 // them, and the call that receives one refuses it as
                 // unexpected.
-                Reply::Count { .. }
-                | Reply::Entries(_)
-                | Reply::NeuralStatus(_)
-                | Reply::PrivateMode { .. } => {}
+                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
             }
             return Ok(Some(reply));
         }

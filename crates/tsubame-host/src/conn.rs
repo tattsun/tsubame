@@ -37,14 +37,15 @@ use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
     MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList,
-    Reconversion, Reply, Request, Segment, Setting, Status, TextList, Update, UpdateSource,
-    UserDataStatus, UserEntry, Want,
+    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, TextList, Update,
+    UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::Connection;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
 use crate::neural::NeuralRequest;
+use crate::settings::Refused;
 use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
 
@@ -657,18 +658,6 @@ impl State {
                             .is_some_and(|lane| lane.is_available()),
                 }))
             }
-            Request::PrivateMode { set } => {
-                if let Some(on) = set {
-                    shared.set_private_mode(on);
-                }
-                let keeps_nothing = self.keeps_nothing(shared);
-                if let Some(core) = &mut self.core {
-                    core.session.set_private(keeps_nothing);
-                }
-                Outcome::reply(Reply::PrivateMode {
-                    on: shared.private_mode(),
-                })
-            }
             Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(
                 shared
                     .neural
@@ -1070,6 +1059,49 @@ impl State {
                 }
                 let revision = self.clear_composition(conn);
                 Outcome::reply(Reply::Ack { revision })
+            }
+            Request::GetSetting { name } => {
+                let (value, user_set, generation) = match store(shared) {
+                    Ok(store) => match store.settings.get(&name) {
+                        Some(found) => found,
+                        None => return Outcome::error(ErrorCode::Unsupported),
+                    },
+                    Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
+                    // A host that keeps no user data (an elevated one, for
+                    // one) has the defaults, and they never change.
+                    Err(_) => match tsubame_ipc::settings::spec(&name) {
+                        Some(spec) => (spec.default.to_string(), false, 0),
+                        None => return Outcome::error(ErrorCode::Unsupported),
+                    },
+                };
+                Outcome::reply(Reply::Setting(SettingValue {
+                    generation,
+                    user_set,
+                    value,
+                }))
+            }
+            Request::SetSetting { name, value } => {
+                let store = match store(shared) {
+                    Ok(store) => store,
+                    Err(code) => return Outcome::error(code),
+                };
+                match store.settings.set(&name, &value) {
+                    Ok(()) => {
+                        // Private mode applies to this connection at once;
+                        // the others follow at their next request.
+                        let keeps_nothing = self.keeps_nothing(shared);
+                        if let Some(core) = &mut self.core {
+                            core.session.set_private(keeps_nothing);
+                        }
+                        // On disk now rather than at the next turn.
+                        store.save_soon();
+                        Outcome::reply(Reply::Ack {
+                            revision: self.revision,
+                        })
+                    }
+                    Err(Refused::Unknown) => Outcome::error(ErrorCode::Unsupported),
+                    Err(Refused::Invalid(_)) => Outcome::error(ErrorCode::InvalidSetting),
+                }
             }
         }
     }

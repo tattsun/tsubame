@@ -40,6 +40,7 @@ mod conn;
 pub mod event;
 pub mod late;
 pub mod neural;
+pub mod settings;
 pub mod userdata;
 
 use std::collections::HashMap;
@@ -211,10 +212,11 @@ pub(crate) struct Shared {
     max_connections: usize,
     events: Option<EventSink>,
     stopping: AtomicBool,
-    /// The user's private mode (protocol 4): while on, every connection is
-    /// served as if it were in secure input. In memory only: off when the
-    /// host starts.
-    private_mode: AtomicBool,
+    /// Whether the user has private mode on (the setting `private`): while
+    /// it is, every connection is served as if it were in secure input. The
+    /// setting is the truth and writes this, under its own lock; it is
+    /// kept in memory only, so this is false whenever the host starts.
+    private_mode: Arc<AtomicBool>,
     accepted: AtomicU64,
     rejected: AtomicU64,
 }
@@ -235,8 +237,9 @@ impl Shared {
         self.private_mode.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn set_private_mode(&self, on: bool) {
-        self.private_mode.store(on, Ordering::SeqCst);
+    /// What the settings keep up to date with private mode.
+    pub(crate) fn private_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.private_mode)
     }
 
     pub(crate) fn connection_count(&self) -> usize {
@@ -363,7 +366,7 @@ impl Host {
             max_connections: options.max_connections,
             events: options.events,
             stopping: AtomicBool::new(false),
-            private_mode: AtomicBool::new(false),
+            private_mode: Arc::new(AtomicBool::new(false)),
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
         });

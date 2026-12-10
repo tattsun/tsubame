@@ -46,8 +46,10 @@ mod check {
     use std::time::{Duration, Instant};
 
     use tsubame_ipc::client::Client;
+    use tsubame_ipc::settings::{KEYS_PRESET, PRIVATE};
     use tsubame_ipc::transport::Endpoint;
     use tsubame_settings::host::{UserDataHost, connect};
+    use tsubame_settings::settings::Choice;
     use tsubame_settings::text::{Lang, T};
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
@@ -84,10 +86,11 @@ mod check {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BM_GETCHECK, BM_SETCHECK, EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem,
-        GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDOK,
-        IsWindowVisible, PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-        WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+        BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
+        EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, PW_RENDERFULLCONTENT,
+        PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_COMMAND, WM_GETTEXT,
+        WM_GETTEXTLENGTH, WM_SETTEXT,
     };
 
     const LANG: Lang = Lang::Ja;
@@ -271,6 +274,25 @@ mod check {
 
     /// What a click on a check box does: the box changes, then the dialog
     /// hears of it.
+    /// Whether the host has private mode on (`None`: it did not say).
+    fn private_on(host: &dyn UserDataHost) -> Option<bool> {
+        host.setting(PRIVATE).ok().map(|value| value == "on")
+    }
+
+    /// Chooses an entry of a drop-down list as a person would: the
+    /// selection, then the notification its dialog acts on.
+    fn select(window: HWND, combo: HWND, index: usize) {
+        send(combo, CB_SETCURSEL, index, 0);
+        // SAFETY: a lookup on a window handle.
+        let id = unsafe { GetDlgCtrlID(combo) } as u16 as usize;
+        send(
+            window,
+            WM_COMMAND,
+            id | ((CBN_SELCHANGE as usize) << 16),
+            combo as LPARAM,
+        );
+    }
+
     fn toggle(window: HWND, control: HWND) {
         let state = if is_checked(control) {
             BST_UNCHECKED
@@ -1050,12 +1072,12 @@ mod check {
                     "no private mode box, or no host",
                 );
             } else if let Some(host) = &host {
-                let before = host.private_mode(None).ok();
+                let before = private_on(&**host);
                 toggle(window, private);
-                let on = host.private_mode(None).ok();
+                let on = private_on(&**host);
                 self.shoot(&opened, "settings-private");
                 toggle(window, private);
-                let off = host.private_mode(None).ok();
+                let off = private_on(&**host);
                 self.check(
                     "settings/private-mode",
                     before == Some(false) && on == Some(true) && off == Some(false),
@@ -1064,6 +1086,49 @@ mod check {
                          {on:?}, after two {off:?}"
                     ),
                 );
+            }
+            let class = wide("ComboBox");
+            // SAFETY: a lookup among the window's children.
+            let combo = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
+            match &host {
+                Some(host) if !combo.is_null() => {
+                    let values = Choice::KeyPreset.values();
+                    let count = send(combo, CB_GETCOUNT, 0, 0);
+                    let before = host.setting(KEYS_PRESET).ok();
+                    let shown = send(combo, CB_GETCURSEL, 0, 0)
+                        .and_then(|index| values.get(index))
+                        .copied();
+                    let other = values
+                        .iter()
+                        .position(|value| Some(*value) != before.as_deref())
+                        .unwrap_or(0);
+                    select(window, combo, other);
+                    let chosen = host.setting(KEYS_PRESET).ok();
+                    if let Some(index) = before
+                        .as_deref()
+                        .and_then(|before| values.iter().position(|value| *value == before))
+                    {
+                        select(window, combo, index);
+                    }
+                    let restored = host.setting(KEYS_PRESET).ok();
+                    self.check(
+                        "settings/key-preset",
+                        count == Some(values.len())
+                            && shown.is_some()
+                            && shown == before.as_deref()
+                            && chosen.as_deref() == Some(values[other])
+                            && restored == before,
+                        format!(
+                            "the list has {count:?} presets and shows the host's ({shown:?} /                              {before:?}); choosing {:?} set the host's to {chosen:?}, and                              choosing the first again to {restored:?}",
+                            values[other]
+                        ),
+                    );
+                }
+                _ => self.check(
+                    "settings/key-preset",
+                    false,
+                    "no key preset list, or no host",
+                ),
             }
             self.shoot(&opened, "settings");
             self.names(&opened, "settings");
@@ -1323,7 +1388,11 @@ mod check {
             for (reading, word) in ADDED {
                 removed += host.remove(reading, word).unwrap_or(0);
             }
-            let off = host.private_mode(Some(false)).ok();
+            let off = host
+                .set_setting(PRIVATE, "")
+                .ok()
+                .and_then(|()| private_on(&*host))
+                .map(|on| !on);
             let left = host
                 .entries()
                 .map(|entries| {
@@ -1339,7 +1408,7 @@ mod check {
                 .unwrap_or(usize::MAX);
             self.check(
                 "cleanup",
-                left == 0 && off == Some(false),
+                left == 0 && off == Some(true),
                 format!("{removed} test entries removed, {left} left; private mode off: {off:?}"),
             );
         }
@@ -1416,7 +1485,7 @@ mod check {
             for (reading, word) in ADDED {
                 let _ = host.remove(reading, word);
             }
-            let _ = host.private_mode(Some(false));
+            let _ = host.set_setting(PRIVATE, "");
         }
 
         check.welcome();

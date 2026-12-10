@@ -52,7 +52,6 @@ fn a_selection_becomes_a_composition_in_phrases() {
     let fixture = Fixture::new();
     let host = fixture.host_with(options(&fixture));
     let client = fixture.client();
-    // Reconversion is version 4; the client speaks that or newer.
     assert!(client.protocol_version() >= 4);
 
     let line = "猫が肴を食べる";
@@ -261,7 +260,7 @@ fn an_older_frontend_is_refused_and_keeps_its_connection() {
     assert_eq!(composition.candidates[0].text, "猫");
 
     let mut current = InlineClient::connect(&fixture.endpoint, options).unwrap();
-    assert_eq!(current.protocol_version(), 4);
+    assert!(current.protocol_version() >= 4);
     assert!(current.reconvert("猫", 0, 1).unwrap().found);
 
     drop(frontend);

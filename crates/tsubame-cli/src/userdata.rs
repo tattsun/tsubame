@@ -20,11 +20,11 @@ use crate::args::{Args, Opt, flag, value};
 
 const ENDPOINT: [Opt; 2] = [value("instance", None), value("runtime-dir", None)];
 
-fn spec(extra: &[Opt]) -> Vec<Opt> {
+pub(crate) fn spec(extra: &[Opt]) -> Vec<Opt> {
     ENDPOINT.iter().chain(extra).copied().collect()
 }
 
-fn connect(args: &Args) -> Result<Client, String> {
+pub(crate) fn connect(args: &Args) -> Result<Client, String> {
     let mut endpoint = Endpoint::new();
     if let Some(instance) = args.get("instance") {
         endpoint = endpoint
@@ -46,10 +46,11 @@ fn connect(args: &Args) -> Result<Client, String> {
     Ok(client)
 }
 
-fn explain(error: ClientError) -> String {
+pub(crate) fn explain(error: ClientError) -> String {
     match error {
         ClientError::Connect(TransportError::NotRunning) => "tsubame-host is not running. \
-             The user dictionary and the learning data are kept by the host: start it first"
+             The user dictionary, the learning data and the settings are kept by the host: \
+             start it first"
             .to_string(),
         ClientError::Host(ErrorCode::UserDataUnavailable) => {
             "the running tsubame-host keeps no user data \
@@ -323,28 +324,6 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
         }
         _ => Err("usage: tsubame learning status|on|off|clear".to_string()),
     }
-}
-
-pub fn private(raw: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: tsubame private status|on|off";
-    let command = raw.first().map(String::as_str);
-    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
-    if !args.positional.is_empty() {
-        return Err(USAGE.to_string());
-    }
-    let set = match command {
-        Some("status") => None,
-        Some("on") => Some(true),
-        Some("off") => Some(false),
-        _ => return Err(USAGE.to_string()),
-    };
-    let client = connect(&args)?;
-    if client.protocol_version() < 5 {
-        return Err("the running tsubame-host is too old to have a private mode".to_string());
-    }
-    let on = client.private_mode(set).map_err(explain)?;
-    println!("private mode is {}", if on { "on" } else { "off" });
-    Ok(())
 }
 
 #[cfg(test)]

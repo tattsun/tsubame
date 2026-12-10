@@ -48,7 +48,7 @@ fn main() {
     {
         eprintln!(
             "tsubame-settings is the settings window for Windows. Elsewhere, use the \
-             command-line tool: `tsubame userdict`, `tsubame learning`, `tsubame private`."
+             command-line tool: `tsubame userdict`, `tsubame learning`, `tsubame settings`."
         );
         std::process::exit(2);
     }

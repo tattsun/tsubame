@@ -17,6 +17,7 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{ErrorCode, FixedPhrase, UserEntry, Want};
+use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -388,6 +389,13 @@ fn secure_input_learns_and_stores_nothing() {
     host.shutdown();
 }
 
+/// Whether private mode is on, as the setting says.
+fn private(client: &Client) -> bool {
+    let setting = client.setting(PRIVATE).unwrap();
+    assert_eq!(setting.user_set, setting.value != "off");
+    setting.value == "on"
+}
+
 #[test]
 fn private_mode_covers_every_connection_until_it_is_switched_off() {
     let fixture = Fixture::new();
@@ -404,9 +412,10 @@ fn private_mode_covers_every_connection_until_it_is_switched_off() {
     old.set_reading("さかな", Want::BEST).unwrap();
     old.cancel().unwrap();
 
-    assert!(!settings.private_mode(None).unwrap());
-    assert!(settings.private_mode(Some(true)).unwrap());
-    assert!(other.private_mode(None).unwrap());
+    assert!(!private(&settings));
+    settings.set_setting(PRIVATE, "on").unwrap();
+    assert!(private(&settings));
+    assert!(private(&other));
     // It is not secure input: that stays the business of each connection.
     assert!(!other.user_data().unwrap().secure_input);
 
@@ -423,8 +432,13 @@ fn private_mode_covers_every_connection_until_it_is_switched_off() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(!exists(&fixture, LEARNING_FILE));
 
+    // Not saved with the other settings.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(file(&fixture, "settings.tsv").is_none_or(|text| !text.contains("private")));
+
     // Off again: learning as before.
-    assert!(!settings.private_mode(Some(false)).unwrap());
+    settings.set_setting(PRIVATE, "off").unwrap();
+    assert!(!private(&other));
     commit(&other, "ねこ", "ネコ");
     assert_eq!(best(&other, "ねこ"), "ネコ");
     other.cancel().unwrap();
@@ -433,12 +447,18 @@ fn private_mode_covers_every_connection_until_it_is_switched_off() {
     assert!(!learned.contains('肴') && !learned.contains("ひみつ"));
 
     // In memory only: a host that starts again starts with it off.
-    assert!(settings.private_mode(Some(true)).unwrap());
+    settings.set_setting(PRIVATE, "on").unwrap();
+    // The value is checked like any other.
+    assert!(matches!(
+        settings.set_setting(PRIVATE, "yes"),
+        Err(ClientError::Host(ErrorCode::InvalidSetting))
+    ));
+    assert!(private(&settings));
     drop((settings, other, old));
     first.shutdown();
     let second = host(&fixture);
     let client = fixture.client();
-    assert!(!client.private_mode(None).unwrap());
+    assert!(!private(&client));
     drop(client);
     second.shutdown();
 }

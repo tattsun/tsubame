@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 5: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -70,6 +70,10 @@ pub const MAX_RECONVERT_BYTES: usize = 4096;
 /// Maximum length of the text of a [`Request::Reconvert`], in characters:
 /// the offsets in it are 16-bit.
 pub const MAX_RECONVERT_CHARS: usize = 2048;
+/// Longest name of a user setting (protocol 5).
+pub const MAX_SETTING_NAME_BYTES: usize = 64;
+/// Longest value of a user setting (protocol 5): a table fits.
+pub const MAX_SETTING_VALUE_BYTES: usize = 49_152;
 
 /// Sequence number of messages the host sends without being asked.
 pub const PUSH_SEQ: u32 = 0;
@@ -265,15 +269,20 @@ pub enum Request {
         /// Where it ends; `start` for a caret.
         end: u16,
     },
-    /// Protocol 5. Asks whether private mode is on, and switches it on or
-    /// off first if `set` says so. Private mode is the user's switch for
-    /// the whole host: while it is on, every connection is served as if it
-    /// were in secure input ([`Setting::SecureInput`]). It is kept in the
-    /// host's memory only and is off when the host starts. Replied to with
-    /// [`Reply::PrivateMode`].
-    PrivateMode {
-        /// `Some(on)` to switch it, `None` only to ask.
-        set: Option<bool>,
+    /// Protocol 5. Asks for a setting of the user's (see
+    /// [`crate::settings`]). Replied to with [`Reply::Setting`].
+    GetSetting {
+        /// The setting's name: printable ASCII.
+        name: String,
+    },
+    /// Protocol 5. Changes a setting of the user's, for every connection
+    /// of this host, and saves it. An empty value goes back to the
+    /// default. Replied to with [`Reply::Ack`].
+    SetSetting {
+        /// The setting's name: printable ASCII.
+        name: String,
+        /// The new value.
+        value: String,
     },
 }
 
@@ -318,7 +327,7 @@ impl Request {
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
             Request::Reconvert { .. } => 4,
-            Request::PrivateMode { .. } => 5,
+            Request::GetSetting { .. } | Request::SetSetting { .. } => 5,
         }
     }
 }
@@ -369,9 +378,6 @@ impl fmt::Debug for Request {
                 .finish(),
             Request::UserData => f.write_str("UserData"),
             Request::NeuralStatus => f.write_str("NeuralStatus"),
-            Request::PrivateMode { set } => {
-                f.debug_struct("PrivateMode").field("set", set).finish()
-            }
             Request::SetLearning { on } => f.debug_struct("SetLearning").field("on", on).finish(),
             Request::ClearLearning => f.write_str("ClearLearning"),
             Request::AddEntry(entry) => f.debug_tuple("AddEntry").field(entry).finish(),
@@ -388,6 +394,14 @@ impl fmt::Debug for Request {
                 .field("text", &Size(text))
                 .field("start", start)
                 .field("end", end)
+                .finish(),
+            Request::GetSetting { name } => {
+                f.debug_struct("GetSetting").field("name", name).finish()
+            }
+            Request::SetSetting { name, value } => f
+                .debug_struct("SetSetting")
+                .field("name", name)
+                .field("value", &Size(value))
                 .finish(),
         }
     }
@@ -997,6 +1011,29 @@ impl fmt::Display for ErrorCode {
     }
 }
 
+/// The value of a user setting (protocol 4).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct SettingValue {
+    /// Counts the changes to the user's settings since the host started;
+    /// the same number in two replies means nothing changed in between.
+    /// 0 from a host that keeps no user data.
+    pub generation: u32,
+    /// Whether the user set it. If not, `value` is the default.
+    pub user_set: bool,
+    /// The value.
+    pub value: String,
+}
+
+impl fmt::Debug for SettingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingValue")
+            .field("generation", &self.generation)
+            .field("user_set", &self.user_set)
+            .field("value", &Size(&self.value))
+            .finish()
+    }
+}
+
 /// A message from the host to a frontend: the reply to a request, or a push.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Reply {
@@ -1041,12 +1078,8 @@ pub enum Reply {
     NeuralStatus(NeuralStatus),
     /// Protocol 4. Reply to [`Request::Reconvert`].
     Reconversion(Reconversion),
-    /// Protocol 5. Reply to [`Request::PrivateMode`]: whether private mode
-    /// is on, after the request.
-    PrivateMode {
-        /// On or off.
-        on: bool,
-    },
+    /// Protocol 5. Reply to [`Request::GetSetting`].
+    Setting(SettingValue),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -1071,7 +1104,7 @@ impl fmt::Debug for Reply {
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
             Reply::Reconversion(reconversion) => reconversion.fmt(f),
-            Reply::PrivateMode { on } => f.debug_struct("PrivateMode").field("on", on).finish(),
+            Reply::Setting(setting) => setting.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
