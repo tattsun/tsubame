@@ -915,8 +915,14 @@ admitted the same way. They no longer need to be: the core's search under a
 prefix that contains digits offers the numbers the reading spells itself
 ([special conversions](docs/special-conversions.md#the-neural-lane)), so the
 model's constraint finds a path, in the verifier's session and in the one
-that displays the result. `--no-admit` switches that off as well, for
-results made of dictionary words only.
+that displays the result. Two rules keep what the admission guaranteed. A
+number that the reading spells in kana is accepted only where a word of the
+draft begins: `じゅうに` inside `あすじゅうに` (明日中に) spells twelve, and a
+model that wants a `1` there is not believed. And when the model asked for
+`1` and the search wrote `12`,
+any objection of the model to the `2` counts, however small, and one that
+cannot be followed takes the number back. `--no-admit` switches numbers off
+as well, for results made of dictionary words only.
 
 **Left context.** The text before the cursor goes to the model as it is (the
 last 40 characters) and nowhere else. Milestone 1 tried to use it in the

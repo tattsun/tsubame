@@ -539,15 +539,16 @@ impl<S: Scorer> Verifier<S> {
                 }
                 // A digit where the draft has none asks for a number in
                 // digits, which the search can write wherever the reading
-                // spells one. It is followed only where a word of the draft
-                // begins: `じゅうに` inside `あすじゅうに` (明日中に) spells
-                // twelve, and no model that wants a `1` there is to be
-                // believed.
-                let followed = !is_digit_at(&disagreement.proposal, 0)
-                    || begins_word_or_continues_number(&draft, disagreement.at);
-                if followed
-                    && let Some(candidate) =
-                        self.session.candidates_with_prefix(&constraint, 1).pop()
+                // spells one. Such a number is accepted only where a word of
+                // the draft begins: `じゅうに` inside `あすじゅうに` (明日中に)
+                // spells twelve, and no model that wants a `1` there is to
+                // be believed. (A digit that was typed is another matter:
+                // `税込` for `税込み` before a typed `18` is a choice between
+                // two dictionary words.)
+                let cuts_a_word = is_digit_at(&disagreement.proposal, 0)
+                    && !begins_word_or_continues_number(&draft, disagreement.at);
+                if let Some(candidate) = self.session.candidates_with_prefix(&constraint, 1).pop()
+                    && !(cuts_a_word && spells_number_at(&candidate, disagreement.at))
                 {
                     steps.push(Step {
                         before: std::mem::replace(&mut draft, candidate),
@@ -701,6 +702,21 @@ fn digits_end(text: &str, at: usize) -> usize {
         .char_indices()
         .find(|&(_, c)| !is_digit(c))
         .map_or(text.len(), |(offset, _)| at + offset)
+}
+
+/// Whether the word of `candidate` at byte `at` of its text is a number in
+/// digits that the reading spells out in kana.
+fn spells_number_at(candidate: &Candidate, at: usize) -> bool {
+    let mut start = 0;
+    for segment in &candidate.segments {
+        let end = start + segment.surface.len();
+        if at < end {
+            return segment.surface.chars().next().is_some_and(is_digit)
+                && !segment.reading.chars().next().is_some_and(is_digit);
+        }
+        start = end;
+    }
+    false
 }
 
 /// Whether a word of `draft` begins at byte `at` of its text, or `at` is

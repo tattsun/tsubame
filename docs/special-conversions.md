@@ -267,7 +267,11 @@ same as before. When the model wants digits where the draft has kanji
 prefix search can now follow it: under a prefix that contains digits, the
 half- and full-width forms of the numbers in the reading are words of the
 lattice. This replaces the neural crate's own admission of numerals, which did
-the same for fewer cases with its own number parser. Symbols, dates, emoji and
+the same for fewer cases with its own number parser. The verifier accepts
+such a number only where a word of its draft begins, and takes it back if the
+model objects to any digit of it (`README`, "Words the lattice lacks"), so a
+reading that happens to spell a number inside a word (`じゅうに` in
+`あすじゅうに`, 明日中に) is not turned into one. Symbols, dates, emoji and
 the other kinds are never offered to that search, so the model cannot be
 steered into them. The lane verifies the first candidate only; it does not
 look at the rest of the list, so a special candidate the user picks from it

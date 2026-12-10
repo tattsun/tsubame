@@ -700,12 +700,14 @@ struct DigitInAWord;
 impl Scorer for DigitInAWord {
     fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
         let mut score = Score::default();
-        if request.draft == "夜市" {
-            score.disagreements.push(crate::scorer::Disagreement {
-                at: "夜".len(),
-                proposal: "1".to_string(),
-                margin: 10.0,
-            });
+        for (draft, at) in [("夜市", "夜".len()), ("税込み1", "税込".len())] {
+            if request.draft == draft {
+                score.disagreements.push(crate::scorer::Disagreement {
+                    at,
+                    proposal: "1".to_string(),
+                    margin: 10.0,
+                });
+            }
         }
         Ok(score)
     }
@@ -722,8 +724,8 @@ impl Scorer for DigitInAWord {
 #[test]
 fn a_number_is_not_cut_out_of_a_word_of_the_draft() {
     // `いち` inside `よいち` spells one, and the search could write `夜1`
-    // if asked to. A digit is followed only where a word of the draft
-    // begins.
+    // if asked to. A number the reading spells is accepted only where a
+    // word of the draft begins.
     let mut session = tsubame_core::Session::new(dictionary());
     session.set_reading("よいち");
     let forced = session.candidates_with_prefix("夜1", 1);
@@ -734,6 +736,13 @@ fn a_number_is_not_cut_out_of_a_word_of_the_draft() {
     assert_eq!(result.draft, "夜市");
     assert_eq!(result.text(), "夜市");
     assert_eq!(result.status, Status::Unresolved);
+
+    // A digit that was typed is not such a number: the model's `1` after
+    // `税込` chooses between two dictionary words for `ぜいこみ`.
+    let result = verifier.verify(&request(2, "ぜいこみ1"));
+    assert_eq!(result.draft, "税込み1");
+    assert_eq!(result.text(), "税込1");
+    assert_eq!(result.status, Status::Agreed);
 }
 
 #[test]
