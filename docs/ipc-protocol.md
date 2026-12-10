@@ -578,7 +578,9 @@ reading, without a model.
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
 
 An `ADD_ENTRY` whose reading or word is empty once surrounding white space
-is removed is refused with `InvalidSetting`.
+is removed is refused with `InvalidSetting`, and so is one whose reading
+then starts with `#` or `!`: the host's file would read that line back as
+a comment ([user-data.md](user-data.md)).
 
 Unknown codes must be treated as non-fatal errors of the request.
 

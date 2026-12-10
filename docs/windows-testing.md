@@ -476,9 +476,12 @@ background when you switch to it.
 
 ## Your own words
 
-**Bringing your dictionary over from Google Japanese Input.** In its
-Dictionary Tool choose *Tools → Export*, which writes a text file. Then, in
-an ordinary (not elevated) PowerShell, with tsubame installed:
+**Bringing your dictionary over from Microsoft IME or Google Japanese
+Input.** Write it to a text file first. In Microsoft IME's user dictionary
+tool (IME settings → 学習と辞書 → ユーザー辞書ツールを開く) choose *ツール →
+一覧の出力*; with or without the *Unicode* box ticked, both are read. In
+Google Japanese Input's Dictionary Tool choose *管理 → 選択した辞書をエクスポート*.
+Then, in an ordinary (not elevated) PowerShell, with tsubame installed:
 
 ```powershell
 cd "$env:ProgramFiles\tsubame\tools"
@@ -488,11 +491,17 @@ cd "$env:ProgramFiles\tsubame\tools"
 ```
 
 The words work from the next key on, in every program, without a restart.
-`import` says how many entries it added, which lines it could not read, and
-what it did with parts of speech it does not know (they become nouns).
-Importing the same file twice changes nothing. A file exported by Microsoft's
-input method in the same tab-separated form is read too. The details are in
-[`user-data.md`](user-data.md).
+`import` says which encoding and program it found, how many entries it
+added, which lines it could not read, which of Microsoft IME's
+part-of-speech names it renamed, and what it did with names it does not
+know (they become nouns). Importing the same file twice changes nothing.
+The details are in [`user-data.md`](user-data.md).
+
+**Please try this with a real Microsoft IME export**: nobody working on
+tsubame has seen one. Export once with *Unicode* ticked and once without,
+run `import --dry-run` on each, and report what it prints (it shows counts
+and part-of-speech names, not your words): the encoding it found, and
+whether any line or part of speech was not read.
 
 Why not elevated: an elevated PowerShell talks to the separate host that
 serves elevated programs, and that one keeps no user data.
