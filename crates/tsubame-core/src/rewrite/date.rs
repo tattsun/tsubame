@@ -73,6 +73,28 @@ impl DateTime {
             second,
         })
     }
+
+    /// The moment written as `2026-12-10` (midnight) or
+    /// `2026-12-10T09:30[:00]`: how the programs that run the engine take a
+    /// fixed time on their command lines.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
+        let mut date = date.split('-');
+        let (year, month, day) = (date.next()?, date.next()?, date.next()?);
+        let mut time = time.split(':');
+        let (hour, minute, second) = (time.next()?, time.next()?, time.next().unwrap_or("0"));
+        if date.next().is_some() || time.next().is_some() {
+            return None;
+        }
+        DateTime::new(
+            year.parse().ok()?,
+            month.parse().ok()?,
+            day.parse().ok()?,
+            hour.parse().ok()?,
+            minute.parse().ok()?,
+            second.parse().ok()?,
+        )
+    }
 }
 
 impl Date {
@@ -436,6 +458,32 @@ mod tests {
             hour,
             minute,
             second: 0,
+        }
+    }
+
+    #[test]
+    fn a_moment_is_parsed_as_command_lines_write_it() {
+        let moment = |text| DateTime::parse(text).map(|m| (m.date, m.hour, m.minute, m.second));
+        assert_eq!(moment("2026-12-10"), Some((date(2026, 12, 10), 0, 0, 0)));
+        assert_eq!(
+            moment("2026-12-10T13:05"),
+            Some((date(2026, 12, 10), 13, 5, 0))
+        );
+        assert_eq!(
+            moment("2026-12-10T13:05:59"),
+            Some((date(2026, 12, 10), 13, 5, 59))
+        );
+        for bad in [
+            "",
+            "2026-12",
+            "2026-02-30",
+            "2026-12-10T24:00",
+            "2026-12-10T13",
+            "2026-12-10T13:05:00:00",
+            "2026-12-10-1",
+            "yesterday",
+        ] {
+            assert_eq!(DateTime::parse(bad), None, "{bad}");
         }
     }
 

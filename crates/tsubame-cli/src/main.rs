@@ -121,6 +121,9 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --dump <FILE>     Write one tab-separated line per item to FILE
         --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
+        --now <WHEN>      Convert as if it were this date and time (as for
+                          `convert`), so that きょう offers a date; without
+                          it the benchmark has no clock and offers none
         --neural          Verify every draft with the model and report what is left
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
@@ -293,25 +296,7 @@ impl Clock for LocalClock {
 
 /// `2026-12-10` or `2026-12-10T09:30[:00]`.
 fn parse_moment(text: &str) -> Result<DateTime, String> {
-    let moment = || -> Option<DateTime> {
-        let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
-        let mut date = date.split('-');
-        let (year, month, day) = (date.next()?, date.next()?, date.next()?);
-        let mut time = time.split(':');
-        let (hour, minute, second) = (time.next()?, time.next()?, time.next().unwrap_or("0"));
-        if date.next().is_some() || time.next().is_some() {
-            return None;
-        }
-        DateTime::new(
-            year.parse().ok()?,
-            month.parse().ok()?,
-            day.parse().ok()?,
-            hour.parse().ok()?,
-            minute.parse().ok()?,
-            second.parse().ok()?,
-        )
-    };
-    moment()
+    DateTime::parse(text)
         .ok_or_else(|| format!("`--now` takes YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS], not `{text}`"))
 }
 
@@ -673,6 +658,7 @@ fn hosted_launch(args: &Args, budget_ms: Option<u64>) -> Result<bench::hosted::L
         user_data: false,
         ignore_taught: false,
         seen_at_once: false,
+        now: None,
     })
 }
 
@@ -687,6 +673,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         value("dump", None),
         value("baseline", None),
         value("fail-under", None),
+        value("now", None),
         flag("oracle"),
         flag("model-alone"),
     ];
@@ -696,6 +683,11 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let Some(data) = args.get("data") else {
         return Err("`bench accuracy` needs --data <evaluation_items.json>".to_string());
     };
+    // One moment for every session of this run, and for the host's if the
+    // run goes through one.
+    if let Some(now) = args.get("now") {
+        tsubame_core::rewrite::set_default_clock(Arc::new(FixedClock(parse_moment(now)?)));
+    }
     let floor = match args.get("fail-under") {
         None => None,
         Some(text) => Some(
@@ -738,7 +730,8 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let report = if through_host {
         // No time limit unless one is asked for: the result must not depend
         // on how fast this machine is.
-        let launch = hosted_launch(&args, Some(0))?;
+        let mut launch = hosted_launch(&args, Some(0))?;
+        launch.now = args.get("now").map(str::to_string);
         println!(
             "tsubame accuracy benchmark: {data}, dictionary lane + neural verification, \
              through the engine host"
