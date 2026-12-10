@@ -903,13 +903,20 @@ sentence of the 2,167 in the KNB dev set comes out differently, and one of
 prefers an accepted output, the lattice could produce an accepted output for
 almost every benchmark sentence, so missing words are a small part of the
 errors ([the numbers](#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
-model only when its reading can be *derived* rather than trusted: an Arabic
-numeral whose value the reading spells (`よんじゅうご` → `45`, never `54`), and a
+model only when its reading can be *derived* rather than trusted: a
 dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
 `がけ` after 夜). An admitted word is added to the lattice of that one
 composition and competes like any other word. Everything else the model
 proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
 can be switched off (`--no-admit`).
+
+Digits for a spelled-out number (`よんじゅうご` → `45`, never `54`) used to be
+admitted the same way. They no longer need to be: the core's search under a
+prefix that contains digits offers the numbers the reading spells itself
+([special conversions](docs/special-conversions.md#the-neural-lane)), so the
+model's constraint finds a path, in the verifier's session and in the one
+that displays the result. `--no-admit` switches that off as well, for
+results made of dictionary words only.
 
 **Left context.** The text before the cursor goes to the model as it is (the
 last 40 characters) and nowhere else. Milestone 1 tried to use it in the
@@ -953,7 +960,7 @@ the whole lane: `VerifyRequest` and `Verified` are plain data too.
 **Limits of this milestone.** One CPU instruction level per build, chosen at
 compile time (no run-time dispatch); GPU backends are compiled on macOS only
 and are unmeasured; worker threads are not lowered in priority; words are
-admitted only for numerals and voiced compounds; when the loop runs out of
+admitted only for voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
 policy ([`docs/live-conversion.md`](docs/live-conversion.md)) exists in the
 core and is measured by simulated typing, but the engine host and the
