@@ -15,8 +15,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 // Everything in the Windows package must run on a freshly installed Windows,
-// which has no Visual C++ runtime DLLs: see `.cargo/config.toml`.
-#[cfg(all(windows, target_env = "msvc", not(target_feature = "crt-static")))]
+// which has no Visual C++ runtime DLLs: see `.cargo/config.toml`. (rustdoc
+// is not given the compiler's flags, so it is left out.)
+#[cfg(all(
+    windows,
+    target_env = "msvc",
+    not(target_feature = "crt-static"),
+    not(doc),
+    not(doctest)
+))]
 compile_error!(
     "tsubame's Windows binaries are linked with the static C runtime. It is switched on in \
      .cargo/config.toml; RUSTFLAGS in the environment replaces that setting, so add \

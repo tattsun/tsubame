@@ -35,11 +35,18 @@ function Expect([bool]$Condition, [string]$What) {
 }
 
 # Runs a script the way a tester does, in a PowerShell of its own, and
-# returns its exit code and what it printed.
-function Invoke-Script([string]$Title, [string]$Script, [string[]]$Arguments = @()) {
+# returns its exit code and what it printed. -Restricted: in PowerShell's
+# constrained language mode, which is what an enforced application control
+# policy gives an unsigned script.
+function Invoke-Script([string]$Title, [string]$Script, [string[]]$Arguments = @(), [switch]$Restricted) {
     Write-Host ''
     Write-Host "--- $Title"
-    $lines = @(& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $Script @Arguments)
+    if ($Restricted) {
+        $command = '$ExecutionContext.SessionState.LanguageMode = ''ConstrainedLanguage''; & ''' + $Script + '''; exit $LASTEXITCODE'
+        $lines = @(& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -Command $command)
+    } else {
+        $lines = @(& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $Script @Arguments)
+    }
     $code = $LASTEXITCODE
     foreach ($line in $lines) { Write-Host "    $line" }
     Write-Host "    (exit code $code)"
@@ -114,23 +121,19 @@ Expect-Text $result @('Registering the text service', 'exit code 4', 'Removing w
 Expect-Clean 'afterwards'
 
 # 5. PowerShell restricted, as under an enforced application control
-#    policy. This is PowerShell's own test switch for that mode, not a real
-#    policy: it shows what the scripts print there, not what Windows does to
-#    the DLLs. The package is the one of case 2, so that an installation
-#    that went ahead regardless would still not install anything.
-$installer = New-BrokenPackage 'x64\tsubame_tsf.dll' $NeedsRuntime
-$env:__PSLockdownPolicy = '4'
-try {
-    $result = Invoke-Script 'install.ps1 in a restricted PowerShell' $installer
-    $diagnosis = Invoke-Script 'diagnose.ps1 in a restricted PowerShell' (Join-Path $Package 'diagnose.ps1')
-} finally {
-    Remove-Item Env:\__PSLockdownPolicy
-}
+#    policy. The mode is switched on in the session here; there is no such
+#    policy on this machine. So this shows what the scripts do and print
+#    in that mode, not what Windows does to the DLLs under a real policy.
+#    The package is the one of case 2, so that an installation that went
+#    ahead regardless would still not install anything.
+$result = Invoke-Script 'install.ps1 in a restricted PowerShell' `
+    (New-BrokenPackage 'x64\tsubame_tsf.dll' $NeedsRuntime) -Restricted
 Expect ($result.Code -eq 1) 'the installation fails'
 Expect-Text $result @('cannot be installed on this machine', 'PowerShell language mode: ConstrainedLanguage', 'Smart App Control:')
+Expect ($result.Text.IndexOf('Checking that Windows can load') -lt 0) 'it stops before anything else'
 Expect-Clean 'afterwards'
-Expect ($diagnosis.Code -eq 0) 'diagnose.ps1 runs to its end'
-Expect-Text $diagnosis @('PowerShell language mode: ConstrainedLanguage', '== Registration', '== Trace')
+$result = Invoke-Script 'diagnose.ps1 in a restricted PowerShell' (Join-Path $Package 'diagnose.ps1') -Restricted
+Expect-Text $result @('PowerShell language mode: ConstrainedLanguage', '== Registration', '== Trace', 'debug output: off')
 
 # 6. diagnose.ps1 from the package, nothing installed: what a tester runs
 #    after an installation that failed. An error record in its output is a

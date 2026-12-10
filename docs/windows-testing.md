@@ -7,6 +7,13 @@ runner (edit controls in a test program), and the code was written by an AI
 model that could not run Windows. Real applications are untested. Expect
 problems and please report them.
 
+The first attempt by a person ended at the install script, on a freshly
+installed Windows: `regsvr32 failed ... (exit code 3)`. That build needed the
+Visual C++ runtime, which the build machine had and a new Windows does not.
+Builds from the fix on need nothing but Windows; if you see that message, or
+any other failure of the install script, go to
+[If the installation fails](#if-the-installation-fails).
+
 ## Before you start
 
 **Use a virtual machine or a spare machine**, and take a snapshot (or create a
@@ -14,6 +21,12 @@ restore point) first. An input method is a DLL that Windows loads into every
 program you type in. A bug in it can crash or freeze those programs, including
 the Windows shell. tsubame is built to fail towards "keys pass through as if
 tsubame were not there", but that has not been proven on real applications.
+
+What you need: Windows 11 on a 64-bit Intel or AMD machine (ARM64 is not
+supported yet), and an account that can run PowerShell as administrator.
+**Nothing else has to be installed first**: no Visual C++ redistributable,
+no other runtime. A freshly installed Windows is the case the package is
+built for, and the one worth testing.
 
 What limits the damage, by design:
 
@@ -37,10 +50,16 @@ The build is **not signed**. Code signing is a later decision.
   `-ExecutionPolicy Bypass` as shown below. That applies to that one command
   only.
 * **Smart App Control.** If Smart App Control is *on* (Windows Security → App
-  & browser control), Windows will not load an unsigned DLL and tsubame will
-  simply not work; registration may fail. Do not turn Smart App Control off on
-  a machine you care about just for this: it cannot be turned back on without
-  reinstalling Windows. Use a VM.
+  & browser control), Windows will not load an unsigned DLL and tsubame
+  cannot work. The install script looks before it copies anything, says so
+  and stops; `diagnose.ps1` prints the state too (*on*, *evaluation* or
+  *off*). A freshly installed Windows 11 can start in *evaluation*, which blocks
+  nothing yet but can switch itself to *on* later, and from then on tsubame
+  is not loaded any more. Do not turn Smart App Control off on a machine you
+  care about just for this: it cannot be turned back on without reinstalling
+  Windows. Use a VM. (Nobody has run tsubame on a machine with Smart App
+  Control on; what the scripts print there was only tried by switching
+  PowerShell's restricted mode on by hand, on a machine without it.)
 * **Antivirus.** An unsigned program nobody has seen before, which is loaded
   into other programs and reads the keyboard, is what antivirus heuristics
   look for. A warning from Microsoft Defender or another product is possible.
@@ -63,7 +82,10 @@ The build is **not signed**. Code signing is a later decision.
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   It copies the files to `C:\Program Files\tsubame`, registers the text
+   It first checks that this Windows can load tsubame's DLLs and start its
+   host, and changes nothing if it cannot (see
+   [If the installation fails](#if-the-installation-fails)). Then it copies
+   the files to `C:\Program Files\tsubame`, registers the text
    service for 64-bit and 32-bit programs, and makes the engine host
    (`tsubame-host.exe`, a background program without a window) start when you
    sign in. `-NoAutostart` skips the last part; the text service then starts
@@ -79,6 +101,45 @@ The build is **not signed**. Code signing is a later decision.
    **A** (direct input) or **あ** (Japanese input) next to the clock. A
    program you have not typed Japanese in starts with A, as with the input
    methods you know: press 半角/全角 (or Alt+\`), or click the A.
+
+## If the installation fails
+
+The install script says why, in words, and leaves the machine as it was: if
+the failure comes after it has started copying, it runs `uninstall.ps1`
+itself and then lists what is still there, if anything ("Nothing of tsubame
+is left on this machine" is the normal ending). What the messages mean and
+what to do:
+
+| The script says | It means | What to do |
+|---|---|---|
+| `regsvr32 failed for ...\tsubame_tsf.dll (exit code 3)` and nothing else | The package is from before the fix (built from a commit older than the one that added `check-load.ps1`): its files need the Visual C++ runtime. | Download a newer build. To use that old package anyway, install Microsoft's *Visual C++ Redistributable*, both x64 and x86. |
+| `It needs VCRUNTIME140.dll` (or `MSVCP140.dll`, `api-ms-win-crt-...`), `which this Windows does not have` | The same, in a newer package: it was built wrongly. CI is meant to make this impossible. | Report it with the output of `diagnose.ps1`. |
+| `It needs <another>.dll, which this Windows does not have` | tsubame uses a part of Windows that this edition or version lacks. | Report it, with the Windows version (`diagnose.ps1` prints it). |
+| `Windows error 4551` or `1260` (or another), `a policy of this machine refusing the file`; or `Smart App Control: ON`; or `PowerShell language mode: ConstrainedLanguage` | Smart App Control, App Control for Business or AppLocker does not let unsigned code run. | Nothing to fix in tsubame until it is signed. Use a machine or VM without that policy; do not switch Smart App Control off on a machine you care about. |
+| `Wrong architecture` | A file is in the place of the one for the other kind of program, or the machine is not x64. | Extract the zip again, keeping `x64` and `x86` as they are. |
+| `Windows error 225`, `the antivirus program refusing the file` | The antivirus removed or blocked a file. | Its history says which; a VM without that product, or an exclusion for the package directory, if you accept that. |
+| `exit code 5 ... DllRegisterServer reported an error` | The DLL was loaded and could not write its registration. | Report it with the output of `diagnose.ps1`. |
+
+After a failure, run **`diagnose.ps1` from the extracted package** (the
+installed copy is gone) and include its output in the report:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\diagnose.ps1
+```
+
+Its section *Can Windows load it* has the state of Smart App Control,
+whether PowerShell is restricted, whether the Visual C++ runtime DLLs are
+present (tsubame does not need them; on a fresh Windows they are absent),
+and for each of tsubame's DLLs whether Windows loads it here, with the
+Windows error and the name of a missing DLL if not. `check-load.ps1` is the
+script that finds this out; it can be run on its own (its first lines say
+how). If Windows blocked a file by policy, Event Viewer has the details
+under *Applications and Services Logs → Microsoft → Windows → CodeIntegrity
+→ Operational*.
+
+Should the script stop in a way that leaves something behind (it says what),
+`uninstall.ps1` from the same package removes it; it is safe to run on a
+partial installation and more than once.
 
 ## What to try
 
@@ -275,12 +336,14 @@ contain any: they are states, counts and timings.
 
 * `powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"`
   prints the state of the installation: Windows version, the installed files
-  and their hashes, registration, your keyboard list, whether the host runs
+  and their hashes, whether Windows can load them (and Smart App Control's
+  state), registration, your keyboard list, whether the host runs
   and what it answers, and how large your user dictionary and the learning
   data are (sizes and numbers of entries, never the entries). No elevation
   needed, and run it without: an elevated PowerShell sees the host of
   elevated programs. Read the output before posting it: it contains the
-  language tags of your language list.
+  language tags of your language list. It also runs from the extracted
+  package when nothing is installed, or after an installation that failed.
 * Debug output from inside applications: in an elevated PowerShell run
   `diagnose.ps1 -Trace On`, restart the program you are looking at, and watch
   with a debug-output viewer such as Sysinternals DebugView (Capture → Capture
