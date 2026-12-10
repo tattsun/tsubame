@@ -286,7 +286,7 @@ against each other:
 
 Measured through the host on the dev set (`tsubame bench learning
 --through-host`: every author's sentences in order, each converted,
-verified, scored and then committed as the author wrote it; a CI run of
+verified, scored and then committed as the author wrote it; CI runs of
 the pull request that put the lane into the host):
 
 | | Top-1 | Against | Fixed | Broken | Net |
@@ -323,8 +323,7 @@ What this says, and does not:
 * The third rule was tested for what it does, not for what it gains: the
   simulation commits right after the verified conversion arrives, and
   counts it as seen.
-* The rows with verification and learning are from one run. This
-  measurement found a fault in the third rule: the host recorded a
+* This measurement found a fault in the third rule: the host recorded a
   verified conversion as told to the frontend only after it had written
   the update, so a commit that arrived in between (the simulation's commit,
   when the host's thread was slow to come back) was not compared with it.
@@ -332,8 +331,9 @@ What this says, and does not:
   for verification and learning, and 1270 and 1271 without the second
   rule; the rows without learning or without verification were the same
   in every run. The host now records it before writing, and a test commits
-  the moment each update arrives. Whether the figures now repeat exactly
-  from run to run is what the next runs show; the pull request records it.
+  the moment each update arrives. The two runs since, on two different
+  processors, agree in every figure of the table: evidence that the
+  figures now repeat, from two runs.
 
 ## Limits, and what is wrong with this design
 
