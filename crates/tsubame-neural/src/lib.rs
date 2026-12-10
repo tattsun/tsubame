@@ -61,8 +61,8 @@
 //! let revision = 7;
 //! lane.submit(VerifyRequest {
 //!     revision,
-//!     left_context: String::new(),
 //!     reading: "きょうは".to_string(),
+//!     ..VerifyRequest::default()
 //! });
 //! // Later, from the event loop:
 //! if let Some(result) = lane.try_recv() {
@@ -102,4 +102,6 @@ pub use scorer::{
     Canceller, CompleteRequest, Completion, Disagreement, Score, ScoreError, ScoreRequest, Scorer,
     Usage,
 };
-pub use verify::{AdmittedWord, Lattice, Status, Verified, Verifier, VerifyOptions, VerifyRequest};
+pub use verify::{
+    AdmittedWord, Clock, Lattice, Status, Verified, Verifier, VerifyOptions, VerifyRequest,
+};

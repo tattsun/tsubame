@@ -65,6 +65,7 @@ fn verify_request(reading: &str) -> VerifyRequest {
         revision: 1,
         left_context: String::new(),
         reading: reading.to_string(),
+        ..VerifyRequest::default()
     }
 }
 

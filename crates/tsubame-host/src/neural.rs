@@ -792,6 +792,10 @@ impl NeuralLane {
                 revision: job.generation,
                 left_context: job.request.position.left_context().to_string(),
                 reading: job.request.reading,
+                // Nothing is locked and the request brings no budget of
+                // its own: both belong to the display policy, which the
+                // host does not run yet. The verifier's budget applies.
+                ..VerifyRequest::default()
             };
             let began = Instant::now();
             verifier

@@ -7,8 +7,10 @@ pub mod ipc;
 pub mod knbc;
 pub mod latency;
 pub mod learning;
+pub mod live;
 pub mod machine;
 pub mod neural;
+pub mod simmodel;
 pub mod stats;
 pub mod typing;
 

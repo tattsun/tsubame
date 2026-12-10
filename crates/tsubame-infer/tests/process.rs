@@ -235,6 +235,7 @@ mod with_runtime {
                 revision: 1,
                 left_context: String::new(),
                 reading: reading.to_string(),
+                ..VerifyRequest::default()
             };
             let (a, b) = (through.verify(&request), direct.verify(&request));
             assert_eq!(

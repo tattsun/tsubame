@@ -9,7 +9,7 @@ use tsubame_neural::{
 };
 
 /// Options shared by every command that can run the neural lane.
-pub const OPTIONS: [Opt; 11] = [
+pub const OPTIONS: [Opt; 14] = [
     flag("neural"),
     value("model", Some('m')),
     value("model-name", None),
@@ -21,6 +21,9 @@ pub const OPTIONS: [Opt; 11] = [
     value("min-margin", None),
     flag("no-carry"),
     flag("no-admit"),
+    flag("no-rollback"),
+    value("settled-kana", None),
+    value("time-budget", None),
 ];
 
 pub const USAGE: &str = "\
@@ -38,6 +41,10 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
         --min-margin <X>      Ignore disagreements weaker than X nats [default: 1]
         --no-carry            Do not start from the previous keystroke's result
         --no-admit            Never accept a word the dictionary does not have
+        --no-rollback         At a dead end, keep the constraints that led to it
+        --settled-kana <N>    Remember a dead end for later keys only if it lies N
+                              kana before the end of the reading; `never` [default: 12]
+        --time-budget <MS>    Start no forward pass after this long [default: none]
 ";
 
 /// Any scorer, behind one type.
@@ -111,6 +118,17 @@ impl Config {
                 .ok_or_else(|| format!("`--min-margin` expects a number >= 0, got `{text}`"))?;
         }
         verify.carry = !args.flag("no-carry");
+        verify.rollback = !args.flag("no-rollback");
+        match args.get("settled-kana") {
+            None => {}
+            Some("never") => verify.settled_kana = usize::MAX,
+            Some(_) => verify.settled_kana = args.number("settled-kana", 12)?,
+        }
+        if args.get("time-budget").is_some() {
+            verify.time_budget = Some(std::time::Duration::from_millis(
+                args.number("time-budget", 0)? as u64,
+            ));
+        }
         if args.flag("no-admit") {
             verify.admission = Admission::OFF;
         }

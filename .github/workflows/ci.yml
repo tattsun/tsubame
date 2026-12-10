@@ -145,6 +145,15 @@ jobs:
         run: |
           target/release/tsubame bench latency --data data/ajimee/evaluation_items.json \
             | tee latency.txt
+      # What a typist would see under each display policy when there is no
+      # model (docs/live-conversion.md): simulated typing on a virtual clock,
+      # so the numbers do not depend on the runner. Fails if converted text
+      # ever goes back to kana. With the model: the neural job below, and
+      # the "Live conversion study" workflow for the full tables.
+      - name: Display policies (dictionary lane only)
+        run: |
+          target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+            --items 60 --pace 120,bursty | tee display.txt
       # The larger evaluation set (docs/evaluation.md). Deriving it fails if
       # the result is not the reference set, so everyone measures the same
       # items. The dev half runs every time, with a floor. The held-out half
@@ -187,6 +196,10 @@ jobs:
             echo '### Latency (shared CI runner; expect noise)'
             echo '```'
             cat latency.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### Display policies, dictionary lane only (simulated typing)'
+            echo '```'
+            cat display.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Summary (KNB corpus evaluation set)
@@ -351,7 +364,9 @@ jobs:
         run: |
           target/release/tsubame bench accuracy --data data/eval/knbc-heldout.json \
             --neural --summary | tee neural-knbc-heldout.txt
-      - name: Typing simulation (time to the verified result, cache reuse, churn)
+      # Ends with the display simulation: the presets of the display policy
+      # with the model at the speed of the reference machine.
+      - name: Typing simulation (time to the verified result, cache reuse, display policies)
         if: runner.os == 'Linux'
         run: |
           target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
