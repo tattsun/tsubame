@@ -98,13 +98,13 @@ jobs:
       - name: Clippy (x64 and x86)
         run: |
           for target in x86_64-pc-windows-msvc i686-pc-windows-msvc; do
-            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc \
+            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc -p tsubame-settings \
               --all-targets --locked --target "$target" -- -D warnings
           done
-      - name: "Build (x64: text service, probe, host, command-line tool)"
+      - name: "Build (x64: text service, probe, host, command-line tool, settings program)"
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc \
-            -p tsubame-tsf -p tsubame-host -p tsubame-cli
+            -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
       # The inference program: the only C++ in the package (llama.cpp, from
@@ -170,7 +170,7 @@ jobs:
           x86=target/i686-pc-windows-msvc/release
           arm64=target/aarch64-pc-windows-msvc/release
           mkdir -p "$out"/{x64,x86,tools/x86,licenses,docs,unsupported/arm64}
-          cp "$x64/tsubame-host.exe" "$x64/tsubame-infer.exe" data/tsubame.dic "$out/"
+          cp "$x64/tsubame-host.exe" "$x64/tsubame-infer.exe" "$x64/tsubame-settings.exe" data/tsubame.dic "$out/"
           # The list of models the programs accept, with the address and the
           # SHA-256 fetch-model.ps1 downloads and checks. The model itself
           # is not in the package.
@@ -313,6 +313,17 @@ jobs:
             if ($LASTEXITCODE) { Write-Host "profile not registered in the $view-bit view"; exit 1 }
           }
 
+      # The welcome (the offer to import another input method's dictionary)
+      # is started by the text service the first time it is used, and would
+      # appear in the middle of the typing tests. It is tested on its own
+      # further down.
+      - name: Mark the welcome as seen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          New-Item -Path 'HKCU:\Software\tsubame' -Force | Out-Null
+          New-ItemProperty -Path 'HKCU:\Software\tsubame' -Name 'WelcomeShown' -PropertyType DWord -Value 1 -Force | Out-Null
+
       # The end-to-end test: real edit controls, synthesized key presses, the
       # installed DLL, the real host (which the DLL has to start itself) and
       # the full dictionary. See crates/tsubame-tsf/src/bin/probe.rs.
@@ -393,6 +404,34 @@ jobs:
               exit 1
             }
           }
+      # The settings program as installed: each window opened the way a user
+      # gets to it, at the integrity level of an ordinary program, driven
+      # with the messages its own controls send, checked through the engine
+      # host and with UI Automation (accessible names), and photographed at
+      # 100% and, if the runner's display lets itself be set there, 200%.
+      # The probe above has already opened word registration with Ctrl+F7
+      # and the settings from the mode button's menu. See
+      # crates/tsubame-settings/src/bin/check.rs.
+      - name: "The settings program: each window, through the host, with screenshots"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $links = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\tsubame\*.lnk" -ErrorAction SilentlyContinue)
+          Write-Host "Start menu: $($links.Count) shortcut(s)"
+          if ($links.Count -ne 3) { Write-Host 'the installer did not put the three shortcuts in the Start menu'; exit 1 }
+          & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
+              --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
+              --uia "$PWD\scripts\ci-uia-names.ps1" --scale 200 |
+            Tee-Object -FilePath evidence\settings-check.txt
+          $code = $LASTEXITCODE
+          $lines = @(Get-Content evidence\settings-check.txt | Where-Object { $_ -match '^check: ' })
+          $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
+          if ($code) { exit 1 }
+
       # The neural lane as installed: no model at first (checked above), then
       # the model fetched by the script a tester runs, then typing through
       # the installed host, which starts the installed inference program
@@ -491,6 +530,7 @@ jobs:
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\models") { Write-Host 'the model is still installed'; exit 1 }
           if (Get-Process -Name 'tsubame-infer' -ErrorAction SilentlyContinue) { Write-Host 'an inference process is still running'; exit 1 }
           if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'the firewall rules are still there'; exit 1 }
+          if (Test-Path -LiteralPath "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\tsubame") { Write-Host 'the Start menu folder is still there'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0
 

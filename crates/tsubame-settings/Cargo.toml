@@ -26,6 +26,14 @@ build = "build.rs"
 name = "tsubame-settings"
 path = "src/main.rs"
 
+[[bin]]
+# Opens each window as a user gets to it, checks what it shows and does
+# through the engine host, and takes screenshots. For CI on the Windows
+# runner; not in the package (it adds and removes made-up words, and may
+# change the display scale for a while).
+name = "tsubame-settings-check"
+path = "src/bin/check.rs"
+
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
@@ -34,11 +42,18 @@ tsubame-ipc = { path = "../tsubame-ipc" }
 # Microsoft's raw bindings, already used by tsubame-ipc and the text
 # service: plain Win32, nothing else.
 windows-sys = { version = "0.101", features = [
+    # The display configuration: for tsubame-settings-check only, which sets
+    # the display scale for its screenshots.
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    # Starting itself at medium integrity: tsubame-settings-check only.
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    # PrintWindow, for the screenshots of tsubame-settings-check.
+    "Win32_Storage_Xps",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

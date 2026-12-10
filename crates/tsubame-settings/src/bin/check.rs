@@ -1,0 +1,1453 @@
+//! `tsubame-settings-check`: opens each window of the settings program the
+//! way a user gets to it, checks what it shows and what it does through the
+//! engine host, checks that the controls have accessible names (UI
+//! Automation, through a PowerShell script), and saves screenshots.
+//!
+//! For CI on the Windows runner, after installation
+//! (`docs/windows-testing.md`). It is not in the package: it changes the
+//! user dictionary (adds made-up words and removes them again), the mark
+//! that the welcome was shown, and with `--scale` the display scale, which
+//! it puts back at the end.
+//!
+//! ```text
+//! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
+//!                        [--uia <script.ps1>] [--scale <percent>]
+//!                        [--integrity medium]
+//! ```
+//!
+//! `--integrity medium` makes an elevated checker start itself again at the
+//! integrity level of an ordinary program and report that run's result: the
+//! runner's shell is elevated, and an elevated program talks to a different
+//! engine host, which keeps no user data.
+//!
+//! The windows are driven with messages, as their own controls would send
+//! them (`WM_COMMAND` for a button, `BM_SETCHECK` then `WM_COMMAND` for a
+//! check box, `WM_SETTEXT` for a field), never with the mouse: what is
+//! checked is what the windows do, not where things are on the screen. The
+//! screenshots are for people to look at.
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("tsubame-settings-check only does something on Windows");
+    std::process::exit(2);
+}
+
+#[cfg(windows)]
+fn main() {
+    std::process::exit(check::main());
+}
+
+#[cfg(windows)]
+mod check {
+    use core::ptr::{null, null_mut};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use tsubame_ipc::client::Client;
+    use tsubame_ipc::transport::Endpoint;
+    use tsubame_settings::host::{UserDataHost, connect};
+    use tsubame_settings::text::{Lang, T};
+    use windows_sys::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, HANDLE, HWND, LPARAM, LUID, LocalFree, RECT,
+    };
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ChangeDisplaySettingsExW,
+        CreateCompatibleBitmap, CreateCompatibleDC, DEVMODEW, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetDC, GetDIBits, ReleaseDC,
+        SRCCOPY, SelectObject,
+    };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+        GetTokenInformation, PSID, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+    };
+    use windows_sys::Win32::Storage::Xps::PrintWindow;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
+        PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BM_GETCHECK, BM_SETCHECK, EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem,
+        GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDOK,
+        IsWindowVisible, PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+    };
+
+    const LANG: Lang = Lang::Ja;
+
+    /// List view: the number of rows.
+    const LVM_GETITEMCOUNT: u32 = 0x1004;
+
+    // Control identifiers of the windows (crates/tsubame-settings/src/win).
+    const SETTINGS_NEURAL_STATE: i32 = 91;
+    const WORD_WORD: i32 = 101;
+    const WORD_READING: i32 = 102;
+    const WORD_STATUS: i32 = 105;
+    const DICTIONARY_SEARCH: i32 = 101;
+    const DICTIONARY_LIST: i32 = 103;
+    const IMPORT_SUMMARY: i32 = 103;
+    const IMPORT_STATUS: i32 = 105;
+    const IMPORT_START: i32 = 106;
+
+    /// Made-up test data: a word as if selected in an application, and its
+    /// reading.
+    const SELECTED_WORD: &str = "鶺鴒堂";
+    const SELECTED_READING: &str = "せきれいどう";
+
+    /// A made-up export of Microsoft IME's user dictionary tool, in the
+    /// format it writes (UTF-16 with a byte order mark, CRLF).
+    const MSIME_EXPORT: &str = "!Microsoft IME Dictionary Tool\r\n\
+        !Version:\r\n\
+        !Format:WORDLIST\r\n\
+        !User Dictionary Name: (left out)\r\n\
+        !Output File Name: (left out)\r\n\
+        !DateTime: 2026/12/10 10:00:00\r\n\
+        \r\n\
+        つばめどう\t燕堂\t名詞\r\n\
+        かお\t(^_^)\t顔文字\r\n\
+        ふるい\t古語\tナ変動詞\r\n";
+
+    /// Everything the checker adds, removed again at the end.
+    const ADDED: [(&str, &str); 4] = [
+        (SELECTED_READING, SELECTED_WORD),
+        ("つばめどう", "燕堂"),
+        ("かお", "(^_^)"),
+        ("ふるい", "古語"),
+    ];
+
+    /// The display scales Windows offers, in its order.
+    const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+    fn t(text: T) -> &'static str {
+        text.get(LANG)
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    fn sleep(duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    /// Polls `condition` until it holds or `timeout` has passed.
+    fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+        let until = Instant::now() + timeout;
+        loop {
+            if condition() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The title of a top-level window.
+    fn title_of(window: HWND) -> String {
+        let mut buffer = [0u16; 256];
+        // SAFETY: the buffer is as long as announced.
+        let len = unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+        String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+    }
+
+    /// The visible top-level window of process `pid` titled `title`.
+    fn window_of(pid: u32, title: &str) -> Option<HWND> {
+        struct Search {
+            pid: u32,
+            title: String,
+            found: HWND,
+        }
+        unsafe extern "system" fn each(window: HWND, data: LPARAM) -> i32 {
+            // SAFETY: `data` is the search below, alive during EnumWindows.
+            let search = unsafe { &mut *(data as *mut Search) };
+            let mut owner = 0;
+            // SAFETY: a window handle EnumWindows gave; the out-pointer is
+            // valid.
+            unsafe { GetWindowThreadProcessId(window, &mut owner) };
+            // SAFETY: as above.
+            if owner == search.pid
+                && unsafe { IsWindowVisible(window) } != 0
+                && title_of(window) == search.title
+            {
+                search.found = window;
+                return 0;
+            }
+            1
+        }
+        let mut search = Search {
+            pid,
+            title: title.to_string(),
+            found: null_mut(),
+        };
+        // SAFETY: the callback only uses the search, which outlives the call.
+        unsafe { EnumWindows(Some(each), (&raw mut search) as LPARAM) };
+        (!search.found.is_null()).then_some(search.found)
+    }
+
+    /// Sends a message to a window of another process, giving up after a
+    /// few seconds if it hangs.
+    fn send(window: HWND, message: u32, wparam: usize, lparam: LPARAM) -> Option<usize> {
+        let mut result = 0usize;
+        // SAFETY: the system marshals the messages used here (text,
+        // commands, check states, counts) between processes; pointers in
+        // them are valid for the call.
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                window,
+                message,
+                wparam,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                10_000,
+                &mut result,
+            )
+        };
+        (ok != 0).then_some(result)
+    }
+
+    fn item(window: HWND, id: i32) -> HWND {
+        // SAFETY: a lookup; a window that has gone gives null.
+        unsafe { GetDlgItem(window, id) }
+    }
+
+    fn text_of(control: HWND) -> String {
+        if control.is_null() {
+            return String::new();
+        }
+        let len = send(control, WM_GETTEXTLENGTH, 0, 0).unwrap_or(0).min(8192);
+        let mut buffer = vec![0u16; len + 1];
+        let copied = send(
+            control,
+            WM_GETTEXT,
+            buffer.len(),
+            buffer.as_mut_ptr() as LPARAM,
+        )
+        .unwrap_or(0)
+        .min(len);
+        String::from_utf16_lossy(&buffer[..copied])
+    }
+
+    fn set_text(control: HWND, text: &str) {
+        let text = wide(text);
+        send(control, WM_SETTEXT, 0, text.as_ptr() as LPARAM);
+    }
+
+    /// What a click on button `id` sends to its dialog.
+    fn click(window: HWND, id: i32) {
+        let button = item(window, id);
+        // BN_CLICKED is 0: the high word stays empty.
+        send(window, WM_COMMAND, id as u16 as usize, button as LPARAM);
+    }
+
+    /// The control of `class` whose text is `text`.
+    fn control_by_text(window: HWND, class: &str, text: &str) -> HWND {
+        let (class, text) = (wide(class), wide(text));
+        // SAFETY: NUL-terminated strings; a window that has gone gives null.
+        unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), text.as_ptr()) }
+    }
+
+    fn is_checked(control: HWND) -> bool {
+        send(control, BM_GETCHECK, 0, 0) == Some(BST_CHECKED as usize)
+    }
+
+    /// What a click on a check box does: the box changes, then the dialog
+    /// hears of it.
+    fn toggle(window: HWND, control: HWND) {
+        let state = if is_checked(control) {
+            BST_UNCHECKED
+        } else {
+            BST_CHECKED
+        };
+        send(control, BM_SETCHECK, state as usize, 0);
+        // SAFETY: a lookup on a window handle.
+        let id = unsafe { GetDlgCtrlID(control) };
+        send(window, WM_COMMAND, id as u16 as usize, control as LPARAM);
+    }
+
+    /// The rectangle a window shows on screen, without the invisible
+    /// borders Windows adds for resizing.
+    fn visible_rect(window: HWND) -> RECT {
+        let mut rect = RECT::default();
+        // SAFETY: the out-pointers are valid for their sizes.
+        unsafe {
+            if DwmGetWindowAttribute(
+                window,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&raw mut rect).cast(),
+                size_of::<RECT>() as u32,
+            ) < 0
+            {
+                GetWindowRect(window, &mut rect);
+            }
+        }
+        rect
+    }
+
+    /// Saves a picture of `window` as a 24-bit BMP. The window draws itself
+    /// into it (`PrintWindow`), so it need not be in front.
+    fn screenshot(window: HWND, path: &Path) -> Result<(i32, i32), String> {
+        // SAFETY: plain GDI calls on objects created and released here; the
+        // pixel buffer has the size the header announces.
+        unsafe {
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            let visible = visible_rect(window);
+            let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+            if width <= 0 || height <= 0 {
+                return Err("the window has no size".into());
+            }
+            let screen = GetDC(null_mut());
+            let memory = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let previous = SelectObject(memory, bitmap);
+            if PrintWindow(window, memory, PW_RENDERFULLCONTENT) == 0 {
+                BitBlt(
+                    memory, 0, 0, width, height, screen, frame.left, frame.top, SRCCOPY,
+                );
+            }
+            SelectObject(memory, previous);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    // Negative: the first row is the top one.
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 24,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let stride = ((width * 3 + 3) & !3) as usize;
+            let mut pixels = vec![0u8; stride * height as usize];
+            let lines = GetDIBits(
+                memory,
+                bitmap,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(null_mut(), screen);
+            if lines == 0 {
+                return Err("the picture could not be read".into());
+            }
+            // Only the part that is visible on screen.
+            let left = (visible.left - frame.left).clamp(0, width);
+            let top = (visible.top - frame.top).clamp(0, height);
+            let right = (visible.right - frame.left).clamp(left, width);
+            let bottom = (visible.bottom - frame.top).clamp(top, height);
+            let (out_width, out_height) = (right - left, bottom - top);
+            let out_stride = ((out_width * 3 + 3) & !3) as usize;
+            let mut out = vec![0u8; out_stride * out_height as usize];
+            // BMP rows go from the bottom up.
+            for row in 0..out_height as usize {
+                let from = (top as usize + row) * stride + left as usize * 3;
+                let to = (out_height as usize - 1 - row) * out_stride;
+                out[to..to + out_width as usize * 3]
+                    .copy_from_slice(&pixels[from..from + out_width as usize * 3]);
+            }
+            let mut file = Vec::with_capacity(54 + out.len());
+            file.extend_from_slice(b"BM");
+            file.extend_from_slice(&(54 + out.len() as u32).to_le_bytes());
+            file.extend_from_slice(&0u32.to_le_bytes());
+            file.extend_from_slice(&54u32.to_le_bytes());
+            file.extend_from_slice(&40u32.to_le_bytes());
+            file.extend_from_slice(&out_width.to_le_bytes());
+            file.extend_from_slice(&out_height.to_le_bytes());
+            file.extend_from_slice(&1u16.to_le_bytes());
+            file.extend_from_slice(&24u16.to_le_bytes());
+            file.extend_from_slice(&[0u8; 24]);
+            file.extend_from_slice(&out);
+            std::fs::write(path, file).map_err(|error| error.to_string())?;
+            Ok((out_width, out_height))
+        }
+    }
+
+    // -- The welcome mark ---------------------------------------------------
+
+    const WELCOME_KEY: &str = "Software\\tsubame";
+    const WELCOME_VALUE: &str = "WelcomeShown";
+
+    fn welcome_shown() -> bool {
+        let (key, name) = (wide(WELCOME_KEY), wide(WELCOME_VALUE));
+        let mut value = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: NUL-terminated strings; a DWORD buffer with its size.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut value).cast(),
+                &mut size,
+            )
+        };
+        status == 0 && value != 0
+    }
+
+    fn forget_welcome() {
+        let (key, name) = (wide(WELCOME_KEY), wide(WELCOME_VALUE));
+        // SAFETY: NUL-terminated strings.
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+    }
+
+    // -- Integrity ------------------------------------------------------------
+
+    /// The integrity level of this process: 0x2000 medium, 0x3000 high.
+    fn integrity_level() -> Option<u32> {
+        let mut buffer = [0usize; 16];
+        // SAFETY: the buffer is writable for the size passed and aligned for
+        // the structure; the SID read is the one the system wrote into it.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut used = 0;
+            let read = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &mut used,
+            );
+            CloseHandle(token);
+            if read == 0 {
+                return None;
+            }
+            let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+            let count = *GetSidSubAuthorityCount(label.Label.Sid);
+            (count > 0).then(|| *GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
+        }
+    }
+
+    /// Starts this program again with `arguments` at medium integrity,
+    /// writing to the same output, and returns its exit code. As the probe
+    /// of the text service does (crates/tsubame-tsf/src/bin/probe.rs).
+    fn run_at_medium_integrity(arguments: &[String]) -> i32 {
+        let Ok(exe) = std::env::current_exe() else {
+            return 2;
+        };
+        let mut command = format!("\"{}\" --integrity is-medium", exe.display());
+        for argument in arguments {
+            // Paths may contain spaces; nothing here contains a quote.
+            command.push_str(&format!(" \"{argument}\""));
+        }
+        let mut command = wide(&command);
+        // SAFETY: every pointer passed points to a live local of the right
+        // type; handles are checked before use and closed once; the SID is
+        // freed after its last use.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                &mut token,
+            ) == 0
+            {
+                println!("check: FAILED  could not open the process token");
+                return 1;
+            }
+            let mut copy: HANDLE = null_mut();
+            let duplicated = DuplicateTokenEx(
+                token,
+                0,
+                null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut copy,
+            );
+            CloseHandle(token);
+            if duplicated == 0 {
+                println!("check: FAILED  could not duplicate the process token");
+                return 1;
+            }
+            let mut sid: PSID = null_mut();
+            if ConvertStringSidToSidW(wide("S-1-16-8192").as_ptr(), &mut sid) == 0 {
+                CloseHandle(copy);
+                return 1;
+            }
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: sid,
+                    // SE_GROUP_INTEGRITY
+                    Attributes: 0x20,
+                },
+            };
+            let lowered = SetTokenInformation(
+                copy,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
+            );
+            LocalFree(sid);
+            if lowered == 0 {
+                println!("check: FAILED  could not lower the integrity level of the token");
+                CloseHandle(copy);
+                return 1;
+            }
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut info = PROCESS_INFORMATION::default();
+            let created = CreateProcessAsUserW(
+                copy,
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                0,
+                null(),
+                null(),
+                &startup,
+                &mut info,
+            );
+            CloseHandle(copy);
+            if created == 0 {
+                println!(
+                    "check: FAILED  could not start again at medium integrity: {}",
+                    std::io::Error::last_os_error()
+                );
+                return 1;
+            }
+            println!("check: running again at medium integrity, as an ordinary program would");
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let mut code = 1u32;
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+            code as i32
+        }
+    }
+
+    // -- The display scale ----------------------------------------------------
+
+    #[repr(C)]
+    struct ScaleGet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        min: i32,
+        current: i32,
+        max: i32,
+    }
+
+    #[repr(C)]
+    struct ScaleSet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        scale: i32,
+    }
+
+    /// The source of the first active display: adapter and source number.
+    fn display_source() -> Option<(LUID, u32)> {
+        let (mut paths, mut modes) = (0u32, 0u32);
+        // SAFETY: the arrays have the sizes the first call returned.
+        unsafe {
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != 0 {
+                return None;
+            }
+            let mut path_info = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+            let mut mode_info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+            if QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut paths,
+                path_info.as_mut_ptr(),
+                &mut modes,
+                mode_info.as_mut_ptr(),
+                null_mut(),
+            ) != 0
+            {
+                return None;
+            }
+            path_info
+                .first()
+                .map(|path| (path.sourceInfo.adapterId, path.sourceInfo.id))
+        }
+    }
+
+    /// The scales the display allows, as indexes into `SCALES`: the
+    /// recommended one, the current one, the largest. Not documented by
+    /// Microsoft; this is how the Settings app's own requests are known to
+    /// be laid out (packet type -3), and it is checked against what the
+    /// windows report.
+    fn scale_range() -> Option<(LUID, u32, usize, usize, usize)> {
+        let (adapter, source) = display_source()?;
+        let mut packet = ScaleGet {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: -3,
+                size: size_of::<ScaleGet>() as u32,
+                adapterId: adapter,
+                id: source,
+            },
+            min: 0,
+            current: 0,
+            max: 0,
+        };
+        // SAFETY: the packet starts with its header and has the size it
+        // says.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut packet.header) } != 0 {
+            return None;
+        }
+        let recommended = packet.min.unsigned_abs() as usize;
+        let at = |relative: i32| recommended.checked_add_signed(relative as isize);
+        Some((
+            adapter,
+            source,
+            recommended,
+            at(packet.current)?,
+            at(packet.max)?.min(SCALES.len() - 1),
+        ))
+    }
+
+    /// Sets the display scale to `percent`. Returns whether the display
+    /// accepted it.
+    fn set_scale(percent: u32) -> bool {
+        let Some((adapter, source, recommended, _, max)) = scale_range() else {
+            return false;
+        };
+        let Some(index) = SCALES.iter().position(|&scale| scale == percent) else {
+            return false;
+        };
+        if index > max {
+            return false;
+        }
+        let packet = ScaleSet {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: -4,
+                size: size_of::<ScaleSet>() as u32,
+                adapterId: adapter,
+                id: source,
+            },
+            scale: index as i32 - recommended as i32,
+        };
+        // SAFETY: as in `scale_range`.
+        unsafe { DisplayConfigSetDeviceInfo(&packet.header) == 0 }
+    }
+
+    fn current_scale() -> Option<u32> {
+        scale_range().map(|(_, _, _, current, _)| SCALES[current])
+    }
+
+    fn largest_scale() -> Option<u32> {
+        scale_range().map(|(_, _, _, _, max)| SCALES[max])
+    }
+
+    /// The current display mode, and the largest one the display offers.
+    fn display_modes() -> Option<(DEVMODEW, DEVMODEW)> {
+        let empty = || DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let mut current = empty();
+        // SAFETY: the structures are initialized with their size.
+        unsafe {
+            if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut current) == 0 {
+                return None;
+            }
+            let mut largest = current;
+            let mut index = 0;
+            loop {
+                let mut mode = empty();
+                if EnumDisplaySettingsW(null(), index, &mut mode) == 0 {
+                    break;
+                }
+                let area =
+                    |mode: &DEVMODEW| u64::from(mode.dmPelsWidth) * u64::from(mode.dmPelsHeight);
+                if mode.dmBitsPerPel == current.dmBitsPerPel && area(&mode) > area(&largest) {
+                    largest = mode;
+                }
+                index += 1;
+            }
+            Some((current, largest))
+        }
+    }
+
+    /// Puts the display back as it was when dropped.
+    struct DisplayRestore {
+        scale: Option<u32>,
+        mode_changed: bool,
+    }
+
+    impl Drop for DisplayRestore {
+        fn drop(&mut self) {
+            if let Some(scale) = self.scale {
+                let back = set_scale(scale);
+                println!("check: note    display/restore: the scale is {scale}% again: {back}");
+            }
+            if self.mode_changed {
+                // SAFETY: null asks for the mode stored in the registry,
+                // which this program never changed.
+                let result =
+                    unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) };
+                println!(
+                    "check: note    display/restore: the display mode is the stored one again: {}",
+                    result == 0
+                );
+            }
+        }
+    }
+
+    // -- The checks -------------------------------------------------------------
+
+    struct Opened {
+        child: Child,
+        window: HWND,
+    }
+
+    impl std::fmt::Debug for Opened {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Opened").finish_non_exhaustive()
+        }
+    }
+
+    #[derive(Debug)]
+    struct Check {
+        program: PathBuf,
+        out: PathBuf,
+        uia: Option<PathBuf>,
+        failures: Vec<String>,
+        /// Appended to the names of screenshots (`-200` at 200%).
+        suffix: String,
+    }
+
+    impl Check {
+        fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
+            if ok {
+                println!("check: ok      {name}: {}", detail.as_ref());
+            } else {
+                println!("check: FAILED  {name}: {}", detail.as_ref());
+                self.failures.push(name.to_string());
+            }
+        }
+
+        fn note(&self, name: &str, detail: impl AsRef<str>) {
+            println!("check: note    {name}: {}", detail.as_ref());
+        }
+
+        fn start(&self, args: &[&str], stdin: Option<&str>) -> std::io::Result<Child> {
+            let mut command = Command::new(&self.program);
+            command
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+            let mut child = command.spawn()?;
+            if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+                pipe.write_all(text.as_bytes())?;
+            }
+            Ok(child)
+        }
+
+        /// Starts the program with `args` and waits for its window.
+        fn open(
+            &mut self,
+            name: &str,
+            args: &[&str],
+            stdin: Option<&str>,
+            title: &str,
+        ) -> Option<Opened> {
+            let started = Instant::now();
+            let mut child = match self.start(args, stdin) {
+                Ok(child) => child,
+                Err(error) => {
+                    self.check(
+                        &format!("{name}/open"),
+                        false,
+                        format!("could not start: {error}"),
+                    );
+                    return None;
+                }
+            };
+            let pid = child.id();
+            let mut window = None;
+            let shown = wait_for(Duration::from_secs(30), || {
+                window = window_of(pid, title);
+                window.is_some()
+            });
+            let exited = child.try_wait().ok().flatten();
+            self.check(
+                &format!("{name}/open"),
+                shown,
+                format!(
+                    "`{}` showed its window in {} ms{}",
+                    args.join(" "),
+                    started.elapsed().as_millis(),
+                    match exited {
+                        Some(status) if !shown => format!(" (it ended: {status})"),
+                        _ => String::new(),
+                    }
+                ),
+            );
+            if !shown {
+                let _ = child.kill();
+                return None;
+            }
+            let window = window?;
+            // Let it finish drawing.
+            sleep(Duration::from_millis(500));
+            Some(Opened { child, window })
+        }
+
+        fn shoot(&mut self, opened: &Opened, picture: &str) {
+            let path = self
+                .out
+                .join(format!("settings-{picture}{}.bmp", self.suffix));
+            // SAFETY: a query on a window handle.
+            let dpi = unsafe { GetDpiForWindow(opened.window) };
+            match screenshot(opened.window, &path) {
+                Ok((width, height)) => self.note(
+                    &format!("{picture}/screenshot"),
+                    format!(
+                        "{} ({width}x{height} pixels, the window reports {dpi} dpi = {}%)",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        dpi * 100 / 96
+                    ),
+                ),
+                Err(error) => self.check(&format!("{picture}/screenshot"), false, error),
+            }
+        }
+
+        /// Asks UI Automation what the window's controls are called, as a
+        /// screen reader would, and checks that none is nameless.
+        fn names(&mut self, opened: &Opened, name: &str) {
+            let Some(script) = &self.uia else {
+                return;
+            };
+            let powershell = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            let output = Command::new(powershell)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(script)
+                .args(["-Window", &(opened.window as usize).to_string()])
+                .stdin(Stdio::null())
+                .output();
+            let output = match output {
+                Ok(output) if output.status.success() => output,
+                Ok(output) => {
+                    self.check(
+                        &format!("{name}/accessible-names"),
+                        false,
+                        format!(
+                            "the UI Automation script failed ({}): {}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        ),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.check(
+                        &format!("{name}/accessible-names"),
+                        false,
+                        error.to_string(),
+                    );
+                    return;
+                }
+            };
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let path = self
+                .out
+                .join(format!("settings-{name}{}-uia.txt", self.suffix));
+            let _ = std::fs::write(&path, &text);
+            // Type, automation id, keyboard-focusable, enabled, name.
+            let mut controls = 0;
+            let mut nameless = Vec::new();
+            for line in text.lines() {
+                let fields: Vec<&str> = line.split('\t').collect();
+                let [kind, id, _focusable, _enabled, label] = fields[..] else {
+                    continue;
+                };
+                if matches!(
+                    kind,
+                    "Button" | "CheckBox" | "Edit" | "ComboBox" | "List" | "Group" | "RadioButton"
+                ) {
+                    controls += 1;
+                    if label.trim().is_empty() {
+                        nameless.push(format!("{kind} {id}"));
+                    }
+                }
+            }
+            self.check(
+                &format!("{name}/accessible-names"),
+                controls > 0 && nameless.is_empty(),
+                format!(
+                    "{controls} control(s) seen by UI Automation, without a name: {} ({})",
+                    if nameless.is_empty() {
+                        "none".to_string()
+                    } else {
+                        nameless.join(", ")
+                    },
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            );
+        }
+
+        /// Closes the window as its close box would and waits for the
+        /// program to end.
+        fn close(&mut self, mut opened: Opened, name: &str) {
+            // SAFETY: a posted message; a window that has gone ignores it.
+            unsafe { PostMessageW(opened.window, WM_CLOSE, 0, 0) };
+            let mut status = None;
+            let ended = wait_for(Duration::from_secs(10), || {
+                status = opened.child.try_wait().ok().flatten();
+                status.is_some()
+            });
+            self.check(
+                &format!("{name}/close"),
+                ended && status.is_some_and(|s| s.success()),
+                format!("the program ended when the window was closed: {ended} ({status:?})"),
+            );
+            if !ended {
+                let _ = opened.child.kill();
+            }
+        }
+
+        /// The user's engine host, through the settings model's interface
+        /// (the client's own methods of the same names answer differently).
+        fn host(&self) -> Option<Box<dyn UserDataHost>> {
+            let mut client = None;
+            wait_for(Duration::from_secs(20), || {
+                client = connect(&Endpoint::new()).ok();
+                client.is_some()
+            });
+            client.map(|client: Client| Box::new(client) as Box<dyn UserDataHost>)
+        }
+
+        // -- The windows ------------------------------------------------------
+
+        fn welcome(&mut self) {
+            let empty = self
+                .host()
+                .and_then(|host| host.entries().ok())
+                .is_none_or(|entries| entries.is_empty());
+            if !empty {
+                self.note(
+                    "welcome",
+                    "the user dictionary is not empty: the welcome is not offered then",
+                );
+            }
+            forget_welcome();
+            let Some(opened) = self.open("welcome", &["first-run"], None, t(T::FirstRunTitle))
+            else {
+                return;
+            };
+            // SAFETY: a query.
+            let foreground = unsafe { GetForegroundWindow() };
+            self.check(
+                "welcome/no-focus",
+                foreground != opened.window,
+                format!(
+                    "the welcome did not take the focus (it waits in the taskbar): {}",
+                    foreground != opened.window
+                ),
+            );
+            self.check(
+                "welcome/marked",
+                welcome_shown(),
+                format!("the mark that it was shown is set: {}", welcome_shown()),
+            );
+            self.shoot(&opened, "welcome");
+            self.names(&opened, "welcome");
+            self.close(opened, "welcome");
+
+            // A second start shows nothing and ends.
+            match self.start(&["first-run"], None) {
+                Ok(mut child) => {
+                    let mut status = None;
+                    let ended = wait_for(Duration::from_secs(15), || {
+                        status = child.try_wait().ok().flatten();
+                        status.is_some()
+                    });
+                    let shown = window_of(child.id(), t(T::FirstRunTitle)).is_some();
+                    self.check(
+                        "welcome/once",
+                        ended && !shown,
+                        format!(
+                            "started again, it ended without a window: {}",
+                            ended && !shown
+                        ),
+                    );
+                    if !ended {
+                        let _ = child.kill();
+                    }
+                }
+                Err(error) => self.check("welcome/once", false, error.to_string()),
+            }
+        }
+
+        fn settings(&mut self) {
+            let Some(opened) = self.open("settings", &[], None, t(T::SettingsTitle)) else {
+                return;
+            };
+            let window = opened.window;
+            let neural = text_of(item(window, SETTINGS_NEURAL_STATE));
+            self.check(
+                "settings/neural",
+                !neural.trim().is_empty(),
+                format!(
+                    "the state of the neural lane is shown: {}",
+                    neural.replace(['\r', '\n'], " ")
+                ),
+            );
+            let host = self.host();
+            let learning = control_by_text(window, "Button", t(T::LearningToggle));
+            let status = host.as_ref().and_then(|host| host.status().ok());
+            self.check(
+                "settings/learning",
+                !learning.is_null()
+                    && status
+                        .as_ref()
+                        .is_some_and(|status| status.learning == is_checked(learning)),
+                format!(
+                    "the learning box shows what the host says: {:?} / {:?}",
+                    (!learning.is_null()).then(|| is_checked(learning)),
+                    status.as_ref().map(|status| status.learning)
+                ),
+            );
+            let private = control_by_text(window, "Button", t(T::PrivateModeToggle));
+            if private.is_null() || host.is_none() {
+                self.check(
+                    "settings/private-mode",
+                    false,
+                    "no private mode box, or no host",
+                );
+            } else if let Some(host) = &host {
+                let before = host.private_mode(None).ok();
+                toggle(window, private);
+                let on = host.private_mode(None).ok();
+                self.shoot(&opened, "settings-private");
+                toggle(window, private);
+                let off = host.private_mode(None).ok();
+                self.check(
+                    "settings/private-mode",
+                    before == Some(false) && on == Some(true) && off == Some(false),
+                    format!(
+                        "the box switches private mode in the host: before {before:?}, after one click \
+                         {on:?}, after two {off:?}"
+                    ),
+                );
+            }
+            self.shoot(&opened, "settings");
+            self.names(&opened, "settings");
+            self.close(opened, "settings");
+
+            if let Some(opened) = self.open(
+                "settings-dark",
+                &["--theme", "dark"],
+                None,
+                t(T::SettingsTitle),
+            ) {
+                self.shoot(&opened, "settings-dark");
+                self.close(opened, "settings-dark");
+            }
+        }
+
+        fn word(&mut self) {
+            let Some(opened) = self.open(
+                "word",
+                &["word", "--selection-from-stdin"],
+                Some(SELECTED_WORD),
+                t(T::WordTitle),
+            ) else {
+                return;
+            };
+            let window = opened.window;
+            let word = text_of(item(window, WORD_WORD));
+            let reading = text_of(item(window, WORD_READING));
+            self.check(
+                "word/selection",
+                word == SELECTED_WORD && reading.is_empty(),
+                format!(
+                    "the selection passed on standard input is the word ({}), the reading is \
+                     left to the user ({})",
+                    word == SELECTED_WORD,
+                    reading.is_empty()
+                ),
+            );
+            set_text(item(window, WORD_READING), SELECTED_READING);
+            sleep(Duration::from_millis(200));
+            self.shoot(&opened, "word");
+            self.names(&opened, "word");
+            click(window, IDOK);
+            let status = text_of(item(window, WORD_STATUS));
+            let registered = self
+                .host()
+                .and_then(|host| host.entries().ok())
+                .is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.word == SELECTED_WORD && entry.reading == SELECTED_READING
+                    })
+                });
+            self.check(
+                "word/register",
+                registered && status == t(T::Registered),
+                format!(
+                    "registering adds the word to the user dictionary: {registered}; the window \
+                     says so: {}",
+                    status == t(T::Registered)
+                ),
+            );
+            self.shoot(&opened, "word-registered");
+            self.close(opened, "word");
+        }
+
+        fn dictionary(&mut self, theme: Option<&str>) {
+            let mut args = vec!["dictionary"];
+            let name = if let Some(theme) = theme {
+                args.extend(["--theme", theme]);
+                "dictionary-dark"
+            } else {
+                "dictionary"
+            };
+            let Some(opened) = self.open(name, &args, None, t(T::DictionaryTitle)) else {
+                return;
+            };
+            let window = opened.window;
+            let list = item(window, DICTIONARY_LIST);
+            let rows = || send(list, LVM_GETITEMCOUNT, 0, 0).unwrap_or(usize::MAX);
+            let entries = self
+                .host()
+                .and_then(|host| host.entries().ok())
+                .map_or(usize::MAX, |entries| entries.len());
+            if theme.is_none() {
+                let all = rows();
+                let search = item(window, DICTIONARY_SEARCH);
+                set_text(search, "せきれい");
+                let found = wait_for(Duration::from_secs(3), || rows() == 1);
+                set_text(search, "zzz");
+                let none = wait_for(Duration::from_secs(3), || rows() == 0);
+                set_text(search, "");
+                let back = wait_for(Duration::from_secs(3), || rows() == all);
+                self.check(
+                    "dictionary/list",
+                    all == entries && entries > 0 && found && none && back,
+                    format!(
+                        "the list has as many rows as the user dictionary has entries ({all} / \
+                         {entries}); searching narrows it to the one word: {found}, to nothing: \
+                         {none}, and back: {back}"
+                    ),
+                );
+                self.names(&opened, name);
+            }
+            self.shoot(&opened, name);
+            self.close(opened, name);
+        }
+
+        fn import(&mut self) {
+            let file = std::env::temp_dir().join("tsubame-check-msime-export.txt");
+            let mut bytes = vec![0xFF, 0xFE];
+            for unit in MSIME_EXPORT.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            if let Err(error) = std::fs::write(&file, bytes) {
+                self.check("import/file", false, error.to_string());
+                return;
+            }
+            let path = file.to_string_lossy().into_owned();
+            let Some(opened) = self.open("import", &["import", &path], None, t(T::ImportTitle))
+            else {
+                return;
+            };
+            let window = opened.window;
+            let summary = text_of(item(window, IMPORT_SUMMARY));
+            self.check(
+                "import/summary",
+                !summary.trim().is_empty(),
+                format!(
+                    "the window describes the file: {}",
+                    summary.replace(['\r', '\n'], " ")
+                ),
+            );
+            self.shoot(&opened, "import");
+            self.names(&opened, "import");
+            let start = item(window, IMPORT_START);
+            click(window, IMPORT_START);
+            let done = wait_for(Duration::from_secs(30), || {
+                text_of(start) == t(T::ImportStart)
+                    && !text_of(item(window, IMPORT_STATUS)).is_empty()
+            });
+            let status = text_of(item(window, IMPORT_STATUS));
+            let imported = self
+                .host()
+                .and_then(|host| host.entries().ok())
+                .is_some_and(|entries| entries.iter().any(|entry| entry.word == "燕堂"));
+            self.check(
+                "import/run",
+                done && imported,
+                format!(
+                    "the import finished: {done}; its words are in the user dictionary: \
+                     {imported}; the window says: {}",
+                    status.replace(['\r', '\n'], " ")
+                ),
+            );
+            self.shoot(&opened, "import-done");
+            self.close(opened, "import");
+            let _ = std::fs::remove_file(&file);
+        }
+
+        /// The windows again at another display scale, for the pictures.
+        fn at_scale(&mut self, percent: u32) {
+            let before = current_scale();
+            let mut restore = DisplayRestore {
+                scale: None,
+                mode_changed: false,
+            };
+            if largest_scale().is_some_and(|largest| largest < percent) {
+                // The display is too small for that scale: Windows offers
+                // larger scales on larger displays.
+                if let Some((current, largest)) = display_modes()
+                    && largest.dmPelsWidth > current.dmPelsWidth
+                {
+                    // SAFETY: a mode the display listed; 0 changes it for
+                    // now, not in the registry.
+                    let result = unsafe {
+                        ChangeDisplaySettingsExW(null(), &largest, null_mut(), 0, null())
+                    };
+                    restore.mode_changed = result == 0;
+                    self.note(
+                        "display/mode",
+                        format!(
+                            "{}x{} -> {}x{}: {}",
+                            current.dmPelsWidth,
+                            current.dmPelsHeight,
+                            largest.dmPelsWidth,
+                            largest.dmPelsHeight,
+                            if result == 0 {
+                                "changed".to_string()
+                            } else {
+                                format!("refused ({result})")
+                            }
+                        ),
+                    );
+                    sleep(Duration::from_secs(2));
+                }
+            }
+            let set = set_scale(percent);
+            if set {
+                restore.scale = before;
+            }
+            sleep(Duration::from_secs(3));
+            let now = current_scale();
+            self.note(
+                "display/scale",
+                format!(
+                    "asked for {percent}%: {}; the display was at {before:?}%, is at {now:?}%, \
+                     allows up to {:?}%",
+                    if set { "accepted" } else { "refused" },
+                    largest_scale()
+                ),
+            );
+            if !set || now != Some(percent) {
+                self.note(
+                    "display/scale",
+                    format!(
+                        "no pictures at {percent}%: the display of this machine does not go there"
+                    ),
+                );
+                return;
+            }
+            self.suffix = format!("-{percent}");
+            if let Some(opened) = self.open("settings", &[], None, t(T::SettingsTitle)) {
+                // SAFETY: a query on a window handle.
+                let dpi = unsafe { GetDpiForWindow(opened.window) };
+                self.check(
+                    &format!("scale-{percent}/dpi"),
+                    dpi * 100 / 96 == percent,
+                    format!(
+                        "the settings window was made for {dpi} dpi ({}%)",
+                        dpi * 100 / 96
+                    ),
+                );
+                self.shoot(&opened, "settings");
+                self.names(&opened, "settings");
+                self.close(opened, "settings");
+            }
+            if let Some(opened) = self.open("word", &["word"], None, t(T::WordTitle)) {
+                self.shoot(&opened, "word");
+                self.close(opened, "word");
+            }
+            self.dictionary(None);
+            if let Some(opened) = self.open("import", &["import"], None, t(T::ImportTitle)) {
+                self.shoot(&opened, "import");
+                self.close(opened, "import");
+            }
+            self.suffix.clear();
+            drop(restore);
+        }
+
+        /// Removes what the checks added, and leaves private mode off.
+        fn clean_up(&mut self) {
+            let Some(host) = self.host() else {
+                self.check("cleanup", false, "no host to clean up with");
+                return;
+            };
+            let mut removed = 0;
+            for (reading, word) in ADDED {
+                removed += host.remove(reading, word).unwrap_or(0);
+            }
+            let off = host.private_mode(Some(false)).ok();
+            let left = host
+                .entries()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|entry| {
+                            ADDED
+                                .iter()
+                                .any(|(r, w)| entry.reading == *r && entry.word == *w)
+                        })
+                        .count()
+                })
+                .unwrap_or(usize::MAX);
+            self.check(
+                "cleanup",
+                left == 0 && off == Some(false),
+                format!("{removed} test entries removed, {left} left; private mode off: {off:?}"),
+            );
+        }
+    }
+
+    pub fn main() -> i32 {
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        let mut program = None;
+        let mut out = None;
+        let mut uia = None;
+        let mut scale = None;
+        let mut medium = false;
+        let mut expect_medium = false;
+        let mut passed_on = Vec::new();
+        for pair in arguments.chunks(2) {
+            let [option, value] = pair else {
+                return usage();
+            };
+            match option.as_str() {
+                "--program" => program = Some(PathBuf::from(value)),
+                "--out" => out = Some(PathBuf::from(value)),
+                "--uia" => uia = Some(PathBuf::from(value)),
+                "--scale" => match value.parse::<u32>() {
+                    Ok(percent) => scale = Some(percent),
+                    Err(_) => return usage(),
+                },
+                "--integrity" if value == "medium" => {
+                    medium = true;
+                    continue;
+                }
+                "--integrity" if value == "is-medium" => {
+                    expect_medium = true;
+                    continue;
+                }
+                _ => return usage(),
+            }
+            passed_on.extend([option.clone(), value.clone()]);
+        }
+        let (Some(program), Some(out)) = (program, out) else {
+            return usage();
+        };
+        if medium {
+            return run_at_medium_integrity(&passed_on);
+        }
+        // SAFETY: before any window; screenshots and sizes in real pixels.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ = std::fs::create_dir_all(&out);
+        let mut check = Check {
+            program,
+            out,
+            uia,
+            failures: Vec::new(),
+            suffix: String::new(),
+        };
+        let level = integrity_level();
+        check.check(
+            "setup/integrity",
+            !expect_medium || level == Some(0x2000),
+            format!(
+                "this process runs at integrity level {} (0x2000 medium)",
+                level.map_or("unknown".into(), |level| format!("{level:#x}"))
+            ),
+        );
+        check.note(
+            "setup/display",
+            format!(
+                "the display scale is {:?}%, up to {:?}%",
+                current_scale(),
+                largest_scale()
+            ),
+        );
+        // Whatever an earlier run left.
+        if let Some(host) = check.host() {
+            for (reading, word) in ADDED {
+                let _ = host.remove(reading, word);
+            }
+            let _ = host.private_mode(Some(false));
+        }
+
+        check.welcome();
+        check.settings();
+        check.word();
+        check.dictionary(None);
+        check.dictionary(Some("dark"));
+        check.import();
+        if let Some(percent) = scale {
+            check.at_scale(percent);
+        }
+        check.clean_up();
+
+        if check.failures.is_empty() {
+            println!("check: all checks passed");
+            0
+        } else {
+            println!(
+                "check: {} check(s) FAILED: {}",
+                check.failures.len(),
+                check.failures.join(", ")
+            );
+            1
+        }
+    }
+
+    fn usage() -> i32 {
+        eprintln!(
+            "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
+             [--uia <script.ps1>] [--scale <percent>] [--integrity medium]"
+        );
+        2
+    }
+}
