@@ -997,8 +997,10 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   * with bold and italic characters in the selection, an unchanged commit
     and a cancel through the reading leave every character's format and
     the control's undo history as they were, and a change of one phrase
-    leaves the other phrase's formatting alone. A changed reconversion is
-    not recorded in this control's undo history (reported, the control's
+    leaves the other phrase's formatting alone. A change of the same
+    length is not recorded in this control's undo history; one that makes
+    the text longer only in part: one undo removes the added characters
+    alone, and the history before it is gone (reported, the control's
     decision).
 
   In the plain edit control nothing is reconverted and nothing changes.
@@ -1153,7 +1155,8 @@ Stated plainly, for whoever reviews this:
   character is written over the one it stands for in an application that
   keeps the replaced character's format (the probe's rich edit control);
   other editors are untried, and in that control a changed reconversion
-  cannot be undone.
+  cannot be undone (one that makes the text longer only partly, leaving
+  text that was never there).
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
   which further threads get direct input. Idle connections should be

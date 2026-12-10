@@ -416,7 +416,7 @@ You need:
 * a keyboard with the 変換 key (a Japanese 106/109 layout). Microsoft IME
   also reconverts with Windows key + /; the other two need 変換.
 
-**Prepare the text** (again before each of the three cases below):
+**Prepare the text** (again before each of the four cases below):
 
 1. In a new document, type `日本語を話す` with any input method and commit
    it. Switch to direct input (半角/全角) and type `x` right after it. The
@@ -447,6 +447,12 @@ phrase being converted, press Space or ↓ until another word is chosen
 (`離す`, `放す`), and press Enter. Is `日本語を` formatted as before, and the
 `x`? What formatting does the new word have? Press Ctrl+Z once and note
 what comes back (the text, and its formatting); then once more.
+
+**Case 4, changed to something longer.** Prepare again, press 変換, press →,
+press F7 (`話す` becomes `ハナス`), and press Enter. Press Ctrl+Z once and
+note the text and its formatting, then once more. (In the CI probe's rich
+edit control with tsubame, the first Ctrl+Z removed the `ス` alone, and the
+second did nothing.)
 
 **What to report**, for each input method and editor: in each case the
 formatting of the characters afterwards (for example "`本` bold, `語`

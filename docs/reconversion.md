@@ -291,11 +291,17 @@ rich edit control (undoing with `EM_UNDO`, what Ctrl+Z does there):
   adds nothing to the undo history and leaves what was there: the next
   Ctrl+Z takes back the edit made before the reconversion, and nothing
   else;
-* a reconversion committed with a phrase changed is **not recorded at
-  all**: Ctrl+Z cannot bring the original back, and takes back the edit
-  made before it instead. The same control does record an ordinary typed
-  word as one step. (Whether a change that makes the text longer is
-  recorded, the probe prints as a note, `reconvert-changed-longer-undo`.)
+* a reconversion committed with a phrase changed for one of the same
+  length is **not recorded at all**: Ctrl+Z cannot bring the original
+  back, and takes back the edit made before it instead. The same control
+  does record an ordinary typed word as one step;
+* one that makes the text longer is **recorded only in part**: with `話す`
+  written as `ハナス` (F7), one Ctrl+Z removed the added `ス` alone and left
+  `ハナ`, which was never in the document, and the edit made before the
+  reconversion could no longer be undone (a note of the probe's,
+  `reconvert-changed-longer-undo`, not a check). A change that makes the
+  text shorter was not tried, nor how the version before this change fared
+  here;
 * a text service's write outside a composition is not recorded either.
 
 Why the control leaves a changed reconversion out could not be found in
@@ -365,8 +371,11 @@ and italic; ARM64. What a person should try is in
   text by another rule (for example the character before it) can still
   lose formatting where the reading was shown. Untried outside the probe.
 * **A changed reconversion cannot be undone** in the probe's rich edit
-  control: the control records no undo step for it (above). Nothing the
-  framework offers a text service changes that.
+  control: the control records no undo step for a change of the same
+  length, and for a longer one only the added characters, which one
+  Ctrl+Z removes on their own, leaving text that was never there, while
+  the history before it is lost (above). Nothing the framework offers a
+  text service changes that.
 * **`QueryRange` says "yes" without reading.** An application can be told
   yes, and then `Reconvert` finds nothing to take and does nothing.
 * **The host is asked inside the edit session.** The application's
