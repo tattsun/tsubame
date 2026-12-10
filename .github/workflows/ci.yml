@@ -185,6 +185,14 @@ jobs:
             --fail-under-gain 2.5 | tee learning-knbc-dev.txt
           target/release/tsubame bench context --data data/eval/knbc-dev.json \
             | tee context-knbc-dev.txt
+      # Reverse lookup, which reconversion starts from (docs/reconversion.md):
+      # the text of every dev item read back to its reading. Dev only, like
+      # everything above. Fails if fewer readings than the floor come out
+      # exactly right.
+      - name: Reverse lookup (KNB corpus, dev)
+        run: |
+          target/release/tsubame bench reverse --data data/eval/knbc-dev.json \
+            --fail-under 82 | tee reverse-knbc-dev.txt
       - name: Summary
         if: always()
         run: |
@@ -218,6 +226,10 @@ jobs:
             echo '### Learning from commits, KNB corpus dev set'
             echo '```'
             cat learning-knbc-dev.txt context-knbc-dev.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### Reverse lookup (reconversion), KNB corpus dev set'
+            echo '```'
+            cat reverse-knbc-dev.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
