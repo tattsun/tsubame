@@ -20,8 +20,12 @@ Composition	ON	IMEOn
 Composition	OFF	IMEOff
 Conversion	ON	IMEOn
 Conversion	OFF	IMEOff
-DirectInput	Henkan	IMEOn
-DirectInput	Shift Henkan	IMEOn
+# 変換: in direct input, Japanese input on and the selection, if any,
+# reconverted; with nothing typed, reconversion of the selection or of the
+# phrase at the caret, as in Microsoft's template.
+DirectInput	Henkan	IMEOnAndReconvertSelection
+DirectInput	Shift Henkan	IMEOnAndReconvertSelection
+Precomposition	Henkan	Reconvert
 Precomposition	Space	InsertSpace
 Precomposition	Ctrl Backspace	Undo
 # Input modes: the keys of Microsoft's "Microsoft IME" key template.

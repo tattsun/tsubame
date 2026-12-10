@@ -236,21 +236,21 @@ while kana are being typed (dotted underline), "converting" after Space
 | symbols (`?` `!` `(` …) | start typing | the full-width symbol (`？`); `-` `,` `.` `[` `]` `/` `~` give `ー` `、` `。` `「` `」` `・` `〜` | as letters do |
 | a capital letter (Shift) | start a Latin word | start a Latin word: from here on keys are typed as they are (`Windows11`), until the text is committed or the cursor moves; after two capitals or more (`PC`) a small letter is kana again | as letters do |
 | Space | a full-width space (Shift+Space: an ordinary one) | convert | next candidate (Shift+Space: previous); the second press opens the list |
-| 変換 | | convert | next candidate |
+| 変換 | reconvert (再変換): the selection, or with nothing selected the phrase at the cursor, becomes a conversion again | convert | next candidate |
 | Tab, Shift+Tab | | | next, previous candidate |
 | ↑ ↓, PageUp, PageDown | | | move in the candidate list, a page at a time |
 | ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
 | Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
 | Enter (Ctrl+M) | | commit what is shown | commit what is shown |
-| Esc | | discard | close the list; again: back to kana; again: discard |
+| Esc | | discard | close the list; again: back to kana; again: discard (after a reconversion: the original text is back) |
 | Backspace (Ctrl+H) | | delete what is in front of the cursor | back to kana |
 | Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
 | F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
 | F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
 | 無変換 | katakana mode, then half-width katakana, then hiragana | katakana, then half-width katakana, then hiragana | the same, for the focused phrase |
 | 半角/全角, Alt+\` | switch between Japanese and direct input | | |
-| 変換, in direct input | switch Japanese input on | | |
+| 変換, in direct input | switch Japanese input on; a selection is reconverted as well | | |
 | ひらがな (カタカナ/ひらがな key) | hiragana mode | the same; what was typed is shown in hiragana | the same |
 | Shift+ひらがな | katakana mode | the same; what was typed is shown in katakana | the same |
 | 英数 | hiragana ↔ direct input | | |
@@ -341,50 +341,77 @@ milestone; nobody has seen any of it on a real machine.
    Backspace): the next time, the old first candidate should be back.
    `tools\tsubame.exe learning status` shows how much was learned.
 
+**Reconversion (再変換)**
+
+18. **A selection.** Commit something (`kyouhaharedesu` Space Enter), select
+    it with the mouse or Shift+←, and press 変換. It should become a
+    conversion that reads exactly the same, with the candidate list open.
+    Choose another candidate, Enter: only what was selected changes.
+19. **Escape, three times**, instead: the list closes, the reading shows in
+    kana, and the text is back as it was. Is anything lost, doubled, or
+    moved? In a rich editor (WordPad, Word, a webmail editor) select
+    **bold or coloured** text: does it keep its formatting when you Escape
+    or commit it unchanged?
+20. **Only the cursor.** Put the cursor inside a word and press 変換: that
+    phrase alone should be taken. Then put it between two phrases: tsubame
+    takes the one before. Which does Microsoft IME take? And Windows key +
+    / (Microsoft IME's other reconversion key): what does it do with
+    tsubame?
+21. **Where it should not do anything**: a password field (the key must
+    change nothing), a selection over two lines, a selection that includes
+    a picture, an old-style text box (the Run dialog's, for example; there
+    the key does nothing yet). If a program offers reconversion in a menu
+    of its own, try that too.
+22. **Nothing learned by looking.** `tools\tsubame.exe learning status`,
+    then reconvert something and press Escape three times, and reconvert
+    something and press Enter without changing it: the number of things
+    learned must not change. Change a phrase and commit: then it may grow.
+    In a private browser window it must not change at all.
+
 **Places**
 
-18. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
-19. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
+23. **Notepad**: `nihongo` Space Enter → 日本語. A long sentence.
+24. **A browser** (Edge, Chrome, Firefox): a text field on a page, the address
     bar, a rich editor (webmail, a document editor).
-20. **Windows Terminal** and the classic console window (`conhost`).
-21. **A password field** (a web login form, the Windows credential prompt):
+25. **Windows Terminal** and the classic console window (`conhost`).
+26. **A password field** (a web login form, the Windows credential prompt):
     typing must go in as plain letters, with no composition.
-22. **A private/InPrivate browser window**: should work normally, and
+27. **A private/InPrivate browser window**: should work normally, and
     nothing you choose there should be learned (check with `learning
     status` before and after).
-23. **The first key in a new place**: click into a text field (or Alt+Tab to
+28. **The first key in a new place**: click into a text field (or Alt+Tab to
     another program) and type at once, in Japanese input. The first letter
     must not come out as a plain letter. This was a defect; if you see it,
     say in which program.
-24. **An elevated program** (an administrator PowerShell, Registry Editor's
+29. **An elevated program** (an administrator PowerShell, Registry Editor's
     Find box). The first key may go in unconverted while a separate host for
     elevated programs starts. Nothing is learned there, and your user
     dictionary is not used.
-25. **Office**, an Electron application (VS Code, Slack), a chat program.
-26. **The candidate window**: is it next to the text? On a second monitor
+30. **Office**, an Electron application (VS Code, Slack), a chat program.
+31. **The candidate window**: is it next to the text? On a second monitor
     with a different scaling? In a program that is not DPI-aware (it will look
     blurry there; is it in the right place)?
-27. **A game or a full-screen program**: can you still type? (The candidate
+32. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
-28. **The Start menu's search box and a Store app**: these are sandboxed, and
+33. **The Start menu's search box and a Store app**: these are sandboxed, and
     tsubame is not offered there yet (it will be). What does Windows do
     instead: fall back to its own Japanese input, or something worse?
 
 **When things go wrong**
 
-29. **Killing the host**: with a composition on screen, end
+34. **Killing the host**: with a composition on screen, end
     `tsubame-host.exe` in Task Manager and keep typing. Nothing should freeze;
     what you typed should not be lost; conversion should come back within a
     few seconds.
-30. **A host that hangs** (if you want to go that far: suspend
+35. **A host that hangs** (if you want to go that far: suspend
     `tsubame-host.exe` with Process Explorer or Resource Monitor, then type).
     One key may take a tenth of a second; after that keys must go through as
     plain letters without delay, and conversion must come back within about
     a minute of resuming the host (sooner if it was suspended only briefly).
-31. **Switching away** with Win+Space in the middle of a composition, clicking
+36. **Switching away** with Win+Space in the middle of a composition, clicking
     elsewhere in the middle of a composition, Alt+Tab while the candidate
     window is open. What was on screen should stay where it was typed.
-32. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
+37. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
 Not in the build yet, so not worth reporting: the conversion appearing while
 you type (live conversion), kana-layout input (typing with the kana printed

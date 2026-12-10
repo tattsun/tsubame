@@ -116,9 +116,29 @@ Conversion still works, with the user dictionary and what was learned
 before. The setting belongs to one connection: the user's other
 applications are not affected.
 
-The flag is in the protocol and the host honours it; the frontends that
-will send it (macOS, Windows) do not exist yet. Until they do, nothing
-detects a password field.
+The Windows frontend switches it on in fields that declare the private
+input scope (a private browser window); in password fields it composes
+nothing at all and sends the host nothing
+([windows-frontend.md](windows-frontend.md#password-and-private-fields)).
+
+**Reconversion** (version 4) works in secure input too: the selected text
+is read back and converted, nothing is learned from it whatever the user
+does, and the text before the selection is not used as context.
+
+## Reconversion
+
+Reconverting text ([reconversion.md](reconversion.md)) sends the host text
+that is already in the user's document: the selection and up to 64
+characters around it, within the line. That text is treated like typed
+text, and more strictly:
+
+* it is not logged, and not written to disk by itself;
+* the host holds the original text only while the reconversion lasts, to
+  tell what the user changed;
+* committing it unchanged teaches nothing, and cancelling it teaches
+  nothing;
+* where the user changed it, only the changed stretches teach, as a
+  correction would ([learning.md](learning.md#the-model)).
 
 ## Never logged
 
@@ -167,7 +187,7 @@ running host.
 ## Settings
 
 The settings are kept by the host with the rest of the user's data, read
-by the text service over the protocol (`GET_SETTING`, version 4 of
+by the text service over the protocol (`GET_SETTING`, version 5 of
 [the protocol](ipc-protocol.md)) and changed with the command-line tool.
 There is no settings window yet; one is planned, and will change the same
 settings the same way.

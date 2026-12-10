@@ -8,10 +8,9 @@
 #
 # Left out: the lines with Option (a Mac's key; Windows has none) and those
 # whose command tsubame does not have: Tab (PredictAndConvert), F2
-# (ConvertWithoutHistory), Ctrl+Shift+R (Reconvert), Backspace with
-# nothing typed (Revert), Shift+Space with nothing typed
-# (InsertAlternateSpace: the key reaches the application, which types a
-# half-width space), F1 and F3 (ReportBug).
+# (ConvertWithoutHistory), Backspace with nothing typed (Revert),
+# Shift+Space with nothing typed (InsertAlternateSpace: the key reaches the
+# application, which types a half-width space), F1 and F3 (ReportBug).
 status	key	command
 Composition	Backspace	Backspace
 Composition	Ctrl ;	DisplayAsHalfWidth
@@ -98,10 +97,12 @@ Conversion	Shift Tab	ConvertPrev
 Conversion	Shift Up	ConvertPrevPage
 Conversion	Space	ConvertNext
 Conversion	Up	ConvertPrev
+DirectInput	Ctrl Shift r	Reconvert
 DirectInput	Hankaku/Zenkaku	IMEOn
 DirectInput	Kanji	IMEOn
 DirectInput	ON	IMEOn
 Precomposition	Ctrl Backspace	Undo
+Precomposition	Ctrl Shift r	Reconvert
 Precomposition	Eisu	ToggleAlphanumericMode
 Precomposition	Hankaku/Zenkaku	IMEOff
 Precomposition	Kanji	IMEOff

@@ -2,7 +2,7 @@
 //!
 //! The engine host keeps them with the rest of the user's data, in the
 //! user-data directory (`docs/user-data.md`); frontends read them over the
-//! protocol (`GET_SETTING`, version 4) and the command-line tool changes
+//! protocol (`GET_SETTING`, version 5) and the command-line tool changes
 //! them (`SET_SETTING`). A host that keeps no user data, such as the one
 //! that serves elevated programs on Windows, answers every setting with
 //! its default and changes none.

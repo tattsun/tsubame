@@ -89,11 +89,16 @@ been verified and by whom. For installing and trying a build, see
 * **A better answer pushed by the host** after Space replaces the first
   candidate only while the user has not touched the conversion. See
   [Pushed updates](#pushed-updates).
+* **Reconversion (再変換)**: 変換 with nothing composed makes the selection,
+  or the phrase at the caret, a conversion again; Escape puts the text
+  back; applications can ask through the framework's reconversion
+  function. See [Reconversion](#reconversion) and
+  [reconversion.md](reconversion.md).
 
 Not in this milestone: **live conversion** (the conversion appearing while
 typing; nothing here stands in its way, see below), a menu on the mode
 indicator, clicking in the candidate window, kana-layout input, a user's
-romaji table, reconversion, drawing
+romaji table, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -344,6 +349,69 @@ interface do not show committed text to a text service; there the key does
 nothing. The other input methods cover those applications through that
 older interface's reconversion messages, which tsubame does not use.
 
+### Reconversion
+
+変換 with nothing being composed (the key table's `Reconvert`; ATOK's is
+Shift+変換) asks the state machine for a reconversion
+(`Outcome::reconvert`), and the DLL does the rest in **one read-write edit
+session**:
+
+1. It brings the document up to date, so that whatever waited to be
+   committed is in.
+2. It reads the selection, and up to 128 UTF-16 units on each side of it
+   (at most 4096 units of selection; a longer one is left alone).
+3. It hands that to the state machine. The state machine keeps the line
+   and 64 characters on each side, asks the host (`RECONVERT`, protocol
+   version 4), and says which characters became the conversion.
+4. It starts a composition over exactly those characters of the range it
+   read, after comparing their text once more.
+
+The composition then shows the conversion, which reads the same as the
+document, and the candidate list opens. From here on it is an ordinary
+conversion, and Escape at the reading puts the original text back as final
+text. Because all of it happens inside one session, the application cannot
+change the document between what the host was given and what becomes the
+composition. If the composition cannot be started, the text stays as it
+was, and the state machine is told that the conversion ended there.
+
+Some characters end the text that may be sent, like a line break:
+
+* U+FFFC, which is how an embedded object (a picture) reads;
+* U+FFFD, which is what a broken surrogate of the document reads as;
+* the Unicode line and paragraph separators.
+
+So a reconversion never includes them, and writing the text back cannot
+destroy an object. Positions are translated between UTF-16 units and
+characters by the state machine (`Surrounding::from_utf16`, `utf16_range`),
+which is tested on every platform.
+
+Applications can ask too. The text service registers a function provider
+when it is activated (`ITfSourceSingle::AdviseSingleSink` with
+`IID_ITfFunctionProvider`, as the documentation says a text service does,
+and as Mozc does). It hands out `ITfFnReconversion`:
+
+* `QueryRange` answers without reading the document: the range it was
+  given, or "no" while something is composed, outside the focused
+  document, in a transitory document (below), or where nothing may be
+  composed.
+* `Reconvert` requests the same edit session as the key, over the given
+  range. An empty range is a caret.
+* `GetReconversion` (candidates for an application that draws them itself)
+  returns `E_NOTIMPL`.
+
+The objects follow the existing COM patterns: hand-written vtables
+checked against Microsoft's bindings, every entry point inside the panic
+guard and on its own thread only, and no thread of their own.
+
+Like taking a commit back, this needs the application's text. For
+applications behind the compatibility layer for the older interface the
+framework makes a *transitory* document (`TS_SS_TRANSITORY`), which holds
+what is being composed and not the application's text. tsubame does not
+read it for a reconversion: the key does nothing there, and `QueryRange`
+says no. Mozc covers those applications by sending them the older
+interface's reconversion request (`IMR_RECONVERTSTRING`) itself; tsubame
+does not, yet.
+
 ### Pushed updates
 
 A host with a second, slower source of conversions (the neural lane) pushes
@@ -531,8 +599,8 @@ Japanese Input's keymap export (`DirectInput`, `Precomposition`,
 `Composition`, `Conversion`; `Ctrl Shift Henkan`; `ConvertToHiragana`), so
 that a table exported from it can be read as it is, plus a few commands of
 tsubame's own for what Microsoft's templates do and Google's tables have no
-name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`), and `None`,
-which removes a binding.
+name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
+`IMEOnAndReconvertSelection`), and `None`, which removes a binding.
 
 **Presets.** A table that ships with tsubame, chosen with the `keys.preset`
 setting ([user-data.md](user-data.md#settings)):
@@ -541,14 +609,22 @@ setting ([user-data.md](user-data.md#settings)):
   before key tables existed; the state machine's tests, unchanged, prove it
   (two assertions of the key translation test changed because Caps Lock
   and the Japanese keyboard's mode keys became keys of their own).
+  Reconversion ([reconversion.md](reconversion.md)) came in while the
+  tables were being written and is in the table too: 変換 with nothing
+  typed is `Reconvert`, 変換 in direct input `IMEOnAndReconvertSelection`
+  (Japanese input on, and a selection reconverted), as before; its tests
+  are unchanged except one, whose stand-in for "a key bound to
+  reconversion" became a line of a table.
 * `atok`: Google Japanese Input's ATOK table, line by line, with the mode
   keys of Microsoft's ATOK template where Google's table has none for them.
+  Shift+変換 reconverts.
 * `kotoeri`: Google Japanese Input's table for the macOS input method.
+  Ctrl+Shift+R reconverts.
 * `none`: no keys at all, as a base for a complete table of the user's.
 
 Google's tables are from the Mozc source (BSD licence, attributed in
 `THIRD_PARTY_NOTICES`). Lines whose command tsubame does not have
-(reconversion, prediction, the configuration dialogs) are left out, and
+(prediction, the configuration dialogs) are left out, and
 each table's header lists them. One consequence in the ATOK table: ↓ while
 converting commits the first phrase in ATOK; here it walks the candidates,
 until tsubame can commit one phrase.
@@ -572,11 +648,11 @@ the modifiers of these keys (`ClearModifyerKeyIfNeeded` in Mozc's
 `win32/base/keyevent_handler.cc`, read by the AI model that wrote this).
 
 **How the text service gets it.** The engine host keeps the setting; the
-DLL reads no file. It asks the host (`GET_SETTING`, protocol version 4) when
+DLL reads no file. It asks the host (`GET_SETTING`, protocol version 5) when
 the focus moves (at most once a second) and at the first key release on a
 new connection, never on the way of a key press, and builds the table
 then. A change made with the command-line tool therefore reaches an
-application when it next gets the focus. A host of version 3 or older, and
+application when it next gets the focus. A host of version 4 or older, and
 the elevated host, which keeps no user data, mean Microsoft IME's keys.
 
 **Untrusted input.** The table comes from a file the user (or anything
@@ -1074,6 +1150,20 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 * *Secrets*: a password edit control and a control that declares the
   password input scope get plain letters; in a control that declares the
   private scope conversion works and nothing is learned.
+* *Reconversion*, in the rich edit control:
+  * 変換 on a selection gives a conversion with the list open, and Escape
+    goes to the reading and then back to the original;
+  * another candidate replaces exactly the selection;
+  * at a caret in `日本語を話す` only `日本語を` is taken;
+  * in direct input 変換 switches on and reconverts a selection, and
+    leaves a caret alone;
+  * an application's `QueryRange` and `Reconvert` work through tsubame's
+    function provider and through the system's, which passes them on;
+  * with learning on, a cancelled and an unchanged reconversion teach
+    nothing.
+
+  In the plain edit control nothing is reconverted and nothing changes.
+  In both password fields 変換 never reaches the reconversion.
 * *The host*: killed in the middle of a composition, the word is finished
   once a new host is up; a host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has
@@ -1228,9 +1318,9 @@ Stated plainly, for whoever reviews this:
   imports a table and goes on typing in the same window sees the old keys
   until they switch away and back. Nothing is pushed.
 * **The presets are other programs' tables, translated.** Google's ATOK and
-  Kotoeri tables lose the lines whose command tsubame lacks (reconversion,
-  prediction, committing one phrase), so ATOK's ↓ and Kotoeri's Ctrl+Shift+R
-  do something else or nothing. Microsoft's own ATOK template lists only the
+  Kotoeri tables lose the lines whose command tsubame lacks (prediction,
+  committing one phrase), so ATOK's ↓ and Tab do something else or
+  nothing. Microsoft's own ATOK template lists only the
   mode keys; the rest of the ATOK preset is Google's idea of ATOK.
 * **Elevated programs always have Microsoft IME's keys**, since their host
   keeps no user data; a user of the ATOK preset gets other keys there.
@@ -1239,8 +1329,15 @@ Stated plainly, for whoever reviews this:
   Windows has one, is unverified. Its icon is drawn at run time, which on
   a system that has drawn no Japanese yet is slow the first time (up to a
   quarter of a second on a runner).
-* **No left context from the document.** The host's left context is only
-  what tsubame itself committed; it is reset when the focus moves.
+* **No left context from the document**, except for a reconversion, which
+  sends the line around the selection. Otherwise the host's left context is
+  only what tsubame itself committed, and it is reset when the focus moves.
+* **A reconversion asks the host inside an edit session**, so the
+  application's document is locked while the host answers: under a
+  millisecond normally, up to the call deadline (100 ms) for a host that
+  hangs. And the composition rewrites the selected text with itself when
+  it starts, which may cost formatting in a rich editor and adds an entry
+  to the application's undo history even if nothing is changed.
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
   which further threads get direct input. Idle connections should be

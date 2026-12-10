@@ -7,10 +7,10 @@
 #
 # Left out, because tsubame does not have the command: Tab
 # (PredictAndConvert), F2 (ConvertWithoutHistory), Ctrl+N while converting
-# (CommitOnlyFirstSegment), Shift+Henkan (Reconvert), Backspace with
-# nothing typed (Revert), Shift+Space with nothing typed
-# (InsertAlternateSpace: the key reaches the application, which types a
-# half-width space), F1 and F3 (ReportBug), Ctrl+F7 and Ctrl+F12 (dialogs).
+# (CommitOnlyFirstSegment), Backspace with nothing typed (Revert),
+# Shift+Space with nothing typed (InsertAlternateSpace: the key reaches the
+# application, which types a half-width space), F1 and F3 (ReportBug),
+# Ctrl+F7 and Ctrl+F12 (dialogs).
 # Down while converting commits the first phrase in ATOK
 # (CommitOnlyFirstSegment); here it walks the candidates, as in the
 # Microsoft IME preset, until tsubame can do that.
@@ -105,6 +105,7 @@ DirectInput	Henkan	IMEOn
 DirectInput	Kanji	IMEOn
 DirectInput	Muhenkan	IMEOn
 DirectInput	ON	IMEOn
+DirectInput	Shift Henkan	Reconvert
 Precomposition	Ctrl Backspace	Undo
 Precomposition	Eisu	ToggleAlphanumericMode
 Precomposition	F10	ToggleAlphanumericMode
@@ -115,6 +116,7 @@ Precomposition	Kanji	CancelAndIMEOff
 Precomposition	Muhenkan	CancelAndIMEOff
 Precomposition	OFF	CancelAndIMEOff
 Precomposition	ON	IMEOn
+Precomposition	Shift Henkan	Reconvert
 Precomposition	Space	InsertSpace
 # Microsoft IME's ATOK template: ひらがな toggles between hiragana and
 # alphanumeric, Ctrl+無変換 cycles the kana modes, Shift+無変換 cycles

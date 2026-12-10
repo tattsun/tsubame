@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 4
+# The tsubame IPC protocol, versions 1 to 5
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 4. A later version may add message
+This document describes versions 1 to 5. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -92,11 +92,22 @@ gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
 
-**Version 4** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
-and their reply `SETTING`, marked (4) below. They are new message types in
+**Version 4** adds one request, `RECONVERT`, with its reply
+`RECONVERSION`, marked (4) below: text that is already in the document
+becomes the composition again (reconversion, 再変換;
+[reconversion.md](reconversion.md)). On an older connection it is refused
+with `Unsupported` and the connection stays open. Nothing else changed in
+the messages. What is new is behind them: a `COMMIT` or `CANCEL` that ends a
+reconversion is treated as such (below). Their codes were chosen away from
+the next free numbers, which other additions in progress take, so that
+those merge without renumbering; a gap in the numbers means nothing.
+
+**Version 5** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
+and their reply `SETTING`, marked (5) below. They are new message types in
 a block of their own (0x40 and 0xC0), away from the numbers other additions
-in progress take; nothing existing was renumbered or changed. On an older connection they are refused with `Unsupported`, as
-version 2's requests are on a version 1 connection.
+in progress take; nothing existing was renumbered or changed. On an older
+connection they are refused with `Unsupported`, as version 2's requests are
+on a version 1 connection.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -150,8 +161,9 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x40 | `GET_SETTING` (4) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
-| 0x41 | `SET_SETTING` (4) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
+| 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
+| 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 
 What they do:
 
@@ -170,7 +182,12 @@ What they do:
 * **`COMMIT`** says that `text` was inserted into the document for the
   current reading. The host appends it to its left context and clears the
   composition. `text` is what was actually committed, which need not be a
-  candidate the host offered. A host that keeps user data also *learns*
+  candidate the host offered. If the composition is a reconversion (4)
+  whose reading has not changed since the `RECONVERSION`, the commit is
+  learned from as one: the text that was in the document teaches nothing,
+  and only the stretches the user changed teach, each as if it had been
+  typed and corrected on its own. Committing the text unchanged teaches
+  nothing. A host that keeps user data also *learns*
   from it: if `text` is a conversion of the reading other than the one the
   host put first, it will be preferred from now on
   ([learning.md](learning.md)). And the host remembers the word class the
@@ -186,6 +203,10 @@ What they do:
   was typed since; the left context is put back only if nothing has set it
   to something else in between.
 * **`CANCEL`** clears the composition and leaves the left context alone.
+  If the composition is a reconversion (4) whose reading has not changed,
+  the text it was made from is back in the document, and the host appends
+  that text to the left context, as if it had been committed (not in secure
+  input). Nothing is learned.
 * **`SET_LEFT_CONTEXT`** replaces the left context: the text before the
   cursor, used to choose between candidates. A frontend sends it when
   composition starts somewhere new. The host keeps only the tail it uses.
@@ -235,12 +256,31 @@ What they do:
   as fit in a frame (at most 1024). A frontend pages through with `start`
   set to the previous `start` plus the number it received, until that
   reaches `total`.
+* **`RECONVERT`** (4) makes text that is already in the document the
+  composition, in place of whatever was being composed. `text` is a
+  stretch of one line of the document and `start..end` a range of its
+  characters (`start` ≤ `end` ≤ the number of characters). A non-empty
+  range is a selection, which is taken as it is. An empty one is a caret:
+  the host takes the phrase (文節) there, found by converting the reading
+  of up to 32 characters on each side: the phrase that contains the caret;
+  at a boundary between two phrases, the one before, unless it has no
+  letter or digit of any script (kana and kanji are letters) and the one
+  after has; at the start of the text, the one after. The text before what was taken becomes the left context.
+  The host reads the text back to its reading
+  ([reconversion.md](reconversion.md)), makes that the composition, and
+  answers with the text in phrases, each written exactly as in `text`.
+  From then on the composition is like any other: `PHRASES`,
+  `PHRASE_CANDIDATES`, `CANDIDATES` and `SET_READING` work on it, and
+  `COMMIT` or `CANCEL` ends it. A frontend shows the phrases as the
+  conversion, which reads exactly like the document until the user changes
+  something. In secure input it works the same way, except that the text
+  before the range is not used as context.
 * **`NEURAL_STATUS`** (3) asks what the neural lane is doing: for a
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
-* **`GET_SETTING`** (4) reads one of the user's settings, and
-  **`SET_SETTING`** (4) changes it for every connection of the host and
+* **`GET_SETTING`** (5) reads one of the user's settings, and
+  **`SET_SETTING`** (5) changes it for every connection of the host and
   keeps it with the user's data. An empty value puts the setting back to
   its default. The settings, their values and defaults are listed in
   [user-data.md](user-data.md#settings); the list is `settings::ALL` in
@@ -298,7 +338,9 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
-SETTING         0xC0   generation:u32 flags:u8 value:string                            (4)
+RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
+                       (reading:string text:string)*
+SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -327,6 +369,17 @@ segment    = reading:string surface:string known:u8
 * `ENTRY_LIST`: `total` is the size of the user dictionary and `start` the
   index of the first entry sent (`total`, with no entries, if the request
   asked for more than there is).
+* `RECONVERSION` (4): flag bit 0 (`found`) says that something was taken.
+  `start..end` are then the characters of the request's `text` that became
+  the composition (the selection, or the phrase at the caret; never empty)
+  and the phrases, at least one and at most 1024, spell exactly those
+  characters; their readings in order are the new reading. Without `found`
+  (nothing at the caret, nothing readable, or more than the host reads
+  back at once, which is 256 characters) `start`, `end` and `count` are
+  0, and the host's composition is empty. A decoder refuses any other
+  combination. A reading too long for a frame is answered with
+  `LimitExceeded`, and nothing changes but the composition, which is
+  given up.
 * `USER_DATA_STATUS`: flag bit 0 `available` (the host keeps user data at
   all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
   connection has it on); `entries` is the size of the user dictionary and
@@ -388,7 +441,8 @@ segment    = reading:string surface:string known:u8
 
 Every reply that describes the composition carries a `revision`: a number
 the host assigns, which changes whenever the reading changes (`INPUT`,
-`BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, a new romaji table). It
+`BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, `RECONVERT`, a new romaji
+table). It
 identifies one state of the reading on one connection. Compare revisions
 for equality only.
 
@@ -514,7 +568,7 @@ reading, without a model.
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
-| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 4, of `SET_SETTING`) | stays open |
+| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 5, of `SET_SETTING`) | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
@@ -566,16 +620,17 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` both speak versions 1 to 4. `InlineClient`
-has the requests the Windows text service needs: the version 1 requests,
-of version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input,
-the user data status and pushed updates, and of version 4 `GET_SETTING`
-(the user dictionary, the learning switches and changing a setting are the
-command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3; a version 3 or 4 host serves `InlineClient`
-exactly as it served it at version 2). An older host refuses the newer
-requests as unsupported; the connection stays usable, and the frontend
-falls back to what that version can do (without settings: the defaults).
+`Client` and `InlineClient` speak versions 1 to 5. `InlineClient` has the
+requests the Windows text service needs: the version 1 requests; of
+version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
+user data status and pushed updates; `RECONVERT` of version 4; and
+`GET_SETTING` of version 5 (the user dictionary, the learning switches and
+changing a setting are the command-line tool's business and stay with
+`Client`, and so does `NEURAL_STATUS` of version 3, which a frontend does
+not need). An older host refuses the newer requests as unsupported; the
+connection stays usable, and the frontend falls back to what that version
+can do (without version 4, 変換 with nothing composed does nothing; without
+version 5, the settings are their defaults).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -660,6 +715,9 @@ and thinks better of it (version 2):
   about the current reading (`CANDIDATES`, `PHRASES`,
   `PHRASE_CANDIDATES`); which phrase has the focus and what is highlighted
   is the frontend's business, and nothing of it is kept on the host.
+* A way for the host to read the application's document. A reconversion
+  is given the text the frontend chose to send, a stretch of one line;
+  the host never asks for more.
 * A way to read what was learned. It can be counted, switched off and
   cleared; it cannot be listed over the protocol.
 * Importing a dictionary file: a tool reads the file and sends its entries

@@ -54,7 +54,7 @@ impl UserKeys {
     /// the key map to use when it differs from the one made last. Never
     /// connects; at most three requests, each with the link's deadline.
     ///
-    /// A host without settings (protocol 3 or older) means the default
+    /// A host without settings (protocol 4 or older) means the default
     /// preset. A failed request changes nothing; the next moment asks
     /// again.
     pub fn refresh(
@@ -79,7 +79,7 @@ impl UserKeys {
         }
         self.asked = Some((connection, now));
 
-        if link.client()?.protocol_version() < 4 {
+        if link.client()?.protocol_version() < 5 {
             if known {
                 return None;
             }

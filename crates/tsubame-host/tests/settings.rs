@@ -1,4 +1,4 @@
-//! The user's settings through the host (protocol 4): what a frontend
+//! The user's settings through the host (protocol 5): what a frontend
 //! reads, what the command-line tool changes, what reaches the disk, and
 //! what a host without user data answers. Runs on every platform.
 
@@ -53,7 +53,7 @@ fn a_setting_is_read_changed_saved_and_read_again_after_a_restart() {
     let running = host(&fixture);
     let tool = fixture.client();
     let mut frontend = inline(&fixture);
-    assert_eq!(frontend.protocol_version(), 4);
+    assert!(frontend.protocol_version() >= 5);
 
     let preset = frontend.setting(KEYS_PRESET).unwrap();
     assert_eq!(preset.value, "ms-ime");
@@ -172,8 +172,8 @@ fn a_frontend_of_an_older_version_is_refused_the_settings_and_stays_connected() 
         call_timeout: WAIT,
         connect_timeout: WAIT,
     };
-    let mut old = InlineClient::connect_up_to(&fixture.endpoint, options, 3).unwrap();
-    assert_eq!(old.protocol_version(), 3);
+    let mut old = InlineClient::connect_up_to(&fixture.endpoint, options, 4).unwrap();
+    assert_eq!(old.protocol_version(), 4);
     let error = old.setting(KEYS_PRESET).unwrap_err();
     assert!(matches!(error, ClientError::Host(ErrorCode::Unsupported)));
     assert!(old.is_connected());

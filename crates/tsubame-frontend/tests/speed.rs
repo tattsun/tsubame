@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tsubame_core::Composer;
 use tsubame_frontend::{Engine, EngineError, Key, KeyEvent, Machine};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, FixedPhrase, Phrase, PhraseList, Update, Want,
+    CandidateList, Composition, FixedPhrase, Phrase, PhraseList, Reconversion, Update, Want,
 };
 
 /// A host that lives in the test: no I/O at all.
@@ -102,6 +102,14 @@ impl Engine for Local {
     }
     fn set_secure(&mut self, _on: bool) -> Result<(), EngineError> {
         Ok(())
+    }
+    fn reconvert(
+        &mut self,
+        _text: &str,
+        _start: u16,
+        _end: u16,
+    ) -> Result<Reconversion, EngineError> {
+        Err(EngineError::Unsupported)
     }
     fn poll_update(&mut self) -> Option<(u64, Update)> {
         None

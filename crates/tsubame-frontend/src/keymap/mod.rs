@@ -205,9 +205,17 @@ pub enum Action {
     /// Hiragana (from any kana mode or direct input), then full-width
     /// alphanumeric, then half-width alphanumeric, in turn.
     ModeCycleAlphanumeric,
+    /// Reconversion (再変換): the selection, or with only a caret the
+    /// phrase there, becomes a conversion again; switches Japanese input
+    /// on.
+    Reconvert,
+    /// Japanese input on, and the selection, if there is one,
+    /// reconverted: 変換 in direct input.
+    ImeOnReconvertSelection,
 }
 
 const ANY: u8 = 0b1111;
+const DIRECT: u8 = 1 << Stage::Direct as u8;
 const IDLE: u8 = 1 << Stage::Idle as u8;
 const COMPOSING: u8 = 1 << Stage::Composing as u8;
 const CONVERTING: u8 = 1 << Stage::Converting as u8;
@@ -219,6 +227,7 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
     (Action::ImeOff, "IMEOff", &[], ANY),
     (Action::InsertSpace, "InsertSpace", &[], IDLE),
     (Action::Undo, "Undo", &[], IDLE),
+    (Action::Reconvert, "Reconvert", &[], DIRECT | IDLE),
     (Action::Convert, "Convert", &[], COMPOSING),
     (Action::Commit, "Commit", &[], COMPOSING | CONVERTING),
     (Action::Cancel, "Cancel", &[], COMPOSING | CONVERTING),
@@ -325,8 +334,15 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
         ANY,
     ),
     // Not commands of Google Japanese Input: mode keys of Microsoft IME's
-    // templates that it has no command for.
+    // templates that it has no command for, and 変換 in direct input as
+    // tsubame has it.
     (Action::ModeToggleWidth, "ToggleAlphanumericWidth", &[], ANY),
+    (
+        Action::ImeOnReconvertSelection,
+        "IMEOnAndReconvertSelection",
+        &[],
+        DIRECT,
+    ),
     (
         Action::ModeCycleAlphanumeric,
         "CycleAlphanumericMode",
@@ -349,7 +365,6 @@ const NOT_HERE: &[&str] = &[
     "LaunchDictionaryTool",
     "LaunchWordRegisterDialog",
     "PredictAndConvert",
-    "Reconvert",
     "ReportBug",
     "Revert",
     "ZeroQuerySuggestion",
@@ -953,7 +968,8 @@ mod tests {
             assert!(!NOT_HERE.contains(name), "{name}");
         }
         assert_eq!(Action::parse("convertnext"), Some(Action::ConvertNext));
-        assert_eq!(Action::parse("Reconvert"), None);
+        assert_eq!(Action::parse("Reconvert"), Some(Action::Reconvert));
+        assert_eq!(Action::parse("Revert"), None);
     }
 
     #[test]
@@ -1110,7 +1126,7 @@ mod tests {
              Nowhere\tCtrl j\tCommit\n\
              Suggestion\tDown\tPredictAndConvert\n\
              Composition\tCtrl Nothing\tCommit\n\
-             Composition\tCtrl j\tReconvert\n\
+             Composition\tCtrl j\tRevert\n\
              Composition\tCtrl j\tFlyAway\n\
              DirectInput\tCtrl j\tCommit\n\
              Composition\ta\tCommit\n\

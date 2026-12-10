@@ -18,10 +18,11 @@ use super::{
     FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
     MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
     MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
-    MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES,
-    MAX_SETTING_VALUE_BYTES, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase,
-    PhraseList, Reply, Request, Segment, Setting, SettingValue, Status, TextList, Update,
-    UpdateSource, UserDataStatus, UserEntry, Want,
+    MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
+    MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_TEXT_BYTES,
+    MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, Reconversion, Reply, Request,
+    Segment, Setting, SettingValue, Status, TextList, Update, UpdateSource, UserDataStatus,
+    UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -47,7 +48,11 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
-// Protocol 4: the user's settings, in a block of their own.
+// Protocol 4. Away from the next free numbers after 0x26 and 0x98, which
+// other additions take; the reply is the request's type with the high bit
+// set, as for HELLO and STATUS.
+const T_RECONVERT: u8 = 0x30;
+// Protocol 5: the user's settings, in a block of their own.
 const T_GET_SETTING: u8 = 0x40;
 const T_SET_SETTING: u8 = 0x41;
 
@@ -67,6 +72,8 @@ const T_USER_DATA_STATUS: u8 = 0x97;
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
+const T_RECONVERSION: u8 = 0xb0;
+// Protocol 5.
 const T_SETTING: u8 = 0xc0;
 const T_ERROR: u8 = 0xff;
 
@@ -374,6 +381,14 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.string("reading", reading, MAX_ENTRY_FIELD_BYTES)?;
             w.string("word", word, MAX_ENTRY_FIELD_BYTES)
         }),
+        Request::Reconvert { text, start, end } => framed(out, T_RECONVERT, seq, |w| {
+            if !is_reconvert_range(text, *start, *end) {
+                return Err(EncodeError::InvalidValue("reconvert range"));
+            }
+            w.u16(*start);
+            w.u16(*end);
+            w.string("text", text, MAX_RECONVERT_BYTES)
+        }),
         Request::ListEntries { start } => framed(out, T_LIST_ENTRIES, seq, |w| {
             w.u32(*start);
             Ok(())
@@ -527,6 +542,24 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
             w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
         }),
+        Reply::Reconversion(reconversion) => framed(out, T_RECONVERSION, seq, |w| {
+            if reconversion.phrases.len() > MAX_PHRASES {
+                return Err(EncodeError::FieldTooLong("phrases"));
+            }
+            if !is_reconversion_shape(reconversion) {
+                return Err(EncodeError::InvalidValue("reconversion"));
+            }
+            w.u32(reconversion.revision);
+            w.u8(if reconversion.found { FLAG_FOUND } else { 0 });
+            w.u16(reconversion.start);
+            w.u16(reconversion.end);
+            w.u16(reconversion.phrases.len() as u16);
+            for phrase in &reconversion.phrases {
+                w.string("phrase.reading", &phrase.reading, MAX_TEXT_BYTES)?;
+                w.string("phrase.text", &phrase.text, MAX_TEXT_BYTES)?;
+            }
+            Ok(())
+        }),
         Reply::Setting(setting) => framed(out, T_SETTING, seq, |w| {
             w.u32(setting.generation);
             w.u8(if setting.user_set { FLAG_USER_SET } else { 0 });
@@ -538,6 +571,34 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
         }),
     }
 }
+
+/// Whether `start..end` is a range of the characters of `text` that a
+/// [`Request::Reconvert`] may carry: `text` is not empty, has no control
+/// characters and at most [`MAX_RECONVERT_CHARS`] characters, and
+/// `start <= end <= ` its length.
+pub fn is_reconvert_range(text: &str, start: u16, end: u16) -> bool {
+    let mut chars = 0usize;
+    for c in text.chars() {
+        if c.is_control() {
+            return false;
+        }
+        chars += 1;
+    }
+    chars > 0 && chars <= MAX_RECONVERT_CHARS && start <= end && usize::from(end) <= chars
+}
+
+/// A [`Reply::Reconversion`] either found something (a non-empty range
+/// and at least one phrase) or is all zero.
+fn is_reconversion_shape(reconversion: &Reconversion) -> bool {
+    if reconversion.found {
+        reconversion.start < reconversion.end && !reconversion.phrases.is_empty()
+    } else {
+        reconversion.start == 0 && reconversion.end == 0 && reconversion.phrases.is_empty()
+    }
+}
+
+/// Body bytes of a [`Reply::Reconversion`] besides its phrases.
+pub const RECONVERSION_OVERHEAD: usize = 5 + 4 + 1 + 2 + 2 + 2;
 
 /// Encoded size of one user-dictionary entry.
 pub fn entry_len(entry: &UserEntry) -> usize {
@@ -787,6 +848,26 @@ impl<'a> Reader<'a> {
         Ok(fixed)
     }
 
+    /// `count:u16 (reading:string text:string)*`, at most [`MAX_PHRASES`].
+    fn phrases(&mut self) -> Result<Vec<Phrase>, DecodeError> {
+        let count = usize::from(self.u16()?);
+        if count > MAX_PHRASES {
+            return Err(DecodeError::TooLong);
+        }
+        // A phrase is at least 4 bytes.
+        if count > self.bytes.len() / 4 {
+            return Err(DecodeError::Truncated);
+        }
+        let mut phrases = Vec::with_capacity(count);
+        for _ in 0..count {
+            phrases.push(Phrase {
+                reading: self.string(MAX_TEXT_BYTES)?,
+                text: self.string(MAX_TEXT_BYTES)?,
+            });
+        }
+        Ok(phrases)
+    }
+
     fn entry(&mut self) -> Result<UserEntry, DecodeError> {
         let entry = UserEntry {
             reading: self.string(MAX_ENTRY_FIELD_BYTES)?,
@@ -899,6 +980,15 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             word: r.string(MAX_ENTRY_FIELD_BYTES)?,
         },
         T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
+        T_RECONVERT => {
+            let start = r.u16()?;
+            let end = r.u16()?;
+            let text = r.string(MAX_RECONVERT_BYTES)?;
+            if !is_reconvert_range(&text, start, end) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Request::Reconvert { text, start, end }
+        }
         T_GET_SETTING => Request::GetSetting {
             name: r.label(MAX_SETTING_NAME_BYTES)?,
         },
@@ -966,23 +1056,9 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
         T_PHRASE_LIST => {
             let revision = r.u32()?;
             let found = r.flags(FLAG_FOUND)? & FLAG_FOUND != 0;
-            let count = usize::from(r.u16()?);
-            if count > MAX_PHRASES {
-                return Err(DecodeError::TooLong);
-            }
-            if !found && count != 0 {
+            let phrases = r.phrases()?;
+            if !found && !phrases.is_empty() {
                 return Err(DecodeError::InvalidValue);
-            }
-            // A phrase is at least 4 bytes.
-            if count > r.bytes.len() / 4 {
-                return Err(DecodeError::Truncated);
-            }
-            let mut phrases = Vec::with_capacity(count);
-            for _ in 0..count {
-                phrases.push(Phrase {
-                    reading: r.string(MAX_TEXT_BYTES)?,
-                    text: r.string(MAX_TEXT_BYTES)?,
-                });
             }
             Reply::Phrases(PhraseList {
                 revision,
@@ -1062,6 +1138,21 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
+        T_RECONVERSION => {
+            let revision = r.u32()?;
+            let found = r.flags(FLAG_FOUND)? & FLAG_FOUND != 0;
+            let reconversion = Reconversion {
+                revision,
+                found,
+                start: r.u16()?,
+                end: r.u16()?,
+                phrases: r.phrases()?,
+            };
+            if !is_reconversion_shape(&reconversion) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Reply::Reconversion(reconversion)
+        }
         T_SETTING => {
             let generation = r.u32()?;
             let flags = r.flags(FLAG_USER_SET)?;
@@ -1230,6 +1321,21 @@ mod tests {
             },
             Request::ListEntries { start: 0 },
             Request::ListEntries { start: u32::MAX },
+            Request::Reconvert {
+                text: "昨日は雨でした".to_string(),
+                start: 3,
+                end: 4,
+            },
+            Request::Reconvert {
+                text: "x".to_string(),
+                start: 1,
+                end: 1,
+            },
+            Request::Reconvert {
+                text: "あ".repeat(MAX_RECONVERT_BYTES / 3),
+                start: 0,
+                end: (MAX_RECONVERT_BYTES / 3) as u16,
+            },
         ]
     }
 
@@ -1361,6 +1467,23 @@ mod tests {
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
             }),
+            Reply::Reconversion(Reconversion {
+                revision: 8,
+                found: true,
+                start: 3,
+                end: 7,
+                phrases: vec![
+                    Phrase {
+                        reading: "あめ".to_string(),
+                        text: "雨".to_string(),
+                    },
+                    Phrase {
+                        reading: "でした".to_string(),
+                        text: "でした".to_string(),
+                    },
+                ],
+            }),
+            Reply::Reconversion(Reconversion::default()),
         ]
     }
 
@@ -1530,7 +1653,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_content_of_protocol_4_is_rejected() {
+    fn invalid_content_of_protocol_5_is_rejected() {
         let with = |message_type: u8, fields: &[&[u8]], extra: &[u8]| {
             let mut body = vec![message_type, 1, 0, 0, 0];
             body.extend_from_slice(extra);
@@ -1697,6 +1820,107 @@ mod tests {
             }],
         });
         assert!(encode_reply(1, &lost, &mut out).is_err());
+    }
+
+    #[test]
+    fn invalid_content_of_protocol_4_is_rejected() {
+        let reconvert = |start: u16, end: u16, text: &str| {
+            let mut body = vec![T_RECONVERT, 1, 0, 0, 0];
+            body.extend_from_slice(&start.to_le_bytes());
+            body.extend_from_slice(&end.to_le_bytes());
+            body.extend_from_slice(&(text.len() as u16).to_le_bytes());
+            body.extend_from_slice(text.as_bytes());
+            decode_request(&body)
+        };
+        assert!(reconvert(1, 2, "雨です").is_ok());
+        assert!(reconvert(3, 3, "雨です").is_ok());
+        // The range is in characters, not bytes, and within the text.
+        assert_eq!(reconvert(0, 4, "雨です"), Err(DecodeError::InvalidValue));
+        assert_eq!(reconvert(2, 1, "雨です"), Err(DecodeError::InvalidValue));
+        // Empty text, a line break, another control character.
+        assert_eq!(reconvert(0, 0, ""), Err(DecodeError::InvalidValue));
+        assert_eq!(reconvert(0, 1, "雨\nです"), Err(DecodeError::InvalidValue));
+        assert_eq!(reconvert(0, 1, "雨\u{7f}"), Err(DecodeError::InvalidValue));
+        // Too long in bytes, and in characters while short enough in bytes.
+        let long = "あ".repeat(MAX_RECONVERT_BYTES / 3 + 1);
+        assert_eq!(reconvert(0, 1, &long), Err(DecodeError::TooLong));
+        let many = "a".repeat(MAX_RECONVERT_CHARS + 1);
+        assert_eq!(reconvert(0, 1, &many), Err(DecodeError::InvalidValue));
+        assert!(reconvert(0, 1, &many[1..]).is_ok());
+        // The encoder refuses the same.
+        let mut out = Vec::new();
+        for (text, start, end) in [("雨です", 0, 4), ("", 0, 0), ("雨\r", 0, 1)] {
+            let request = Request::Reconvert {
+                text: text.to_string(),
+                start,
+                end,
+            };
+            assert_eq!(
+                encode_request(1, &request, &mut out),
+                Err(EncodeError::InvalidValue("reconvert range"))
+            );
+        }
+        assert!(out.is_empty());
+
+        let reconversion = |found: u8, start: u16, end: u16, phrases: &[(&str, &str)]| {
+            let mut body = vec![T_RECONVERSION, 1, 0, 0, 0, 9, 0, 0, 0, found];
+            body.extend_from_slice(&start.to_le_bytes());
+            body.extend_from_slice(&end.to_le_bytes());
+            body.extend_from_slice(&(phrases.len() as u16).to_le_bytes());
+            for (reading, text) in phrases {
+                for field in [reading, text] {
+                    body.extend_from_slice(&(field.len() as u16).to_le_bytes());
+                    body.extend_from_slice(field.as_bytes());
+                }
+            }
+            decode_reply(&body)
+        };
+        assert!(reconversion(1, 0, 1, &[("あめ", "雨")]).is_ok());
+        assert!(reconversion(0, 0, 0, &[]).is_ok());
+        // Found, but an empty range or no phrases.
+        assert_eq!(
+            reconversion(1, 1, 1, &[("あめ", "雨")]),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(reconversion(1, 0, 1, &[]), Err(DecodeError::InvalidValue));
+        // Not found, but with something.
+        assert_eq!(reconversion(0, 0, 1, &[]), Err(DecodeError::InvalidValue));
+        assert_eq!(
+            reconversion(0, 0, 0, &[("あめ", "雨")]),
+            Err(DecodeError::InvalidValue)
+        );
+        // An unknown flag bit.
+        assert_eq!(
+            reconversion(3, 0, 1, &[("あめ", "雨")]),
+            Err(DecodeError::InvalidValue)
+        );
+        // A phrase count the bytes cannot hold.
+        let mut body = vec![T_RECONVERSION, 1, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 1, 0];
+        body.extend_from_slice(&1000u16.to_le_bytes());
+        assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+        let mut list = Reconversion {
+            revision: 1,
+            found: true,
+            start: 0,
+            end: 1,
+            phrases: Vec::new(),
+        };
+        assert_eq!(
+            encode_reply(1, &Reply::Reconversion(list.clone()), &mut out),
+            Err(EncodeError::InvalidValue("reconversion"))
+        );
+        list.phrases = vec![
+            Phrase {
+                reading: "あ".to_string(),
+                text: "亜".to_string(),
+            };
+            MAX_PHRASES + 1
+        ];
+        assert_eq!(
+            encode_reply(1, &Reply::Reconversion(list), &mut out),
+            Err(EncodeError::FieldTooLong("phrases"))
+        );
+        assert!(out.is_empty());
     }
 
     #[test]

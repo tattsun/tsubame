@@ -22,10 +22,10 @@ const SETTINGS_USAGE: &str =
     "usage: tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>";
 const KEYS_USAGE: &str = "usage: tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run] | export | reset";
 
-/// A connection to a host that keeps settings (protocol 4).
+/// A connection to a host that keeps settings (protocol 5).
 fn connect_settings(args: &Args) -> Result<Client, String> {
     let client = connect(args)?;
-    if client.protocol_version() < 4 {
+    if client.protocol_version() < 5 {
         return Err("the running tsubame-host is too old to keep settings; \
              update tsubame and start it again"
             .to_string());
