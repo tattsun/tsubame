@@ -166,7 +166,10 @@ text, and more strictly:
 * committing it unchanged teaches nothing, and cancelling it teaches
   nothing;
 * where the user changed it, only the changed stretches teach, as a
-  correction would ([learning.md](learning.md#the-model)).
+  correction would ([learning.md](learning.md#the-model));
+* the input history records nothing of it either, unless the user changed
+  it, and then only the phrases they changed
+  ([suggestions.md](suggestions.md#the-input-history)).
 
 ## Never logged
 

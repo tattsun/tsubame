@@ -183,6 +183,70 @@ mod tests {
         assert!(session.commit(text).recognized, "{text} spells {reading}");
     }
 
+    /// The (reading, text) pairs the input history holds.
+    fn history(user: &UserData) -> Vec<(String, String)> {
+        user.history_file()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let mut fields = line.split('\t');
+                let reading = fields.next().unwrap().to_string();
+                (reading, fields.next().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reconversion_records_only_what_the_user_changed() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let options = SuggestOptions::default();
+
+        // Text taken back from the document and committed as it was: it is
+        // not the user's typing, and nothing is recorded.
+        session.reconvert("京は良い天気です").unwrap();
+        let report = session.commit_reconversion("京は良い天気です", "京は良い天気です");
+        assert!(report.recognized);
+        assert!(history(&user).is_empty());
+        assert!(
+            session
+                .suggest("きょ", None, &options)
+                .iter()
+                .all(|s| s.source != SuggestionSource::History)
+        );
+
+        // Changed: the phrase the user changed is recorded, and neither the
+        // whole text nor the phrases they left alone.
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        let recorded = history(&user);
+        assert_eq!(
+            recorded,
+            [("てんきです".to_string(), "転機です".to_string())]
+        );
+        let found = session.suggest("てん", None, &options);
+        assert_eq!(
+            texts(&found[..1]),
+            [("転機です", SuggestionSource::History)]
+        );
+
+        // Taking the commit back takes the recording back.
+        assert!(session.undo_commit());
+        assert!(history(&user).is_empty());
+
+        // With learning off, or in secure input, nothing even when changed.
+        user.set_learning(false);
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        assert!(history(&user).is_empty());
+        user.set_learning(true);
+        session.set_private(true);
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        assert!(history(&user).is_empty());
+    }
+
     #[test]
     fn sources_come_in_order_and_each_text_once() {
         let dict = mini_dict();

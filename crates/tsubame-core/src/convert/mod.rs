@@ -181,6 +181,17 @@ struct Word {
     right_id: u16,
 }
 
+/// A phrase of a commit, as the input history sees it.
+struct HistoryPhrase {
+    /// Where it is in the reading, in characters.
+    span: std::ops::Range<usize>,
+    reading: String,
+    text: String,
+    /// It has a word that is not a particle or an auxiliary, and a reading
+    /// of two characters or more.
+    worth_suggesting: bool,
+}
+
 /// The class of the word before the cursor, known because this session
 /// committed that word.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1056,7 +1067,25 @@ impl Session {
         if reading.chars().count() >= 2 {
             pairs.push((reading, text.to_string()));
         }
-        let mut phrases: Vec<(String, String, bool)> = Vec::new();
+        let phrases = self.history_phrases(words);
+        if phrases.len() > 1 {
+            for phrase in phrases {
+                if phrase.worth_suggesting
+                    && !pairs
+                        .iter()
+                        .any(|(r, t)| *r == phrase.reading && *t == phrase.text)
+                {
+                    pairs.push((phrase.reading, phrase.text));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// The phrases (文節) of a path through the reading, for the input
+    /// history.
+    fn history_phrases(&self, words: &[Word]) -> Vec<HistoryPhrase> {
+        let mut phrases = Vec::new();
         let mut start = 0;
         for index in 1..=words.len() {
             if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
@@ -1065,25 +1094,17 @@ impl Session {
                     is_fallback(word.id)
                         || self.dict.class_flags(word.left_id) & class::FUNCTION == 0
                 });
-                phrases.push((
-                    group.iter().map(|word| self.reading_of(word)).collect(),
-                    group.iter().map(|word| self.surface_of(word)).collect(),
-                    content,
-                ));
+                let reading: String = group.iter().map(|word| self.reading_of(word)).collect();
+                phrases.push(HistoryPhrase {
+                    span: group[0].start..group[group.len() - 1].end,
+                    worth_suggesting: content && reading.chars().count() >= 2,
+                    reading,
+                    text: group.iter().map(|word| self.surface_of(word)).collect(),
+                });
                 start = index;
             }
         }
-        if phrases.len() > 1 {
-            for (reading, text, content) in phrases {
-                if content
-                    && reading.chars().count() >= 2
-                    && !pairs.iter().any(|(r, t)| *r == reading && *t == text)
-                {
-                    pairs.push((reading, text));
-                }
-            }
-        }
-        pairs
+        phrases
     }
 
     // ----- phrases -----------------------------------------------------------

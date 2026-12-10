@@ -394,30 +394,30 @@ milestone; nobody has seen any of it on a real machine.
 **Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
 they work and how they differ from Microsoft IME's)
 
-31. **The list.** In Notepad, type `arigatou` without pressing Space. A
+36. **The list.** In Notepad, type `arigatou` without pressing Space. A
     list should appear under the text. Is it in the right place, readable,
     and out of the way of what you type? Microsoft IME shows its list from
     the first character, with five entries: does tsubame's feel the same?
-32. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+37. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
     on: the suggestion should be committed and the new letter start the
     next word. Shift+Tab or ↑ to start from the bottom. Space inside the
     list. Esc and Backspace inside the list: you should be back to what you
     typed. Which of these differ from what your hands expect?
-33. **Your own phrases.** Commit a phrase you often type, say
+38. **Your own phrases.** Commit a phrase you often type, say
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-34. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+39. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
     next key there should be no list, in every program. `suggest on`
     brings it back. Also try `suggest set --count 3 --min-chars 2`, and
     `suggest status`.
-35. **Private places.** In an InPrivate window, nothing should be suggested
+40. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
     later. A password field should show no list.
-36. **Learning off and cleared.** After `learning off`, your own phrases
+41. **Learning off and cleared.** After `learning off`, your own phrases
     should no longer be suggested, though dictionary words still are.
     After `learning clear`, `suggest status` should show an empty history.
-37. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+42. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
     you feel any difference?
 
 Not in the build yet, so not worth reporting: the conversion appearing while

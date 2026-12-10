@@ -184,6 +184,16 @@ Each commit adds:
   and phrases made only of particles or auxiliaries (`は`, `ですね`) are
   left out.
 
+A reconversion (再変換, [reconversion.md](reconversion.md)) takes text back
+from the document. That text may not be the user's own writing, so it is
+recorded only where the user changes it:
+
+* committed unchanged, or cancelled: nothing is recorded;
+* changed: only the phrases the user changed, by the rules above, and
+  Ctrl+Z after the commit takes them back;
+* once the user types into it, it is their composition, and its commit is
+  recorded like any other. Learning does the same.
+
 Each pair has a weight. A use adds one to it, and it halves for every
 1,000 commits after the pair was last used. A phrase typed every day stays
 on top, while one typed often a year ago falls behind one typed twice this
@@ -358,6 +368,8 @@ Verified:
 * **Core.** Tests cover:
   * the order of the sources, the limits, pending keys, and the private
     and learning-off rules (`crates/tsubame-core/src/convert/suggest.rs`);
+  * that a reconversion records nothing unchanged and only the changed
+    phrase when changed, and that Ctrl+Z takes it back (same file);
   * the history's ranking, eviction, file format and damage handling
     (`user/history.rs`);
   * the dictionary's prefix search (`dict/predict.rs`).
@@ -368,7 +380,11 @@ Verified:
   * that a committed suggestion is learned and recorded;
   * the settings, forgetting one entry, clearing, and that clearing
     learning clears the history;
-  * that the settings survive a restart.
+  * that the settings survive a restart;
+  * that a reconversion is recorded only where the user changed it, and
+    that nothing of the rest reaches the history file;
+  * that a frontend of protocol version 4 is refused the suggestion
+    requests and keeps its connection.
 * **Frontend state machine** (`crates/tsubame-frontend/tests/suggestions.rs`).
   Tests check every key in the table above against a fake engine.
 * **Windows.** The probe on the CI runner checks, in a rich-edit control

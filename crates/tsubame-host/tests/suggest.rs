@@ -146,6 +146,49 @@ fn a_frontend_of_version_4_is_refused_suggestions_and_keeps_its_connection() {
 }
 
 #[test]
+fn a_reconversion_is_recorded_only_where_the_user_changed_it() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = suggesting(&fixture, 5);
+    let history = |client: &Client| client.suggestion_settings().unwrap().history;
+
+    // Text taken back from the document and committed unchanged, or
+    // cancelled, is not the user's typing: nothing is recorded.
+    let line = "猫が肴を食べる";
+    let found = client.reconvert(line, 0, 7).unwrap();
+    assert!(found.found);
+    client.commit(line).unwrap();
+    client.reconvert(line, 0, 7).unwrap();
+    client.cancel().unwrap();
+    assert_eq!(history(&client), 0);
+
+    // Changed: the phrase the user changed, nothing of the rest.
+    client.reconvert(line, 0, 7).unwrap();
+    client.commit("ネコが肴を食べる").unwrap();
+    assert_eq!(history(&client), 1);
+    let composition = type_keys(&client, "neko");
+    assert_eq!(texts(&composition)[0], "ネコが");
+    assert_eq!(composition.suggestions[0].source, SuggestionSource::History);
+    client.cancel().unwrap();
+    assert!(wait_for(WAIT, || exists(&fixture, HISTORY_FILE)));
+    assert!(wait_for(WAIT, || file(&fixture, HISTORY_FILE)
+        .unwrap()
+        .contains("ネコが")));
+    let saved = file(&fixture, HISTORY_FILE).unwrap();
+    assert!(
+        !saved.contains('肴') && !saved.contains("食べる"),
+        "{saved}"
+    );
+
+    // Taken back with the commit.
+    client.undo_commit().unwrap();
+    assert_eq!(history(&client), 0);
+
+    drop(client);
+    host.shutdown();
+}
+
+#[test]
 fn a_committed_suggestion_is_learned_and_suggested_first_next_time() {
     let fixture = Fixture::new();
     let host = host(&fixture);

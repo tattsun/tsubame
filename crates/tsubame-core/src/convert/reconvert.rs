@@ -204,31 +204,75 @@ impl Session {
     /// teach, each as if it had been typed and corrected on its own (against
     /// the converter's own first choice for it). What it taught is taken
     /// back by [`Session::undo_commit`] like any commit's.
+    ///
+    /// The input history that suggestions come from follows the same rule:
+    /// an unchanged reconversion records nothing, and a changed one only
+    /// the phrases the user changed ([`Session::changed_history_pairs`]).
     pub fn commit_reconversion(&mut self, text: &str, original: &str) -> CommitReport {
         self.refresh();
         let learner = self
             .user
             .clone()
             .filter(|user| user.learning_enabled() && !self.private && text != original);
-        let changes = match &learner {
+        let (changes, recorded) = match &learner {
             Some(user) => {
+                let pairs = self.changed_history_pairs(text, original);
                 let changes = self.learn_changes(user, text, original);
                 // Converted again with what was learned, for the class of
                 // the last word.
                 self.refresh();
-                changes
+                (changes, user.record_history(&pairs))
             }
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
-        // Everything else a commit does, without its learning.
+        // Everything else a commit does, without its learning and without
+        // recording it.
         let user = self.user.take();
         let mut report = self.commit(text);
         self.user = user;
         report.learned = changes.len();
-        if let Some(last) = &mut self.last_commit {
-            last.changes = changes;
+        match &mut self.last_commit {
+            Some(last) => {
+                last.changes = changes;
+                last.recorded = recorded;
+            }
+            // Not reachable (a private session learns nothing), but a
+            // recording that cannot be taken back must not stay.
+            None => {
+                if let Some(user) = &self.user {
+                    user.revert_history(&recorded);
+                }
+            }
         }
         report
+    }
+
+    /// What a reconversion committed as `text` puts into the input history:
+    /// the phrases of `text` in which the user changed `original`, by the
+    /// rules of a commit's phrases (two characters or more, not only
+    /// particles). The rest of the text was in the document and is not the
+    /// user's typing.
+    fn changed_history_pairs(&mut self, text: &str, original: &str) -> Vec<(String, String)> {
+        let (Some((_, chosen)), Some((_, before))) = (self.path_of(text), self.path_of(original))
+        else {
+            return Vec::new();
+        };
+        let regions = self.changed_regions(&chosen, &before);
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for phrase in self.history_phrases(&chosen) {
+            let changed = regions
+                .iter()
+                .any(|&(start, end)| phrase.span.start < end && start < phrase.span.end);
+            if changed
+                && phrase.worth_suggesting
+                && !pairs
+                    .iter()
+                    .any(|(r, t)| *r == phrase.reading && *t == phrase.text)
+            {
+                pairs.push((phrase.reading, phrase.text));
+            }
+        }
+        pairs
     }
 
     /// Learns from the stretches in which `text` differs from `original`,
