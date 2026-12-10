@@ -38,12 +38,13 @@
 //! thread, where the system, the application and other components read
 //! and set it. `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` says whether the
 //! input method is on; `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`
-//! says what it types when it is on. tsubame has two modes, hiragana and
-//! direct input, and maps them like this: Japanese input is on when the
-//! first compartment is non-zero *and* the second has the "native" bit (a
-//! compartment that was never set counts as having it). Whoever changes
-//! either compartment, tsubame follows; when tsubame switches (a key, the
-//! mode button), it writes them.
+//! says what it types when it is on. tsubame has Microsoft IME's five
+//! input modes and keeps them in the second compartment with Microsoft
+//! IME's bits (`modes`); Japanese input is on when the first compartment
+//! is non-zero and the second does not say half-width alphanumeric, which
+//! is direct input (a compartment that was never set counts as
+//! hiragana). Whoever changes either compartment, tsubame follows; when
+//! tsubame switches (a key, the mode button), it writes them.
 //!
 //! **The service starts in the mode the compartments say**, and in direct
 //! input if they say nothing. See [`starting_mode`] for why.
@@ -57,7 +58,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::machine::Stats;
-use tsubame_frontend::{HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy};
+use tsubame_frontend::user_keys::{Moment, UserKeys};
+use tsubame_frontend::{HostEngine, InputMode, Key, KeyEvent, Machine, Outcome, Phase, Policy};
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -65,9 +67,8 @@ use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_KANJI;
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE,
-    TF_CONVERSIONMODE_ROMAN, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_MOD_ALT, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
+    TF_ES_SYNC, TF_MOD_ALT, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
@@ -92,7 +93,7 @@ use crate::modebar::{self, ModeButton};
 use crate::ticker::Ticker;
 use crate::trace::{self, Counter, Gauges, Timer};
 use crate::window::CandidateWindow;
-use crate::{guard, host, keys};
+use crate::{guard, host, keys, modes};
 
 /// Most pieces of committed text that may wait for an edit session.
 const MAX_WAITING_COMMITS: usize = 64;
@@ -125,11 +126,6 @@ const WARM_UP_AFTER_MS: u32 = 200;
 /// a while; it is dropped instead.
 const POLL_FOR: Duration = Duration::from_millis(1500);
 
-/// What the conversion-mode compartment holds for the one mode tsubame has
-/// besides direct input: hiragana, typed in romaji.
-const HIRAGANA: u32 =
-    TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
-
 /// The key left of `1` on a US keyboard.
 const VK_OEM_3: u32 = 0xC0;
 
@@ -153,13 +149,6 @@ const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
     ),
 ];
 
-/// Japanese (true) or direct input, from what the two mode compartments
-/// hold (`None`: never set).
-fn mode_of(open: Option<i32>, conversion: Option<i32>) -> Option<bool> {
-    let native = conversion.is_none_or(|mode| mode as u32 & TF_CONVERSIONMODE_NATIVE != 0);
-    open.map(|open| open != 0 && native)
-}
-
 /// The mode the service starts in on a thread.
 ///
 /// It follows the compartments, and starts in **direct input** when they
@@ -173,8 +162,14 @@ fn mode_of(open: Option<i32>, conversion: Option<i32>) -> Option<bool> {
 /// Japanese input methods come up in direct input in an application
 /// nobody has typed Japanese in yet. Now that the mode is visible and can
 /// be switched with the standard keys, tsubame does the same.
-fn starting_mode(open: Option<i32>, conversion: Option<i32>) -> bool {
-    mode_of(open, conversion).unwrap_or(false)
+fn starting_mode(open: Option<i32>, conversion: Option<i32>) -> Option<InputMode> {
+    modes::from_compartments(open, conversion).flatten()
+}
+
+/// What the mode button shows for the machine's mode: `None` for direct
+/// input.
+fn shown_mode(machine: &Machine) -> Option<InputMode> {
+    machine.is_open().then(|| machine.input_mode())
 }
 
 // ---------------------------------------------------------------------------
@@ -458,6 +453,8 @@ struct State {
     secure: bool,
     machine: Machine,
     engine: HostEngine,
+    /// The user's key table, as the host has it.
+    keys: UserKeys,
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
     keystrokes: Option<ITfKeystrokeMgr>,
@@ -708,6 +705,19 @@ fn window_corner(context: &ITfContext) -> Option<RECT> {
 }
 
 impl State {
+    /// Asks the host for the user's key table if it is time
+    /// ([`UserKeys::refresh`]), and has the machine use it if it changed.
+    fn refresh_keys(&mut self, moment: Moment) {
+        if self.secure {
+            // A secure desktop's host keeps no user data.
+            return;
+        }
+        if let Some(keymap) = self.keys.refresh(&mut self.engine, moment, Instant::now()) {
+            trace::count(Counter::KeyTables);
+            self.machine.set_keymap(keymap);
+        }
+    }
+
     fn is_focus(&self, context: &ITfContext) -> bool {
         self.focus
             .as_ref()
@@ -719,6 +729,7 @@ impl State {
             link: self.engine.link().state(),
             engine: self.machine.engine_available(),
             open: self.machine.is_open(),
+            input_mode: self.machine.input_mode(),
             phase: self.machine.phase(),
             policy: self.machine.policy(),
             indicator: self.button.is_some() && self.language_bar.is_some(),
@@ -768,6 +779,7 @@ impl Core {
                 secure: false,
                 machine: Machine::new(false),
                 engine: HostEngine::new(host::link_options()),
+                keys: UserKeys::new(),
                 atoms: Atoms::default(),
                 thread_sink: None,
                 keystrokes: None,
@@ -877,10 +889,14 @@ impl Core {
             &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
         );
         let conversion_mode = conversion.as_ref().and_then(read_number);
-        let open = starting_mode(mode.as_ref().and_then(read_number), conversion_mode);
+        let start = starting_mode(mode.as_ref().and_then(read_number), conversion_mode);
         if let (Some(compartment), None) = (&conversion, conversion_mode) {
             // Nobody has said what "on" types here: for tsubame, hiragana.
-            write_number(compartment, client, HIRAGANA as i32);
+            write_number(
+                compartment,
+                client,
+                modes::bits_of(InputMode::Hiragana) as i32,
+            );
         }
         let watch = |compartment: &Option<ITfCompartment>| {
             compartment
@@ -905,7 +921,7 @@ impl Core {
         // than the service lives.
         let weak = Rc::downgrade(self);
         let button = ModeButton::create(
-            open,
+            start,
             Rc::new(move || {
                 if let Some(core) = weak.upgrade() {
                     core.mode_clicked();
@@ -938,7 +954,11 @@ impl Core {
             state.thread_manager = Some(thread_manager.clone());
             state.client = client;
             state.secure = flags & TF_TMAE_SECUREMODE != 0;
-            state.machine = Machine::new(open);
+            state.machine = Machine::new(start.is_some());
+            if let Some(mode) = start {
+                let state = &mut *state;
+                let _ = state.machine.set_input_mode(mode, &mut state.engine);
+            }
             state.atoms = atoms;
             state.keystrokes = Some(keystrokes);
             state.preserved = preserved;
@@ -1241,6 +1261,9 @@ impl Core {
             Policy::Disabled => Counter::PolicyDisabled,
         });
         let _ = state.machine.enter(policy, &mut state.engine);
+        // The user may have changed the key table while the focus was
+        // elsewhere.
+        state.refresh_keys(Moment::Focus);
         state.publish();
     }
 
@@ -1475,6 +1498,9 @@ impl Core {
             state.tested = None;
             state.passed = None;
             state.machine.key_up(&mut state.engine);
+            // A new connection is asked for the user's key table here,
+            // where a round trip is not felt.
+            state.refresh_keys(Moment::KeyUp);
             state.publish();
         }
     }
@@ -1511,6 +1537,7 @@ impl Core {
             state.commits.remove(0);
         }
         let open = state.machine.is_open();
+        let input_mode = state.machine.input_mode();
         let mode = if out.mode_changed {
             trace::count(Counter::ModeSwitches);
             // The compartment sinks are called while the compartments are
@@ -1539,13 +1566,14 @@ impl Core {
         drop(guard);
 
         if let Some((mode, conversion, client)) = mode {
-            if open
-                && let Some(conversion) = &conversion
-                && mode_of(Some(1), read_number(conversion)) != Some(true)
-            {
-                // "On" must mean hiragana, or switching on would switch
-                // nothing.
-                write_number(conversion, client, HIRAGANA as i32);
+            if open && let Some(conversion) = &conversion {
+                // The mode Japanese input is on in; the bits that are not
+                // the mode's stay as they are.
+                let current = read_number(conversion);
+                let wanted = modes::with_mode(current.unwrap_or(0) as u32, input_mode) as i32;
+                if current != Some(wanted) {
+                    write_number(conversion, client, wanted);
+                }
             }
             if let Some(mode) = &mode {
                 write_number(mode, client, i32::from(open));
@@ -1565,12 +1593,12 @@ impl Core {
         // A reference of our own, and the state released: telling the
         // button calls into the system, which may call back for the icon
         // and beyond.
-        let (button, open) = match self.active() {
-            Some(state) => (state.button.clone(), state.machine.is_open()),
+        let (button, shown) = match self.active() {
+            Some(state) => (state.button.clone(), shown_mode(&state.machine)),
             None => return,
         };
         if let Some(button) = button {
-            button.set_open(open);
+            button.show(shown);
         }
     }
 
@@ -1581,7 +1609,7 @@ impl Core {
             Some(state) if !state.publishing => (state.mode.clone(), state.conversion.clone()),
             _ => return,
         };
-        let Some(open) = mode_of(
+        let Some(wanted) = modes::from_compartments(
             mode.as_ref().and_then(read_number),
             conversion.as_ref().and_then(read_number),
         ) else {
@@ -1591,11 +1619,12 @@ impl Core {
             return;
         };
         let state = &mut *guard;
-        if state.machine.is_open() == open {
+        let current = shown_mode(&state.machine).filter(|&m| m != InputMode::HalfAlphanumeric);
+        if current == wanted {
             return;
         }
         trace::count(Counter::ModeSwitches);
-        let mut out = state.machine.set_open(open, &mut state.engine);
+        let mut out = state.machine.choose_mode(wanted, &mut state.engine);
         // The compartments already have the new value.
         out.mode_changed = false;
         self.apply(guard, out);

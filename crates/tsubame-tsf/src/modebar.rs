@@ -4,8 +4,9 @@
 //! Since Windows 8 there is no language bar on screen. What is left of it
 //! is one item per input method, the one registered under
 //! `GUID_LBI_INPUTMODE`, which the input indicator of the taskbar shows
-//! next to the input method's name: あ in Japanese input, A in direct
-//! input. Items with any other identifier are ignored. The item is a COM
+//! next to the input method's name: the glyph of the input mode (あ, カ,
+//! ｶ, Ａ) in Japanese input, A in direct input, as Microsoft IME shows
+//! them. Items with any other identifier are ignored. The item is a COM
 //! object that the text service adds to the thread's language bar item
 //! manager; the system asks it for an icon and a tooltip, tells it about
 //! clicks, and is told through a sink when the icon should be fetched
@@ -17,7 +18,7 @@
 //! system uses for small icons in the calling process.
 //!
 //! The button knows nothing about the state machine. It is told the mode
-//! ([`ModeButton::set_open`]) and reports clicks through a callback.
+//! ([`ModeButton::show`]) and reports clicks through a callback.
 
 use core::ffi::c_void;
 use core::mem::offset_of;
@@ -42,6 +43,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
 };
 
+use tsubame_frontend::InputMode;
+
 use crate::com::{
     BOOL, BSTR, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED,
     GUID, HRESULT, IID_IUNKNOWN, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButtonVtbl,
@@ -65,15 +68,28 @@ const SINK_COOKIE: u32 = 1;
 /// The name of the item, as the system lists it. At most 31 characters.
 const DESCRIPTION: &str = "tsubame input mode";
 
-/// What the button shows in each mode: the glyph of the icon, and the
-/// text and tooltip.
-fn labels(open: bool) -> (&'static str, &'static str) {
-    if open {
-        ("あ", "tsubame: ひらがな")
-    } else {
-        ("A", "tsubame: 直接入力")
+/// What the button shows in each mode (`None`: direct input): the glyph
+/// of the icon, and the text and tooltip.
+fn labels(shown: Option<InputMode>) -> (&'static str, &'static str) {
+    match shown {
+        None => ("A", "tsubame: 直接入力"),
+        Some(InputMode::Hiragana) => ("あ", "tsubame: ひらがな"),
+        Some(InputMode::FullKatakana) => ("カ", "tsubame: 全角カタカナ"),
+        Some(InputMode::HalfKatakana) => ("ｶ", "tsubame: 半角カタカナ"),
+        Some(InputMode::FullAlphanumeric) => ("Ａ", "tsubame: 全角英数"),
+        Some(InputMode::HalfAlphanumeric) => ("A", "tsubame: 半角英数"),
     }
 }
+
+/// Every mode the button shows.
+const SHOWN: [Option<InputMode>; 6] = [
+    None,
+    Some(InputMode::Hiragana),
+    Some(InputMode::FullKatakana),
+    Some(InputMode::HalfKatakana),
+    Some(InputMode::FullAlphanumeric),
+    Some(InputMode::HalfAlphanumeric),
+];
 
 /// The COM object. It has two interfaces (`ITfLangBarItemButton`, which
 /// includes `ITfLangBarItem`, and `ITfSource`), so two vtable pointers; an
@@ -85,7 +101,8 @@ struct Button {
     references: AtomicU32,
     /// The thread the button belongs to; calls from others are refused.
     thread: u32,
-    open: Cell<bool>,
+    /// The mode shown; `None`: direct input.
+    shown: Cell<Option<InputMode>>,
     /// Where the system wants to hear that the icon changed.
     sink: RefCell<Option<ITfLangBarItemSink>>,
     /// Called for a click; `None` once the service is deactivated.
@@ -311,14 +328,14 @@ unsafe extern "system" fn item_show(_this: *mut c_void, _show: BOOL) -> HRESULT 
 unsafe extern "system" fn item_tooltip(this: *mut c_void, out: *mut BSTR) -> HRESULT {
     // SAFETY: COM's contract for `this`; `out` is checked by the callee.
     unsafe {
-        Button::from_item(this).guarded(|button| give_string(labels(button.open.get()).1, out))
+        Button::from_item(this).guarded(|button| give_string(labels(button.shown.get()).1, out))
     }
 }
 
 unsafe extern "system" fn item_text(this: *mut c_void, out: *mut BSTR) -> HRESULT {
     // SAFETY: COM's contract for `this`; `out` is checked by the callee.
     unsafe {
-        Button::from_item(this).guarded(|button| give_string(labels(button.open.get()).1, out))
+        Button::from_item(this).guarded(|button| give_string(labels(button.shown.get()).1, out))
     }
 }
 
@@ -364,7 +381,7 @@ unsafe extern "system" fn item_icon(this: *mut c_void, out: *mut HICON) -> HRESU
             return E_INVALIDARG;
         }
         let started = Instant::now();
-        let icon = mode_icon(button.open.get());
+        let icon = mode_icon(button.shown.get());
         trace::time(Timer::Icon, started.elapsed());
         // The caller owns the icon and destroys it.
         // SAFETY: `out` was checked.
@@ -445,14 +462,15 @@ impl core::fmt::Debug for Button {
 }
 
 impl ModeButton {
-    /// A button that shows `open` and calls `click` when it is clicked.
-    pub fn create(open: bool, click: Rc<dyn Fn()>) -> ModeButton {
+    /// A button that shows `shown` (`None`: direct input) and calls
+    /// `click` when it is clicked.
+    pub fn create(shown: Option<InputMode>, click: Rc<dyn Fn()>) -> ModeButton {
         let button = Box::new(Button {
             item: &ITEM_VTBL,
             source: &SOURCE_VTBL,
             references: AtomicU32::new(1),
             thread: current_thread(),
-            open: Cell::new(open),
+            shown: Cell::new(shown),
             sink: RefCell::new(None),
             click: RefCell::new(Some(click)),
         });
@@ -472,11 +490,11 @@ impl ModeButton {
         self.button.as_ptr().cast()
     }
 
-    /// Makes the button show this mode, and has the system fetch the icon
-    /// again if it changed.
-    pub fn set_open(&self, open: bool) {
+    /// Makes the button show this mode (`None`: direct input), and has
+    /// the system fetch the icon again if it changed.
+    pub fn show(&self, shown: Option<InputMode>) {
         let button = self.object();
-        if button.open.replace(open) == open {
+        if button.shown.replace(shown) == shown {
             return;
         }
         // Cloned out of the cell: the system may come back for the icon
@@ -528,13 +546,13 @@ impl Drop for ModeButton {
     }
 }
 
-/// Draws the icons of both modes once and throws them away, while nothing
+/// Draws the icons of every mode once and throws them away, while nothing
 /// waits for them: the first drawing of a glyph is slow on a system that
 /// has not drawn it yet (see `CandidateWindow::warm`), and the icon of
-/// the other mode is otherwise first drawn by the key that switches to it.
+/// another mode is otherwise first drawn by the key that switches to it.
 pub fn warm() {
-    for open in [false, true] {
-        let icon = mode_icon(open);
+    for shown in SHOWN {
+        let icon = mode_icon(shown);
         if !icon.is_null() {
             // SAFETY: the icon was just created here and nobody else has
             // it.
@@ -547,8 +565,8 @@ pub fn warm() {
 
 /// Draws the icon of a mode. The caller owns the result; null if the
 /// system would not make one.
-fn mode_icon(open: bool) -> HICON {
-    let glyph: Vec<u16> = labels(open).0.encode_utf16().collect();
+fn mode_icon(shown: Option<InputMode>) -> HICON {
+    let glyph: Vec<u16> = labels(shown).0.encode_utf16().collect();
     // SAFETY: plain GDI on objects created here. Every object is released
     // before returning, selected out of the device context first. The
     // pixel buffer belongs to the bitmap and is only touched while the
@@ -687,6 +705,17 @@ mod tests {
         let mut pixels = vec![1u32; 4];
         outline(&mut pixels, &[0; 4], 2);
         assert_eq!(pixels, [0; 4]);
+    }
+
+    #[test]
+    fn each_mode_shows_its_glyph_and_name() {
+        for mode in InputMode::ALL {
+            let (glyph, tooltip) = labels(Some(mode));
+            assert_eq!(glyph, mode.glyph());
+            assert_eq!(tooltip, format!("tsubame: {}", mode.label()));
+            assert!(SHOWN.contains(&Some(mode)));
+        }
+        assert_eq!(labels(None).0, "A");
     }
 
     #[test]

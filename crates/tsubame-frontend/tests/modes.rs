@@ -258,3 +258,28 @@ fn cancel_and_ime_off_discards_what_was_typed() {
     assert!(!rig.machine.is_open());
     assert_eq!(rig.machine.phase(), Phase::Idle);
 }
+
+#[test]
+fn a_mode_chosen_from_outside_switches_on_and_off() {
+    let mut rig = Rig::new();
+    rig.machine.set_open(false, &mut rig.engine);
+    // The system's compartments say: on, in full-width katakana.
+    let out = rig
+        .machine
+        .choose_mode(Some(InputMode::FullKatakana), &mut rig.engine);
+    assert!(out.mode_changed);
+    assert!(rig.machine.is_open() && rig.machine.typing_japanese());
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    rig.type_keys("neko");
+    assert_eq!(rig.preedit(), "ネコ");
+    // Then: off. What was typed is committed, as switching off commits.
+    let out = rig.machine.choose_mode(None, &mut rig.engine);
+    rig.apply(&out);
+    assert!(out.mode_changed && !rig.machine.is_open());
+    assert_eq!(rig.document, "ネコ");
+    // Nothing new: nothing changes.
+    assert_eq!(
+        rig.machine.choose_mode(None, &mut rig.engine),
+        tsubame_frontend::Outcome::default()
+    );
+}

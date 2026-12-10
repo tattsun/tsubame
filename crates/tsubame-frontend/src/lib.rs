@@ -28,6 +28,7 @@ pub mod key;
 pub mod keymap;
 pub mod machine;
 pub mod mode;
+pub mod user_keys;
 pub mod view;
 
 pub use engine::{Engine, EngineError, HostEngine};

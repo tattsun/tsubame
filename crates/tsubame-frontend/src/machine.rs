@@ -1228,6 +1228,16 @@ impl Machine {
         out
     }
 
+    /// Something other than a key (the system, an application, the mode
+    /// indicator) chose Japanese input in `mode`, or direct input
+    /// (`None`): as the mode keys do, this switches Japanese input on or
+    /// off as needed.
+    pub fn choose_mode(&mut self, mode: Option<InputMode>, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        self.switch_input_mode(mode, engine, &mut out);
+        out
+    }
+
     /// Something other than a key chose an input mode (the system's mode
     /// indicator, an application). Unlike a key it does not switch
     /// Japanese input on: that is [`Machine::set_open`]'s business.
