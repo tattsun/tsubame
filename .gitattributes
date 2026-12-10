@@ -1,3 +1,7 @@
 # Keep LF line endings on every platform: shell scripts and data fixtures
 # must not be rewritten to CRLF on checkout.
 * text=auto eol=lf
+# Bytes that must stay exactly as they are: fuzz seeds (some are text with
+# CRLF on purpose) and the code page 932 table.
+fuzz/seeds/** binary
+*.bin binary

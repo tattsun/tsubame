@@ -45,8 +45,10 @@ The package needs nothing else installed (no Visual C++ redistributable).
 If install.ps1 fails it says why and removes what it had installed;
 docs\windows-testing.md, "If the installation fails", says what to do then.
 
-Your own words (ordinary PowerShell, not elevated; the file is what Google
-Japanese Input's Dictionary Tool writes with Tools > Export):
+Your own words (ordinary PowerShell, not elevated; the file is the text
+file that Microsoft IME's user dictionary tool or Google Japanese Input's
+Dictionary Tool writes when you export, in UTF-16, Shift_JIS or UTF-8;
+docs\windows-testing.md, "Your own words", names the menu items):
 
   & "$env:ProgramFiles\tsubame\tools\tsubame.exe" userdict import exported.txt --dry-run
   & "$env:ProgramFiles\tsubame\tools\tsubame.exe" userdict import exported.txt

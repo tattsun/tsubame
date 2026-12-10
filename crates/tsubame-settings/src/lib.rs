@@ -1,0 +1,30 @@
+//! What tsubame's settings window, word registration window, dictionary
+//! tool and import window show and do, without the windows.
+//!
+//! On Windows these are plain Win32 windows in a program of their own
+//! (`tsubame-settings.exe`), started from the input indicator's menu. They
+//! are a thin layer over this crate, which has no user interface and no
+//! operating-system calls, so that it is tested on every platform, and so
+//! that a different toolkit, or a frontend on another system, replaces
+//! only that layer.
+//!
+//! * [`host`]: the requests to the engine host. Everything is read and
+//!   changed through it, as the command-line tool does; nothing here
+//!   touches the host's files.
+//! * [`settings`]: the settings there are and what they do.
+//! * [`word`]: the word registration form.
+//! * [`dictionary`]: the dictionary tool's list and its operations.
+//! * [`import`]: bringing over a dictionary exported by another input
+//!   method (Microsoft IME, Google Japanese Input).
+//! * [`text`]: every text shown, in one place.
+//!
+//! The user dictionary is the user's typing: no type here prints its
+//! contents under `Debug`, and nothing is logged.
+#![forbid(unsafe_code)]
+
+pub mod dictionary;
+pub mod host;
+pub mod import;
+pub mod settings;
+pub mod text;
+pub mod word;
