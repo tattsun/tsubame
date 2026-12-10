@@ -81,6 +81,9 @@ serve: listen for frontends of the current user and convert for them
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
                                 dictionary alone, read and write no other file
+        --hold-warm-up          Tests: listen at once, but load the dictionary
+                                only once a line or the end of standard input
+                                has been read; until then the host is loading
         --now <WHEN>            Tests and measurements: the date and time for
                                 きょう, いま and the like, YYYY-MM-DD or
                                 YYYY-MM-DDTHH:MM[:SS] [default: the system's
@@ -123,6 +126,7 @@ struct Args {
     neural_ignore_taught: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
+    hold_warm_up: bool,
     now: Option<String>,
     quiet: bool,
     help: bool,
@@ -175,6 +179,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--neural-ignore-taught" => args.neural_ignore_taught = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
+            "--hold-warm-up" => args.hold_warm_up = true,
             "--now" => args.now = Some(value(name)?),
             "-q" | "--quiet" => args.quiet = true,
             "-h" | "--help" | "help" => args.help = true,
@@ -282,6 +287,13 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     }
     options.neural = neural_options(args);
     options.user_data.dir = user_data_dir(args);
+    if args.hold_warm_up {
+        // Whoever started the host decides when it may load: a line, or
+        // closing the pipe. An error reading counts as the end.
+        options.warm_up_gate = Some(Arc::new(|| {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }));
+    }
     if !args.quiet {
         // A log nobody reads any more (a closed pipe) must not stop the
         // host: the write may fail, and `eprintln!` would panic.

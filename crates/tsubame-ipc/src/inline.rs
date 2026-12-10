@@ -774,6 +774,9 @@ pub struct Link {
     connected_at: Option<Instant>,
     last_spawn: Option<Instant>,
     spawn_pause: Duration,
+    /// When this link first lost its connection, or asked for a host to be
+    /// started, since it last had a connection; only if it may start one.
+    starting_since: Option<Instant>,
     /// The pause that followed the last time the host did not answer in
     /// time; zero if it has been answering.
     stall_pause: Duration,
@@ -813,6 +816,7 @@ impl Link {
             connected_at: None,
             last_spawn: None,
             spawn_pause: Duration::ZERO,
+            starting_since: None,
             stall_pause: Duration::ZERO,
             probation: false,
             stalls: 0,
@@ -928,6 +932,24 @@ impl Link {
         self.stalls
     }
 
+    /// Whether a host is on its way that is not connected yet: this link
+    /// may start one, and less than the grace period (three seconds) before
+    /// `now` it lost its connection or found none and asked for one to be
+    /// started, whichever came first. A frontend can hold on to what is
+    /// typed meanwhile instead of letting it through as direct input.
+    /// Starting it again later does not make it any more likely to come:
+    /// that is not counted.
+    pub fn host_starting(&self, now: Instant) -> bool {
+        !self.forbidden
+            && self
+                .client
+                .as_ref()
+                .is_none_or(|client| !client.is_connected())
+            && self
+                .starting_since
+                .is_some_and(|at| now.saturating_duration_since(at) < SPAWN_GRACE)
+    }
+
     /// When a [`Link::poll`] would next try to connect: `None` while there
     /// is a connection, and also when the link is blocked for good. An
     /// instant that is not in the future means "at the next poll".
@@ -945,6 +967,7 @@ impl Link {
         self.last_error = None;
         self.not_before = None;
         self.connected_at = Some(now);
+        self.starting_since = None;
     }
 
     /// Forgets a connection that has ended and decides when the next one
@@ -953,6 +976,10 @@ impl Link {
         self.client = None;
         if self.state == LinkState::Connected {
             self.state = LinkState::Connecting;
+        }
+        if self.options.start_host.is_some() {
+            // A host is started at the next attempt, unless one is found.
+            self.starting_since.get_or_insert(now);
         }
         let Some(since) = self.connected_at.take() else {
             return;
@@ -1030,6 +1057,7 @@ impl Link {
                 {
                     start_host();
                     self.last_spawn = Some(now);
+                    self.starting_since.get_or_insert(now);
                     self.spawn_pause =
                         (self.spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
                 }
@@ -1198,6 +1226,53 @@ mod tests {
             50 * MS
         );
         assert_eq!(starts.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_host_is_on_its_way_for_the_grace_period_after_it_was_started() {
+        let (mut link, _) = new_link(true);
+        let t = Instant::now();
+        let sec = Duration::from_secs(1);
+        assert!(!link.host_starting(t));
+        link.failed(t, &not_running());
+        assert!(link.host_starting(t));
+        assert!(link.host_starting(t + 2900 * MS));
+        assert!(!link.host_starting(t + 3 * sec));
+        // Started again, it is not counted as coming any more.
+        link.failed(t + 3 * sec, &not_running());
+        assert!(!link.host_starting(t + 3 * sec));
+        // A connection starts the count afresh; losing it starts one, also
+        // before the next attempt to connect, which may be a while (here:
+        // the second connection in a row that did not last).
+        for at in [4, 5] {
+            link.connected_at = Some(t + at * sec);
+            link.state = LinkState::Connected;
+            link.starting_since = None;
+            link.connection_ended(t + 5 * sec);
+        }
+        assert!(link.host_starting(t + 5 * sec));
+        assert!(link.next_attempt().is_some_and(|at| at > t + 5 * sec));
+        link.failed(t + 7 * sec, &not_running());
+        assert!(link.host_starting(t + 7 * sec));
+        assert!(!link.host_starting(t + 8 * sec));
+
+        // Without a way to start one, none is ever on its way.
+        let (mut link, _) = new_link(false);
+        link.failed(t, &not_running());
+        assert!(!link.host_starting(t));
+        link.connected_at = Some(t);
+        link.state = LinkState::Connected;
+        link.connection_ended(t + sec);
+        assert!(!link.host_starting(t + sec));
+
+        // Nor for a process that may not use a host.
+        let (mut link, _) = new_link(true);
+        link.failed(t, &not_running());
+        link.failed(
+            t,
+            &ClientError::Connect(TransportError::Forbidden("the test says so")),
+        );
+        assert!(!link.host_starting(t));
     }
 
     #[test]

@@ -115,7 +115,12 @@ pub fn link_options() -> LinkOptions {
     // are pushed to this connection; the state machine decides whether one
     // may still replace what is on screen.
     options.settings = vec![HostEngine::update_setting()];
-    options.start_host = Some(Box::new(request_start));
+    // Only where there is a host to start: the link counts a host it has
+    // asked for as on its way, and the state machine holds on to what is
+    // typed meanwhile.
+    if install().is_some_and(|install| install.host.is_file()) {
+        options.start_host = Some(Box::new(request_start));
+    }
     options
 }
 

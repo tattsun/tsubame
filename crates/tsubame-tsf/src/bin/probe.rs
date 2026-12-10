@@ -58,7 +58,8 @@ mod probe {
 
     use tsubame_frontend::InputMode;
     use tsubame_ipc::client::{Client, ClientOptions};
-    use tsubame_ipc::proto::UserDataStatus;
+    use tsubame_ipc::inline::{InlineClient, InlineOptions};
+    use tsubame_ipc::proto::{EngineState, UserDataStatus};
     use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
@@ -866,13 +867,76 @@ mod probe {
             .find(|path| path.is_file())
     }
 
-    fn kill_host() -> bool {
-        std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "tsubame-host.exe"])
+    thread_local! {
+        /// The program the probe waited longest for, and how long.
+        static SLOWEST: Cell<(Duration, &'static str)> =
+            const { Cell::new((Duration::ZERO, "")) };
+    }
+
+    /// Runs a program to its end while this thread goes on handling the
+    /// messages of its windows, and says how long it took. A window whose
+    /// thread does not look at its messages for five seconds counts as not
+    /// responding, and Windows may then take the focus from it for a
+    /// moment, which ends a composition; see `blocked_thread` and
+    /// docs/windows-frontend.md.
+    fn run_pumping(
+        name: &'static str,
+        command: &mut std::process::Command,
+    ) -> (Option<std::process::ExitStatus>, Duration) {
+        let started = Instant::now();
+        let status = match command.spawn() {
+            Ok(mut child) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => pump(Duration::from_millis(5)),
+                    Err(_) => break None,
+                }
+            },
+            Err(_) => None,
+        };
+        let took = started.elapsed();
+        SLOWEST.with(|slowest| {
+            if took > slowest.get().0 {
+                slowest.set((took, name));
+            }
+        });
+        (status, took)
+    }
+
+    /// Runs a program quietly to its end, handling messages meanwhile.
+    /// Whether it succeeded.
+    fn succeeds(name: &'static str, command: &mut std::process::Command) -> bool {
+        let command = command
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .stderr(std::process::Stdio::null());
+        run_pumping(name, command)
+            .0
+            .is_some_and(|status| status.success())
+    }
+
+    /// Ends every engine host this process may end. Whether that worked,
+    /// and how long it took.
+    fn kill_host() -> (bool, Duration) {
+        let (status, took) = run_pumping(
+            "taskkill",
+            std::process::Command::new("taskkill")
+                .args(["/F", "/IM", "tsubame-host.exe"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
+        (status.is_some_and(|status| status.success()), took)
+    }
+
+    /// What a connection of the probe's own finds at the host's endpoint:
+    /// the state of the host that listens there, or `None` if none does.
+    fn host_listening() -> Option<EngineState> {
+        let options = InlineOptions {
+            call_timeout: Duration::from_millis(500),
+            connect_timeout: Duration::from_millis(500),
+        };
+        InlineClient::connect(&Endpoint::new(), options)
+            .ok()
+            .map(|client| client.engine_state())
     }
 
     struct Probe {
@@ -1074,13 +1138,10 @@ mod probe {
 
         fn host_status(&self) -> Option<bool> {
             let host = self.host.as_ref()?;
-            std::process::Command::new(host)
-                .arg("status")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .ok()
-                .map(|status| status.success())
+            Some(succeeds(
+                "tsubame-host status",
+                std::process::Command::new(host).arg("status"),
+            ))
         }
 
         /// The typing tests that every kind of control must pass.
@@ -1645,12 +1706,7 @@ mod probe {
                 return;
             };
             let run = |arguments: &[&std::ffi::OsStr]| {
-                std::process::Command::new(&tool)
-                    .args(arguments)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
+                succeeds("tsubame", std::process::Command::new(&tool).args(arguments))
             };
             let typed = |probe: &mut Probe| {
                 probe.focus(control);
@@ -2460,11 +2516,15 @@ mod probe {
                 }
             }
             pump(Duration::from_millis(500));
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &child.id().to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            succeeds(
+                "taskkill",
+                std::process::Command::new("taskkill").args([
+                    "/F",
+                    "/T",
+                    "/PID",
+                    &child.id().to_string(),
+                ]),
+            );
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&profile);
             // Back to this process alone, and to its window.
@@ -2599,12 +2659,7 @@ mod probe {
                 return;
             }
             let run = |arguments: &[&std::ffi::OsStr]| {
-                std::process::Command::new(&tool)
-                    .args(arguments)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
+                succeeds("tsubame", std::process::Command::new(&tool).args(arguments))
             };
             let entries = || user_data().map_or(u32::MAX, |status| status.entries);
             let dry = run(&[
@@ -2674,7 +2729,7 @@ mod probe {
             // is started here with the stand-in the host has for tests,
             // which answers again after a delay with the conversion that
             // starts like the second-best candidate.
-            let killed = kill_host();
+            let (killed, _) = kill_host();
             pump(Duration::from_millis(300));
             let mut arguments: Vec<OsString> = vec![
                 "serve".into(),
@@ -2774,51 +2829,199 @@ mod probe {
             );
         }
 
-        /// A composition must survive the host being killed under it.
-        fn host_death(&mut self, kind: &str, control: HWND) {
+        /// Starts the installed host the way the text service does, but
+        /// held: it listens and answers at once and loads its dictionary
+        /// only once its standard input is closed.
+        fn start_held_host(&self) -> Option<std::process::Child> {
+            let host = self.host.as_ref()?;
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+                "--quiet".into(),
+                "--hold-warm-up".into(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let mut command = std::process::Command::new(host);
+            if let Some(dir) = host.parent() {
+                command.current_dir(dir);
+            }
+            command
+                .args(&arguments)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()
+        }
+
+        /// Counts of what happens to the window and its compositions behind
+        /// a check's back.
+        fn disturbances() -> (u64, u64) {
+            (counter("focus_changes"), counter("compositions_terminated"))
+        }
+
+        /// Not a check of tsubame: what Windows does to a composition while
+        /// the thread of its window handles no messages for seven seconds,
+        /// as the probe's own thread did while a program it ran took long.
+        /// Written down, so that the explanation of an old failure of
+        /// `host-death` rests on more than reasoning.
+        fn blocked_thread(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let before = Self::disturbances();
+            type_text("ne");
+            std::thread::sleep(Duration::from_secs(7));
+            pump(Duration::from_secs(2));
+            let after = Self::disturbances();
+            let text = text_of(control);
+            // SAFETY: a plain call about our own window.
+            let foreground = unsafe { GetForegroundWindow() } == self.frame;
+            self.note(
+                "experiment/blocked-thread",
+                format!(
+                    "seven seconds without handling messages in a composition: focus changes \
+                     {}, compositions ended by the control {}, the text service is `{}`, the \
+                     control has {}, the probe's window is in the foreground: {foreground}",
+                    after.0 - before.0,
+                    after.1 - before.1,
+                    self.phase(),
+                    code_points(&text)
+                ),
+            );
+            take_foreground(self.frame);
+            self.focus(control);
+            self.clear(control);
+        }
+
+        /// The host dies in the middle of a composition and the next one
+        /// takes long to load, as long as the probe wants: what is typed
+        /// meanwhile, and Enter, wait for it, and become kana once it is
+        /// there, without another key.
+        fn host_held(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/host-held");
             if self.host.is_none() {
-                self.note(
-                    &format!("{kind}/host-death"),
-                    "skipped: no --host given".into(),
-                );
+                self.note(&name, "skipped: no --host given".into());
                 return;
             }
             self.focus(control);
             self.japanese();
             self.clear(control);
+            let before = Self::disturbances();
             type_text("ne");
-            let killed = kill_host();
+            let (killed, kill_took) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            let starts = counter("host_starts");
+            let mut held = self.start_held_host();
+            let loading = held.is_some()
+                && wait_for(Duration::from_secs(30), || {
+                    host_listening() == Some(EngineState::Warming)
+                });
+            // The text service finds its connection dead and the new host
+            // loading: the keys stay in the composition as typed, and so
+            // does Enter.
+            type_text("ko");
+            let typed = text_of(control);
+            press(VK_RETURN);
             pump(Duration::from_millis(300));
-            // The host is gone: this key cannot be converted now. It must
-            // neither be lost nor hang the application.
-            let before = Instant::now();
-            type_text("k");
-            let stall = before.elapsed();
-            // The text service starts a new host; wait until that one is
-            // ready. The Shift presses make the service look for it.
-            let until = Instant::now() + Duration::from_secs(60);
-            let mut back = false;
-            while Instant::now() < until {
-                press(VK_SHIFT);
-                pump(Duration::from_millis(250));
-                if self.host_status() == Some(true) {
-                    back = true;
-                    break;
-                }
+            let waiting = text_of(control);
+            let waiting_phase = self.phase();
+            let released = Instant::now();
+            if let Some(child) = &mut held {
+                drop(child.stdin.take());
             }
+            let done = wait_for(Duration::from_secs(30), || {
+                self.phase() == "idle" && text_of(control) == "ねこ"
+            });
+            let took = released.elapsed();
+            let after = Self::disturbances();
+            let got = text_of(control);
+            let started_by_service = counter("host_starts") - starts;
             self.check(
-                &format!("{kind}/host-restarted"),
-                killed && back,
+                &name,
+                killed
+                    && gone
+                    && loading
+                    && typed == "ねko"
+                    && waiting == "ねko"
+                    && waiting_phase == "composing"
+                    && done
+                    && started_by_service == 0
+                    && after == before,
                 format!(
-                    "killed={killed}, a new host became ready={back}, the key typed while it \
-                     was gone took {} ms, host starts by this process: {}",
-                    stall.as_millis(),
-                    counter("host_starts")
+                    "killed={killed} in {} ms, gone={gone}, a held host was loading={loading}; \
+                     while it loaded the control had {} and after Enter {} with the text \
+                     service `{waiting_phase}`; {} ms after the host was let go it had {}; \
+                     hosts the text service started: {started_by_service}; focus changes {}, \
+                     compositions ended by the control {}",
+                    kill_took.as_millis(),
+                    code_points(&typed),
+                    code_points(&waiting),
+                    took.as_millis(),
+                    code_points(&got),
+                    after.0 - before.0,
+                    after.1 - before.1,
                 ),
             );
+            // The held host is an ordinary one now; it serves on.
+            drop(held);
+        }
+
+        /// The host dies in the middle of a composition and the text
+        /// service starts the next one itself. The keys typed after it is
+        /// gone and Enter come at whatever point of its start they come
+        /// to; whichever it is, the word ends up in kana.
+        fn host_death(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/host-death");
+            if self.host.is_none() {
+                self.note(&name, "skipped: no --host given".into());
+                return;
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let before = Self::disturbances();
+            let starts = counter("host_starts");
+            type_text("ne");
+            let (killed, kill_took) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            // The host is gone: this key cannot be converted now. It must
+            // neither be lost nor hang the application.
+            let typed = Instant::now();
+            type_text("k");
+            let stall = typed.elapsed();
             type_text("o");
             press(VK_RETURN);
-            self.expect_text(&format!("{kind}/host-death"), control, "ねこ");
+            let done = wait_for(Duration::from_secs(30), || {
+                self.phase() == "idle" && !text_of(control).is_empty()
+            });
+            let took = typed.elapsed();
+            let after = Self::disturbances();
+            let started = counter("host_starts") - starts;
+            self.check(
+                &format!("{kind}/host-restarted"),
+                killed && gone && started == 1 && self.wait_for_engine(Duration::from_secs(30)),
+                format!(
+                    "killed={killed} in {} ms, gone={gone}, hosts the text service started: \
+                     {started}, the key typed while it was gone took {} ms",
+                    kill_took.as_millis(),
+                    stall.as_millis(),
+                ),
+            );
+            let got = text_of(control);
+            self.check(
+                &name,
+                done && got == "ねこ" && after == before,
+                format!(
+                    "the control has {} {} ms after the first key without a host; focus \
+                     changes {}, compositions ended by the control {}",
+                    code_points(&got),
+                    took.as_millis(),
+                    after.0 - before.0,
+                    after.1 - before.1,
+                ),
+            );
         }
 
         fn secrets(&mut self) {
@@ -3482,6 +3685,8 @@ mod probe {
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
         probe.secrets();
+        probe.blocked_thread(rich);
+        probe.host_held("richedit", rich);
         probe.host_death("richedit", rich);
         probe.updates("richedit", rich);
         if expect_medium {
@@ -3504,6 +3709,14 @@ mod probe {
                 ),
             );
         }
+        let (took, program) = SLOWEST.with(Cell::get);
+        probe.note(
+            "probe/slowest-program",
+            format!(
+                "the program the probe waited longest for: `{program}`, {} ms",
+                took.as_millis()
+            ),
+        );
         let report = diagnostics();
         if let Some(report) = &report {
             println!("probe: diagnostics of the text service in this process:");
