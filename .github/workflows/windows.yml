@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every
+# other run (a push to main, a scheduled or manual run) gets a group of its
+# own and is never cancelled: with a shared group, GitHub would still drop a
+# run that is waiting when a third one arrives, and the run on main is the
+# only one that evaluates the held-out set.
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
