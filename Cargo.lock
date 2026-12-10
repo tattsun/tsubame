@@ -22,6 +22,7 @@ name = "tsubame-cli"
 version = "0.1.0"
 dependencies = [
  "tsubame-core",
+ "tsubame-infer",
  "tsubame-ipc",
  "tsubame-neural",
 ]
@@ -47,7 +48,18 @@ name = "tsubame-host"
 version = "0.1.0"
 dependencies = [
  "tsubame-core",
+ "tsubame-frontend",
  "tsubame-ipc",
+ "tsubame-neural",
+]
+
+[[package]]
+name = "tsubame-infer"
+version = "0.1.0"
+dependencies = [
+ "tsubame-core",
+ "tsubame-ipc",
+ "tsubame-neural",
 ]
 
 [[package]]
@@ -63,6 +75,7 @@ name = "tsubame-neural"
 version = "0.1.0"
 dependencies = [
  "tsubame-core",
+ "tsubame-ipc",
 ]
 
 [[package]]

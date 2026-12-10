@@ -18,17 +18,17 @@
 //!
 //! In both cases the model first writes out what it wants (a bounded greedy
 //! completion), and the word is then added to the lattice of this request
-//! with [`Session::add_word`], so the rest of the sentence is still found by
+//! with `Session::add_word`, so the rest of the sentence is still found by
 //! the dictionary search and still judged by the model.
 //!
 //! Anything else the model wants outside the lattice is refused, including
 //! `信長` for `のぶなり`: nothing derives that reading.
 
 use tsubame_core::kana::{char_to_hiragana, is_hiragana};
-use tsubame_core::{Candidate, Dictionary, Entry, Session};
+use tsubame_core::{Candidate, Dictionary, Entry};
 
 use crate::scorer::{CompleteRequest, ScoreError, Scorer, Usage};
-use crate::verify::{AdmittedWord, VerifyRequest};
+use crate::verify::{AdmittedWord, Lattice, VerifyRequest};
 
 /// Which words may be admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +89,7 @@ pub(crate) struct Objection<'a> {
 ///
 /// The model continues `draft.text[..at]` by itself; if what it writes there
 /// starts with a word whose reading can be derived from the reading at that
-/// point, the word is added to the session's lattice and the best path that
+/// point, the word is added to the lattice and the best path that
 /// uses it is returned.
 ///
 /// Asking the model costs forward passes, and most dead ends are simply the
@@ -98,9 +98,9 @@ pub(crate) struct Objection<'a> {
 /// number and the model proposed a digit, or it starts with a voiced sound
 /// whose unvoiced form begins a dictionary word and the model proposed
 /// something other than kana.
-pub(crate) fn try_admit<S: Scorer>(
+pub(crate) fn try_admit<L: Lattice + ?Sized, S: Scorer>(
     options: &Admission,
-    session: &mut Session,
+    lattice: &mut L,
     scorer: &mut S,
     request: &VerifyRequest,
     objection: Objection<'_>,
@@ -149,7 +149,7 @@ pub(crate) fn try_admit<S: Scorer>(
 
     let reading: Vec<char> = request.reading.chars().collect();
     let rest = &reading[reading_start.min(reading.len())..];
-    let dict = session.dictionary().clone();
+    let dict = lattice.dictionary();
     let try_number = options.numbers
         && ascii_digit(proposed).is_some()
         && (1..=rest.len().min(8)).any(|n| !numerals_spelled(&rest[..n]).is_empty());
@@ -187,12 +187,12 @@ pub(crate) fn try_admit<S: Scorer>(
         return Ok(None);
     };
     let (start, end) = (reading_start, reading_start + length);
-    if !session.add_word(start, end, &surface, class) {
+    if !lattice.add_word(start, end, &surface, class) {
         return Ok(None);
     }
     let mut constraint = draft.text[..text_start].to_string();
     constraint.push_str(&surface);
-    let Some(candidate) = session.candidates_with_prefix(&constraint, 1).pop() else {
+    let Some(candidate) = lattice.constrained(&constraint) else {
         return Ok(None);
     };
     Ok(Some(Admitted {

@@ -24,10 +24,14 @@
 //!   [`inline::InlineClient`] does each call on the calling thread, and
 //!   [`inline::Link`] reconnects when the caller gives it the chance,
 //!   spacing its attempts by the clock the caller passes in.
+//! * [`worker`]: a helper process with fewer rights than the host, for the
+//!   language model, and the private pipe to it. The other place with
+//!   `unsafe` code, for the same reason.
 //!
 //! The security model and its known gaps are in `docs/ipc-security.md`.
 
-// The exceptions are the operating-system calls in `transport` and `store`.
+// The exceptions are the operating-system calls in `transport`, `store` and
+// `worker`.
 #![deny(unsafe_code)]
 
 pub mod client;
@@ -35,3 +39,4 @@ pub mod inline;
 pub mod proto;
 pub mod store;
 pub mod transport;
+pub mod worker;

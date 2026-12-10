@@ -104,6 +104,7 @@ dependencies = [
  "libfuzzer-sys",
  "tsubame-core",
  "tsubame-ipc",
+ "tsubame-neural",
 ]
 
 [[package]]
@@ -112,6 +113,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "tsubame-neural"
+version = "0.1.0"
+dependencies = [
+ "tsubame-core",
+ "tsubame-ipc",
 ]
 
 [[package]]

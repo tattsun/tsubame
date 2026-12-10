@@ -6,6 +6,7 @@ members = [
     "crates/tsubame-ipc",
     "crates/tsubame-host",
     "crates/tsubame-neural",
+    "crates/tsubame-infer",
     "crates/tsubame-frontend",
     "crates/tsubame-tsf",
     "crates/tsubame-settings",

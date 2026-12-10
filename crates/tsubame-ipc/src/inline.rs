@@ -498,10 +498,11 @@ impl InlineClient {
                 | Reply::Status(_)
                 | Reply::Error(_)
                 | Reply::UserData(_) => {}
-                // The user dictionary is not a frontend's business: this
-                // client asks for neither, and the call that receives one
-                // refuses it as unexpected.
-                Reply::Count { .. } | Reply::Entries(_) => {}
+                // The user dictionary and the state of the neural lane are
+                // not a frontend's business: this client asks for none of
+                // them, and the call that receives one refuses it as
+                // unexpected.
+                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
             }
             return Ok(Some(reply));
         }

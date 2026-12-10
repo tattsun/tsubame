@@ -339,6 +339,7 @@ fn a_failing_model_leaves_the_draft() {
     for (error, status) in [
         (ScoreError::TooLong, Status::Skipped),
         (ScoreError::Cancelled, Status::Cancelled),
+        (ScoreError::TimedOut, Status::TimedOut),
         (
             ScoreError::Backend("boom".to_string()),
             Status::Failed("boom".to_string()),
@@ -426,6 +427,225 @@ fn resetting_the_lane_forgets_the_composition() {
     lane.reset();
     lane.submit(request(2, "きょうはいい"));
     assert_eq!(wait_for(&lane, 2).text(), "今日はいい");
+}
+
+/// A model that answers once and then runs out of time: what a scorer
+/// does whose owner has set a deadline ([`Scorer::set_deadline`]).
+struct OnceThenLate {
+    inner: OracleScorer,
+    calls: usize,
+}
+
+impl Scorer for OnceThenLate {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        self.calls += 1;
+        if self.calls > 1 {
+            return Err(ScoreError::TimedOut);
+        }
+        self.inner.score(request)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Err(ScoreError::TimedOut)
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::new()
+    }
+}
+
+#[test]
+fn a_pass_that_runs_out_of_time_keeps_what_the_earlier_ones_found() {
+    let scorer = OnceThenLate {
+        inner: OracleScorer::new().with("きょうはいいてんき", "今日は良い転機"),
+        calls: 0,
+    };
+    let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
+    let result = verifier.verify(&request(1, "きょうはいいてんき"));
+    // The first pass asked for 良; the second never came back.
+    assert_eq!(result.status, Status::LimitReached);
+    assert_eq!(result.passes, 1);
+    assert_eq!(result.text(), "今日は良い天気");
+    assert_eq!(result.confirmed, "今日は良".len());
+}
+
+mod taught {
+    //! The model against what the user taught.
+
+    use std::sync::Arc;
+
+    use tsubame_core::{Session, UserData, UserEntry};
+
+    use super::*;
+
+    fn learner() -> (Arc<UserData>, Session) {
+        let user = UserData::new(dictionary());
+        let session = Session::with_user_data(Arc::clone(&user));
+        (user, session)
+    }
+
+    fn verify_on(session: &mut Session, options: VerifyOptions, reading: &str) -> Verified {
+        let oracle = OracleScorer::new()
+            .with("てんき", "天気")
+            .with("きょうはいいてんき", "今日は良い天気");
+        let mut verifier = Verifier::new(dictionary(), oracle, options);
+        session.set_reading(reading);
+        verifier.verify_on(session, &request(1, reading))
+    }
+
+    /// Without the rules: the model's word for it.
+    fn unguarded() -> VerifyOptions {
+        VerifyOptions {
+            taught_margin: VerifyOptions::default().min_margin,
+            refuse_corrected: false,
+            ..VerifyOptions::default()
+        }
+    }
+
+    #[test]
+    fn the_loop_runs_on_a_lattice_with_the_users_data() {
+        let (user, mut session) = learner();
+        user.add_entry(UserEntry::new("てんき", "典気", "名詞").unwrap())
+            .unwrap();
+        // The verifier's own session does not have the word; the caller's
+        // lattice does, and the loop can reach it there.
+        let oracle = OracleScorer::new().with("てんき", "典気");
+        let mut verifier = Verifier::new(dictionary(), oracle.clone(), unguarded());
+        assert_eq!(verifier.verify(&request(1, "てんき")).text(), "天気");
+        session.set_reading("てんき");
+        let result = verifier.verify_on(&mut session, &request(2, "てんき"));
+        assert_eq!(result.text(), "典気");
+        assert_eq!(result.status, Status::Agreed);
+    }
+
+    #[test]
+    fn a_spelling_the_user_chose_is_not_changed_back() {
+        let (user, mut session) = learner();
+        session.set_reading("てんき");
+        assert_eq!(session.best().unwrap().text, "天気");
+        session.commit("転機");
+        session.clear();
+        assert!(user.taught("てんき", "転機") < 0);
+
+        // The dictionary lane now writes 転機, and the model still wants
+        // 天気. The user's choice stands.
+        let result = verify_on(&mut session, VerifyOptions::default(), "てんき");
+        assert_eq!(result.draft, "転機");
+        assert_eq!(result.text(), "転機");
+        assert_eq!(result.status, Status::Unresolved);
+        assert_eq!(result.kept, 1);
+        assert!(!result.changed());
+        // Elsewhere in the same sentence the model is still followed.
+        let result = verify_on(&mut session, VerifyOptions::default(), "きょうはいいてんき");
+        assert_eq!(result.text(), "今日は良い転機");
+        assert_eq!(result.kept, 1);
+
+        // Each rule alone is enough here, and without both the model wins.
+        let only_refuse = VerifyOptions {
+            taught_margin: 1.0,
+            ..VerifyOptions::default()
+        };
+        let result = verify_on(&mut session, only_refuse, "てんき");
+        assert_eq!((result.text(), result.kept), ("転機", 1));
+        let only_keep = VerifyOptions {
+            refuse_corrected: false,
+            ..VerifyOptions::default()
+        };
+        assert_eq!(verify_on(&mut session, only_keep, "てんき").text(), "転機");
+        let result = verify_on(&mut session, unguarded(), "てんき");
+        assert_eq!((result.text(), result.kept), ("天気", 0));
+
+        // With learning switched off nothing learned is applied, by either
+        // lane.
+        user.set_learning(false);
+        let result = verify_on(&mut session, VerifyOptions::default(), "てんき");
+        assert_eq!((result.draft.as_str(), result.text()), ("天気", "天気"));
+    }
+
+    #[test]
+    fn a_word_the_user_registered_is_not_changed() {
+        let (user, mut session) = learner();
+        user.add_entry(UserEntry::new("てんき", "典気", "名詞").unwrap())
+            .unwrap();
+        session.set_reading("てんき");
+        // Whether the dictionary lane puts the user's word first is its
+        // business; when it does, the model does not undo it.
+        if session.best().unwrap().text == "典気" {
+            let result = verify_on(&mut session, VerifyOptions::default(), "てんき");
+            assert_eq!(result.text(), "典気");
+            assert_eq!(result.kept, 1);
+        }
+    }
+
+    #[test]
+    fn a_correction_of_the_models_change_is_remembered() {
+        let (user, mut session) = learner();
+        // The dictionary lane and the user agree on いい; the model shows
+        // 良い, and the user changes it back. Only `commit_shown` can learn
+        // from that.
+        let oracle = OracleScorer::new().with("いい", "良い");
+        let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+        session.set_reading("いい");
+        let shown = verifier.verify_on(&mut session, &request(1, "いい"));
+        assert_eq!((shown.draft.as_str(), shown.text()), ("いい", "良い"));
+        session.commit_shown("いい", Some(shown.text()));
+        session.clear();
+        assert!(user.taught("いい", "良い") > 0);
+
+        verifier.reset();
+        session.set_reading("いい");
+        let again = verifier.verify_on(&mut session, &request(2, "いい"));
+        assert_eq!(again.text(), "いい");
+        assert_eq!(again.kept, 1);
+    }
+
+    /// A lattice whose reading changes under the loop.
+    struct Moving {
+        session: Session,
+        searches: usize,
+    }
+
+    impl crate::Lattice for Moving {
+        fn dictionary(&self) -> Arc<tsubame_core::Dictionary> {
+            crate::Lattice::dictionary(&self.session)
+        }
+
+        fn best(&mut self) -> Option<tsubame_core::Candidate> {
+            self.session.best()
+        }
+
+        fn constrained(&mut self, prefix: &str) -> Option<tsubame_core::Candidate> {
+            self.searches += 1;
+            if self.is_stale() {
+                return None;
+            }
+            self.session.constrained(prefix)
+        }
+
+        fn add_word(&mut self, _: usize, _: usize, _: &str, _: tsubame_core::Entry) -> bool {
+            false
+        }
+
+        fn is_stale(&mut self) -> bool {
+            self.searches >= 2
+        }
+    }
+
+    #[test]
+    fn a_lattice_that_has_moved_on_ends_the_request_and_keeps_nothing() {
+        let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+        let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+        let mut session = Session::new(dictionary());
+        session.set_reading("きょうはいいてんき");
+        let mut lattice = Moving {
+            session,
+            searches: 0,
+        };
+        let result = verifier.verify_on(&mut lattice, &request(1, "きょうはいいてんき"));
+        assert_eq!(result.status, Status::Cancelled);
+        // Nothing of the abandoned request is carried to the next.
+        assert_eq!(verifier.carried_prefix("", "きょうはいいてんきが"), "");
+    }
 }
 
 /// A model that objects to two places of one draft at once, as a real one

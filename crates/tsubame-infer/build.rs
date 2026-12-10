@@ -1,6 +1,6 @@
 //! Builds the pinned llama.cpp and tsubame's shim over it when the `llama`
 //! feature is on. Without the feature this script does nothing and the crate
-//! is pure Rust.
+//! has no native code.
 //!
 //! The script never downloads anything. The llama.cpp source must already be
 //! on disk, put there and verified by `scripts/fetch-llama.sh`; the build
@@ -32,7 +32,7 @@ fn main() {
     }
     if let Err(message) = build() {
         // Cargo shows this text when the build script fails.
-        eprintln!("\nerror: cannot build tsubame-neural with the `llama` feature\n\n{message}\n");
+        eprintln!("\nerror: cannot build tsubame-infer with the `llama` feature\n\n{message}\n");
         std::process::exit(1);
     }
 }
@@ -102,6 +102,9 @@ fn build() -> Result<(), String> {
             "TSUBAME_LLAMA_CPU must be native, x86-64-v3 or baseline, not `{cpu}`"
         ));
     }
+    // The program checks, before it loads anything, that the processor it
+    // runs on has what the runtime was compiled to use (`process.rs`).
+    println!("cargo:rustc-env=TSUBAME_LLAMA_CPU_BUILT={cpu}");
     // With MSVC, the C++ objects must use the C runtime the Rust ones use:
     // the DLLs by default, or, with `-C target-feature=+crt-static`, the
     // static libraries (a program that then needs no Visual C++ runtime to
