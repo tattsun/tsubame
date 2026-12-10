@@ -3,7 +3,7 @@
 //!
 //! The display policy itself is the core's [`Live`]: one per composition,
 //! kept in the connection's state and fed by its requests
-//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 4), by
+//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 5), by
 //! the neural lane's results and by the timer here. What this module adds:
 //!
 //! * **The settings** ([`LiveSettings`]): host-wide, read when a

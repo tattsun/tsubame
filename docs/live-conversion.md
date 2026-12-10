@@ -1195,7 +1195,7 @@ engine concludes. Three checks:
 
 The host runs one `Live` per composition, next to the `Session` it reads, so
 that every frontend shows the same thing (the macOS frontend will not be
-Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-4);
+Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-5);
 in short:
 
 * **One owner of the reading.** With `EDIT` the host keeps the whole reading
@@ -1234,6 +1234,12 @@ in short:
 * **Commit.** Committing exactly what was shown, with words still in kana
   that the policy would have converted, teaches the learner nothing
   ([learning.md](learning.md#with-the-neural-lane)).
+* **Reconversion** ([reconversion.md](reconversion.md)) is a conversion the
+  user asked for by hand. It gives up a live composition under way, and
+  the composition it makes is not live: no policy runs on it, nothing is
+  pushed for it, and its commit is learned from as a reconversion. The
+  host test `a_reconversion_is_not_live_and_nothing_rewrites_it` checks
+  this; it holds because only `EDIT` starts a live composition.
 * **The setting** is the user's, off by default: `tsubame live on`,
   `tsubame live preset calm`, `tsubame live enter twice`, `tsubame live
   policy calm,pause=500` ([user-data.md](user-data.md#live-conversion)). Off,

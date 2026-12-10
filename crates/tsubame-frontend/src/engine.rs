@@ -2,8 +2,9 @@
 //! talks to the engine host.
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
-//! with fallbacks for a host that only has version 1; version 4 for live
-//! conversion, where the host has it) the state machine uses. Every call
+//! with fallbacks for a host that only has version 1; reconversion from
+//! version 4 and live conversion from version 5, where the host has them)
+//! the state machine uses. Every call
 //! is expected to return quickly whether or not the host is there:
 //! [`HostEngine`] makes them with the thread-free client of `tsubame-ipc`,
 //! whose calls have short deadlines and which never waits for a host that
@@ -15,7 +16,7 @@ use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
     CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
-    PhraseList, Setting, Update, Want,
+    PhraseList, Reconversion, Setting, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -86,25 +87,31 @@ pub trait Engine {
     /// this connection must leave no trace.
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError>;
 
+    /// `RECONVERT` (protocol 4): makes text of the document the
+    /// composition, in place of whatever the host had: the characters
+    /// `start..end` of `text`, a stretch of one line, or the phrase at the
+    /// caret `start` if the range is empty.
+    fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError>;
+
     /// A pushed update for the composition as the last reply described it,
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
     fn poll_update(&mut self) -> Option<(u64, Update)>;
 
-    /// `LIVE_SETTINGS` (protocol 4): whether the user has live conversion
+    /// `LIVE_SETTINGS` (protocol 5): whether the user has live conversion
     /// on, and how. An engine without it answers
     /// [`EngineError::Unsupported`].
     fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
         Err(EngineError::Unsupported)
     }
 
-    /// `EDIT` (protocol 4): changes the composition at the caret.
+    /// `EDIT` (protocol 5): changes the composition at the caret.
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
         let _ = edit;
         Err(EngineError::Unsupported)
     }
 
-    /// `CONVERTING` (protocol 4): the candidate list of a live composition
+    /// `CONVERTING` (protocol 5): the candidate list of a live composition
     /// opened or closed.
     fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
         let _ = on;
@@ -266,6 +273,10 @@ impl Engine for HostEngine {
 
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError> {
         self.call(|client| client.set_secure_input(on))
+    }
+
+    fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError> {
+        self.call(|client| client.reconvert(text, start, end))
     }
 
     fn poll_update(&mut self) -> Option<(u64, Update)> {

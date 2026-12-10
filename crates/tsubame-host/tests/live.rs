@@ -383,7 +383,7 @@ fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
         },
     )
     .unwrap();
-    assert_eq!(inline.protocol_version(), 4);
+    assert_eq!(inline.protocol_version(), 5);
     let mut display = None;
     for key in "nekoga".chars() {
         display = Some(inline.edit(Edit::Insert(key.to_string())).unwrap());
@@ -419,4 +419,91 @@ fn a_frontend_that_mixes_requests_gets_a_composition_without_caret() {
     client.cancel().unwrap();
     let display = typed_slowly(&client, "nekoga", Duration::from_millis(20));
     assert_eq!(marked(&display), "+猫 -が");
+}
+
+/// Reconversion (protocol 4) is a conversion the user asked for: what it
+/// shows is theirs, and no display policy runs on it, even with live
+/// conversion on and a live composition under way when it comes.
+#[test]
+fn a_reconversion_is_not_live_and_nothing_rewrites_it() {
+    let fixture = Fixture::new();
+    let host = fixture.host_with(options_with_data(&fixture));
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,pause=200");
+    let display = typed(&client, "nekoga");
+    assert!(display.live);
+
+    // 肴 is not what the host shows for さかな (that is 魚).
+    let line = "猫が肴を食べる";
+    let found = client.reconvert(line, 0, 7).unwrap();
+    assert!(found.found);
+    let texts = |phrases: &[tsubame_ipc::proto::Phrase]| -> Vec<String> {
+        phrases.iter().map(|p| p.text.clone()).collect()
+    };
+    assert_eq!(texts(&found.phrases), ["猫が", "肴を", "食べる"]);
+
+    // Well past the pause, nothing was pushed for it; what the live
+    // composition before it had pushed is older.
+    std::thread::sleep(Duration::from_millis(800));
+    while let Some(display) = client.take_display() {
+        assert!(display.revision < found.revision, "{display:?}");
+    }
+    let fixed: Vec<FixedPhrase> = found
+        .phrases
+        .iter()
+        .map(|phrase| FixedPhrase {
+            chars: phrase.reading.chars().count() as u16,
+            text: Some(phrase.text.clone()),
+        })
+        .collect();
+    let list = client.phrases(&fixed).unwrap();
+    assert_eq!(list.revision, found.revision);
+    assert_eq!(texts(&list.phrases), ["猫が", "肴を", "食べる"]);
+
+    // Committed as it was, it is a reconversion that changed nothing, and
+    // teaches nothing.
+    client.commit(line).unwrap();
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+
+    // What is typed next is live again.
+    let display = typed(&client, "nekoga");
+    assert!(display.live);
+    assert_eq!(display.reading, "ねこが");
+
+    drop(client);
+    host.shutdown();
+}
+
+/// A frontend of protocol 4 has reconversion but not live conversion: the
+/// requests of protocol 5 are refused and the connection stays usable.
+#[test]
+fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let client = fixture.client();
+    enable(&client, "steady");
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(20),
+        connect_timeout: Duration::from_secs(20),
+    };
+    let mut older = InlineClient::connect_up_to(&fixture.endpoint, options, 4).unwrap();
+    assert_eq!(older.protocol_version(), 4);
+    assert!(matches!(
+        older.live_settings(),
+        Err(ClientError::Host(ErrorCode::Unsupported))
+    ));
+    assert!(matches!(
+        older.edit(Edit::Insert("n".to_string())),
+        Err(ClientError::Host(ErrorCode::Unsupported))
+    ));
+    let found = older.reconvert("猫が", 0, 2).unwrap();
+    assert!(found.found);
+    let composition = older.set_reading("ねこ", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(older.poll_display().is_none());
+
+    drop(older);
+    drop(client);
+    host.shutdown();
 }

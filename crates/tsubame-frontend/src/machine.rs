@@ -64,6 +64,26 @@
 //! to forget what the commit taught it. If the document no longer has the
 //! text in front of the cursor, the commit stands.
 //!
+//! # Reconversion
+//!
+//! 変換 with nothing composed makes text that is already in the document a
+//! conversion again (再変換): the selection, or with only a caret, the
+//! phrase at the caret. The machine cannot read the document, so the key
+//! only asks the platform layer to ([`Outcome::reconvert`]); the platform
+//! layer passes what it read to [`Machine::reconvert`], which asks the
+//! host, and makes the part the host took the composition
+//! ([`Outcome::reconverted`]). An application can start the same through
+//! the platform (on Windows, `ITfFnReconversion`).
+//!
+//! From there it is an ordinary conversion, shown as the text was written,
+//! with the candidate list of the first phrase open. Escape closes the
+//! list, then shows the reading, then puts the original text back. A
+//! commit teaches the host only what the user changed; a reconversion that
+//! is cancelled, or committed unchanged, teaches nothing, and one whose
+//! host was lost on the way teaches nothing at all, since the new host
+//! cannot tell it from typing. In direct input 変換 switches Japanese input
+//! on and reconverts a selection, but not the phrase at a caret.
+//!
 //! # Eaten keys
 //!
 //! Windows asks twice about every key: first whether the input method
@@ -152,13 +172,15 @@
 //! the key that starts a composition does not wait for it. A change of the
 //! setting therefore takes effect from the composition after the next key
 //! released with nothing composed. A host without live conversion
-//! (protocol 3 and older) is not asked again on that connection.
+//! (protocol 4 and older) is not asked again on that connection.
 
 use std::fmt;
+use std::ops::Range;
 
+use tsubame_ipc::proto::codec::is_reconvert_range;
 use tsubame_ipc::proto::{
-    Candidate, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES, Phrase,
-    PieceState, Update, Want,
+    Candidate, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
+    MAX_RECONVERT_BYTES, Phrase, PieceState, Update, Want,
 };
 
 use crate::engine::{Engine, EngineError};
@@ -185,6 +207,11 @@ const PHRASE_CANDIDATES: u8 = 64;
 
 /// Most phrases a request may pin (the protocol's limit).
 const MAX_FIXED: usize = 1024;
+
+/// Characters on each side of a selection that a reconversion sends to the
+/// host along with it: the text before it is context, and at a caret the
+/// phrase is found among them.
+pub const RECONVERT_CONTEXT_CHARS: usize = 64;
 
 /// What Space types when nothing is being composed in Japanese input: the
 /// full-width space. Shift+Space is left to the application, which types
@@ -229,6 +256,129 @@ pub struct Outcome {
     /// platform layer calls [`Machine::composition_terminated`]: the text
     /// stays committed.
     pub retract: Option<String>,
+    /// The user asked for a reconversion. The platform layer reads the
+    /// text around the cursor and passes it to [`Machine::reconvert`]
+    /// before the next event: with [`Reach::Selection`] only if something
+    /// is selected. If the document cannot be read, nothing happens.
+    pub reconvert: Option<Reach>,
+    /// After [`Machine::reconvert`]: the characters of the text it was
+    /// given that are now the composition. The platform layer makes them
+    /// the composition, showing [`Machine::preedit`] in their place (which
+    /// reads the same until the user changes something).
+    pub reconverted: Option<Range<usize>>,
+}
+
+/// What a reconversion may take from the document ([`Outcome::reconvert`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The selection; with only a caret, nothing.
+    Selection,
+    /// The selection or, with only a caret, the phrase there.
+    SelectionOrCaret,
+}
+
+/// Text of the document for a reconversion, as the platform layer read
+/// it: the selection with what surrounds it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Surrounding {
+    /// The selection and the text around it. Only the line it is on is
+    /// used, and of that only some characters on each side.
+    pub text: String,
+    /// Where the selection starts, in characters of `text`.
+    pub start: usize,
+    /// Where it ends; `start` if there is only a caret.
+    pub end: usize,
+}
+
+impl fmt::Debug for Surrounding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Surrounding")
+            .field("text", &Size(&self.text))
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .finish()
+    }
+}
+
+impl Surrounding {
+    /// The text of a document as a platform reads it in UTF-16, with the
+    /// selection at `start..end` in UTF-16 units. A broken surrogate
+    /// becomes U+FFFD, which no reconversion takes, so that one unit stays
+    /// one character. `None` if the selection is outside the text or cuts
+    /// a character in two.
+    pub fn from_utf16(units: &[u16], start: usize, end: usize) -> Option<Surrounding> {
+        let text: String = char::decode_utf16(units.iter().copied())
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        let offsets = utf16_offsets(&text);
+        let start = offsets.binary_search(&start).ok()?;
+        let end = offsets.binary_search(&end).ok()?;
+        (start <= end).then_some(Surrounding { text, start, end })
+    }
+
+    /// Where the characters `chars` of the text are in UTF-16 units: how a
+    /// platform that counts so finds [`Outcome::reconverted`]. `None` if
+    /// they are not within the text.
+    pub fn utf16_range(&self, chars: Range<usize>) -> Option<Range<usize>> {
+        let offsets = utf16_offsets(&self.text);
+        let start = *offsets.get(chars.start)?;
+        let end = *offsets.get(chars.end)?;
+        (start <= end).then_some(start..end)
+    }
+
+    /// What is sent to the host: the line the selection is on, at most
+    /// [`RECONVERT_CONTEXT_CHARS`] on each side of it, and the selection in
+    /// it. Also the number of characters cut off in front. `None` if the
+    /// selection is not within the text, spans a line break, or is too
+    /// long to send.
+    fn line(&self) -> Option<(String, u16, u16, usize)> {
+        let chars: Vec<char> = self.text.chars().collect();
+        if self.start > self.end || self.end > chars.len() {
+            return None;
+        }
+        if chars[self.start..self.end].iter().copied().any(breaks) {
+            return None;
+        }
+        let line_start = chars[..self.start]
+            .iter()
+            .copied()
+            .rposition(breaks)
+            .map_or(0, |at| at + 1);
+        let line_end = chars[self.end..]
+            .iter()
+            .copied()
+            .position(breaks)
+            .map_or(chars.len(), |at| self.end + at);
+        let from = line_start.max(self.start.saturating_sub(RECONVERT_CONTEXT_CHARS));
+        let to = line_end.min(self.end + RECONVERT_CONTEXT_CHARS);
+        let text: String = chars[from..to].iter().collect();
+        let start = u16::try_from(self.start - from).ok()?;
+        let end = u16::try_from(self.end - from).ok()?;
+        (text.len() <= MAX_RECONVERT_BYTES && is_reconvert_range(&text, start, end))
+            .then_some((text, start, end, from))
+    }
+}
+
+/// Where each character of `text` starts in UTF-16 units, and where the
+/// text ends: one more entry than there are characters, in rising order.
+fn utf16_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    let mut at = 0;
+    offsets.push(at);
+    for c in text.chars() {
+        at += c.len_utf16();
+        offsets.push(at);
+    }
+    offsets
+}
+
+/// Whether `c` ends the text a reconversion may see: a line break or other
+/// control character; an object embedded in the document (a picture, say),
+/// which the document shows as U+FFFC and which writing the text back would
+/// destroy; U+FFFD, which is what a broken surrogate of the document reads
+/// as; and the Unicode line and paragraph separators.
+fn breaks(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{fffc}' | '\u{fffd}' | '\u{2028}' | '\u{2029}')
 }
 
 impl Outcome {
@@ -249,6 +399,8 @@ impl fmt::Debug for Outcome {
             .field("changed", &self.changed)
             .field("mode_changed", &self.mode_changed)
             .field("retract", &self.retract.as_deref().map(Size))
+            .field("reconvert", &self.reconvert)
+            .field("reconverted", &self.reconverted)
             .finish()
     }
 }
@@ -272,6 +424,8 @@ pub struct Stats {
     /// Live compositions that ended as ordinary ones (a Latin run, a
     /// function key, the host gone).
     pub left_live: u32,
+    /// Texts of the document made a composition again (再変換).
+    pub reconversions: u32,
 }
 
 /// The keys that produced a stretch of kana.
@@ -335,6 +489,22 @@ struct Typing {
     after: String,
     /// A Latin run is being typed: keys are inserted as they are.
     latin: Option<Latin>,
+    /// The composition was made from text of the document.
+    source: Option<Source>,
+}
+
+/// Where a composition made by reconversion came from.
+#[derive(Clone, PartialEq, Eq)]
+struct Source {
+    /// The text that was in the document, which Escape puts back.
+    original: String,
+    /// The connection the host made it on.
+    connection: u64,
+    /// The host has the reconversion: the connection has not been caught
+    /// up since it was made. A commit then teaches only what the user
+    /// changed. Otherwise the host would take it for typing, and it is
+    /// told nothing but that the composition is over.
+    on_host: bool,
 }
 
 /// A Latin word in the middle of Japanese input (`Windows`), started by a
@@ -981,6 +1151,7 @@ impl Live {
             },
             after,
             latin: None,
+            source: None,
         }
     }
 }
@@ -1200,9 +1371,10 @@ impl Machine {
         }
         match event.key {
             Key::Modifier | Key::Other => return false,
-            Key::ToggleMode | Key::ModeOn | Key::ModeOff => return true,
+            Key::ToggleMode | Key::ModeOn | Key::ModeOff | Key::Reconvert => return true,
             // 変換 in direct input switches Japanese input on: the key has
-            // no other use there, and it is where the thumb already is.
+            // no other use there, and it is where the thumb already is. A
+            // selection is reconverted as well.
             Key::Convert if !self.open => return !event.ctrl && !event.alt,
             _ => {}
         }
@@ -1218,6 +1390,8 @@ impl Machine {
                 Key::Backspace => event.ctrl && !event.shift && self.last.is_some(),
                 Key::Char(_) => !event.ctrl && self.engine_ok,
                 Key::Space => !event.ctrl && !event.shift && self.engine_ok,
+                // Reconversion of what is selected, or at the caret.
+                Key::Convert => !event.ctrl && !event.shift && self.engine_ok,
                 _ => false,
             },
             // With a composition on screen every key is ours: one that
@@ -1241,7 +1415,18 @@ impl Machine {
             Key::ToggleMode => self.switch_mode(!self.open, engine, &mut out),
             Key::ModeOn => self.switch_mode(true, engine, &mut out),
             Key::ModeOff => self.switch_mode(false, engine, &mut out),
-            Key::Convert if !self.open => self.switch_mode(true, engine, &mut out),
+            Key::Convert if !self.open => {
+                self.switch_mode(true, engine, &mut out);
+                out.reconvert = Some(Reach::Selection);
+            }
+            Key::Reconvert => {
+                if !self.open {
+                    self.switch_mode(true, engine, &mut out);
+                }
+                if self.state == State::Idle && self.policy != Policy::Disabled {
+                    out.reconvert = Some(Reach::SelectionOrCaret);
+                }
+            }
             _ => {
                 self.state = match std::mem::replace(&mut self.state, State::Idle) {
                     State::Idle => match (event.key, last) {
@@ -1417,7 +1602,7 @@ impl Machine {
     pub fn composition_terminated(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
         self.last = None;
-        let text = match std::mem::replace(&mut self.state, State::Idle) {
+        let (text, teach) = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return out,
             State::Composing(mut typing) => {
                 let text = typing.display();
@@ -1425,18 +1610,18 @@ impl Machine {
                     self.synced = None;
                 }
                 let _ = self.synchronise(&mut typing, engine);
-                text
+                (text, teaches(&typing, self.synced))
             }
             State::Converting(mut conversion) => {
                 let _ = self.synchronise(&mut conversion.typing, engine);
-                conversion.text()
+                (conversion.text(), teaches(&conversion.typing, self.synced))
             }
             State::Live(live) => {
                 self.sync_live(&live, engine);
-                live.shown_text()
+                (live.shown_text(), true)
             }
         };
-        self.tell_committed(&text, engine);
+        self.tell_committed(&text, teach, engine);
         // Where the cursor is now is anybody's guess: nothing to take back.
         self.undo = None;
         out.changed = true;
@@ -1477,8 +1662,108 @@ impl Machine {
                 out.add_commit(FULL_WIDTH_SPACE);
                 State::Idle
             }
+            Key::Convert => {
+                out.reconvert = Some(Reach::SelectionOrCaret);
+                State::Idle
+            }
             _ => State::Idle,
         }
+    }
+
+    /// Makes text of the document a conversion again (再変換): the
+    /// selection of `surrounding`, or with only a caret the phrase the host
+    /// finds there. Called by the platform layer after
+    /// [`Outcome::reconvert`], or when an application asks for a
+    /// reconversion. Switches Japanese input on.
+    ///
+    /// If something was reconverted, [`Outcome::reconverted`] says which
+    /// characters of `surrounding.text` the platform layer is to make the
+    /// composition. Otherwise nothing changes but the mode: with a
+    /// composition already on screen, with nothing the host can read back,
+    /// in a password field, without a host or with one that does not
+    /// reconvert (protocol version 3 and older).
+    pub fn reconvert(&mut self, surrounding: &Surrounding, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        if self.policy == Policy::Disabled || self.state != State::Idle {
+            return out;
+        }
+        if !self.open {
+            self.switch_mode(true, engine, &mut out);
+        }
+        let Some((text, start, end, from)) = surrounding.line() else {
+            return out;
+        };
+        let Some(connection) = engine.connection() else {
+            self.engine_ok = false;
+            return out;
+        };
+        if self.prepare(connection, engine).is_err() {
+            self.engine_ok = false;
+            return out;
+        }
+        let reply = match engine.reconvert(&text, start, end) {
+            Ok(reply) => reply,
+            Err(EngineError::Unavailable) => {
+                self.engine_ok = false;
+                self.synced = None;
+                return out;
+            }
+            // A host older than reconversion; or text it refuses.
+            Err(EngineError::Unsupported | EngineError::Refused) => return out,
+        };
+        // Whatever the host had, it has this now (or nothing).
+        self.synced = Some(connection);
+        if !reply.found {
+            return out;
+        }
+        let (taken_start, taken_end) = (usize::from(reply.start), usize::from(reply.end));
+        let original = slice(&text, taken_start, taken_end);
+        let reading: String = reply.phrases.iter().map(|p| p.reading.as_str()).collect();
+        let segments = segments_from(reply.phrases, &reading).filter(|segments| {
+            // The host must show the text as it is, or what is put back is
+            // not what is there.
+            count(&original) == taken_end - taken_start
+                && segments.iter().map(Segment::text).collect::<String>() == original
+        });
+        let Some(segments) = segments else {
+            self.abandon(engine);
+            return out;
+        };
+        let typing = Typing {
+            kana: reading.clone(),
+            reading,
+            revision: Some((connection, reply.revision)),
+            source: Some(Source {
+                original,
+                connection,
+                on_host: true,
+            }),
+            ..Typing::default()
+        };
+        let mut conversion = Conversion {
+            typing,
+            segments,
+            focus: 0,
+            listing: None,
+            touched: false,
+            plain: false,
+            // The host pushes nothing for it.
+            awaiting: false,
+            // Not live, whatever the setting: the user asked for this
+            // conversion, and nothing automatic rewrites it. Escape and
+            // Backspace do what they do in any reconversion; they never
+            // lead to a live composition.
+            live: None,
+        };
+        // The candidates of the first phrase, on screen at once.
+        self.step(&mut conversion, 0, engine, &mut out);
+        self.state = State::Converting(conversion);
+        self.undo = None;
+        self.last = None;
+        self.stats.reconversions += 1;
+        out.reconverted = Some(from + taken_start..from + taken_end);
+        out.changed = true;
+        out
     }
 
     /// Ctrl+Backspace right after a commit: what was on screen before the
@@ -1606,6 +1891,10 @@ impl Machine {
             Key::Escape => {
                 self.abandon(engine);
                 out.changed = true;
+                // A reconversion given up: what was there is put back.
+                if let Some(source) = typing.source {
+                    out.add_commit(&source.original);
+                }
                 State::Idle
             }
             Key::Space | Key::Convert => self.convert(typing, engine, out),
@@ -1673,7 +1962,9 @@ impl Machine {
         // The host should see the commit against the reading it was made
         // from: after a Latin run or a move of the cursor it has less.
         let _ = self.synchronise(&mut typing, engine);
-        self.commit(typing.text(), engine, out);
+        let text = typing.text();
+        let teach = teaches(&typing, self.synced);
+        self.commit_as(text, teach, engine, out);
     }
 
     /// Appends a typed character to the composition.
@@ -2081,7 +2372,8 @@ impl Machine {
         out: &mut Outcome,
     ) {
         self.sync_live(live, engine);
-        self.commit(text, engine, out);
+        // A live composition is typed, never reconverted: it teaches.
+        self.commit_as(text, true, engine, out);
     }
 
     /// Gives the host the reading of a live composition it lost, so that a
@@ -2403,7 +2695,8 @@ impl Machine {
         // The host should see the commit against the reading it was made
         // from, also when it is a new host that never saw that reading.
         let _ = self.synchronise(&mut conversion.typing, engine);
-        self.commit(conversion.text(), engine, out);
+        let teach = teaches(&conversion.typing, self.synced);
+        self.commit_as(conversion.text(), teach, engine, out);
     }
 
     /// Applies a pushed update to a conversion, if one has arrived for its
@@ -2507,6 +2800,10 @@ impl Machine {
             return Ok(());
         }
         self.synced = None;
+        if let Some(source) = &mut typing.source {
+            // The host is given the reading as if it had been typed.
+            source.on_host = false;
+        }
         if typing.kana.is_empty() {
             engine.cancel()?;
         } else {
@@ -2558,29 +2855,33 @@ impl Machine {
         result
     }
 
-    /// Makes `text` final and tells the engine.
-    fn commit(&mut self, text: String, engine: &mut dyn Engine, out: &mut Outcome) {
+    /// Makes `text` final and tells the engine; `teach` false: tells it
+    /// only that the composition is over.
+    fn commit_as(&mut self, text: String, teach: bool, engine: &mut dyn Engine, out: &mut Outcome) {
         if text.is_empty() {
             self.abandon(engine);
             out.changed = true;
             return;
         }
         out.add_commit(&text);
-        self.tell_committed(&text, engine);
+        self.tell_committed(&text, teach, engine);
     }
 
     /// Tells the engine that the composition ended with `text` in the
     /// document. Best effort: the text is in the document either way.
-    fn tell_committed(&mut self, text: &str, engine: &mut dyn Engine) {
+    /// With `teach` false the engine only hears that the composition is
+    /// over.
+    fn tell_committed(&mut self, text: &str, teach: bool, engine: &mut dyn Engine) {
         let connection = engine.connection();
         // Whether the host has the reading this text was made from.
         let in_step = connection.is_some() && connection == self.synced;
-        let commit = match self.policy {
-            Policy::Normal => true,
-            // Only to a host that has been told to keep nothing of it.
-            Policy::Private => in_step && connection.is_some_and(|id| self.is_secure(id)),
-            Policy::Disabled => false,
-        };
+        let commit = teach
+            && match self.policy {
+                Policy::Normal => true,
+                // Only to a host that has been told to keep nothing of it.
+                Policy::Private => in_step && connection.is_some_and(|id| self.is_secure(id)),
+                Policy::Disabled => false,
+            };
         let told = if commit {
             engine.commit(text)
         } else {
@@ -2611,6 +2912,16 @@ impl Machine {
         let told = engine.cancel();
         self.synced = connection.filter(|_| told.is_ok());
     }
+}
+
+/// Whether a commit of `typing` may teach the host, which is in step with
+/// the machine on `synced`: not if it was reconverted and the host does
+/// not know that.
+fn teaches(typing: &Typing, synced: Option<u64>) -> bool {
+    typing
+        .source
+        .as_ref()
+        .is_none_or(|source| source.on_host && synced == Some(source.connection))
 }
 
 fn move_focus(conversion: &mut Conversion, to: impl FnOnce(usize) -> usize, out: &mut Outcome) {

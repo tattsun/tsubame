@@ -475,3 +475,65 @@ fn focus_leaving_commits_what_is_shown() {
     assert_eq!(out.commit.as_deref(), Some("猫がさかな"));
     assert_eq!(rig.machine.phase(), Phase::Idle);
 }
+
+/// A reconversion (再変換) is a conversion the user asked for by hand. With
+/// live conversion on, nothing automatic rewrites it: no display is taken
+/// for it, however long the user waits; its commit is a reconversion's
+/// (unchanged, it teaches nothing); Escape goes back to its reading as an
+/// ordinary composition, never a live one, and then puts the text back.
+/// What is typed after it is live again.
+#[test]
+fn a_reconversion_is_never_live_and_nothing_rewrites_it() {
+    // A pause that passes many times over while the test waits.
+    let mut rig = live("steady,burst=off,adapt=off,pause=100", EnterMode::Shown);
+    let lessons = rig.lessons();
+    rig.document = "猫が肴を食べる".to_string();
+    rig.selection = Some((0, 7));
+    rig.key(Key::Convert);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    assert!(!rig.machine.is_live());
+    // 肴 is not what the host shows for さかな (that is 魚).
+    assert_eq!(rig.preedit(), "[猫が]|肴を|食べる");
+    assert!(!rig.poll_until_changed(Duration::from_millis(600)));
+    assert_eq!(rig.preedit(), "[猫が]|肴を|食べる");
+    rig.key(Key::Enter);
+    assert_eq!(rig.whole(), "猫が肴を食べる^");
+    assert_eq!(rig.lessons(), lessons);
+    let calls = rig.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, Call::Edit(_) | Call::Converting(_))),
+        "{calls:?}"
+    );
+
+    // Escape: the list closes, then the reading, as typed and not live.
+    rig.selection = Some((2, 4));
+    rig.key(Key::Convert);
+    assert_eq!(rig.preedit(), "[肴を]");
+    rig.key(Key::Escape);
+    rig.key(Key::Escape);
+    assert_eq!(rig.typing(), "さかなを^");
+    assert!(!rig.machine.is_live());
+    assert!(!rig.poll_until_changed(Duration::from_millis(300)));
+    assert_eq!(rig.typing(), "さかなを^");
+    let out = rig.key(Key::Escape);
+    assert_eq!(out.commit.as_deref(), Some("肴を"));
+    assert_eq!(rig.whole(), "猫が肴を^食べる");
+    assert_eq!(rig.lessons(), lessons);
+    let calls = rig.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, Call::Edit(_) | Call::Converting(_))),
+        "{calls:?}"
+    );
+
+    // Typed now, it is live again.
+    rig.document.clear();
+    rig.after.clear();
+    rig.selection = None;
+    rig.type_keys("nekoga");
+    assert!(rig.machine.is_live());
+    assert!(rig.take_calls().contains(&insert("n")));
+}
