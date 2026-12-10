@@ -13,7 +13,7 @@
 //! | --- | --- | --- |
 //! | [`Kind::Number`] | a candidate that writes a number | `100円` → `１００円`, `百円` |
 //! | [`Kind::Calculation`] | an expression ending in `=` | `1+1=` → `2` |
-//! | [`Kind::Postal`] | a seven-digit postal code | `100-0001` → `東京都千代田区千代田` |
+//! | [`Kind::Postal`] | a postal code with its hyphen | `100-0001` → `東京都千代田区千代田` |
 //! | [`Kind::Date`] | a reading that stands for a date or time | `きょう` → `2026/12/10` |
 //! | [`Kind::Era`] | a year, Western or by era | `へいせい20ねん` → `2008年` |
 //! | [`Kind::Symbol`] | the reading of a symbol | `やじるし` → `→` |
@@ -1008,25 +1008,27 @@ fn collect(chars: &[char]) -> String {
     chars.iter().collect()
 }
 
-/// The postal code that `reading` is: seven digits, with or without a hyphen
-/// after the third (or the `ー` that the romaji table makes of one).
+/// The postal code that `reading` is: three digits, a hyphen (or the `ー`
+/// that the romaji table makes of one), four digits.
+///
+/// Seven digits without the hyphen are a number, not a postal code: one
+/// million is typed far more often than the code of 千代田区, and an address
+/// directly after it would be in the way. Mozc's postal entries have the
+/// hyphen in their reading too, so Google Japanese Input behaves the same;
+/// what Microsoft IME does without a hyphen could not be confirmed (see
+/// `docs/special-conversions.md`).
 pub fn postal_code(reading: &str) -> Option<u32> {
     let mut code: u32 = 0;
-    let mut digits = 0;
+    let mut length = 0;
     for (index, c) in reading.chars().enumerate() {
-        match number::ascii_digit(c) {
-            Some(digit) => {
-                digits += 1;
-                code = code * 10 + (digit as u32 - '0' as u32);
-                if digits > 7 {
-                    return None;
-                }
-            }
-            None if index == 3 && matches!(c, '-' | 'ー' | '－' | '−' | '‐') => {}
-            None => return None,
+        length = index + 1;
+        match (index, number::ascii_digit(c)) {
+            (0..=2 | 4..=7, Some(digit)) => code = code * 10 + (digit as u32 - '0' as u32),
+            (3, None) if matches!(c, '-' | 'ー' | '－' | '−' | '‐') => {}
+            _ => return None,
         }
     }
-    (digits == 7).then_some(code)
+    (length == 8).then_some(code)
 }
 
 /// Longest reading that names a year: an era, a spelled-out number, `ねんど`.
@@ -1166,11 +1168,16 @@ mod tests {
 
     #[test]
     fn postal_codes() {
-        assert_eq!(postal_code("1000001"), Some(1_000_001));
         assert_eq!(postal_code("100-0001"), Some(1_000_001));
         assert_eq!(postal_code("100ー0001"), Some(1_000_001));
         assert_eq!(postal_code("１００－０００１"), Some(1_000_001));
-        assert_eq!(postal_code("0600000"), Some(600_000));
+        assert_eq!(postal_code("060-0000"), Some(600_000));
+        // Without its hyphen it is a number.
+        assert_eq!(postal_code("1000001"), None);
+        assert_eq!(postal_code("0600000"), None);
+        assert_eq!(postal_code("100-000"), None);
+        assert_eq!(postal_code("100-00011"), None);
+        assert_eq!(postal_code("-1000001"), None);
         assert_eq!(postal_code("10000011"), None);
         assert_eq!(postal_code("100000"), None);
         assert_eq!(postal_code("1000-001"), None);

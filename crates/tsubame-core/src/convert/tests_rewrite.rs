@@ -203,6 +203,7 @@ const SPECIAL_READINGS: &[&str] = &[
     "かお",
     "1+2*3=",
     "1000001",
+    "100-0001",
     "452-0961",
     "1,234",
     "3.14",
@@ -473,12 +474,22 @@ fn rule_6_special_candidates_follow_the_words_for_the_reading() {
         ["1+2*3=", "7", "1+2*3=7"]
     );
     assert_eq!(
-        strs(&list(&mut session, "1000001", 3)),
+        strs(&list(&mut session, "100-0001", 3)),
         [
-            "1000001",
+            "100-0001",
             "東京都千代田区千代田",
             "〒100-0001 東京都千代田区千代田"
         ]
+    );
+    // Seven digits without the hyphen are a number: no address.
+    let million = list(&mut session, "1000001", 600);
+    assert_eq!(
+        strs(&million[..3]),
+        ["1000001", "１０００００１", "1,000,001"]
+    );
+    assert!(
+        !million.iter().any(|text| text.contains('区')),
+        "{million:?}"
     );
     // Emoji come after EMOJI_FLOOR ordinary candidates; a 顔文字 for the
     // same reading comes where symbols do.
@@ -659,7 +670,8 @@ fn every_offered_candidate_can_be_committed() {
         ("やじるし", "🐱"),
         ("100えん", "２００円"),
         ("1+1=", "3"),
-        ("1000001", "東京都千代田区丸の内"),
+        ("100-0001", "東京都千代田区丸の内"),
+        ("1000001", "東京都千代田区千代田"),
     ] {
         session.set_reading(reading);
         assert!(!session.commit(text).recognized, "{reading} as {text}");
@@ -798,8 +810,8 @@ fn dates_calculations_and_addresses_teach_nothing() {
         ("きょうは", "12月10日(木)は"),
         ("いま", "13:05"),
         ("1+2*3=", "7"),
-        ("1000001", "東京都千代田区千代田"),
-        ("1000001", "〒100-0001 東京都千代田区千代田"),
+        ("100-0001", "東京都千代田区千代田"),
+        ("100-0001", "〒100-0001 東京都千代田区千代田"),
     ] {
         for _ in 0..3 {
             session.set_reading(reading);
