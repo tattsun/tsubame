@@ -31,6 +31,7 @@ windows-sys = { version = "0.101", features = [
     # Job objects: a worker process cannot start others and ends with the host.
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
