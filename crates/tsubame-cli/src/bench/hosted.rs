@@ -69,6 +69,9 @@ pub struct Launch {
     /// A verified conversion counts as seen at once: the simulated user
     /// always looks before committing.
     pub seen_at_once: bool,
+    /// The date and time the host is to convert with (its `--now`); the
+    /// system's if `None`.
+    pub now: Option<String>,
 }
 
 /// The inference program next to the host program.
@@ -150,6 +153,7 @@ impl Running {
             .arg("--dict")
             .arg(&launch.dict)
             .args(endpoint.host_args())
+            .args(launch.now.iter().flat_map(|now| ["--now", now.as_str()]))
             .arg("-q")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -437,6 +441,7 @@ pub fn accuracy(
             .map(|at| at + 1),
         cer: min_cer(&item.expected, ranked.first().map_or("", String::as_str)),
         output: ranked.first().cloned().unwrap_or_default(),
+        ranked: ranked.to_vec(),
         kind: None,
         detail: String::new(),
     };

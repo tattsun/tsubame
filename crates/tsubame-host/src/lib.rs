@@ -35,6 +35,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clock;
 mod conn;
 pub mod event;
 pub mod late;

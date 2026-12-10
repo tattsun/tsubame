@@ -788,6 +788,13 @@ impl NeuralLane {
             Some(store) => Session::with_user_data(Arc::clone(&store.user)),
             None => Session::new(Arc::clone(&dictionary)),
         };
+        // A search for a text with digits in it is offered the numbers the
+        // reading spells, by the session (`tsubame_core::rewrite`); not if
+        // the options ask for results made of dictionary words only. This
+        // is what `Verifier::verify` does with its own session.
+        if !verifier.options().admission.numbers {
+            session.set_rewriter(tsubame_core::Rewriter::off());
+        }
         {
             let mut inner = lock(&self.inner);
             inner.interrupter = Some(interrupter);

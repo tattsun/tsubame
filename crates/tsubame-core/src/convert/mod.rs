@@ -29,6 +29,8 @@ mod tableau;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_rewrite;
+#[cfg(test)]
 mod tests_user;
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,7 @@ use std::sync::Arc;
 
 use crate::dict::{Dictionary, Entry, class};
 use crate::kana::{char_to_hiragana, is_hiragana};
+use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
 use crate::user::learning::Change;
 use crate::user::{Feature, UserData};
 use lattice::{
@@ -168,6 +171,14 @@ const ANCHOR_CHARS: usize = 8;
 const SENTENCE_ENDS: [char; 7] = ['。', '．', '！', '？', '!', '?', '\n'];
 /// Longest stretch of kana, in characters, that is learned as a word.
 const MAX_LEARNED_WORD_CHARS: usize = 32;
+/// Word cost of a special word (see [`crate::rewrite`]). No search for the
+/// best conversion uses such a word, so the cost only decides between the
+/// conversions that a constraint allows.
+const SPECIAL_WORD_COST: i32 = 4000;
+/// Word cost of a special word that is a number. Lower than a word for each
+/// of its parts: a search for a text that starts with `2` is better served
+/// by `2005年` for `にせんごねん` than by `2千五年`.
+const SPECIAL_NUMBER_COST: i32 = 2000;
 
 /// A word on a path through the lattice.
 #[derive(Debug, Clone, Copy)]
@@ -276,6 +287,9 @@ pub struct Session {
     context: Option<Context>,
     private: bool,
     last_commit: Option<LastCommit>,
+    rewriter: Rewriter,
+    /// The classes special words are given: numbers, symbols, the rest.
+    special_classes: [u16; 3],
 }
 
 /// The reading and the context are what the user types: sizes only.
@@ -296,7 +310,11 @@ impl Session {
     pub fn new(dict: Arc<Dictionary>) -> Self {
         let tableau = Tableau::new(dict.bos_right_id(), &[]);
         let scratch = Scratch::new(dict.num_classes());
+        let class = |name: &str| dict.pos_class(name).unwrap_or(dict.unknown_id());
+        let special_classes = [class("number"), class("symbol"), class("noun")];
         Session {
+            rewriter: Rewriter::default(),
+            special_classes,
             dict,
             user: None,
             user_generation: 0,
@@ -328,6 +346,17 @@ impl Session {
     /// The user data this session converts with, if any.
     pub fn user_data(&self) -> Option<&Arc<UserData>> {
         self.user.as_ref()
+    }
+
+    /// Replaces the settings of the candidate-rewriting stage: its clock,
+    /// or [`Rewriter::off`] for lists that hold only what the search found.
+    pub fn set_rewriter(&mut self, rewriter: Rewriter) {
+        self.rewriter = rewriter;
+    }
+
+    /// The settings of the candidate-rewriting stage.
+    pub fn rewriter(&self) -> &Rewriter {
+        &self.rewriter
     }
 
     /// Forgets the current reading and context, and the last commit.
@@ -559,6 +588,9 @@ impl Session {
             left_id: class.left_id,
             right_id: class.right_id,
             cost: i32::from(class.cost),
+            special: false,
+            learned: true,
+            preferred: false,
         })
     }
 
@@ -567,10 +599,16 @@ impl Session {
     /// [`Session::add_word`] of another session with the same reading (or a
     /// longer one that starts with it), they make that session able to
     /// produce what this one produces.
+    ///
+    /// The special words of the candidate-rewriting stage are not among
+    /// them: nobody added those, a session makes them for itself when it is
+    /// asked for a text that needs them, and in another session's lattice
+    /// they would be ordinary words that every search may use.
     pub fn added_words(&self) -> Vec<AddedWord> {
         self.lattice
             .extras_within(self.lattice.len())
             .into_iter()
+            .filter(|word| !word.special)
             .map(|word| AddedWord {
                 start: word.start as usize,
                 end: word.end as usize,
@@ -595,6 +633,11 @@ impl Session {
     }
 
     /// Up to `n` candidates with distinct text, best first.
+    ///
+    /// The first is always the search's best conversion. From the second on,
+    /// the list also holds what the candidate-rewriting stage adds (other
+    /// forms of a number, a date, a symbol; see [`crate::rewrite`] for what
+    /// goes where), unless the stage is off.
     pub fn candidates(&self, n: usize) -> Vec<Candidate> {
         if self.lattice.len() == 0 {
             return Vec::new();
@@ -602,8 +645,116 @@ impl Session {
         match n {
             0 => Vec::new(),
             1 => self.best().into_iter().collect(),
-            _ => self.n_best(&self.tableau, n),
+            _ if !self.rewriter.is_on() || !self.overflow.is_empty() => {
+                self.n_best(&self.tableau, n)
+            }
+            _ => {
+                // At least as many as the rules look at, so that the list
+                // does not depend on how many were asked for.
+                let found = self.n_best_words(&self.tableau, n.max(rewrite::LOOKAHEAD));
+                let drafts: Vec<Draft> = found
+                    .iter()
+                    .map(|(cost, words)| self.draft(*cost, words))
+                    .collect();
+                let scene = self.scene();
+                self.rewriter
+                    .list(&scene, &drafts, (0, self.lattice.len()), n)
+                    .into_iter()
+                    .map(|offer| self.offered(offer))
+                    .collect()
+            }
         }
+    }
+
+    /// What the candidate-rewriting stage is told about the reading.
+    fn scene(&self) -> Scene<'_> {
+        Scene {
+            dict: &self.dict,
+            chars: &self.lattice.chars,
+            user: self.user.as_deref(),
+        }
+    }
+
+    /// A path as the candidate-rewriting stage sees it.
+    fn draft(&self, cost: i32, words: &[Word]) -> Draft {
+        let pieces = words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let flags = self.dict.class_flags(word.left_id);
+                let fallback = is_fallback(word.id);
+                Piece {
+                    start: word.start,
+                    end: word.end,
+                    surface: self.surface_of(word),
+                    number: !fallback && flags & class::NUMBER != 0,
+                    function: !fallback && flags & class::FUNCTION != 0,
+                    listed: word.id < EXTRA_BASE || word.id >= USER_BASE,
+                    starts_phrase: index > 0 && self.starts_phrase(&words[index - 1], word),
+                }
+            })
+            .collect();
+        Draft { cost, pieces }
+    }
+
+    /// A candidate of the finished list.
+    fn offered(&self, offer: Offer) -> Candidate {
+        let segments = offer
+            .words
+            .into_iter()
+            .map(|(start, end, surface, known)| Segment {
+                reading: self.lattice.chars[start..end].iter().collect(),
+                surface,
+                known,
+            })
+            .collect();
+        Candidate {
+            text: offer.text,
+            cost: offer.cost,
+            segments,
+        }
+    }
+
+    /// Whether `word` is a special word of the candidate-rewriting stage.
+    fn is_special(&self, word: &Word) -> bool {
+        (EXTRA_BASE..UNKNOWN_BASE).contains(&word.id)
+            && self.lattice.extra[(word.id - EXTRA_BASE) as usize].special
+    }
+
+    /// Adds to the lattice the special words that `wanted` could be spelled
+    /// with (see [`Rewriter::words`]), so that a search for that text can
+    /// find a path. Returns whether there were any.
+    fn add_special_words(&mut self, wanted: &str, prefix: bool) -> bool {
+        if !self.rewriter.is_on() || self.lattice.len() == 0 {
+            return false;
+        }
+        let words = self.rewriter.words(&self.scene(), wanted, prefix);
+        let [number, symbol, other] = self.special_classes;
+        let mut added = false;
+        for word in words {
+            let class = match word.kind {
+                Kind::Number => number,
+                Kind::Symbol | Kind::Emoticon | Kind::Emoji => symbol,
+                Kind::Calculation | Kind::Postal | Kind::Date | Kind::Era => other,
+            };
+            // The search for the best conversion skips these words, so its
+            // tableau stays as it is.
+            added |= self.lattice.add_extra(ExtraWord {
+                start: word.start as u32,
+                end: word.end as u32,
+                surface: word.surface,
+                left_id: class,
+                right_id: class,
+                cost: match word.kind {
+                    Kind::Number => SPECIAL_NUMBER_COST,
+                    _ => SPECIAL_WORD_COST,
+                },
+                special: true,
+                learned: word.lesson == Lesson::Word,
+                preferred: word.lesson == Lesson::Preference,
+            });
+        }
+        added
     }
 
     /// Up to `n` candidates whose text starts with `prefix`, best first.
@@ -621,6 +772,14 @@ impl Session {
         }
         if n == 0 || self.lattice.len() == 0 {
             return Vec::new();
+        }
+        // A prefix that has digits may be asking for a number the reading
+        // spells out: `2` for `にせんにじゅうろく`.
+        if prefix
+            .chars()
+            .any(|c| rewrite::number::ascii_digit(c).is_some())
+        {
+            self.add_special_words(prefix, true);
         }
         let tableau = self.search(prefix.as_bytes(), false);
         if n == 1 {
@@ -674,6 +833,25 @@ impl Session {
         out
     }
 
+    /// Like [`Session::n_best`], as the words of each path.
+    fn n_best_words(&self, tableau: &Tableau, n: usize) -> Vec<(i32, Vec<Word>)> {
+        let mut search = NBest::new(&self.dict, tableau);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out = Vec::new();
+        let mut budget = n.saturating_mul(64).saturating_add(256);
+        while out.len() < n && budget > 0 {
+            budget -= 1;
+            let Some((cost, path)) = search.next_path() else {
+                break;
+            };
+            let words = self.words(tableau, &path);
+            if seen.insert(self.text_of(&words)) {
+                out.push((cost, words));
+            }
+        }
+        out
+    }
+
     /// The words of a path, in reading order.
     fn words(&self, tableau: &Tableau, path: &[(u32, u32)]) -> Vec<Word> {
         path.iter()
@@ -713,9 +891,10 @@ impl Session {
         Segment {
             reading: self.reading_of(word),
             surface: self.surface_of(word),
-            // A word of the system dictionary or of the user's own; not
-            // one added to this reading, and not a character passed through.
-            known: word.id < EXTRA_BASE || word.id >= USER_BASE,
+            // A word of the system dictionary, of the user's own or of the
+            // candidate-rewriting stage; not one added to this reading by
+            // somebody else, and not a character passed through.
+            known: word.id < EXTRA_BASE || word.id >= USER_BASE || self.is_special(word),
         }
     }
 
@@ -745,11 +924,18 @@ impl Session {
     // ----- commits and learning ---------------------------------------------
 
     /// The cheapest path that spells exactly `text`, with its cost.
+    ///
+    /// If no path does, the text may be a candidate of the rewriting stage
+    /// (`１００円`, `→`, today's date): the special words that could spell
+    /// it are added to the lattice and the search is made again.
     fn path_of(&mut self, text: &str) -> Option<(i32, Vec<Word>)> {
         if self.lattice.len() == 0 || !self.overflow.is_empty() {
             return None;
         }
-        let tableau = self.search(text.as_bytes(), true);
+        let mut tableau = self.search(text.as_bytes(), true);
+        if tableau.final_state().is_none() && self.add_special_words(text, false) {
+            tableau = self.search(text.as_bytes(), true);
+        }
         let (cost, path) = tableau.best_path(&self.dict)?;
         Some((cost, self.words(&tableau, &path)))
     }
@@ -770,7 +956,10 @@ impl Session {
             if (EXTRA_BASE..UNKNOWN_BASE).contains(&words[at].id) {
                 let word = &words[at];
                 let (reading, surface) = (self.reading_of(word), self.surface_of(word));
-                if word.end - word.start <= MAX_LEARNED_WORD_CHARS
+                // A date or an address is recognised, not remembered.
+                let learned = self.lattice.extra[(word.id - EXTRA_BASE) as usize].learned;
+                if learned
+                    && word.end - word.start <= MAX_LEARNED_WORD_CHARS
                     && user.can_learn(&reading, &surface)
                 {
                     found.push((reading, surface));
@@ -803,11 +992,27 @@ impl Session {
 
     /// The words in which the committed path and the converter's choice
     /// differ, as far as they can carry a lesson.
-    fn differing_words(&self, user: &UserData, chosen: &[Word], best: &[Word]) -> Vec<Feature> {
+    ///
+    /// `special` are the stretches of the reading for which the committed
+    /// text has a candidate of the rewriting stage. Nothing is learned
+    /// against the words the converter had there: somebody who picks today's
+    /// date for `きょう` once has not said that `今日` is wrong.
+    fn differing_words(
+        &self,
+        user: &UserData,
+        chosen: &[Word],
+        best: &[Word],
+        special: &[(usize, usize)],
+    ) -> Vec<Feature> {
         let mut counts: HashMap<(String, String), i32> = HashMap::new();
+        let replaced = |word: &Word| {
+            special
+                .iter()
+                .any(|&(start, end)| word.start < end && start < word.end)
+        };
         for (words, sign) in [(chosen, 1), (best, -1)] {
             for word in words {
-                if is_fallback(word.id) {
+                if is_fallback(word.id) || self.is_special(word) || (sign < 0 && replaced(word)) {
                     continue;
                 }
                 let (reading, surface) = (self.reading_of(word), self.surface_of(word));
@@ -848,15 +1053,42 @@ impl Session {
         let Some((_, words)) = self.path_of(text) else {
             return (None, changes);
         };
+        let special: Vec<(usize, usize)> = words
+            .iter()
+            .filter(|word| self.is_special(word))
+            .map(|word| (word.start, word.end))
+            .collect();
+        // Symbols and the like are remembered for their reading, not learned
+        // as words.
+        let preferred: Vec<Feature> = words
+            .iter()
+            .filter(|word| {
+                self.is_special(word)
+                    && self.lattice.extra[(word.id - EXTRA_BASE) as usize].preferred
+            })
+            .map(|word| Feature {
+                reading: self.reading_of(word),
+                surface: self.surface_of(word),
+                sign: 1,
+            })
+            .filter(|feature| user.can_learn(&feature.reading, &feature.surface))
+            .collect();
         let unknown = self.unknown_words(user, &words);
         if !unknown.is_empty() {
             changes.extend(user.add_words(&unknown));
             // Built again with the learned words, and without the words
             // added to this reading: the lesson must hold when they are
-            // gone, as they will be the next time.
+            // gone, as they will be the next time. The special words that
+            // are not learned stay, or the text could not be found again.
             let reading: String = self.lattice.chars.iter().collect();
+            let kept: Vec<ExtraWord> = self
+                .lattice
+                .extras_within(self.lattice.len())
+                .into_iter()
+                .filter(|word| word.special && !word.learned)
+                .collect();
             self.user_generation = user.generation();
-            self.build(&reading, 0, Vec::new());
+            self.build(&reading, 0, kept);
         }
         let mut chosen = None;
         for _ in 0..=user.params().max_steps {
@@ -878,7 +1110,7 @@ impl Session {
                 // Another way to the same text: nothing to learn.
                 Vec::new()
             } else {
-                self.differing_words(user, &words, &best)
+                self.differing_words(user, &words, &best, &special)
             };
             chosen = Some(words);
             if features.is_empty() {
@@ -899,7 +1131,7 @@ impl Session {
         if let (Some(shown), Some(words)) = (shown.filter(|shown| *shown != text), &chosen) {
             let words = words.clone();
             if let Some((_, rejected)) = self.path_of(shown) {
-                let features = self.differing_words(user, &words, &rejected);
+                let features = self.differing_words(user, &words, &rejected, &special);
                 if !features.is_empty() && changes.len() <= 4 * MAX_READING_CHARS {
                     let step = user.teach(&features, 0);
                     if !step.is_empty() {
@@ -908,6 +1140,9 @@ impl Session {
                     }
                 }
             }
+        }
+        if chosen.is_some() && !preferred.is_empty() {
+            changes.extend(user.teach(&preferred, 0));
         }
         if let Some(words) = &chosen {
             let readings: Vec<String> = words
@@ -1050,12 +1285,24 @@ impl Session {
 
     /// Whether `word` starts a new phrase after `previous`.
     fn starts_phrase(&self, previous: &Word, word: &Word) -> bool {
-        // Characters no dictionary knows form one phrase with their like.
-        if is_fallback(word.id) || is_fallback(previous.id) {
+        // A digit that was passed through is a number like one from the
+        // dictionary (the search uses either for the digits of `100`).
+        let flags_of = |word: &Word, class: u16| {
+            if !is_fallback(word.id) {
+                Some(self.dict.class_flags(class))
+            } else {
+                let passed = self.lattice.unknown_surface(word.id, word.end);
+                rewrite::number::ascii_digit(passed).map(|_| class::NUMBER)
+            }
+        };
+        let (Some(before), Some(flags)) = (
+            flags_of(previous, previous.right_id),
+            flags_of(word, word.left_id),
+        ) else {
+            // Characters no dictionary knows form one phrase with their
+            // like.
             return !(is_fallback(word.id) && is_fallback(previous.id));
-        }
-        let before = self.dict.class_flags(previous.right_id);
-        let flags = self.dict.class_flags(word.left_id);
+        };
         if flags & class::DEPENDENT != 0 || before & class::PREFIX != 0 {
             return false;
         }
@@ -1073,7 +1320,28 @@ impl Session {
 
     /// The search for a conversion whose first phrases are `fixed`: the
     /// tableau, and the positions where the fixed phrases end.
+    ///
+    /// A phrase may be fixed as a candidate of the rewriting stage (a date,
+    /// another form of a number). If the search finds no conversion, the
+    /// special words that could spell the fixed texts are added to the
+    /// lattice and the search is made again.
     fn fixed_search(&mut self, fixed: &[FixedPhrase<'_>]) -> Option<(Tableau, Vec<u32>)> {
+        let found = self.fixed_search_once(fixed)?;
+        if found.0.final_state().is_some() {
+            return Some(found);
+        }
+        let mut added = false;
+        for text in fixed.iter().filter_map(|phrase| phrase.text) {
+            added |= self.add_special_words(text, false);
+        }
+        if added {
+            self.fixed_search_once(fixed)
+        } else {
+            Some(found)
+        }
+    }
+
+    fn fixed_search_once(&mut self, fixed: &[FixedPhrase<'_>]) -> Option<(Tableau, Vec<u32>)> {
         self.refresh();
         if !self.overflow.is_empty() {
             return None;
@@ -1261,30 +1529,51 @@ impl Session {
 
         let reading: String = self.lattice.chars[start..end].iter().collect();
         let katakana = crate::kana::to_katakana(&reading);
-        let mut out: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let mut found: Vec<Draft> = Vec::new();
         let mut search = NBest::ending_at(
             &self.dict,
             &tableau,
             tableau.free_state_at(end),
             next_left_id,
         );
-        let mut budget = n.saturating_mul(64).saturating_add(256);
-        while out.len() < n && budget > 0 {
+        // As many as the rules of the rewriting stage look at, so that the
+        // list does not depend on how many were asked for.
+        let wanted = if self.rewriter.is_on() {
+            n.max(rewrite::LOOKAHEAD)
+        } else {
+            n
+        };
+        let mut budget = wanted.saturating_mul(64).saturating_add(256);
+        while found.len() < wanted && budget > 0 {
             budget -= 1;
-            let Some((_, path)) = search.next_path() else {
+            let Some((cost, path)) = search.next_path() else {
                 break;
             };
             let words = self.words(&tableau, &path);
-            let mut words = words.iter().filter(|word| word.start >= start);
-            let text: String = words.clone().map(|word| self.surface_of(word)).collect();
+            let words: Vec<Word> = words
+                .into_iter()
+                .filter(|word| word.start >= start)
+                .collect();
+            let text = self.text_of(&words);
             // Katakana for single characters no dictionary has a word for
             // is how the whole reading gets written in katakana, which is
             // offered below; a mixture of the two is nobody's spelling.
-            let patchwork = words.any(|word| word.id == UNKNOWN_KATAKANA) && text != katakana;
-            if !patchwork && !out.contains(&text) {
-                out.push(text);
+            let patchwork =
+                words.iter().any(|word| word.id == UNKNOWN_KATAKANA) && text != katakana;
+            if !patchwork && !seen.contains(&text) {
+                seen.push(text);
+                found.push(self.draft(cost, &words));
             }
         }
+        // The first is the search's; other forms of a number, a date or a
+        // symbol for this phrase follow by the rules of the rewriting stage.
+        let mut out: Vec<String> = self
+            .rewriter
+            .list(&self.scene(), &found, (start, end), n)
+            .into_iter()
+            .map(|offer| offer.text)
+            .collect();
         let missing: Vec<&String> = [&reading, &katakana]
             .into_iter()
             .filter(|plain| !out.contains(plain))
