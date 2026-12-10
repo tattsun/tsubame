@@ -21,6 +21,8 @@ libfuzzer-sys = "0.4"
 tsubame-ipc = { path = "../crates/tsubame-ipc" }
 # The format the engine host and its inference process speak.
 tsubame-neural = { path = "../crates/tsubame-neural" }
+# Dictionary files brought from other input methods.
+tsubame-core = { path = "../crates/tsubame-core" }
 
 [[bin]]
 name = "decode_request"
@@ -60,6 +62,13 @@ bench = false
 [[bin]]
 name = "wire_frames"
 path = "fuzz_targets/wire_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_file"
+path = "fuzz_targets/import_file.rs"
 test = false
 doc = false
 bench = false

@@ -10,8 +10,8 @@ the engine host, the process that frontends will talk to, with its IPC
 protocol, on Linux, macOS and Windows. Milestone 2 adds the neural lane: a
 small local language model, run through llama.cpp, verifies each draft and
 corrects it through constraints on the lattice. It also adds what makes an
-input method the user's own: a user dictionary (with import from Google
-Japanese Input and Mozc), learning from what the user commits, and editing
+input method the user's own: a user dictionary (with import from Microsoft
+IME, Google Japanese Input and Mozc), learning from what the user commits, and editing
 a conversion phrase by phrase. The engine host runs the neural lane too:
 the model lives in a separate process with reduced rights, and its results
 are pushed to frontends that ask for them. A first Windows frontend exists
@@ -202,8 +202,9 @@ the engine host, so these commands talk to a running host
 [Engine host](#engine-host)):
 
 ```sh
-# Bring a dictionary over from Google Japanese Input or Mozc
-# (Dictionary Tool → Tools → Export writes this tab-separated file).
+# Bring a dictionary over from Microsoft IME (user dictionary tool →
+# ツール → 一覧の出力), Google Japanese Input or Mozc (Dictionary Tool →
+# 管理 → 選択した辞書をエクスポート). UTF-8, UTF-16 and Shift_JIS are read.
 target/release/tsubame userdict import exported.txt --dry-run   # look first
 target/release/tsubame userdict import exported.txt
 target/release/tsubame userdict add つばめ 燕 --pos 名詞
@@ -211,8 +212,9 @@ target/release/tsubame userdict list
 target/release/tsubame learning status     # also: on, off, clear
 ```
 
-`import` reports what it did with every part of speech that does not map
-cleanly: verbs and adjectives are registered in the form written and their
+`import` reports the encoding it found and what it did with every part
+of speech that does not map cleanly: Microsoft IME's names are given
+Google Japanese Input's (`さ変名詞` becomes `名詞サ変`); verbs and adjectives are registered in the form written and their
 other forms are not generated; `サジェストのみ` is kept but not used; names
 tsubame does not know are kept and treated as nouns.
 [`docs/user-data.md`](docs/user-data.md) has the table, where the files are
