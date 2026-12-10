@@ -162,6 +162,7 @@ mod probe {
     const EM_SETCHARFORMAT: u32 = 0x0400 + 68;
     const EM_CANUNDO: u32 = 0x00C6;
     const EM_UNDO: u32 = 0x00C7;
+    const EM_REPLACESEL: u32 = 0x00C2;
     const EM_EMPTYUNDOBUFFER: u32 = 0x00CD;
     const SCF_SELECTION: WPARAM = 0x0001;
     const CFM_BOLD: u32 = 0x0001;
@@ -404,6 +405,24 @@ mod probe {
                 }
             })
             .collect()
+    }
+
+    /// Whether an ordinary edit of the control lands in its undo history
+    /// (the control for the notes on what a reconversion leaves there):
+    /// a letter typed over the end, then taken back.
+    fn undo_works(control: HWND) -> bool {
+        let units = text_of(control).encode_utf16().count();
+        // SAFETY: messages to our own control; the string is
+        // NUL-terminated and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            SendMessageW(control, EM_SETSEL, units as WPARAM, units as LPARAM);
+            SendMessageW(control, EM_REPLACESEL, 1, wide("x").as_ptr() as LPARAM);
+            let undoable = SendMessageW(control, EM_CANUNDO, 0, 0) != 0;
+            SendMessageW(control, EM_UNDO, 0, 0);
+            pump(Duration::from_millis(50));
+            undoable
+        }
     }
 
     /// Whether the control has something to undo, then what undoing
@@ -2055,13 +2074,37 @@ mod probe {
         fn reconversion_formatting(&mut self, control: HWND) {
             self.focus(control);
             self.japanese();
-            for (how, commit) in [("cancelled", false), ("unchanged", true)] {
-                // 日本語を話す with 本 bold and 語 italic; 日本語 selected,
-                // nothing to undo yet.
+            // Whether "nothing to undo" below means anything: an ordinary
+            // edit of this control can be undone.
+            self.clear(control);
+            put_text(control, "日本語を話す", 0, 0);
+            let control_undoes = undo_works(control);
+            self.note(
+                "richedit/undo-of-an-ordinary-edit",
+                format!(
+                    "a letter typed with EM_REPLACESEL can be undone: {control_undoes}; the \
+                     control has {} after undoing it",
+                    code_points(&text_of(control))
+                ),
+            );
+            // 日本語を話す, 日本語 selected and formatted in two ways: the
+            // first character plain (本 bold, 語 italic), and the first
+            // character bold (日 bold, 本 italic). Whether the taken text
+            // follows its first character or the control's default.
+            let ways = [
+                ("first-plain", [(1, CFE_BOLD), (2, CFE_ITALIC)]),
+                ("first-bold", [(0, CFE_BOLD), (1, CFE_ITALIC)]),
+            ];
+            for ((first, effects), (how, commit)) in ways
+                .into_iter()
+                .flat_map(|way| [(way, ("cancelled", false)), (way, ("unchanged", true))])
+            {
+                // Nothing to undo yet.
                 self.clear(control);
                 put_text(control, "日本語を話す", 0, 0);
-                set_effects(control, 1, 2, CFE_BOLD);
-                set_effects(control, 2, 3, CFE_ITALIC);
+                for (at, effect) in effects {
+                    set_effects(control, at, at + 1, effect);
+                }
                 let before = effects_of(control);
                 // SAFETY: messages to our own control.
                 unsafe {
@@ -2084,7 +2127,7 @@ mod probe {
                 let after = effects_of(control);
                 let (undoable, undone, undone_effects) = undo_once(control);
                 self.note(
-                    &format!("richedit/reconvert-{how}-formatting"),
+                    &format!("richedit/reconvert-{how}-formatting-{first}"),
                     format!(
                         "before: {before}; reconverted: {made}; the text is back: {back}; \
                          after: {after}; the control can undo: {undoable}, and undoing once \
