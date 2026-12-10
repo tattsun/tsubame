@@ -69,8 +69,10 @@ jobs:
 
   # The neural lane on macOS: what the job of the same name in ci.yml runs
   # there, which is everything except its Linux-only steps (clippy with the
-  # runtime, the benchmarks) and its Windows-only import check. Nothing here
-  # uses a secret.
+  # runtime, the benchmarks) and its Windows-only import check. That
+  # includes the inference program's own tests (the macOS sandbox, probed
+  # from inside) and a run through the engine host. Nothing here uses a
+  # secret.
   neural:
     name: neural lane (macos-latest)
     runs-on: macos-latest
@@ -93,7 +95,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
-          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
       - name: Fetch pinned llama.cpp
         run: scripts/fetch-llama.sh
       # Compiled objects are reused only for the same source, build files and
@@ -105,7 +107,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tsubame-llama
-          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
       - name: Cache the model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -115,10 +117,17 @@ jobs:
       - name: Fetch the pinned model
         run: scripts/fetch-model.sh
       - name: Build
-        run: cargo build --release --locked -p tsubame-cli --features neural
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
+      # tsubame-infer's tests start the inference process the way the engine
+      # host does: with reduced rights, the model as an open file, and a
+      # private pipe. They fail if the sandbox is not in force.
       - name: Tests
         run: |
-          cargo test --release --locked -p tsubame-neural --features llama
+          cargo test --release --locked -p tsubame-neural
+          cargo test --release --locked -p tsubame-infer --features llama -- --nocapture
           cargo test --release --locked -p tsubame-cli --features neural
       # A look at the lane on this system, on the hand-written test
       # dictionary (no data to download): which backend was built, and how
@@ -135,14 +144,28 @@ jobs:
           ITEMS
           target/release/tsubame bench typing --dict mini.dic --data mini.json \
             --neural --cache-items 2 --paced-items 2 | tee neural-smoke.txt
+      # The same two sentences typed into the real engine host, which starts
+      # the real inference process inside the macOS sandbox and pushes what
+      # the model verified. This is the only place where the whole chain
+      # runs on macOS.
+      - name: Smoke run through the engine host
+        run: |
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --through-host --paced-items 2 --starts 2 --loads 0,4 | tee neural-host-smoke.txt
+          target/release/tsubame bench accuracy --dict mini.dic --data mini.json \
+            --through-host | tee -a neural-host-smoke.txt
+          # Both readings were verified, and the verified text was pushed.
+          grep -q '  updates  *2 arrived' neural-host-smoke.txt
       - name: Summary
         if: always()
         run: |
-          if [ -f neural-smoke.txt ]; then
-            {
-              echo '### Neural lane, two short sentences on the test dictionary (shared CI runner, CPU only)'
+          {
+            for part in smoke:'two short sentences on the test dictionary' \
+                        host-smoke:'the same through the engine host and its inference process'; do
+              [ -f "neural-${part%%:*}.txt" ] || continue
+              echo "### Neural lane, ${part#*:} (shared CI runner, CPU only)"
               echo '```'
-              cat neural-smoke.txt
+              cat "neural-${part%%:*}.txt"
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
