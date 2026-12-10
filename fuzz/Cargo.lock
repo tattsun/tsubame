@@ -102,6 +102,7 @@ name = "tsubame-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "tsubame-core",
  "tsubame-ipc",
  "tsubame-neural",
 ]
