@@ -54,12 +54,12 @@ mod probe {
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
-    use windows_sys::Win32::Foundation::LRESULT;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLOR_WINDOW, CreateCompatibleBitmap,
-        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-        SRCCOPY, SelectObject, UpdateWindow,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLOR_WINDOW, ClientToScreen,
+        CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, PatBlt, ReleaseDC, SRCCOPY, SelectObject, UpdateWindow, WHITENESS,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -88,10 +88,11 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
-        SW_SHOW, SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW, ShowWindow,
-        TranslateMessage, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        FindWindowW, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW,
+        RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW,
+        ShowWindow, TranslateMessage, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
     };
 
     // Virtual-key codes the tests press.
@@ -472,7 +473,7 @@ mod probe {
                     "{}-{kind}.bmp",
                     path.file_stem().and_then(|s| s.to_str()).unwrap_or("probe")
                 ));
-                match screenshot(self.frame, &path) {
+                match screenshot(self.frame, visible.then_some(rectangle), &path) {
                     Ok(()) => println!("probe: screenshot written to {}", path.display()),
                     Err(error) => println!("probe: no screenshot: {error}"),
                 }
@@ -639,9 +640,15 @@ mod probe {
         Ok(())
     }
 
-    /// Saves the part of the screen that `window` covers, with room below
-    /// for the candidate window, as an uncompressed BMP file.
-    fn screenshot(window: HWND, path: &std::path::Path) -> Result<(), String> {
+    /// Saves a picture of the inside of `window` and of the candidate
+    /// window, as an uncompressed BMP file. Only those two rectangles are
+    /// copied from the screen; whatever else is on it (other programs'
+    /// windows behind ours) stays out of the picture and is left white.
+    fn screenshot(
+        window: HWND,
+        candidates: Option<RECT>,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
         // SAFETY: plain GDI calls with objects created and released here;
         // the pixel buffer has the size the header announces.
         unsafe {
@@ -657,7 +664,30 @@ mod probe {
             let memory = CreateCompatibleDC(screen);
             let bitmap = CreateCompatibleBitmap(screen, width, height);
             let previous = SelectObject(memory, bitmap);
-            BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY);
+            PatBlt(memory, 0, 0, width, height, WHITENESS);
+            let mut inside = RECT::default();
+            GetClientRect(window, &mut inside);
+            let mut origin = POINT::default();
+            ClientToScreen(window, &mut origin);
+            let inside = RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + inside.right,
+                bottom: origin.y + inside.bottom,
+            };
+            for part in [Some(inside), candidates].into_iter().flatten() {
+                BitBlt(
+                    memory,
+                    part.left - left,
+                    part.top - top,
+                    part.right - part.left,
+                    part.bottom - part.top,
+                    screen,
+                    part.left,
+                    part.top,
+                    SRCCOPY,
+                );
+            }
             SelectObject(memory, previous);
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {

@@ -43,8 +43,9 @@ been verified and by whom. For installing and trying a build, see
   into edits of the application's document, and its candidate page into a
   window. It makes no decision about what a key does.
 * **The engine host** does all conversion. The DLL does not link the engine
-  and does not map the dictionary, which keeps it small (see the CI summary
-  for sizes) and keeps conversion bugs out of other people's processes.
+  and does not map the dictionary, which keeps it small (about a third of a
+  megabyte, see below) and keeps conversion bugs out of other people's
+  processes.
 
 ### What works in this milestone
 
@@ -444,21 +445,43 @@ Three levels, and nothing should be read as more than its level:
 
 **Ran on GitHub's Windows runner (automation, not a person).** The *Windows
 frontend* workflow builds the DLL for x64 and x86, stages the package, runs
-`install.ps1` in Windows PowerShell 5.1, and runs `tsubame-tsf-probe`, once
-as a 64-bit and once as a 32-bit program. The probe creates a rich edit
-control (which uses TSF directly) and a plain edit control (which goes through
-the framework's compatibility layer), selects tsubame for its process, and
-presses keys with `SendInput`; the DLL has to start the real host itself, with
-the full dictionary. It asserts on the text of the controls. See the workflow
-summary of a run for the list of checks and the timings measured inside the
-DLL. Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks that
-nothing is left registered.
+`install.ps1` in Windows PowerShell 5.1, and runs `tsubame-tsf-probe` three
+times: as a 64-bit program at medium integrity (what a program started from
+the Start menu has), as a 64-bit program elevated, and as a 32-bit program
+elevated. The probe creates a rich edit control (which uses TSF directly) and
+a plain edit control (which goes through the framework's compatibility
+layer), selects tsubame for its process, and presses keys with `SendInput`;
+the DLL has to start the real host itself, with the full dictionary. In each
+run and each control it asserts on the text of the control after: kana and
+Enter; Space and Enter; Esc; Backspace; typing on after a conversion; choosing
+another candidate (and that the candidate window is visible, then gone);
+switching to direct input and back. It checks that a password edit control
+and a control that declares the password input scope get plain letters, and it
+kills the host in the middle of a composition and finishes the word once a
+new host is up. A run fails if the DLL counted a panic or a call on the wrong
+thread. Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks
+that nothing is left registered, running or installed.
 
-Limits of that test: the runner's account is elevated, so the whole run used
-the *elevated* host and pipe, not the ones ordinary programs use (the
-difference is in `tsubame-ipc`, whose own tests cover both); one display at
-100% scaling; whatever keyboard the runner emulates; two edit controls in a program written for
-the purpose; the screenshot in the run's artifacts is the only look anyone has
+Measured there, inside the DLL, over the 109 keys each run consumes (two
+jobs on shared runners; expect these to move): a consumed key took 1.0 to
+3.7 ms on average from `OnKeyDown` to its return, which includes the request
+to the host and, in these controls, the edit of the document; half of them at
+most 1.6 ms (3.2 ms in one 32-bit run) and nine in ten at most 3.2 ms. The
+slowest key was 5 to 20 ms in the second and third run of a job, and 90 and
+108 ms in the first run of each job: one slow key per freshly installed
+system, in the first run's case inside an edit session. Its cause was not
+looked into; first use of something (fonts for the candidate window, or the
+host's dictionary not yet in memory) is a guess. Answering `OnTestKeyDown`
+took under 10 µs on average. This is not key-to-display time: what the
+application and the compositor do after the DLL returns is not in it. The x64
+DLL is 344 KB, the x86 DLL 288 KB, the host 433 KB (release builds with the
+workspace's settings). Each run's summary page has that run's numbers.
+
+Limits of that test: the runner is Windows Server 2025, not Windows 11; one
+display at 100% scaling; whatever keyboard the runner emulates; two edit
+controls in a program written for the purpose; the medium-integrity run still
+uses an administrator's token with a lowered integrity level, not a standard
+user's; the screenshots in the run's artifacts are the only look anyone has
 had at the composition and the candidate window.
 
 **Ran on Linux, macOS and Windows runners (unit and integration tests).** The
