@@ -105,7 +105,8 @@ sandboxed application (a Store application, the Start menu's search box,
 Settings, a low-integrity process; they reach the host through an endpoint
 of their own) changes nothing that is kept: no lesson, no learned word, and
 no renewal of the lessons about its reading. That includes the commit of a
-reconversion, however much of it the user changed. What was learned elsewhere
+reconversion, however much of it the user changed, and a number form or
+symbol chosen there. What was learned elsewhere
 applies to their conversions as to any. The committed text is still the
 context of that connection's next conversion. A commit there can be taken
 back (`UNDO_COMMIT`), and there is nothing to take back. Why: a sandboxed

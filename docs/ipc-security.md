@@ -286,10 +286,12 @@ Two designs were weighed:
   code to write and to fuzz, and a second thing the ordinary host parses.
 * *What a sandboxed client reaches in B is safe Rust:* the frame splitter
   and decoder (fuzzed since the first version), the request handling and
-  the converter. The one `unsafe` on that path maps the dictionary, which
-  was verified before the first conversion. The model's runtime (C++) is
-  in another process, and sandboxed connections do not reach it at all
-  (below).
+  the converter, with its stage of special candidates (number forms,
+  dates, a calculator held to 64 characters and 16 levels of nesting,
+  postal codes, symbols). The `unsafe` on that path maps the dictionary,
+  which was verified before the first conversion, and reads the clock
+  (below). The model's runtime (C++) is in another process, and sandboxed
+  connections do not reach it at all (below).
 * *Mozc ships B*, without even marking the connections as untrusted, and
   with a converter in C++.
 
@@ -300,9 +302,15 @@ Two designs were weighed:
 | No bug in tsubame | Conversions of readings of its choice, with the user's dictionary and lessons applied: it can test guesses ("does this user have a word for this reading?", "was this conversion corrected?") one reading at a time, slowed by the limits below. No list of anything. The ability to make the host busy within its share. | The same |
 | A memory-safety bug on the sandboxed request path | Full control of the user's ordinary host: everything typed in every ordinary application, the user's data, and whatever a medium-integrity process of the user can do (the network, the user's files). **A sandbox escape.** | A low-integrity process holding a copy of the user dictionary and lessons, and what is typed in other sandboxed applications |
 
-The bet B makes is that the path stays memory-safe. **If C++ or new
-`unsafe` code ever lands on the path a sandboxed request takes, C becomes
-necessary.** The listener, the gate and the "sandboxed" mark on the
+The bet B makes is that the path stays memory-safe. **If C++, or new
+`unsafe` code that handles what a request carries (its bytes, or anything
+computed from them), ever lands on the path a sandboxed request takes, C
+becomes necessary.** One `unsafe` call is on that path without being
+that: since the special conversions, converting a date word such as
+きょう asks the operating system for the local time (`GetLocalTime` on
+Windows, in `crates/tsubame-ipc/src/clock.rs`). A request decides only
+whether it is called; nothing it carries reaches the call, which fills a
+structure of fixed size. That has to stay so. The listener, the gate and the "sandboxed" mark on the
 connection are what C needs as well; moving them into a second process is
 the smaller step that remains.
 
@@ -580,7 +588,8 @@ timing signal.
    kept, and that a later way to commit asks too.
 4. The entries the host adds to its own process and token for
    AppContainers (`let_app_containers_identify_this_process`).
-5. Whether the reasoning for B over C holds for how the code will grow.
+5. Whether the reasoning for B over C holds for how the code will grow,
+   and whether the clock call above is rightly not counted against it.
 
 ## Messages
 
