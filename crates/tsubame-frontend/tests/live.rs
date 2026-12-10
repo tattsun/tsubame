@@ -7,10 +7,11 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Call, Change, Rig, insert};
-use tsubame_frontend::{Key, KeyEvent, Phase, Policy};
+use tsubame_frontend::{InputMode, Key, KeyEvent, Phase, Policy, Preset};
 use tsubame_ipc::proto::{Display, EnterMode};
 
 /// Converts everything at once, from the dictionary: what is shown after
@@ -30,6 +31,12 @@ fn live(policy: &str, enter: EnterMode) -> Rig {
 
 fn edits(keys: &str) -> Vec<Call> {
     keys.chars().map(|c| insert(&c.to_string())).collect()
+}
+
+fn no_edits(calls: &[Call]) -> bool {
+    calls
+        .iter()
+        .all(|call| !matches!(call, Call::Edit(_) | Call::Converting(_)))
 }
 
 #[test]
@@ -444,17 +451,7 @@ fn the_setting_takes_effect_with_the_next_composition() {
     rig.key(Key::Escape);
 
     // Off again: the composition after the next release is ordinary.
-    let settings = tsubame_ipc::proto::LiveSettings {
-        enabled: false,
-        ..Default::default()
-    };
-    rig.engine
-        .inner
-        .link_mut()
-        .with(std::time::Instant::now(), |client| {
-            client.set_live_settings(&settings)
-        })
-        .unwrap();
+    rig.set_setting(tsubame_ipc::settings::LIVE, "off");
     // The release of Escape asked before the change: one more
     // composition is live, the one after it is not.
     rig.type_keys("ne");
@@ -536,4 +533,66 @@ fn a_reconversion_is_never_live_and_nothing_rewrites_it() {
     rig.type_keys("nekoga");
     assert!(rig.machine.is_live());
     assert!(rig.take_calls().contains(&insert("n")));
+}
+
+/// Live conversion is for hiragana. In another input mode the keys compose
+/// as they always did; switching to one in the middle of a live
+/// composition goes on with it as an ordinary composition, in that mode.
+#[test]
+fn live_conversion_is_for_hiragana_mode_only() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.key(Key::KatakanaKey);
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    rig.take_calls();
+    rig.type_keys("neko");
+    assert!(!rig.machine.is_live());
+    assert_eq!(rig.typing(), "ネコ^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ネコ");
+    assert!(no_edits(&rig.take_calls()));
+
+    // Hiragana again: the next composition is live.
+    rig.key(Key::HiraganaKey);
+    assert_eq!(rig.machine.input_mode(), InputMode::Hiragana);
+    rig.document.clear();
+    rig.type_keys("neko");
+    assert!(rig.machine.is_live());
+    // Katakana in the middle of it.
+    rig.key(Key::KatakanaKey);
+    assert!(!rig.machine.is_live());
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert_eq!(rig.typing(), "ネコ^");
+    rig.take_calls();
+    rig.type_keys("ga");
+    assert_eq!(rig.typing(), "ネコガ^");
+    assert!(no_edits(&rig.take_calls()));
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ネコガ");
+    assert_eq!(rig.machine.stats().left_live, 1);
+}
+
+/// The keys of a live composition are the key table's, as in any
+/// composition: the user's own lines are obeyed there too.
+#[test]
+fn live_keys_follow_the_key_table() {
+    let mut rig = live(EAGER, EnterMode::Shown);
+    let (keymap, problems) = Preset::default()
+        .keymap()
+        .overlaid("Composition\tCtrl k\tCommit\nComposition\tEnter\tNone\n");
+    assert!(problems.is_empty(), "{problems:?}");
+    rig.machine.set_keymap(Arc::new(keymap));
+    rig.type_keys("nekoga");
+    assert!(rig.machine.is_live());
+    let shown = rig.typing();
+    // Enter is unbound: it is swallowed, and nothing happens.
+    assert!(rig.key(Key::Enter).eaten);
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.typing(), shown);
+    assert_eq!(rig.document, "");
+    rig.press(KeyEvent {
+        ctrl: true,
+        ..KeyEvent::plain(Key::Char('k'))
+    });
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(format!("{}^", rig.document), shown);
 }

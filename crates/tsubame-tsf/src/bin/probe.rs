@@ -51,13 +51,17 @@ fn main() {
 mod probe {
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use tsubame_frontend::InputMode;
     use tsubame_ipc::client::{Client, ClientOptions};
-    use tsubame_ipc::proto::{EnterMode, LiveSettings, LiveStatus, UserDataStatus};
+    use tsubame_ipc::proto::{EnterMode, UserDataStatus};
+    use tsubame_ipc::settings::{
+        KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
+    };
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -70,6 +74,7 @@ mod probe {
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
+    use tsubame_tsf::modes;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -96,18 +101,19 @@ mod probe {
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        MapVirtualKeyW, SendInput, SetFocus,
+        GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
     };
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
         GUID_LBI_INPUTMODE, GUID_SYSTEM_FUNCTIONPROVIDER, GUID_TFCAT_TIP_KEYBOARD,
-        TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ,
-        TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
-        TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO,
-        TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
+        TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION,
+        TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
+        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
+        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
+        TF_SELECTION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -115,8 +121,8 @@ mod probe {
         GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowRect, GetWindowTextLengthW,
         GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsWindowVisible, MSG, PM_REMOVE,
         PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos,
-        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WNDCLASSEXW,
-        WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_KEYDOWN,
+        WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     // Virtual-key codes the tests press.
@@ -140,6 +146,14 @@ mod probe {
     const VK_F8: u16 = 0x77;
     const VK_F9: u16 = 0x78;
     const VK_F10: u16 = 0x79;
+    const VK_CAPITAL: u16 = 0x14;
+    const VK_NONCONVERT: u16 = 0x1D;
+    const VK_J: u16 = 0x4A;
+    /// The keys of a Japanese keyboard: 英数, Shift+カタカナ (the
+    /// katakana key), カタカナ・ひらがな.
+    const VK_DBE_ALPHANUMERIC: u16 = 0xF0;
+    const VK_DBE_KATAKANA: u16 = 0xF1;
+    const VK_DBE_HIRAGANA: u16 = 0xF2;
     /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
     /// the key that switches Japanese input on and off.
     /// The key of `/` and `?`, on the American and the Japanese layout.
@@ -189,6 +203,32 @@ mod probe {
         format!("{:#010x}", hr as u32)
     }
 
+    thread_local! {
+        /// The keys that reached the windows (that no text service took),
+        /// while they are being written down.
+        static ARRIVED: RefCell<Option<Vec<u16>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts writing down the keys that reach the windows.
+    fn watch_keys() {
+        ARRIVED.with(|keys| *keys.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The keys that reached the windows since [`watch_keys`], as
+    /// virtual-key codes; stops writing them down.
+    fn keys_arrived() -> String {
+        let keys = ARRIVED
+            .with(|keys| keys.borrow_mut().take())
+            .unwrap_or_default();
+        if keys.is_empty() {
+            return "none".to_string();
+        }
+        keys.iter()
+            .map(|vk| format!("{vk:#04x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Handles the messages that are waiting, for at least `duration`.
     fn pump(duration: Duration) {
         let until = Instant::now() + duration;
@@ -198,6 +238,13 @@ mod probe {
             // thread's own.
             unsafe {
                 while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN {
+                        ARRIVED.with(|keys| {
+                            if let Some(keys) = keys.borrow_mut().as_mut() {
+                                keys.push(message.wParam as u16);
+                            }
+                        });
+                    }
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
@@ -774,18 +821,33 @@ mod probe {
         client.user_data().ok()
     }
 
+    /// Live conversion's settings, each with its value if the user set it
+    /// (`None`: the default).
+    type LiveSettings = Vec<(&'static str, Option<String>)>;
+
     /// The live conversion settings of the host of this process's kind.
-    fn live_status() -> Option<LiveStatus> {
+    fn live_settings() -> Option<LiveSettings> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
-        client.live_settings().ok()
+        [LIVE, LIVE_PRESET, LIVE_POLICY, LIVE_ENTER]
+            .into_iter()
+            .map(|name| {
+                let setting = client.setting(name).ok()?;
+                Some((name, setting.user_set.then_some(setting.value)))
+            })
+            .collect()
     }
 
-    /// Replaces the live conversion settings of the host of this process's
-    /// kind.
+    /// Sets the live conversion settings of the host of this process's
+    /// kind, as `tsubame settings set` does; `None` puts one back to its
+    /// default.
     fn set_live(settings: &LiveSettings) -> bool {
-        Client::connect(&Endpoint::new(), ClientOptions::default())
-            .and_then(|client| client.set_live_settings(settings))
-            .is_ok()
+        Client::connect(&Endpoint::new(), ClientOptions::default()).is_ok_and(|client| {
+            settings.iter().all(|(name, value)| {
+                client
+                    .set_setting(name, value.as_deref().unwrap_or(""))
+                    .is_ok()
+            })
+        })
     }
 
     /// Switches learning on or off in the host of this process's kind.
@@ -919,18 +981,36 @@ mod probe {
         }
 
         /// What the compartments of this thread say the mode is; `None`
-        /// while nobody has set them.
+        /// while nobody has set them. Half-width alphanumeric (neither
+        /// the native nor the full-width bit) is direct input.
         fn compartment_mode(&self) -> Option<&'static str> {
             let framework = self.framework.as_ref()?;
             let open = framework.number(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
-            let native = framework
-                .number(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
-                .is_none_or(|mode| mode as u32 & TF_CONVERSIONMODE_NATIVE != 0);
-            Some(if open != 0 && native {
+            let typing = self.conversion().is_none_or(|mode| {
+                mode as u32 & (TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE) != 0
+            });
+            Some(if open != 0 && typing {
                 "japanese"
             } else {
                 "direct"
             })
+        }
+
+        /// The conversion-mode compartment of this thread.
+        fn conversion(&self) -> Option<i32> {
+            self.framework
+                .as_ref()?
+                .number(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
+        }
+
+        fn set_conversion(&self, bits: i32) -> bool {
+            self.framework.as_ref().is_some_and(|framework| {
+                framework.set_number(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, bits)
+            })
+        }
+
+        fn input_mode(&self) -> String {
+            diagnostic("input_mode").unwrap_or_default()
         }
 
         fn set_open(&self, open: bool) -> bool {
@@ -939,8 +1019,10 @@ mod probe {
             })
         }
 
-        /// Puts the text service into Japanese input if an earlier test
-        /// left it elsewhere, so that one failure is not reported as many.
+        /// Puts the text service into Japanese input, hiragana, if an
+        /// earlier test left it elsewhere, so that one failure is not
+        /// reported as many. (The input mode outlives the process: the
+        /// system keeps it for the next one.)
         fn japanese(&self) {
             if self.mode() != "japanese" {
                 self.set_open(true);
@@ -948,6 +1030,11 @@ mod probe {
                     press(VK_KANJI);
                     self.mode_becomes("japanese");
                 }
+            }
+            if self.input_mode() != "hiragana" {
+                let current = self.conversion().unwrap_or(0) as u32;
+                self.set_conversion(modes::with_mode(current, InputMode::Hiragana) as i32);
+                wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
             }
         }
 
@@ -1404,6 +1491,257 @@ mod probe {
                 ),
             );
             self.japanese();
+        }
+
+        /// The five input modes: the keys of a Japanese keyboard that
+        /// choose them, what each types, what the compartment says, and
+        /// the mode an application writes into the compartment.
+        fn input_modes(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            // Name, keys, input mode, compartment, typed, committed.
+            type Step = (
+                &'static str,
+                fn(),
+                &'static str,
+                i32,
+                &'static str,
+                &'static str,
+            );
+            let steps: [Step; 4] = [
+                (
+                    "katakana-key",
+                    || press(VK_DBE_KATAKANA),
+                    "full-katakana",
+                    0x1b,
+                    "neko",
+                    "ネコ",
+                ),
+                (
+                    "shift-muhenkan-full-width",
+                    || chord(VK_SHIFT, VK_NONCONVERT),
+                    "full-alphanumeric",
+                    0x18,
+                    "ok",
+                    "ｏｋ",
+                ),
+                (
+                    "eisu-hiragana",
+                    || press(VK_DBE_ALPHANUMERIC),
+                    "hiragana",
+                    0x19,
+                    "neko",
+                    "ねこ",
+                ),
+                (
+                    "hiragana-key",
+                    || {
+                        press(VK_DBE_KATAKANA);
+                        press(VK_DBE_HIRAGANA);
+                    },
+                    "hiragana",
+                    0x19,
+                    "ne",
+                    "ね",
+                ),
+            ];
+            for (name, keys, mode, bits, typed, committed) in steps {
+                self.clear(control);
+                keys();
+                let arrived = wait_for(Duration::from_secs(2), || self.input_mode() == mode);
+                let said = self.conversion();
+                self.check(
+                    &format!("{kind}/mode-{name}"),
+                    arrived && self.mode() == "japanese" && said == Some(bits),
+                    format!(
+                        "input mode `{}` (wanted `{mode}`), `{}` input, the conversion \
+                         compartment holds {:#x?} (wanted {bits:#x})",
+                        self.input_mode(),
+                        self.mode(),
+                        said
+                    ),
+                );
+                type_text(typed);
+                press(VK_RETURN);
+                self.expect_text(&format!("{kind}/mode-{name}-typed"), control, committed);
+            }
+            // 英数 from hiragana: direct input, shown as A.
+            self.clear(control);
+            self.switch(&format!("{kind}/mode-eisu-direct"), "direct", || {
+                press(VK_DBE_ALPHANUMERIC);
+            });
+            type_text("ok");
+            self.expect_text(&format!("{kind}/mode-eisu-direct-typed"), control, "ok");
+            // An application asks for half-width katakana.
+            self.clear(control);
+            let written = self.set_conversion(0x13) && self.set_open(true);
+            let arrived = wait_for(Duration::from_secs(2), || {
+                self.input_mode() == "half-katakana" && self.mode() == "japanese"
+            });
+            self.check(
+                &format!("{kind}/mode-compartment-half-katakana"),
+                written && arrived,
+                format!(
+                    "0x13 and 1 written: {written}; the text service is in `{}` input, mode \
+                     `{}`",
+                    self.mode(),
+                    self.input_mode()
+                ),
+            );
+            type_text("neko");
+            press(VK_RETURN);
+            self.expect_text(
+                &format!("{kind}/mode-compartment-half-katakana-typed"),
+                control,
+                "ﾈｺ",
+            );
+            // Ctrl+Caps Lock is the ひらがな key of a keyboard without one.
+            // Whether Windows still toggles Caps Lock under it, and which
+            // key the layout makes of it, is the keyboard layout's
+            // business, not the text service's: noted.
+            self.clear(control);
+            // SAFETY: plain queries of this thread's keyboard state and
+            // layout.
+            let (caps_before, layout) = unsafe {
+                (
+                    GetKeyState(i32::from(VK_CAPITAL)) & 1 != 0,
+                    GetKeyboardLayout(0) as usize,
+                )
+            };
+            let taken = counter("keys");
+            watch_keys();
+            chord(VK_CONTROL, VK_CAPITAL);
+            let arrived = wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
+            let passed = keys_arrived();
+            let taken = counter("keys") - taken;
+            // SAFETY: as above.
+            let caps_after = unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1 != 0;
+            self.check(
+                &format!("{kind}/mode-ctrl-caps-lock"),
+                arrived,
+                format!(
+                    "input mode `{}` (wanted `hiragana`); the text service took {taken} key(s); \
+                     the window got {passed}",
+                    self.input_mode()
+                ),
+            );
+            self.note(
+                &format!("{kind}/mode-ctrl-caps-lock-toggle"),
+                format!(
+                    "Caps Lock was {}, and is {} after Ctrl+Caps Lock; keyboard layout {layout:#x}",
+                    if caps_before { "on" } else { "off" },
+                    if caps_after { "on" } else { "off" }
+                ),
+            );
+            if caps_after != caps_before {
+                press(VK_CAPITAL);
+            }
+            self.clear(control);
+            self.japanese();
+        }
+
+        /// A key table of the user's own, imported with the command-line
+        /// tool: the text service takes it from the host when the focus
+        /// moves, and a key bound only there works.
+        fn key_table(&mut self, control: HWND, other: HWND) {
+            let name = "key-table/import";
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(name, "skipped: this host keeps nothing for the user".into());
+                return;
+            }
+            // On a person's machine the keys may be their own: left alone.
+            let chosen = Client::connect(&Endpoint::new(), ClientOptions::default())
+                .ok()
+                .and_then(|client| {
+                    let preset = client.setting(KEYS_PRESET).ok()?;
+                    let table = client.setting(KEYS_TABLE).ok()?;
+                    Some(preset.user_set || table.user_set)
+                });
+            match chosen {
+                None => {
+                    self.note(name, "skipped: this host has no settings".into());
+                    return;
+                }
+                Some(true) => {
+                    self.note(
+                        name,
+                        "skipped: the user has chosen keys of their own".into(),
+                    );
+                    return;
+                }
+                Some(false) => {}
+            }
+            let Some(tool) = command_line_tool() else {
+                self.note(name, "skipped: tsubame.exe is not next to the probe".into());
+                return;
+            };
+            let run = |arguments: &[&std::ffi::OsStr]| {
+                std::process::Command::new(&tool)
+                    .args(arguments)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            let typed = |probe: &mut Probe| {
+                probe.focus(control);
+                probe.japanese();
+                probe.clear(control);
+                type_text("neko");
+                chord(VK_CONTROL, VK_J);
+                press(VK_RETURN);
+                wait_for(TEXT_TIMEOUT, || !text_of(control).is_empty());
+                text_of(control)
+            };
+            // Microsoft IME's keys bind nothing to Ctrl+J while typing.
+            let before = typed(self);
+            let file =
+                std::env::temp_dir().join(format!("tsubame-keys-{}.txt", std::process::id()));
+            let table = "status\tkey\tcommand\nComposition\tCtrl j\tConvertToFullKatakana\n";
+            if std::fs::write(&file, table).is_err() {
+                self.check(name, false, "could not write the file to import".into());
+                return;
+            }
+            let tables = counter("key_tables");
+            let imported = run(&["keys".as_ref(), "import".as_ref(), file.as_os_str()]);
+            let _ = std::fs::remove_file(&file);
+            // The text service asks again when the focus moves, at most
+            // once a second.
+            let taken = wait_for(Duration::from_secs(10), || {
+                self.focus(other);
+                pump(Duration::from_millis(600));
+                self.focus(control);
+                counter("key_tables") > tables
+            });
+            let after = typed(self);
+            self.check(
+                name,
+                imported && taken && before == "ねこ" && after == "ネコ",
+                format!(
+                    "imported: {imported}; taken by the text service at a focus change: \
+                     {taken}; Ctrl+J while typing gave {} before and {} after",
+                    code_points(&before),
+                    code_points(&after)
+                ),
+            );
+            let tables = counter("key_tables");
+            let reset = run(&["keys".as_ref(), "reset".as_ref()]);
+            let taken = wait_for(Duration::from_secs(10), || {
+                self.focus(other);
+                pump(Duration::from_millis(600));
+                self.focus(control);
+                counter("key_tables") > tables
+            });
+            let again = typed(self);
+            self.check(
+                "key-table/reset",
+                reset && taken && again == "ねこ",
+                format!(
+                    "reset: {reset}; taken: {taken}; Ctrl+J while typing gives {}",
+                    code_points(&again)
+                ),
+            );
+            self.clear(control);
         }
 
         /// The everyday keys of a Japanese input method.
@@ -2475,7 +2813,14 @@ mod probe {
         /// focus comes to a control: after each change the focus goes to
         /// `other` and back, as when the user comes back from the terminal.
         fn live(&mut self, kind: &str, control: HWND, other: HWND) {
-            let Some(was) = live_status().map(|status| status.settings) else {
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(
+                    &format!("{kind}/live-settings"),
+                    "skipped: this host keeps nothing for the user, settings included".into(),
+                );
+                return;
+            }
+            let Some(was) = live_settings() else {
                 self.check(
                     &format!("{kind}/live-settings"),
                     false,
@@ -2485,10 +2830,13 @@ mod probe {
             };
             self.focus(control);
             self.japanese();
-            let live = |policy: &str, enter: EnterMode| LiveSettings {
-                enabled: true,
-                enter,
-                policy: policy.to_string(),
+            let live = |policy: &str, enter: EnterMode| -> LiveSettings {
+                vec![
+                    (LIVE, Some("on".to_string())),
+                    (LIVE_PRESET, None),
+                    (LIVE_POLICY, Some(policy.to_string())),
+                    (LIVE_ENTER, Some(enter.name().to_string())),
+                ]
             };
 
             // Everything at once: the conversion is in the document before
@@ -2626,10 +2974,14 @@ mod probe {
             let restored = set_live(&was);
             self.focus(other);
             self.focus(control);
+            let on = was
+                .first()
+                .and_then(|(_, value)| value.as_deref())
+                .unwrap_or("off (the default)");
             self.check(
                 &format!("{kind}/live-settings-restored"),
-                restored && live_status().is_some_and(|status| status.settings == was),
-                format!("live conversion back as it was (on: {})", was.enabled),
+                restored && live_settings().as_ref() == Some(&was),
+                format!("live conversion's settings back as they were (live: {on})"),
             );
         }
 
@@ -3322,6 +3674,7 @@ mod probe {
         probe.candidates("richedit", rich);
         probe.modes("richedit", rich);
         probe.mode_keys("richedit", rich);
+        probe.input_modes("richedit", rich);
         probe.keys("richedit", rich);
         probe.editing("richedit", rich);
         probe.reconversion("richedit", rich);
@@ -3338,6 +3691,7 @@ mod probe {
         probe.focus_changes(plain, rich);
         probe.learning(rich);
         probe.user_dictionary(rich);
+        probe.key_table(rich, plain);
         probe.secrets();
         probe.live("richedit", rich, plain);
         probe.host_death("richedit", rich);

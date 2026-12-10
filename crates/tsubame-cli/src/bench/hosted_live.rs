@@ -27,7 +27,8 @@ use super::machine;
 use tsubame_core::live::{Piece, State};
 use tsubame_core::{Dictionary, RomajiTable, Session};
 use tsubame_ipc::client::Client;
-use tsubame_ipc::proto::{Display, Edit, FixedPhrase, LiveSettings, LiveStatus, PieceState, Want};
+use tsubame_ipc::proto::{Display, Edit, FixedPhrase, LiveStatus, PieceState, Want};
+use tsubame_ipc::settings::{LIVE, LIVE_POLICY};
 
 /// How long after Enter the displays are still collected at most, while the
 /// host says more may come.
@@ -259,6 +260,13 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
         env!("CARGO_PKG_VERSION"),
         machine::build_profile()
     );
+    // Live conversion is a setting, kept with the user data: the host gets a
+    // directory of this run's own, and learns nothing from it.
+    let launch = Launch {
+        user_data: true,
+        ..launch.clone()
+    };
+    let launch = &launch;
     let running = Running::start(launch)?;
     println!(
         "host        {}",
@@ -271,6 +279,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
     let items = &items[..options.items.min(items.len())];
     println!("typed       {} sentences per row", items.len());
     let client = running.connect()?;
+    call("learning switch", client.set_learning(false))?;
     let table = Arc::new(RomajiTable::default_table());
     let mut scratch = Session::new(Arc::clone(&dict));
     let width = options
@@ -311,14 +320,13 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
             print_header(width);
             let mut notes = Vec::new();
             for policy in &options.policies {
-                let settings = LiveSettings {
-                    enabled: true,
-                    policy: policy.clone(),
-                    ..LiveSettings::default()
-                };
                 call(
                     "switching live conversion on",
-                    client.set_live_settings(&settings),
+                    client.set_setting(LIVE, "on"),
+                )?;
+                call(
+                    "choosing the policy",
+                    client.set_setting(LIVE_POLICY, policy),
                 )?;
                 let mut totals = Totals::default();
                 let mut keys = Samples::default();
@@ -369,7 +377,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
                 }
                 totals.keys = keys.len();
                 print_row(policy, width, &totals);
-                let status = call("live settings", client.live_settings())?;
+                let status = call("live status", client.live_status())?;
                 notes.push(format!("{policy}: {}", describe(&status)));
                 if *typist == Typist::Editing {
                     notes.push(format!(
@@ -397,8 +405,9 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
     }
     call(
         "switching live conversion off",
-        client.set_live_settings(&LiveSettings::default()),
+        client.set_setting(LIVE, ""),
     )?;
+    call("forgetting the policy", client.set_setting(LIVE_POLICY, ""))?;
 
     println!("\nthe keystroke path: one key through the host, until its reply");
     let label_width = keystrokes

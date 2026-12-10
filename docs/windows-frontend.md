@@ -68,11 +68,18 @@ been verified and by whom. For installing and trying a build, see
   typed and Backspace and Delete delete where it is; **Ctrl+Backspace right
   after Enter takes the commit back** as the conversion it was. See
   [The cursor, and taking a commit back](#the-cursor-and-taking-a-commit-back).
-* **The input mode is visible and has the standard controls**: an あ / A
-  icon in the taskbar's input indicator that can be clicked; 半角/全角,
-  Alt+\`, 変換 (from direct input); the framework's compartments, where
-  Windows and applications read and set the mode. See
-  [Japanese and direct input](#japanese-and-direct-input).
+* **Microsoft IME's five input modes, visible, with the standard
+  controls**: hiragana, katakana, half-width katakana, full-width
+  alphanumeric and direct input; the mode's glyph (あ カ ｶ Ａ A) in the
+  taskbar's input indicator, which can be clicked; 半角/全角, Alt+\`,
+  変換 (from direct input) and the mode keys of a Japanese keyboard; the
+  framework's compartments, where Windows and applications read and set
+  the mode. See [Input modes](#input-modes).
+* **Key tables as data**: every key that is not a plain character goes
+  through a table. Microsoft IME's keys are the default; ATOK's and
+  Kotoeri's can be chosen, and the user can lay a table of their own over
+  any of them, in the format Google Japanese Input exports. See
+  [Key tables](#key-tables).
 * **Phrases come from the host** (`PHRASES`, `PHRASE_CANDIDATES` of protocol
   version 2) instead of being guessed, and choosing or resizing does not
   touch the reading on the connection.
@@ -93,9 +100,8 @@ been verified and by whom. For installing and trying a build, see
   the user chose is never replaced. See [Live conversion](#live-conversion).
   Nobody has typed with it on a real machine yet.
 
-Not in this milestone: katakana and full-width
-letters as *input modes* (they exist as conversions of what was typed),
-clicking in the candidate window, kana-layout input, drawing
+Not in this milestone: a menu on the mode indicator, clicking in the
+candidate window, kana-layout input, a user's romaji table, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -348,7 +354,8 @@ older interface's reconversion messages, which tsubame does not use.
 
 ### Reconversion
 
-変換 with nothing being composed asks the state machine for a reconversion
+変換 with nothing being composed (the key table's `Reconvert`; ATOK's is
+Shift+変換) asks the state machine for a reconversion
 (`Outcome::reconvert`), and the DLL does the rest in **one read-write edit
 session**:
 
@@ -428,16 +435,19 @@ a better answer for the same reading some time after it has answered
 
 ### Live conversion
 
-A setting of the user, kept by the engine host and **off by default**
-([user-data.md](user-data.md#live-conversion)). Off, nothing in this
+Settings of the user, kept by the engine host with the key table's and
+read the same way (`live`, **off by default**, and `live.enter`;
+[user-data.md](user-data.md#settings)). Off, nothing in this
 document changes: the requests are the ones of protocol 2, and the tests
 of that path are the same as before live conversion existed. On, the engine
 host runs the display policy ([live-conversion.md](live-conversion.md)) and
 the DLL shows what it says:
 
 * **The host owns the reading and the caret.** A composition that starts
-  while live conversion is on is a live one. Every key is an `EDIT` of
-  protocol 5 at the caret (insert keys, Backspace, Delete, move the caret),
+  in hiragana mode while live conversion is on is a live one. Its keys are
+  the key table's for a composition (Microsoft IME's, ATOK's, Kotoeri's or
+  the user's own), and each is an `EDIT` of protocol 6 at the caret
+  (insert keys, Backspace, Delete, move the caret),
   and the reply (`DISPLAY`) is what to show: the reading in pieces, each
   converted or still kana, the pending keys at the caret. The state machine
   keeps the last display and nothing else; the two copies of the reading of
@@ -460,7 +470,7 @@ the DLL shows what it says:
   by anything the host does afterwards**. `DECIDE`, which keeps a choice
   inside a composition that goes on, is not used by this frontend.
 * **Enter** commits what is shown, or first converts what is still kana
-  (`EDIT` flush), as the setting `enter` says: `shown` (the default),
+  (`EDIT` flush), as the setting `live.enter` says: `shown` (the default),
   `convert`, or `twice` (the first Enter converts and shows it, the second
   commits; if converting changes nothing, the first commits).
 * **A capital letter** starts a Latin run as in an ordinary composition; its
@@ -469,9 +479,11 @@ the DLL shows what it says:
 * **Leaving live conversion.** F6 to F10 and 無変換 write the whole
   reading another way, as in an ordinary composition; the composition goes
   on as an ordinary one, from its reading, and what was converted shows as
-  kana again (Space converts it). So does losing the host in the middle of a
-  composition: the keys are kept and sent when it is back. Ctrl+Backspace
-  after a live commit brings the text back as kana.
+  kana again (Space converts it). So do switching to another input mode
+  (katakana, full-width letters: they spell the text, not the converter),
+  and losing the host in the middle of a composition: the keys are kept and
+  sent when it is back. Ctrl+Backspace after a live commit brings the text
+  back as kana.
 * **Reconversion** ([above](#reconversion)) is never live, whatever the
   setting: the user asked for that conversion by hand. It is the same
   ordinary conversion as with live conversion off; the host runs no policy
@@ -481,13 +493,14 @@ the DLL shows what it says:
   composition on screen converts it, as Space does; it reconverts only with
   nothing composed. Checked by the frontend's tests, the host's tests and
   the CI probe (`live-reconversion-kept`); not by a person.
-* **When the setting is read.** Whether live conversion is on is asked when
-  the focus comes to a place and when a key is released with nothing
-  composed, at most once per composition, so that the key that starts a
-  composition never waits for it. A change takes effect from the
-  composition after that (in practice: after switching back from the
-  terminal the command was typed in). A host from before protocol 5 is
-  asked once per connection.
+* **When the setting is read.** Whether live conversion is on is asked
+  (`GET_SETTING` of `live`; of `live.enter` too when the settings'
+  generation moved) when the focus comes to a place and when a key is
+  released with nothing composed, at most once per composition, so that
+  the key that starts a composition never waits for it. A change takes
+  effect from the composition after that (in practice: after switching
+  back from the terminal the command was typed in). A host from before
+  protocol 6 is asked once per connection.
 * **The keystroke.** A key of a live composition is one request, as an
   ordinary key is; the host runs the policy before it replies. `bench ipc`
   times both ([live-conversion.md](live-conversion.md#with-edits-and-through-the-host)).
@@ -527,41 +540,113 @@ cannot be put into that mode (a version 1 host, or the setting was lost with
 a connection and not yet restored) the composition is cancelled at the host
 instead of committed, as the first milestone always did.
 
-### Japanese and direct input
+### Input modes
 
-There are two modes, Japanese (hiragana, romaji) and direct input.
+tsubame has Microsoft IME's five input modes ([`mode.rs`](../crates/tsubame-frontend/src/mode.rs)):
+
+| Mode | Indicator | Typing | Enter commits |
+|---|---|---|---|
+| ひらがな | あ | romaji, shown as hiragana | hiragana |
+| 全角カタカナ | カ | romaji, shown as katakana | katakana |
+| 半角カタカナ | ｶ | romaji, shown as half-width katakana | half-width katakana |
+| 全角英数 | Ａ | keys as typed, shown full-width | full-width letters |
+| 半角英数 | A | direct input: keys reach the application | — |
+
+Space converts the reading in the three kana modes alike; in full-width
+alphanumeric what was typed is a Latin word, as after a capital letter, and
+the converter leaves it as it is. Half-width alphanumeric is direct input:
+switching to it switches Japanese input off, and switching on again comes
+back to the mode that was on before. Microsoft IME's documentation does not
+say what its half-width alphanumeric mode does differently from off; the
+glyph is the same (A), and tsubame treats the two alike.
+
+Three choices are tsubame's own, where no document of Microsoft's or
+Google's says what they do:
+
+* **A mode switched while typing applies to the whole composition**:
+  `kyou` and then the katakana key shows キョウ, and Space still converts
+  the reading. Switching to direct input commits what is shown, as
+  switching off always has.
+* **A commit in a mode other than hiragana teaches the host nothing**: the
+  mode chose the spelling, not the user.
+* **The pending consonant** of a syllable is shown as typed (`k`) in every
+  mode.
 
 **Where the mode lives.** In the framework's per-thread compartments, as the
 system expects: `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` says whether the input
 method is on, `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION` which
-characters it produces. tsubame writes both when the user switches, and
-follows both when Windows or an application changes them (a form field that
-asks for alphanumeric input; `ImmSetOpenStatus` in an older application). A
-conversion mode without the "native" flag is treated as direct input, since
-tsubame has no full-width alphanumeric input mode. The text service declares
-the category that says it keeps its mode there
+characters it produces, in the bits Microsoft IME uses
+([`modes.rs`](../crates/tsubame-tsf/src/modes.rs)):
+
+| Mode | Bits | Value |
+|---|---|---|
+| ひらがな | NATIVE, FULLSHAPE, ROMAN | 0x19 |
+| 全角カタカナ | NATIVE, KATAKANA, FULLSHAPE, ROMAN | 0x1B |
+| 半角カタカナ | NATIVE, KATAKANA, ROMAN | 0x13 |
+| 全角英数 | FULLSHAPE, ROMAN | 0x18 |
+| 半角英数 | ROMAN | 0x10 |
+
+tsubame writes both when the user switches, and follows both when Windows
+or an application changes them (a form field that asks for alphanumeric
+input; `ImmSetOpenStatus` and `ImmSetConversionStatus` in an older
+application). "On" with neither NATIVE nor FULLSHAPE is direct input. Bits
+tsubame does not use (`CHARCODE`, `NOCONVERSION`, ...) are left as they
+are; `ROMAN` is always set, since tsubame has no kana-layout input yet. The
+text service declares the category that says it keeps its mode there
 (`GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT`).
 
 **How it is shown.** Since Windows 8 the taskbar's input indicator shows a
 mode icon for exactly one kind of language bar item: a button whose
 identifier is `GUID_LBI_INPUTMODE`. `modebar.rs` implements that button
 (`ITfLangBarItemButton` and `ITfSource`) and adds it to the thread's language
-bar when the service is activated. Its icon is あ in Japanese input and A in
-direct input, drawn at run time with GDI in the size Windows asks for, white
-with a thin dark outline as Microsoft's guidance for these icons says, so the
-DLL carries no icon resource and needs no resource compiler. A click on the
-icon switches the mode. Not there yet: a menu on right click, and tsubame's
-own icon next to the mode (the *brand icon* in the list of input methods,
-which is an icon resource named at registration; the list shows a generic
-one).
+bar when the service is activated. Its icon is the mode's glyph (あ, カ, ｶ,
+Ａ, and A for direct input, the glyphs Microsoft IME shows according to a PC
+maker's support page, [parity.md](parity.md) source m7), and its tooltip
+names the mode (`tsubame: 全角カタカナ`). The icon is drawn at run time
+with GDI in the size Windows asks for, white with a thin dark outline as
+Microsoft's guidance for these icons says, so the DLL carries no icon
+resource and needs no resource compiler. A click on the icon switches
+between direct input and the mode Japanese input was last in. Not there
+yet: a menu on right click to choose a mode, and tsubame's own icon next to
+the mode (the *brand icon* in the list of input methods, which is an icon
+resource named at registration; the list shows a generic one).
 
 **Keys.** 半角/全角 and Alt+\` are registered with the framework as
 *preserved keys* (so they also work in applications that do not route every
-key to the text service) and switch between the modes. 変換 switches Japanese
-input on from direct input. Other keys of a Japanese keyboard are handled as
-keys once Japanese input is on (無変換 steps through hiragana, katakana and
-half-width katakana of what is being typed). ひらがな/カタカナ and 英数 do
-nothing yet; they belong with the input modes that are missing.
+key to the text service) and switch between Japanese and direct input.
+Everything else, the mode keys included, is in the key table
+([below](#key-tables)). With the default table, Microsoft IME's:
+
+| Key | Does | Source |
+|---|---|---|
+| 変換, in direct input | Japanese input on, and a selection reconverted | kept from before (reconversion added by [reconversion.md](reconversion.md)); not in Microsoft's template |
+| 変換, nothing typed | reconversion (再変換) | Microsoft IME template |
+| Ctrl+ImeOn (the あ key of newer keyboards), nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M5) |
+| ひらがな (the カタカナ/ひらがな key) | hiragana | Microsoft IME template |
+| Shift+ひらがな | full-width katakana | Microsoft IME template |
+| 英数 | hiragana ↔ direct input | Microsoft IME template |
+| 無変換, nothing typed | hiragana → katakana → half-width katakana → hiragana | Microsoft IME template |
+| 無変換, typing | the composition as katakana, half-width katakana, hiragana in turn | Microsoft IME template |
+| Shift+無変換 | full-width ↔ half-width alphanumeric | Microsoft IME template |
+| Ctrl+Caps Lock | hiragana (the ひらがな key of a keyboard without one) | Microsoft IME template |
+| Caps Lock alone | the system's: letters in capitals in direct input | — |
+
+"Microsoft IME template" is Microsoft's support page on its Japanese IME
+([parity.md](parity.md) source M1), which lists the keys of its two key
+templates; it was read by the AI model that wrote this, and nobody has
+pressed these keys on Microsoft IME to compare. Not told apart: Shift held
+with the ImeOn and ImeOff keys of newer keyboards, and Ctrl with ImeOff,
+which Microsoft's keyboard guide gives meanings of their own (full-width
+katakana; the kana and alphanumeric forms while typing): they do what the
+key does alone. Ctrl with ImeOn is reconversion; a table without a line for
+it gets what ImeOn does alone. Ctrl+Caps Lock is two things depending on the keyboard layout:
+on the CI runner, whose layout is the Japanese one (`0x04110411`), it
+reached the text service not as Caps Lock but as a mode key with Ctrl still
+held (the ひらがな key, by elimination: until such keys were looked up
+without their modifiers, [below](#key-tables), the press went to the
+application and the mode stayed where it was), and Caps Lock was not
+toggled. With a layout that delivers Caps Lock itself, the table's `Ctrl
+CapsLock` line does it; nobody has tried such a layout.
 
 **The starting mode: what the thread's compartments say; direct input if
 they say nothing.** The first milestone switched to Japanese input every
@@ -574,6 +659,86 @@ Japanese in starts with A. The alternative, "always start in Japanese
 input", is what Microsoft's *requirements for IMEs* page recommends as the
 default for an IME, and what some people prefer; it should be a setting once
 there are settings, and it is one line (`starting_mode` in `service.rs`).
+
+### Key tables
+
+What a key does is data: a table of *stage, key with modifiers → command*
+([`keymap/mod.rs`](../crates/tsubame-frontend/src/keymap/mod.rs)). The
+state machine asks it about every key that is not a plain character (a
+character typed without Ctrl or Alt is always typed); a key the table has
+no line for does nothing in the middle of a composition and is the
+application's otherwise. The stages, keys and commands are those of Google
+Japanese Input's keymap export (`DirectInput`, `Precomposition`,
+`Composition`, `Conversion`; `Ctrl Shift Henkan`; `ConvertToHiragana`), so
+that a table exported from it can be read as it is, plus a few commands of
+tsubame's own for what Microsoft's templates do and Google's tables have no
+name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
+`IMEOnAndReconvertSelection`), and `None`, which removes a binding.
+
+**Presets.** A table that ships with tsubame, chosen with the `keys.preset`
+setting ([user-data.md](user-data.md#settings)):
+
+* `ms-ime`, the default: Microsoft IME's keys. Every key does what it did
+  before key tables existed; the state machine's tests, unchanged, prove it
+  (two assertions of the key translation test changed because Caps Lock
+  and the Japanese keyboard's mode keys became keys of their own).
+  Reconversion ([reconversion.md](reconversion.md)) came in while the
+  tables were being written and is in the table too: 変換 with nothing
+  typed is `Reconvert`, 変換 in direct input `IMEOnAndReconvertSelection`
+  (Japanese input on, and a selection reconverted), as before; its tests
+  are unchanged except one, whose stand-in for "a key bound to
+  reconversion" became a line of a table.
+* `atok`: Google Japanese Input's ATOK table, line by line, with the mode
+  keys of Microsoft's ATOK template where Google's table has none for them.
+  Shift+変換 reconverts.
+* `kotoeri`: Google Japanese Input's table for the macOS input method.
+  Ctrl+Shift+R reconverts.
+* `none`: no keys at all, as a base for a complete table of the user's.
+
+Google's tables are from the Mozc source (BSD licence, attributed in
+`THIRD_PARTY_NOTICES`). Lines whose command tsubame does not have
+(prediction, the configuration dialogs) are left out, and
+each table's header lists them. One consequence in the ATOK table: ↓ while
+converting commits the first phrase in ATOK; here it walks the candidates,
+until tsubame can commit one phrase.
+
+**The user's table** (the `keys.table` setting, `keys.tsv` in the user-data
+directory) is laid over the preset: each of its lines replaces the preset's
+binding of that key at that stage, or adds one. `tsubame keys import FILE`
+reads a file (a Google Japanese Input export, or a few lines written by
+hand), lists the lines it leaves out and why, and stores it in the host;
+`--complete` lays it over no preset, for an export that says everything.
+
+**The mode keys have no modifiers.** A Japanese keyboard layout makes some
+key combinations into the mode keys themselves, and the modifier is still
+held when the key arrives: Shift with the カタカナ/ひらがな key arrives as
+`VK_DBE_KATAKANA` with Shift down, and on the CI runner Ctrl+Caps Lock
+arrived as a mode key with Ctrl down. So `Hiragana`, `Katakana` and `Eisu` are
+looked up without Shift, Ctrl or Alt, whatever is held, and a table line
+that names a modifier with one of them (`Ctrl Hiragana`) means the key
+alone. Google Japanese Input does the same: its Windows key handling clears
+the modifiers of these keys (`ClearModifyerKeyIfNeeded` in Mozc's
+`win32/base/keyevent_handler.cc`, read by the AI model that wrote this).
+
+**How the text service gets it.** The engine host keeps the setting; the
+DLL reads no file. It asks the host (`GET_SETTING`, protocol version 5) when
+the focus moves (at most once a second) and at the first key release on a
+new connection, never on the way of a key press, and builds the table
+then. A change made with the command-line tool therefore reaches an
+application when it next gets the focus. A host of version 4 or older, and
+the elevated host, which keeps no user data, mean Microsoft IME's keys.
+
+**Untrusted input.** The table comes from a file the user (or anything
+running as the user) can write, and it is read inside every application.
+It is read with bounds: at most 32 KB and 1024 lines, every line parsed on
+its own, a line that is wrong left out with a reason (at most 64 reasons
+are kept), and nothing it says can make the parser loop or allocate more
+than the text. The host checks the same limits before it stores a table.
+What a table *can* do is bind keys to commands that exist: it can leave a
+user without a key that switches Japanese input on (the indicator still
+does, and `keys import` warns), but it cannot make a key press slower: a
+key is looked up in an array built when the table changes (one read;
+measured in [What has been verified](#what-has-been-verified)).
 
 ## Starting and finding the host
 
@@ -854,7 +1019,8 @@ None of it has been tried on a machine.*
    on tsubame's directory rather than rely on inheritance.
 2. *The DLL works inside an AppContainer.* It uses no API that is forbidden
    there as far as reading the documentation can tell, it creates no thread
-   and reads no settings, and the mode button is the mechanism immersive
+   and reads no file (its one setting, the key table, comes from the host),
+   and the mode button is the mechanism immersive
    applications show. Open: the candidate window is an ordinary top-level
    window, and showing one over an immersive application has rules of its
    own (the documented route is the framework's UI-element interfaces, which
@@ -947,14 +1113,15 @@ in a way that assumes they will not come:
 
 * **Sandboxed applications** (above; next).
 * **ARM64** (above).
-* **A settings window.** Today there are no settings at all; the choices a
-  setting should cover are written down where they are made (the starting
-  mode, the space bar's full-width space, the keys). The DLL deliberately
-  reads no per-user settings yet: a settings store that a text service in an
-  elevated or sandboxed process reads needs its own design.
-* **Input modes beyond two**: katakana and full-width alphanumeric input,
-  with the keys that select them (ひらがな/カタカナ, 英数), kana-layout
-  input.
+* **A settings window.** The settings are kept by the engine host and read
+  from it over the protocol, so that an elevated or sandboxed text service
+  needs no access to the user's files; today they are the key table's
+  preset and the user's own table, changed with the command-line tool
+  ([user-data.md](user-data.md#settings)). Other choices a setting should
+  cover are written down where they are made (the starting mode, the space
+  bar's full-width space). A window, opened from the indicator's menu, will
+  change the same settings the same way.
+* **Kana-layout input** and **the user's romaji table**.
 * **An installer with a user interface**, and an updater that does not need
   the network from inside the product. Today: two PowerShell scripts.
 * **Code signing.** Without it Smart App Control and some applications will
@@ -996,6 +1163,25 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   a click on it switches, its two icons differ and are painted into the
   screenshot; 半角/全角, Alt+\` (the window does not fall into its menu) and
   変換 each switch exactly once and the compartments agree.
+* *The input modes*, in the rich edit control: the katakana key, Shift+無変換,
+  英数 and the ひらがな key each give the mode they should, the conversion
+  compartment then holds Microsoft IME's value for it (0x1B, 0x18, 0x19),
+  and typing in it commits ネコ, ｏｋ, ねこ; 英数 from hiragana is direct
+  input; an application writing 0x13 into the compartment gets half-width
+  katakana (ﾈｺ); Ctrl+Caps Lock gives hiragana, and of the keys pressed
+  only Ctrl reaches the window. Whether Windows toggled Caps Lock under
+  that key is written down, not checked (on the runner it did not). The keys are sent
+  as the virtual-key codes in Windows' headers (`VK_DBE_KATAKANA`,
+  `VK_DBE_HIRAGANA`, `VK_DBE_ALPHANUMERIC`, `VK_NONCONVERT`); which code a
+  real Japanese keyboard sends for which key and Shift state was not
+  checked.
+* *The key table*: a one-line table imported with the packaged
+  `tsubame.exe keys import` reaches the text service at a focus change (a
+  counter in the DLL says so), Ctrl+J while typing then does what the line
+  says (ネコ, where Microsoft IME's keys leave ねこ), and `tsubame keys
+  reset` puts it back. Only where the host keeps the user's data: in the
+  run at medium integrity, not in the two elevated ones; on a machine
+  where the user has chosen keys of their own the step is skipped.
 * *Keys*: F6 to F10 (F10 does not open the menu); Esc level by level; the
   full-width space; a digit picking from the list; Shift+← and Shift+→
   resizing a phrase.
@@ -1121,16 +1307,21 @@ had at the composition and the candidate window.
 state machine and the thread-free client, through real in-process hosts:
 every key of the table in the testing guide, a host that dies, hangs,
 restarts or speaks version 1, pushed updates, secure input, and random key
-sequences with all of those mixed in. Live conversion
-(`crates/tsubame-frontend/tests/live.rs`): what the host converts is shown
-while typing, a pause converts through a pushed display, a display for an
-older revision is ignored, the three Enter modes, Space converting what is
-shown and Escape going back, a chosen candidate not replaced while the
-pause passes, caret moves and edits, Latin runs, function keys, a host that
-dies mid-composition, a host without protocol 5, the setting taking effect
-from the next composition, and the setting never being asked for while a
-key is pressed. The tests of everything else were not changed: with live
-conversion off they pass as before.
+sequences with all of those mixed in; the five input modes and their keys,
+the three presets where they differ from Microsoft IME's, and a key table
+set in a real host, read by the frontend, used, and read again after the
+host restarts. That every preset parses without a problem and that the
+quick lookup agrees with the table for every key, stage and modifier. Live
+conversion (`crates/tsubame-frontend/tests/live.rs`): what the host
+converts is shown while typing, a pause converts through a pushed display,
+a display for an older revision is ignored, the three Enter modes, Space
+converting what is shown and Escape going back, a chosen candidate not
+replaced while the pause passes, caret moves and edits, Latin runs,
+function keys, other input modes, a key of the user's own table, a host
+that dies mid-composition, a host without protocol 6, the setting taking
+effect from the next composition, and the setting never being asked for
+while a key is pressed. The tests of everything else were not changed by
+it: with live conversion off they pass as before.
 
 **Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
 does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
@@ -1155,7 +1346,8 @@ is the framework's queue and not an application's.
 one by one: Notepad, browsers,
 Office, terminals, games, Electron applications, elevated windows, password
 fields in real programs, UWP applications. Multiple monitors and mixed DPI.
-A Japanese keyboard (the 半角/全角 key). Sign-in start of the host. Running
+A Japanese keyboard (the 半角/全角 key, the mode keys). The ATOK and
+Kotoeri presets with a person's hands on them. Sign-in start of the host. Running
 for more than a few minutes. Smart App Control, antivirus products,
 applications that only load signed code. A second machine. The recovery
 steps in the testing guide. Whether the widths and the Latin runs are what Microsoft IME and
@@ -1168,7 +1360,7 @@ Stated plainly, for whoever reviews this:
 * **The cursor lives in the frontend, not in the host**, in an ordinary
   composition. The host's composition is append-only there, so the
   frontend keeps what is behind the cursor to itself and re-sends the part
-  in front of it after every move. A live composition uses protocol 5,
+  in front of it after every move. A live composition uses protocol 6,
   where the host has the caret (`EDIT`), and has one owner; the ordinary
   path was left as it was so that live conversion off changes nothing. The
   two could become one: the ordinary path on `EDIT` too.
@@ -1220,9 +1412,31 @@ Stated plainly, for whoever reviews this:
   into those three is gone.
 * **A dead host is noticed at the next key**, which then waits up to
   100 ms once. An idle connection is not watched.
-* **Two modes.** Japanese (hiragana) and direct input. The ひらがな,
-  カタカナ and 英数 keys do nothing useful, and there is no katakana or
-  full-width alphanumeric mode.
+* **The input modes were built from documents, not from watching
+  Microsoft IME.** What a mode does mid-composition, that half-width
+  alphanumeric is the same as off, and that commits in the katakana and
+  alphanumeric modes teach nothing are tsubame's choices; the keys follow
+  Microsoft's description of its key template as an AI model read it.
+* **`ROMAN` is always written.** Kana-layout input does not exist yet, so an
+  application or a key that clears `TF_CONVERSIONMODE_ROMAN` is ignored, and
+  the bit is set again at the next switch of mode.
+* **The ImeOn and ImeOff keys are not told apart from their Shift forms, nor
+  ImeOff from Ctrl+ImeOff**, which Microsoft's keyboard documentation gives
+  meanings of their own; only Ctrl+ImeOn (reconversion) reaches the table
+  as a key of its own. Nobody has pressed either key: CI sends the
+  virtual-key codes.
+* **A changed key table arrives at the next focus change.** The text
+  service asks the host when the focus moves and at the first key release
+  on a new connection, so that no key press waits for it; a user who
+  imports a table and goes on typing in the same window sees the old keys
+  until they switch away and back. Nothing is pushed.
+* **The presets are other programs' tables, translated.** Google's ATOK and
+  Kotoeri tables lose the lines whose command tsubame lacks (prediction,
+  committing one phrase), so ATOK's ↓ and Tab do something else or
+  nothing. Microsoft's own ATOK template lists only the
+  mode keys; the rest of the ATOK preset is Google's idea of ATOK.
+* **Elevated programs always have Microsoft IME's keys**, since their host
+  keeps no user data; a user of the ATOK preset gets other keys there.
 * **The mode indicator has no menu and tsubame has no icon of its own**,
   and that the indicator shows up on a real taskbar, in all the places
   Windows has one, is unverified. Its icon is drawn at run time, which on

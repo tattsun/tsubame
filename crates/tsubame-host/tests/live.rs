@@ -12,13 +12,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{Fixture, wait_for};
-use tsubame_host::live::LIVE_FILE;
+use tsubame_host::settings::SETTINGS_FILE;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{
-    Display, Edit, EnterMode, ErrorCode, FixedPhrase, LiveSettings, MAX_READING_BYTES, PieceState,
-    Want,
+    Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PieceState, Want,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -34,15 +33,17 @@ fn options_with_data(fixture: &Fixture) -> HostOptions {
     options
 }
 
-/// Switches live conversion on with `policy`.
+/// Switches live conversion on with `policy`, as `tsubame live` does: in
+/// the user's settings.
 fn enable(client: &Client, policy: &str) {
-    client
-        .set_live_settings(&LiveSettings {
-            enabled: true,
-            enter: EnterMode::Shown,
-            policy: policy.to_string(),
-        })
-        .unwrap();
+    client.set_setting("live", "on").unwrap();
+    client.set_setting("live.policy", policy).unwrap();
+}
+
+/// A host with user data: live conversion is a setting of the user's, and
+/// a host without user data has the defaults.
+fn host(fixture: &Fixture) -> Host {
+    fixture.host_with(options_with_data(fixture))
 }
 
 /// Types `keys` one by one with `EDIT`; the last display.
@@ -101,11 +102,11 @@ fn pushed(client: &Client, wanted: impl Fn(&Display) -> bool) -> Display {
 #[test]
 fn live_conversion_is_off_until_it_is_switched_on() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
-    let status = client.live_settings().unwrap();
-    assert_eq!(status.settings, LiveSettings::default());
-    assert!(!status.settings.enabled);
+    let status = client.live_status().unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.policy, "steady");
     assert_eq!((status.patience_millis, status.pause_millis), (0, 0));
 
     // Edited with the caret, but shown as typed.
@@ -142,11 +143,12 @@ fn live_conversion_is_off_until_it_is_switched_on() {
 #[test]
 fn a_live_composition_converts_while_typing_and_when_the_user_pauses() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=off,pause=300");
-    let status = client.live_settings().unwrap();
-    assert!(status.settings.enabled);
+    let status = client.live_status().unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.policy, "steady,burst=off,pause=300");
     assert_eq!(status.pause_millis, 300);
 
     // The word being typed stays kana; the one before it converts.
@@ -178,7 +180,7 @@ fn a_live_composition_converts_while_typing_and_when_the_user_pauses() {
 #[test]
 fn keys_that_come_faster_than_anybody_types_are_converted_once_they_stop() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=15,pause=2000");
     // A test types in microseconds: a burst.
@@ -199,7 +201,7 @@ fn keys_that_come_faster_than_anybody_types_are_converted_once_they_stop() {
 #[test]
 fn the_caret_moves_inside_the_composition_and_typing_goes_there() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=off,hold=0");
     let display = typed(&client, "nekowotaberu");
@@ -255,7 +257,7 @@ fn the_caret_moves_inside_the_composition_and_typing_goes_there() {
 #[test]
 fn what_the_user_decided_stays_as_they_left_it() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=off,hold=0");
     typed(&client, "nekoga");
@@ -296,7 +298,7 @@ fn what_the_user_decided_stays_as_they_left_it() {
 #[test]
 fn a_reading_too_long_is_refused_and_leaves_the_composition_as_it_was() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady");
     let reading = "あ".repeat(MAX_READING_BYTES / 3);
@@ -320,59 +322,68 @@ fn a_reading_too_long_is_refused_and_leaves_the_composition_as_it_was() {
 fn the_settings_are_kept_with_the_users_data_and_checked() {
     let fixture = Fixture::new();
     {
-        let _host = fixture.host_with(options_with_data(&fixture));
+        let _host = host(&fixture);
         let client = fixture.client();
-        let refused = client.set_live_settings(&LiveSettings {
-            enabled: true,
-            enter: EnterMode::Convert,
-            policy: "steady,speed=9".to_string(),
-        });
+        // A policy the core cannot read is refused, and changes nothing.
+        let refused = client.set_setting("live.policy", "steady,speed=9");
         assert!(matches!(
             refused,
             Err(ClientError::Host(ErrorCode::InvalidSetting))
         ));
-        assert_eq!(
-            client.live_settings().unwrap().settings,
-            LiveSettings::default()
-        );
-        let wanted = LiveSettings {
-            enabled: true,
-            enter: EnterMode::Twice,
-            policy: "calm,pause=500".to_string(),
-        };
-        client.set_live_settings(&wanted).unwrap();
-        let path = user_dir(&fixture).join(LIVE_FILE);
-        assert!(wait_for(WAIT, || path.exists()));
+        let refused = client.set_setting("live.enter", "sometimes");
+        assert!(matches!(
+            refused,
+            Err(ClientError::Host(ErrorCode::InvalidSetting))
+        ));
+        let status = client.live_status().unwrap();
+        assert!(!status.enabled);
+        assert_eq!(status.policy, "steady");
+        client.set_setting("live", "on").unwrap();
+        client.set_setting("live.enter", "twice").unwrap();
+        client.set_setting("live.preset", "calm").unwrap();
+        assert_eq!(client.live_status().unwrap().policy, "calm");
+        // A policy in full takes the preset's place.
+        client.set_setting("live.policy", "calm,pause=500").unwrap();
+        let path = user_dir(&fixture).join(SETTINGS_FILE);
+        assert!(wait_for(WAIT, || std::fs::read_to_string(&path).is_ok_and(
+            |text| text.contains("live.policy\tcalm,pause=500\n")
+        )));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.contains("enabled=on\nenter=twice\npolicy=calm,pause=500\n"),
-            "{text}"
-        );
+        for line in ["live\ton\n", "live.enter\ttwice\n", "live.preset\tcalm\n"] {
+            assert!(text.contains(line), "{text}");
+        }
     }
     // A restarted host has them.
     {
-        let _host = fixture.host_with(options_with_data(&fixture));
+        let _host = host(&fixture);
         let client = fixture.client();
-        let status = client.live_settings().unwrap();
-        assert!(status.settings.enabled);
-        assert_eq!(status.settings.enter, EnterMode::Twice);
+        let status = client.live_status().unwrap();
+        assert!(status.enabled);
+        assert_eq!(status.policy, "calm,pause=500");
         assert_eq!(status.pause_millis, 500);
-        // Back to the defaults: no file.
-        client.set_live_settings(&LiveSettings::default()).unwrap();
-        let path = user_dir(&fixture).join(LIVE_FILE);
+        assert_eq!(client.setting("live.enter").unwrap().value, "twice");
+        // Back to the defaults: nothing kept.
+        for name in ["live", "live.enter", "live.preset", "live.policy"] {
+            client.set_setting(name, "").unwrap();
+        }
+        let path = user_dir(&fixture).join(SETTINGS_FILE);
         assert!(wait_for(WAIT, || !path.exists()));
     }
-    // A host without user data keeps them in memory only.
+    // A host without user data has the defaults, and keeps them.
     let _host: Host = fixture.host();
     let client = fixture.client();
-    enable(&client, "eager");
-    assert!(client.live_settings().unwrap().settings.enabled);
+    assert!(matches!(
+        client.set_setting("live", "on"),
+        Err(ClientError::Host(ErrorCode::UserDataUnavailable))
+    ));
+    assert!(!client.live_status().unwrap().enabled);
+    assert!(!typed(&client, "neko").live);
 }
 
 #[test]
 fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=off,pause=200");
     let mut inline = InlineClient::connect(
@@ -383,7 +394,7 @@ fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
         },
     )
     .unwrap();
-    assert_eq!(inline.protocol_version(), 5);
+    assert_eq!(inline.protocol_version(), 6);
     let mut display = None;
     for key in "nekoga".chars() {
         display = Some(inline.edit(Edit::Insert(key.to_string())).unwrap());
@@ -407,7 +418,7 @@ fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
 #[test]
 fn a_frontend_that_mixes_requests_gets_a_composition_without_caret() {
     let fixture = Fixture::new();
-    let _host = fixture.host();
+    let _host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady,burst=off");
     typed(&client, "nekowo");
@@ -475,11 +486,11 @@ fn a_reconversion_is_not_live_and_nothing_rewrites_it() {
 }
 
 /// A frontend of protocol 4 has reconversion but not live conversion: the
-/// requests of protocol 5 are refused and the connection stays usable.
+/// requests of protocol 6 are refused and the connection stays usable.
 #[test]
 fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection() {
     let fixture = Fixture::new();
-    let host = fixture.host();
+    let host = host(&fixture);
     let client = fixture.client();
     enable(&client, "steady");
     let options = InlineOptions {
@@ -488,10 +499,6 @@ fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection(
     };
     let mut older = InlineClient::connect_up_to(&fixture.endpoint, options, 4).unwrap();
     assert_eq!(older.protocol_version(), 4);
-    assert!(matches!(
-        older.live_settings(),
-        Err(ClientError::Host(ErrorCode::Unsupported))
-    ));
     assert!(matches!(
         older.edit(Edit::Insert("n".to_string())),
         Err(ClientError::Host(ErrorCode::Unsupported))

@@ -18,8 +18,7 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
-    LiveSettings, LiveStatus, PhraseList, Reconversion, Segment, Update, UpdateSource,
-    UserDataStatus, Want,
+    PhraseList, Reconversion, Segment, SettingValue, Update, UpdateSource, UserDataStatus, Want,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -116,7 +115,7 @@ pub struct Spy {
     /// Number of questions asked (`connection`, `ready`), for tests that
     /// check that nothing at all reaches the engine.
     pub questions: usize,
-    /// How often the live conversion settings were asked for. Not a
+    /// How often the live conversion setting (`live`) was asked for. Not a
     /// [`Call`]: the tests of compositions that are not live leave it out.
     pub live_asked: usize,
     /// How often they were asked for while a key press was handled.
@@ -260,15 +259,17 @@ impl Engine for Spy {
         self.inner.poll_update()
     }
 
-    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
-        self.live_asked += 1;
+    fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
+        if name == tsubame_ipc::settings::LIVE {
+            self.live_asked += 1;
+        }
         if self.down {
             return Err(EngineError::Unavailable);
         }
         if self.version_1 {
             return Err(EngineError::Unsupported);
         }
-        self.inner.live_settings()
+        self.inner.setting(name)
     }
 
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
@@ -464,16 +465,10 @@ impl Rig {
 
     /// Switches live conversion on without telling the machine.
     pub fn set_live(&mut self, policy: &str, enter: EnterMode) {
-        let settings = LiveSettings {
-            enabled: true,
-            enter,
-            policy: policy.to_string(),
-        };
-        self.engine
-            .inner
-            .link_mut()
-            .with(Instant::now(), |client| client.set_live_settings(&settings))
-            .expect("the host takes the settings");
+        use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY};
+        self.set_setting(LIVE, "on");
+        self.set_setting(LIVE_POLICY, policy);
+        self.set_setting(LIVE_ENTER, enter.name());
     }
 
     /// Calls `Machine::poll` while it wants to, until the composition
@@ -500,6 +495,18 @@ impl Rig {
             self.check_display();
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Changes a setting of the user's in the host, as `tsubame settings
+    /// set` does: over a connection of its own.
+    #[allow(dead_code)]
+    pub fn set_setting(&self, name: &str, value: &str) {
+        let client = tsubame_ipc::client::Client::connect(
+            &self.endpoint,
+            tsubame_ipc::client::ClientOptions::default(),
+        )
+        .expect("the host is there");
+        client.set_setting(name, value).expect("the host takes it");
     }
 
     /// Number of (reading, spelling) pairs the host has learned.

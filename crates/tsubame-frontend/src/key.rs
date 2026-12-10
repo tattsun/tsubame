@@ -6,8 +6,9 @@
 //! lives here, where it is tested on every platform, and not in the text
 //! service.
 
-/// What a key means to the composition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A key, as the state machine and the key tables ([`crate::keymap`]) name
+/// it. What it does is the key table's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     /// A key that types a character: letters, digits, punctuation. The
     /// character is what the keyboard layout produces with the current Shift
@@ -25,6 +26,8 @@ pub enum Key {
     Tab,
     /// Delete.
     Delete,
+    /// Insert.
+    Insert,
     /// Cursor left.
     Left,
     /// Cursor right.
@@ -45,16 +48,30 @@ pub enum Key {
     Convert,
     /// The non-convert key of a Japanese keyboard (無変換).
     NonConvert,
-    /// F6 (or Ctrl+U): write the reading in hiragana.
+    /// F6, which writes the reading in hiragana in the default key table.
     Hiragana,
-    /// F7 (or Ctrl+I): write the reading in katakana.
+    /// F7: katakana.
     Katakana,
-    /// F8 (or Ctrl+O): write the reading in half-width katakana.
+    /// F8: half-width katakana.
     HalfKatakana,
-    /// F9 (or Ctrl+P): write the typed keys as full-width letters.
+    /// F9: the typed keys as full-width letters.
     FullAlphanumeric,
-    /// F10 (or Ctrl+T): write the typed keys as they are.
+    /// F10: the typed keys as they are.
     HalfAlphanumeric,
+    /// The other function keys, F1 to F5 and F11 to F24. Without a binding
+    /// they are the application's, at every stage.
+    Function(u8),
+    /// The カタカナ/ひらがな key of a Japanese keyboard, pressed without
+    /// Shift (`Hiragana` in a key table).
+    HiraganaKey,
+    /// The same key with Shift, which Windows reports as a key of its own
+    /// (`Katakana` in a key table).
+    KatakanaKey,
+    /// 英数 of a Japanese keyboard (`Eisu` in a key table). With Shift it
+    /// is Caps Lock.
+    Eisu,
+    /// Caps Lock. Without a binding it is the system's, as it always was.
+    CapsLock,
     /// Switch between Japanese and direct input (半角/全角, or Alt+` on a
     /// keyboard without that key).
     ToggleMode,
@@ -62,12 +79,8 @@ pub enum Key {
     ModeOn,
     /// Switch to direct input.
     ModeOff,
-    /// Reconversion (再変換) as an action of its own, for key bindings
-    /// that put it somewhere else than 変換 (ATOK's Shift+変換, Kotoeri's
-    /// Ctrl+Shift+R). No key produces it in the bindings of this crate:
-    /// there 変換 with nothing composed reconverts.
-    Reconvert,
-    /// Shift, Ctrl, Alt, the Windows keys and the lock keys on their own.
+    /// Shift, Ctrl, Alt, the Windows keys, and Num Lock, Scroll Lock and
+    /// the kana lock on their own.
     Modifier,
     /// Any other key: function keys, media keys, keys the input method has
     /// no use for. Never eaten.
@@ -153,14 +166,17 @@ pub mod vk {
     pub const UP: u32 = 0x26;
     pub const RIGHT: u32 = 0x27;
     pub const DOWN: u32 = 0x28;
+    pub const INSERT: u32 = 0x2D;
     pub const DELETE: u32 = 0x2E;
     pub const LWIN: u32 = 0x5B;
     pub const RWIN: u32 = 0x5C;
+    pub const F1: u32 = 0x70;
     pub const F6: u32 = 0x75;
     pub const F7: u32 = 0x76;
     pub const F8: u32 = 0x77;
     pub const F9: u32 = 0x78;
     pub const F10: u32 = 0x79;
+    pub const F24: u32 = 0x87;
     pub const NUMLOCK: u32 = 0x90;
     pub const SCROLL: u32 = 0x91;
     pub const LSHIFT: u32 = 0xA0;
@@ -183,36 +199,17 @@ pub mod vk {
     pub const DBE_DBCSCHAR: u32 = 0xF4;
 }
 
-/// The letter keys that, with Ctrl, stand in for keys a keyboard may not
-/// have within reach: the customary alternatives of Japanese input methods
-/// on Windows. Outside a composition the state machine leaves them, like
-/// every Ctrl combination, to the application.
-fn with_ctrl(vk: u32) -> Option<Key> {
-    Some(match vk {
-        0x48 => Key::Backspace,        // H
-        0x4D => Key::Enter,            // M
-        0x55 => Key::Hiragana,         // U
-        0x49 => Key::Katakana,         // I
-        0x4F => Key::HalfKatakana,     // O
-        0x50 => Key::FullAlphanumeric, // P
-        0x54 => Key::HalfAlphanumeric, // T
-        _ => return None,
-    })
-}
-
-/// Turns a Windows key press into what it means to the composition.
+/// Turns a Windows key press into a key of the state machine.
+///
+/// With Ctrl (and not Alt, which together with Ctrl is AltGr on many
+/// layouts) a letter key is named by its letter whatever the layout
+/// types, so that Ctrl+U is Ctrl+U on a Russian or a Greek layout too:
+/// that is how the key tables name such keys.
 pub fn translate(raw: RawKey) -> KeyEvent {
-    // Ctrl with Alt is AltGr on many layouts: not a Ctrl combination.
-    let stand_in = if raw.ctrl && !raw.alt && !raw.shift {
-        with_ctrl(raw.vk)
-    } else {
-        None
-    };
-    let key = stand_in.unwrap_or_else(|| match raw.vk {
+    let key = match raw.vk {
         vk::SHIFT
         | vk::CONTROL
         | vk::MENU
-        | vk::CAPITAL
         | vk::KANA
         | vk::LWIN
         | vk::RWIN
@@ -225,8 +222,12 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         // way to press it. Layouts that know this report it as VK_KANJI;
         // this covers the ones that do not.
         vk::OEM_3 if raw.alt && !raw.ctrl => Key::ToggleMode,
-        vk::IME_ON | vk::DBE_HIRAGANA | vk::DBE_KATAKANA => Key::ModeOn,
-        vk::IME_OFF | vk::DBE_ALPHANUMERIC => Key::ModeOff,
+        vk::IME_ON => Key::ModeOn,
+        vk::IME_OFF => Key::ModeOff,
+        vk::DBE_HIRAGANA => Key::HiraganaKey,
+        vk::DBE_KATAKANA => Key::KatakanaKey,
+        vk::DBE_ALPHANUMERIC => Key::Eisu,
+        vk::CAPITAL => Key::CapsLock,
         vk::CONVERT => Key::Convert,
         vk::NONCONVERT => Key::NonConvert,
         vk::SPACE => Key::Space,
@@ -235,6 +236,7 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         vk::BACK => Key::Backspace,
         vk::TAB => Key::Tab,
         vk::DELETE => Key::Delete,
+        vk::INSERT => Key::Insert,
         vk::LEFT => Key::Left,
         vk::RIGHT => Key::Right,
         vk::UP => Key::Up,
@@ -248,12 +250,16 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         vk::F8 => Key::HalfKatakana,
         vk::F9 => Key::FullAlphanumeric,
         vk::F10 => Key::HalfAlphanumeric,
+        vk::F1..=vk::F24 => Key::Function((raw.vk - vk::F1 + 1) as u8),
         vk::PROCESSKEY | vk::PACKET => Key::Other,
+        letter @ 0x41..=0x5A if raw.ctrl && !raw.alt => {
+            Key::Char(char::from(letter as u8).to_ascii_lowercase())
+        }
         _ => match raw.character {
             Some(c) if is_typed_character(c) => Key::Char(c),
             _ => Key::Other,
         },
-    });
+    };
     KeyEvent {
         key,
         shift: raw.shift,
@@ -300,7 +306,7 @@ mod tests {
 
     #[test]
     fn keys_that_type_nothing_usable_are_other() {
-        assert_eq!(translate(raw(0x70, None)).key, Key::Other); // F1
+        assert_eq!(translate(raw(0x88, None)).key, Key::Other);
         assert_eq!(translate(raw(0x41, Some('\u{1}'))).key, Key::Other);
         assert_eq!(translate(raw(0x41, Some('ｱ'))).key, Key::Other);
         assert_eq!(translate(raw(vk::PROCESSKEY, Some('a'))).key, Key::Other);
@@ -338,40 +344,42 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_with_a_letter_stands_in_for_keys_out_of_reach() {
+    fn ctrl_with_a_letter_is_named_by_the_letter() {
         let ctrl = |code: u32, c: char| RawKey {
             ctrl: true,
             ..raw(code, Some(c))
         };
-        for (code, c, key) in [
-            (0x48, 'h', Key::Backspace),
-            (0x4D, 'm', Key::Enter),
-            (0x55, 'u', Key::Hiragana),
-            (0x49, 'i', Key::Katakana),
-            (0x4F, 'o', Key::HalfKatakana),
-            (0x50, 'p', Key::FullAlphanumeric),
-            (0x54, 't', Key::HalfAlphanumeric),
-        ] {
-            let event = translate(ctrl(code, c));
-            assert_eq!(event.key, key, "{c}");
-            // Still marked as a Ctrl combination: outside a composition it
-            // is the application's shortcut.
-            assert!(event.ctrl);
-            // Not with Alt (AltGr) or Shift, and not without Ctrl.
+        for (code, c) in [(0x48, 'h'), (0x55, 'u'), (0x54, 't'), (0x5A, 'z')] {
+            // Whatever the layout makes of the key.
+            for typed in [c, c.to_ascii_uppercase(), 'г'] {
+                let event = translate(ctrl(code, typed));
+                assert_eq!(event.key, Key::Char(c), "{c}");
+                assert!(event.ctrl);
+                // With Shift the letter is the same and Shift is held.
+                let shifted = translate(RawKey {
+                    shift: true,
+                    ..ctrl(code, typed)
+                });
+                assert_eq!(shifted.key, Key::Char(c));
+                assert!(shifted.shift);
+            }
+            // Not with Alt (AltGr): then the layout's character counts.
             let alt_gr = RawKey {
                 alt: true,
-                ..ctrl(code, c)
+                ..ctrl(code, '€')
             };
-            assert_eq!(translate(alt_gr).key, Key::Char(c));
-            let shifted = RawKey {
-                shift: true,
-                ..ctrl(code, c)
-            };
-            assert_eq!(translate(shifted).key, Key::Char(c));
-            assert_eq!(translate(raw(code, Some(c))).key, Key::Char(c));
+            assert_eq!(translate(alt_gr).key, Key::Other);
+            assert_eq!(translate(raw(code, Some('г'))).key, Key::Other);
         }
-        // Other letters stay letters.
-        assert_eq!(translate(ctrl(0x43, 'c')).key, Key::Char('c'));
+    }
+
+    #[test]
+    fn the_other_function_keys_and_insert() {
+        assert_eq!(translate(raw(0x70, None)).key, Key::Function(1));
+        assert_eq!(translate(raw(0x74, None)).key, Key::Function(5));
+        assert_eq!(translate(raw(0x7A, None)).key, Key::Function(11));
+        assert_eq!(translate(raw(0x87, None)).key, Key::Function(24));
+        assert_eq!(translate(raw(0x2D, None)).key, Key::Insert);
     }
 
     #[test]
@@ -380,9 +388,13 @@ mod tests {
             assert_eq!(translate(raw(code, None)).key, Key::ToggleMode);
         }
         assert_eq!(translate(raw(vk::IME_ON, None)).key, Key::ModeOn);
-        assert_eq!(translate(raw(vk::DBE_HIRAGANA, None)).key, Key::ModeOn);
         assert_eq!(translate(raw(vk::IME_OFF, None)).key, Key::ModeOff);
-        assert_eq!(translate(raw(vk::DBE_ALPHANUMERIC, None)).key, Key::ModeOff);
+        // The mode keys of a Japanese keyboard are named, not interpreted:
+        // what they do is the key table's business.
+        assert_eq!(translate(raw(vk::DBE_HIRAGANA, None)).key, Key::HiraganaKey);
+        assert_eq!(translate(raw(vk::DBE_KATAKANA, None)).key, Key::KatakanaKey);
+        assert_eq!(translate(raw(vk::DBE_ALPHANUMERIC, None)).key, Key::Eisu);
+        assert_eq!(translate(raw(vk::CAPITAL, None)).key, Key::CapsLock);
 
         // Alt+` toggles; ` alone types, and Ctrl+Alt+` is somebody's
         // shortcut.
@@ -406,7 +418,6 @@ mod tests {
             vk::SHIFT,
             vk::CONTROL,
             vk::MENU,
-            vk::CAPITAL,
             vk::LWIN,
             vk::RWIN,
             0xA0,

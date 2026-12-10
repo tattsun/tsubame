@@ -3,7 +3,8 @@
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
 //! with fallbacks for a host that only has version 1; reconversion from
-//! version 4 and live conversion from version 5, where the host has them)
+//! version 4, the user's settings from version 5 and live conversion from
+//! version 6, where the host has them)
 //! the state machine uses. Every call
 //! is expected to return quickly whether or not the host is there:
 //! [`HostEngine`] makes them with the thread-free client of `tsubame-ipc`,
@@ -15,8 +16,8 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, LiveStatus,
-    PhraseList, Reconversion, Setting, Update, Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, PhraseList,
+    Reconversion, Setting, SettingValue, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -98,20 +99,21 @@ pub trait Engine {
     /// [`Engine::connection`] numbers them). Never waits, never connects.
     fn poll_update(&mut self) -> Option<(u64, Update)>;
 
-    /// `LIVE_SETTINGS` (protocol 5): whether the user has live conversion
-    /// on, and how. An engine without it answers
-    /// [`EngineError::Unsupported`].
-    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
+    /// `GET_SETTING` (protocol 5): one of the user's settings
+    /// ([`tsubame_ipc::settings`]). An engine without settings, or without
+    /// this one, answers [`EngineError::Unsupported`].
+    fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
+        let _ = name;
         Err(EngineError::Unsupported)
     }
 
-    /// `EDIT` (protocol 5): changes the composition at the caret.
+    /// `EDIT` (protocol 6): changes the composition at the caret.
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
         let _ = edit;
         Err(EngineError::Unsupported)
     }
 
-    /// `CONVERTING` (protocol 5): the candidate list of a live composition
+    /// `CONVERTING` (protocol 6): the candidate list of a live composition
     /// opened or closed.
     fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
         let _ = on;
@@ -285,8 +287,8 @@ impl Engine for HostEngine {
         Some((connection, update))
     }
 
-    fn live_settings(&mut self) -> Result<LiveStatus, EngineError> {
-        self.call(|client| client.live_settings())
+    fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
+        self.call(|client| client.setting(name))
     }
 
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {

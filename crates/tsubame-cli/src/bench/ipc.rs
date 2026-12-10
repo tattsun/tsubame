@@ -34,7 +34,8 @@ use tsubame_core::live::{Config as LiveConfig, Live};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{Edit, EngineState, LiveSettings, Want};
+use tsubame_ipc::proto::{Edit, EngineState, Want};
+use tsubame_ipc::settings::LIVE;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 /// Readings used when no benchmark data is given: everyday sentences of
@@ -134,6 +135,11 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         .with_instance(&format!("bench{}", std::process::id()))
         .map_err(|e| e.to_string())?;
 
+    // Live conversion is a setting, kept with the user data: the host gets a
+    // directory of this run's own (removed after the host stops), and
+    // learns nothing from the run.
+    let user_data = std::env::temp_dir().join(format!("tsubame-bench{}", std::process::id()));
+    let _scratch = super::hosted::Scratch(user_data.clone());
     let started = Instant::now();
     let child = Command::new(host)
         .arg("serve")
@@ -143,7 +149,8 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         // The dictionary lane alone; `bench typing --through-host` measures
         // the host with its neural lane.
         .arg("--no-neural")
-        .arg("--no-user-data")
+        .arg("--user-data-dir")
+        .arg(&user_data)
         .arg("-q")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -185,6 +192,7 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         }
     }
     let ready = started.elapsed();
+    call("learning switch", client.set_learning(false))?;
 
     let mut connects = Samples::default();
     for _ in 0..50 {
@@ -363,13 +371,9 @@ fn live_keystrokes(
     dict_path: &str,
     table: &Arc<RomajiTable>,
 ) -> Result<(u64, Samples), String> {
-    let settings = LiveSettings {
-        enabled: true,
-        ..LiveSettings::default()
-    };
     call(
         "switching live conversion on",
-        client.set_live_settings(&settings),
+        client.set_setting(LIVE, "on"),
     )?;
     let mut through_host = new_buckets();
     let mut key = [0u8; 4];
@@ -391,7 +395,7 @@ fn live_keystrokes(
     call("cancel", client.cancel())?;
     call(
         "switching live conversion off",
-        client.set_live_settings(&LiveSettings::default()),
+        client.set_setting(LIVE, ""),
     )?;
     let p95 = print_table(
         "one keystroke with live conversion on: key -> IPC -> composer -> conversion -> display policy -> IPC, what to display",

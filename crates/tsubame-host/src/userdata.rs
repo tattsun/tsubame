@@ -16,9 +16,9 @@
 //! * `learning.off`: an empty file that is there while learning is switched
 //!   off, so that the switch survives a restart. (Creating it by hand works
 //!   too.)
-//! * `live-conversion.txt`: the live conversion settings
-//!   ([`crate::live::LIVE_FILE`]), `key=value` lines; there only while they
-//!   are not the defaults. A line that does not make sense is passed over.
+//! * `settings.tsv` and `keys.tsv`: the user's settings (see
+//!   [`crate::settings`]). They are read here with the rest and written by
+//!   the same thread.
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -40,7 +40,7 @@ use tsubame_core::{Dictionary, UserData};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
 use crate::event::Event;
-use crate::live::LIVE_FILE;
+use crate::settings::Settings;
 use crate::{Shared, lock};
 
 /// File of the user dictionary.
@@ -81,6 +81,7 @@ impl Default for UserDataOptions {
 /// The user data of a running host, and where it is saved.
 pub(crate) struct Store {
     pub(crate) user: Arc<UserData>,
+    pub(crate) settings: Settings,
     dir: PrivateDir,
     /// What is on disk.
     saved: Mutex<Saved>,
@@ -99,7 +100,8 @@ struct Saved {
     dictionary: u64,
     learning: u64,
     learning_on: bool,
-    live: u64,
+    /// The generation of the settings on disk.
+    settings: u32,
 }
 
 fn reason(error: &StoreError) -> &'static str {
@@ -189,7 +191,13 @@ impl Store {
         // learn.
         let learning_on = matches!(dir.read(LEARNING_OFF_FILE, 0), Ok(None));
         user.set_learning(learning_on);
-        crate::live::load_from(&shared.live, &dir);
+
+        let settings = Settings::load(&dir, |ignored| {
+            shared.emit(&Event::SettingIgnored {
+                file: ignored.file,
+                reason: ignored.reason,
+            })
+        });
 
         shared.emit(&Event::UserDataReady {
             entries: user.entry_count(),
@@ -201,9 +209,10 @@ impl Store {
                 dictionary: user.dictionary_revision(),
                 learning: user.learning_revision(),
                 learning_on,
-                live: shared.live.file().0,
+                settings: settings.generation(),
             }),
             user,
+            settings,
             dir,
             hurry: Mutex::new(false),
             wake: Condvar::new(),
@@ -247,6 +256,23 @@ impl Store {
                 Err(e) => failed = Some((DICTIONARY_FILE, reason(&e))),
             }
         }
+        let generation = self.settings.generation();
+        if generation != saved.settings {
+            let mut ok = true;
+            for (file, contents) in self.settings.files() {
+                let result = match contents {
+                    Some(text) => self.dir.write(file, text.as_bytes()),
+                    None => self.dir.remove(file).map(|_| ()),
+                };
+                if let Err(e) = result {
+                    failed = Some((file, reason(&e)));
+                    ok = false;
+                }
+            }
+            if ok {
+                saved.settings = generation;
+            }
+        }
         let revision = self.user.learning_revision();
         if revision != saved.learning {
             let result = if self.user.lesson_count() == 0 {
@@ -260,17 +286,6 @@ impl Store {
             match result {
                 Ok(()) => saved.learning = revision,
                 Err(e) => failed = Some((LEARNING_FILE, reason(&e))),
-            }
-        }
-        let (revision, text) = shared.live.file();
-        if revision != saved.live {
-            let result = match text {
-                Some(text) => self.dir.write(LIVE_FILE, text.as_bytes()),
-                None => self.dir.remove(LIVE_FILE).map(|_| ()),
-            };
-            match result {
-                Ok(()) => saved.live = revision,
-                Err(e) => failed = Some((LIVE_FILE, reason(&e))),
             }
         }
         match failed {

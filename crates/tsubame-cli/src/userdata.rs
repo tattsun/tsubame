@@ -20,11 +20,11 @@ use crate::args::{Args, Opt, flag, value};
 
 const ENDPOINT: [Opt; 2] = [value("instance", None), value("runtime-dir", None)];
 
-fn spec(extra: &[Opt]) -> Vec<Opt> {
+pub(crate) fn spec(extra: &[Opt]) -> Vec<Opt> {
     ENDPOINT.iter().chain(extra).copied().collect()
 }
 
-fn connect(args: &Args) -> Result<Client, String> {
+pub(crate) fn connect(args: &Args) -> Result<Client, String> {
     let mut endpoint = Endpoint::new();
     if let Some(instance) = args.get("instance") {
         endpoint = endpoint
@@ -46,10 +46,11 @@ fn connect(args: &Args) -> Result<Client, String> {
     Ok(client)
 }
 
-fn explain(error: ClientError) -> String {
+pub(crate) fn explain(error: ClientError) -> String {
     match error {
         ClientError::Connect(TransportError::NotRunning) => "tsubame-host is not running. \
-             The user dictionary and the learning data are kept by the host: start it first"
+             The user dictionary, the learning data and the settings are kept by the host: \
+             start it first"
             .to_string(),
         ClientError::Host(ErrorCode::UserDataUnavailable) => {
             "the running tsubame-host keeps no user data \
@@ -350,8 +351,12 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
 const LIVE_USAGE: &str =
     "usage: tsubame live status|on|off|preset <NAME>|enter <shown|convert|twice>|policy <SPEC>";
 
-/// `tsubame live`: the live conversion settings of the running host.
+/// `tsubame live`: the live conversion settings, which are settings of the
+/// user's like the others (`tsubame settings`: `live`, `live.preset`,
+/// `live.policy`, `live.enter`), and what the running host makes of them.
 pub fn live(raw: &[String]) -> Result<(), String> {
+    use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET};
+
     let command = raw.first().map(String::as_str);
     let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
     let argument = || -> Result<&str, String> {
@@ -362,35 +367,33 @@ pub fn live(raw: &[String]) -> Result<(), String> {
     };
     let client = || -> Result<Client, String> {
         let client = connect(&args)?;
-        if client.protocol_version() < 4 {
+        if client.protocol_version() < 6 {
             return Err("the running tsubame-host is too old for live conversion".to_string());
         }
         Ok(client)
     };
-    let change = |change: &dyn Fn(&mut proto::LiveSettings) -> Result<(), String>| {
+    // Each change is one setting, set as `tsubame settings set` would.
+    let set = |changes: &[(&str, &str)]| -> Result<(), String> {
         let client = client()?;
-        let mut settings = client.live_settings().map_err(explain)?.settings;
-        change(&mut settings)?;
-        client
-            .set_live_settings(&settings)
-            .map_err(|error| match error {
-                ClientError::Host(ErrorCode::InvalidSetting) => {
-                    format!("the host refused the policy `{}`", settings.policy)
-                }
-                other => explain(other),
-            })?;
-        print_live(&client.live_settings().map_err(explain)?);
-        Ok(())
+        for (name, value) in changes {
+            client
+                .set_setting(name, value)
+                .map_err(|error| match error {
+                    ClientError::Host(ErrorCode::InvalidSetting) => {
+                        format!("the host refused `{value}` for {name}")
+                    }
+                    ClientError::Host(ErrorCode::UserDataUnavailable) => {
+                        "the running tsubame-host keeps no user data, and so no settings"
+                            .to_string()
+                    }
+                    other => explain(other),
+                })?;
+        }
+        print_live(&client)
     };
     match command {
-        Some("status") if args.positional.is_empty() => {
-            print_live(&client()?.live_settings().map_err(explain)?);
-            Ok(())
-        }
-        Some(switch @ ("on" | "off")) if args.positional.is_empty() => change(&|settings| {
-            settings.enabled = switch == "on";
-            Ok(())
-        }),
+        Some("status") if args.positional.is_empty() => print_live(&client()?),
+        Some(switch @ ("on" | "off")) if args.positional.is_empty() => set(&[(LIVE, switch)]),
         Some("preset") => {
             let name = argument()?;
             if !tsubame_core::live::PRESETS.contains(&name) {
@@ -399,42 +402,38 @@ pub fn live(raw: &[String]) -> Result<(), String> {
                     tsubame_core::live::PRESETS.join(", ")
                 ));
             }
-            change(&|settings| {
-                settings.policy = name.to_string();
-                Ok(())
-            })
+            // A policy in full would hide the preset: it goes.
+            set(&[(LIVE_PRESET, name), (LIVE_POLICY, "")])
         }
         Some("enter") => {
             let name = argument()?;
-            let mode = proto::EnterMode::from_name(name)
-                .ok_or_else(|| format!("`{name}`: expected shown, convert or twice"))?;
-            change(&|settings| {
-                settings.enter = mode;
-                Ok(())
-            })
+            if proto::EnterMode::from_name(name).is_none() {
+                return Err(format!("`{name}`: expected shown, convert or twice"));
+            }
+            set(&[(LIVE_ENTER, name)])
         }
         Some("policy") => {
             let spec = argument()?;
             // Checked here first, so that the message says what is wrong.
             tsubame_core::live::Config::parse(spec)?;
-            change(&|settings| {
-                settings.policy = spec.to_string();
-                Ok(())
-            })
+            set(&[(LIVE_POLICY, spec)])
         }
         _ => Err(LIVE_USAGE.to_string()),
     }
 }
 
-fn print_live(status: &proto::LiveStatus) {
-    let settings = &status.settings;
+fn print_live(client: &Client) -> Result<(), String> {
+    use tsubame_ipc::settings::LIVE_ENTER;
+
+    let status = client.live_status().map_err(explain)?;
+    let enter = client.setting(LIVE_ENTER).map_err(explain)?.value;
     println!(
         "live conversion     {}",
-        if settings.enabled { "on" } else { "off" }
+        if status.enabled { "on" } else { "off" }
     );
-    println!("enter               {}", settings.enter.name());
-    println!("policy              {}", settings.policy);
-    if settings.enabled {
+    println!("enter               {enter}");
+    println!("policy              {}", status.policy);
+    if status.enabled {
         match status.patience_millis {
             0 => println!("waits for the model no: the host converts without one"),
             ms => println!(
@@ -447,6 +446,7 @@ fn print_live(status: &proto::LiveStatus) {
             status.pause_millis, status.gaps
         );
     }
+    Ok(())
 }
 
 #[cfg(test)]

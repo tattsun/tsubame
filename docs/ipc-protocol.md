@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 4
+# The tsubame IPC protocol, versions 1 to 6
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 4. A later version may add message
+This document describes versions 1 to 6. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -102,16 +102,26 @@ reconversion is treated as such (below). Their codes were chosen away from
 the next free numbers, which other additions in progress take, so that
 those merge without renumbering; a gap in the numbers means nothing.
 
-**Version 5** adds live conversion, marked (5) below: the host runs the
+**Version 5** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
+and their reply `SETTING`, marked (5) below. They are new message types in
+a block of their own (0x40 and 0xC0), away from the numbers other additions
+in progress take; nothing existing was renumbered or changed. On an older
+connection they are refused with `Unsupported`, as version 2's requests are
+on a version 1 connection.
+
+**Version 6** adds live conversion, marked (6) below: the host runs the
 display policy ([live-conversion.md](live-conversion.md)) and tells the
 frontend what to show, word by word, in the reply to every key and, between
-keys, in pushed `DISPLAY` messages. It adds five requests (`LIVE_SETTINGS`,
-`SET_LIVE_SETTINGS`, `EDIT`, `DECIDE`, `CONVERTING`) and two replies
-(`LIVE_SETTINGS`, `DISPLAY`). The reading gets one owner: with `EDIT` the
-host keeps the whole reading *and the caret in it*, and the frontend sends
-what the user did (a key, Backspace, Delete, a caret move) instead of a
-new reading. A frontend that does not use the new requests is served
-exactly as before, whether live conversion is on or off.
+keys, in pushed `DISPLAY` messages. It adds four requests (`LIVE_STATUS`,
+`EDIT`, `DECIDE`, `CONVERTING`) and two replies (`LIVE_STATUS`,
+`DISPLAY`). Whether live conversion is on, which policy it runs and what
+Enter does are settings of version 5 (`live`, `live.preset`,
+`live.policy`, `live.enter`; [user-data.md](user-data.md#settings)), not
+messages of their own. The reading gets one owner: with `EDIT` the host
+keeps the whole reading *and the caret in it*, and the frontend sends what
+the user did (a key, Backspace, Delete, a caret move) instead of a new
+reading. A frontend that does not use the new requests is served exactly as
+before, whether live conversion is on or off.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -165,12 +175,13 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x27 | `LIVE_SETTINGS` (5) | none | `LIVE_SETTINGS` |
-| 0x28 | `SET_LIVE_SETTINGS` (5) | `live` | `ACK` |
-| 0x29 | `EDIT` (5) | `op`: u8, then the operation's fields | `DISPLAY` |
-| 0x2a | `DECIDE` (5) | `fixed`, every phrase with its text | `DISPLAY` |
-| 0x2b | `CONVERTING` (5) | `on`: u8, 0 or 1 | `DISPLAY` |
+| 0x27 | `LIVE_STATUS` (6) | none | `LIVE_STATUS` |
+| 0x29 | `EDIT` (6) | `op`: u8, then the operation's fields | `DISPLAY` |
+| 0x2a | `DECIDE` (6) | `fixed`, every phrase with its text | `DISPLAY` |
+| 0x2b | `CONVERTING` (6) | `on`: u8, 0 or 1 | `DISPLAY` |
 | 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
+| 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 
 What they do:
 
@@ -286,6 +297,23 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
+* **`GET_SETTING`** (5) reads one of the user's settings, and
+  **`SET_SETTING`** (5) changes it for every connection of the host and
+  keeps it with the user's data. An empty value puts the setting back to
+  its default. The settings, their values and defaults are listed in
+  [user-data.md](user-data.md#settings); the list is `settings::ALL` in
+  `tsubame-ipc`, so that host, frontend and command-line tool check a
+  value by the same rules. A name the host does not know is refused with
+  `Unsupported`, a value the setting does not take with `InvalidSetting`,
+  and the setting is unchanged. A host that keeps no user data answers
+  `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
+  with `UserDataUnavailable`; one that is still reading the user's data
+  answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
+  choices, not the connection's: the text service reads them, the
+  command-line tool changes them (`tsubame settings`, `tsubame keys`).
+  Nothing is pushed when one changes; a frontend reads them again when
+  the generation in a reply may have moved (on Windows: when the focus
+  moves, and at the first key release on a new connection).
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -307,27 +335,26 @@ where it matters, or the user should switch learning off.
 The composition is limited to 4096 bytes of reading. An `INPUT` that would
 exceed it is refused with `LimitExceeded` and changes nothing.
 
-### Live conversion (5)
+### Live conversion (6)
 
-Live conversion is a setting of the user, not of the connection: the host
-keeps one for everyone, in the user's data ([user-data.md](user-data.md)),
-and reads it when a composition starts.
+Live conversion is the user's choice, not the connection's: it is made of
+settings of version 5, which the host keeps for everyone with the user's
+data ([user-data.md](user-data.md#settings)) and reads when a composition
+starts. A change applies from the next composition.
 
-```
-live = flags:u8 enter:u8 policy:string     flag bit 0: enabled
-```
+| Setting | Values | Default | Meaning |
+|---|---|---|---|
+| `live` | `off`, `on` | `off` | Live conversion. |
+| `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | The display policy, by name. |
+| `live.policy` | a line of printable ASCII, up to 512 bytes | empty | A display policy in the text form of [live-conversion.md](live-conversion.md#settings-and-presets) (`calm,pause=500`); if set, it is used instead of `live.preset`. `SET_SETTING` refuses one that does not parse with `InvalidSetting`. |
+| `live.enter` | `shown`, `convert`, `twice` | `shown` | What Enter does while part of the text is still kana: commit as shown; convert and commit; convert, and commit on a second Enter. The host does not act on it; the frontend does. |
 
-* **`LIVE_SETTINGS`** asks for the setting and what the host has measured
-  (the reply below). **`SET_LIVE_SETTINGS`** replaces it for the user:
-  `enabled` switches live conversion on; `enter` is what Enter should do
-  while part of the text is still kana (0 commit as shown, 1 convert and
-  commit, 2 convert, and commit on a second Enter: the host does not act on
-  it, the frontend does); `policy` is the display policy in the text form
-  of [live-conversion.md](live-conversion.md#settings-and-presets), printable
-  ASCII, at most 512 bytes (`steady`, `calm,pause=500`). A policy that does
-  not parse is refused with `InvalidSetting` and nothing changes. Both are
-  answered with `NotReady` while the host is warming. The defaults: off,
-  commit as shown, `steady`. A change applies from the next composition.
+A host that keeps no user data has the defaults, and live conversion off.
+
+* **`LIVE_STATUS`** asks what the next composition will get: whether live
+  conversion is on, the policy it runs, and what the host has measured
+  (the reply below). It is answered with `NotReady` while the host is
+  warming.
 
 * **`EDIT`** changes the composition at the caret and returns what to
   display:
@@ -364,7 +391,7 @@ live = flags:u8 enter:u8 policy:string     flag bit 0: enabled
   without `fixed` splits the reading as it is displayed, so that opening the
   candidates does not change what the user sees.
 
-**Mixing.** A connection may use requests of protocol 1 to 4 and 5 in turn.
+**Mixing.** A connection may use requests of protocol 1 to 5 and 6 in turn.
 A request of protocol 1 to 3 that changes the reading (`INPUT`,
 `BACKSPACE`, `SET_READING`) ends live conversion for the composition: the
 caret goes to the end and replies are `COMPOSITION`s from then on.
@@ -374,7 +401,7 @@ choose one way per composition.
 **Reconversion.** `RECONVERT` (4) gives up any composition, a live one too,
 and the composition it makes is not live: the user asked for that
 conversion, so no display policy runs on it and no `DISPLAY` is pushed for
-it, whatever the setting. A frontend commits or cancels it before sending
+it, whatever the settings. A frontend commits or cancels it before sending
 `EDIT` again; an `EDIT` sent while it lasts would start a live composition
 with its reading, as typed.
 
@@ -398,8 +425,9 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
-LIVE_SETTINGS   0x99   live patience_millis:u32 pause_millis:u32 answers:u16 gaps:u16 (5)
-DISPLAY         0x9A   revision:u32 flags:u8 caret:u16 reading:string               (5)
+LIVE_STATUS     0x99   flags:u8 policy:string patience_millis:u32 pause_millis:u32     (6)
+                       answers:u16 gaps:u16
+DISPLAY         0x9A   revision:u32 flags:u8 caret:u16 reading:string                  (6)
                        pending:string count:u16 piece*
 NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
                        starts:u32 faults:u32 timeouts:u32 verified:u32
@@ -409,6 +437,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        cancel_micros:u32 model:string(64) runtime:string(255)
 RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
                        (reading:string text:string)*
+SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -454,13 +483,24 @@ segment    = reading:string surface:string known:u8
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
-* `LIVE_SETTINGS` (5): the user's setting (`live`, as in the request), and
-  what the policy of the next composition will use: how long a word waits
-  for the model (`patience_millis`, 0 if the host has no model to wait for)
-  and how long a pause is (`pause_millis`), adapted to the answer times and
-  key gaps the host has measured, of which it counts `answers` and `gaps`
-  (at most 64 each are kept, in memory only).
-* `DISPLAY` (5): what to show for the composition.
+* `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
+  not, `value` is the default. `generation` counts the changes to any of
+  the user's settings since the host started, from 1; the same generation
+  in two replies means that nothing changed in between. It is 0 from a
+  host that keeps no user data, whose settings never change. A new
+  connection may be to a new host whose count started again: a frontend
+  compares generations within one connection only.
+* `LIVE_STATUS` (6): what the next composition will get, from the settings
+  and from what the host has measured. Flag bit 0 (`enabled`): the `live`
+  setting is on. `policy` is the display policy it runs, as a line of
+  [live-conversion.md](live-conversion.md#settings-and-presets) (`live.policy` if it
+  is set and valid, `live.preset` otherwise); at most 512 bytes of
+  printable ASCII. `patience_millis` is how long a word waits for the model
+  (0 if the host has no model to wait for) and `pause_millis` how long a
+  pause is, adapted to the answer times and key gaps the host has measured,
+  of which it counts `answers` and `gaps` (at most 64 each are kept, in
+  memory only).
+* `DISPLAY` (6): what to show for the composition.
 
   ```
   piece = chars:u16 state:u8 flags:u8 text:string     flag bit 0: settled
@@ -532,7 +572,7 @@ the host assigns, which changes whenever the reading changes (`INPUT`,
 `BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, `RECONVERT`, a new romaji
 table). It
 identifies one state of the reading on one connection. Compare revisions
-for equality only. Every `EDIT`, `DECIDE` and `CONVERTING` (5) gets a new
+for equality only. Every `EDIT`, `DECIDE` and `CONVERTING` (6) gets a new
 revision, whether or not the reading changed: a pushed `DISPLAY` is then
 always for the state the latest reply described or a later one.
 
@@ -572,7 +612,7 @@ The host gives a frontend a short time (250 ms by default) to accept an
 update. A frontend that does not read loses the update, not the host's
 attention.
 
-**`DISPLAY` pushed (5).** In a live composition the host also pushes
+**`DISPLAY` pushed (6).** In a live composition the host also pushes
 `DISPLAY` messages (`seq` 0) between keys: when a result of the model
 arrived or a timer of the policy fired and the display changed. They need
 no `CONFIGURE`. The host pushes a display only after the reply to the
@@ -633,9 +673,10 @@ that is no longer current. None of that is promised. What the protocol
 fixes is that an update names the revision it is for, and that the
 consumer decides by it. A result for a reading that has been overtaken is
 not worthless: the text before the point of change may still stand, and
-the display policy ([live-conversion.md](live-conversion.md), not yet used
-by the host) can use it. A later host may keep such results and hand them
-to the policy, or send them under a message of their own; a frontend
+the display policy ([live-conversion.md](live-conversion.md)) can use it,
+and in a live composition (6) the host hands them to it. Outside live
+conversion a later host may keep such results too, or send them under a
+message of their own; a frontend
 that follows the rule above is unaffected either way, because it drops
 what is not for its current revision. The inference process knows nothing
 of revisions at all: it answers questions about text, and the host
@@ -669,7 +710,7 @@ reading, without a model.
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
-| 8 | `InvalidSetting` | The value of a setting was not acceptable | stays open |
+| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 5, of `SET_SETTING`) | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
@@ -721,18 +762,19 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 5. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 6. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
-user data status and pushed updates; `RECONVERT` of version 4; and of
-version 5 `LIVE_SETTINGS`, `EDIT`, `DECIDE`, `CONVERTING` and the pushed
-`DISPLAY`, with `SET_LIVE_SETTINGS` for the Windows probe (the user
-dictionary and the learning switches are the command-line tool's business
-and stay with `Client`, and so does `NEURAL_STATUS` of version 3, which a
-frontend does not need). An older host refuses the newer requests as unsupported; the
-connection stays usable, and the frontend falls back to what that version
-can do (without version 4, 変換 with nothing composed does nothing; without
-version 5, the text stays kana until Space whatever the setting).
+user data status and pushed updates; `RECONVERT` of version 4;
+`GET_SETTING` of version 5; and of version 6 `EDIT`, `DECIDE`,
+`CONVERTING` and the pushed `DISPLAY` (the user dictionary, the learning
+switches, changing a setting and `LIVE_STATUS` are the command-line tool's
+business and stay with `Client`, and so does `NEURAL_STATUS` of version 3,
+which a frontend does not need). An older host refuses the newer requests
+as unsupported; the connection stays usable, and the frontend falls back to
+what that version can do (without version 4, 変換 with nothing composed
+does nothing; without version 5, the settings are their defaults; without
+version 6, the text stays kana until Space whatever the settings).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up

@@ -16,11 +16,13 @@ Contents
   6. zenz-v3.2-small (the neural lane's default model)
   7. Japan Post postal code data (in the default dictionary: postal code to
      address)
+  8. Mozc keymaps (the ATOK and Kotoeri key tables)
 
-Nothing in sections 1 to 3 and 5 to 7 is stored in this repository. Sections 1
-to 3 and 7 are downloaded by scripts/fetch-data.sh, at pinned upstream commits
-or as a pinned release archive, with SHA-256 checks; sections 5 and 6 likewise
-by scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
+Nothing in sections 1 to 3 and 5 to 7 is stored in this repository; section 8
+is, in translated form. Sections 1 to 3 and 7 are downloaded by
+scripts/fetch-data.sh, at pinned upstream commits or as a pinned release
+archive, with SHA-256 checks; sections 5 and 6 likewise by
+scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
 fragments used by the test suite (crates/tsubame-core/src/testutil.rs,
 crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) and
 the readings in crates/tsubame-cli/benchdata were written for tsubame and are
@@ -554,3 +556,20 @@ of the pages by an AI model, not legal advice.
 The data is one monthly edition and nothing in tsubame updates it: an
 address that Japan Post has changed since stays as it was in the dictionary
 until a newer one is built.
+
+
+-------------------------------------------------------------------------------
+8. Mozc keymaps
+-------------------------------------------------------------------------------
+
+Source:   https://github.com/google/mozc, directory src/data/keymap
+Commit:   2b9916deb8204f121a91e6ddad7bf88f0567d706
+Files:    atok.tsv, kotoeri.tsv
+Used for: crates/tsubame-frontend/src/keymap/atok.tsv and kotoeri.tsv, the
+          key tables of the "atok" and "kotoeri" presets, are these files
+          translated line by line into tsubame's commands, with the lines
+          tsubame has no command for left out (each file's header lists
+          them). They are compiled into the frontend (the Windows text
+          service DLL).
+
+The Mozc license that applies is reproduced in section 1 ("--- Mozc ---").
