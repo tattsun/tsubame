@@ -1,8 +1,9 @@
 //! The engine as the state machine sees it, and the implementation that
 //! talks to the engine host.
 //!
-//! [`Engine`] is the handful of requests of the IPC protocol the state
-//! machine uses. Every call is expected to return quickly whether or not
+//! [`Engine`] is the handful of requests of the IPC protocol (version 2,
+//! with fallbacks for a host that only has version 1) the state machine
+//! uses. Every call is expected to return quickly whether or not
 //! the host is there: [`HostEngine`] makes them with the thread-free client
 //! of `tsubame-ipc`, whose calls have short deadlines and which never waits
 //! for a host that is absent.
@@ -11,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
-use tsubame_ipc::proto::{CandidateList, Composition, EngineState, ErrorCode, Want};
+use tsubame_ipc::proto::{
+    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, PhraseList, Setting, Update,
+    Want,
+};
 
 /// Why the engine did not do what it was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +27,9 @@ pub enum EngineError {
     /// The engine is there and refused this request (a limit, most likely).
     /// Its state is unchanged.
     Refused,
+    /// The engine is there and does not know this request: a host that
+    /// speaks an older version of the protocol. Its state is unchanged.
+    Unsupported,
 }
 
 /// The requests the state machine makes. They mirror the IPC protocol
@@ -58,6 +65,30 @@ pub trait Engine {
 
     /// `SET_LEFT_CONTEXT`: the text before the cursor.
     fn set_left_context(&mut self, text: &str) -> Result<(), EngineError>;
+
+    /// `PHRASES` (protocol 2): the current reading in phrases, the first
+    /// ones as `fixed` says.
+    fn phrases(&mut self, fixed: &[FixedPhrase]) -> Result<PhraseList, EngineError>;
+
+    /// `PHRASE_CANDIDATES` (protocol 2): ways to write the last phrase of
+    /// `fixed`, best first.
+    fn phrase_candidates(
+        &mut self,
+        fixed: &[FixedPhrase],
+        count: u8,
+    ) -> Result<Vec<String>, EngineError>;
+
+    /// `UNDO_COMMIT` (protocol 2): takes the last commit back.
+    fn undo_commit(&mut self) -> Result<(), EngineError>;
+
+    /// `CONFIGURE` secure input (protocol 2): whether what is committed on
+    /// this connection must leave no trace.
+    fn set_secure(&mut self, on: bool) -> Result<(), EngineError>;
+
+    /// A pushed update for the composition as the last reply described it,
+    /// if one has arrived, with the connection it arrived on (as
+    /// [`Engine::connection`] numbers them). Never waits, never connects.
+    fn poll_update(&mut self) -> Option<(u64, Update)>;
 }
 
 /// The engine host, reached through a [`Link`].
@@ -87,6 +118,20 @@ impl HostEngine {
         &self.link
     }
 
+    /// The link, for requests that are not the state machine's (a test
+    /// asking what the host has learned).
+    pub fn link_mut(&mut self) -> &mut Link {
+        &mut self.link
+    }
+
+    /// The setting that makes the host push better candidates for a
+    /// reading it has already answered, as the state machine consumes
+    /// them: the best one, with the words it is made of. Put it into
+    /// [`LinkOptions::settings`].
+    pub fn update_setting() -> Setting {
+        Setting::LateUpdates(Want::BEST.with_segments())
+    }
+
     fn call<R>(
         &mut self,
         call: impl FnOnce(&mut InlineClient) -> Result<R, ClientError>,
@@ -104,6 +149,7 @@ impl HostEngine {
                 ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
                     EngineError::Unavailable
                 }
+                ClientError::Host(ErrorCode::Unsupported) => EngineError::Unsupported,
                 ClientError::InvalidRequest(_) => EngineError::Refused,
                 error if error.is_fatal() => EngineError::Unavailable,
                 _ => EngineError::Refused,
@@ -171,5 +217,32 @@ impl Engine for HostEngine {
 
     fn set_left_context(&mut self, text: &str) -> Result<(), EngineError> {
         self.call(|client| client.set_left_context(text))
+    }
+
+    fn phrases(&mut self, fixed: &[FixedPhrase]) -> Result<PhraseList, EngineError> {
+        self.call(|client| client.phrases(fixed))
+    }
+
+    fn phrase_candidates(
+        &mut self,
+        fixed: &[FixedPhrase],
+        count: u8,
+    ) -> Result<Vec<String>, EngineError> {
+        self.call(|client| client.phrase_candidates(fixed, count))
+            .map(|list| list.texts)
+    }
+
+    fn undo_commit(&mut self) -> Result<(), EngineError> {
+        self.call(|client| client.undo_commit())
+    }
+
+    fn set_secure(&mut self, on: bool) -> Result<(), EngineError> {
+        self.call(|client| client.set_secure_input(on))
+    }
+
+    fn poll_update(&mut self) -> Option<(u64, Update)> {
+        let connection = self.link.generation();
+        let update = self.link.client()?.poll_update()?;
+        Some((connection, update))
     }
 }

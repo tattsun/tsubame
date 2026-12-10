@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -12,9 +13,13 @@ use tsubame_frontend::{
     CandidatePage, Engine, EngineError, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy,
     SpanStyle,
 };
+use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
-use tsubame_ipc::proto::{Candidate, CandidateList, Composition, EngineState, Want};
+use tsubame_ipc::proto::{
+    Candidate, CandidateList, Composition, EngineState, FixedPhrase, PhraseList, Segment, Update,
+    UpdateSource, UserDataStatus, Want,
+};
 use tsubame_ipc::transport::Endpoint;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -29,6 +34,26 @@ pub enum Call {
     Commit(String),
     Cancel,
     SetLeftContext(String),
+    /// The phrases pinned: their lengths and, where given, their texts.
+    Phrases(Vec<Pin>),
+    PhraseCandidates(Vec<Pin>),
+    UndoCommit,
+    SetSecure(bool),
+}
+
+/// A pinned phrase as the tests write them.
+pub type Pin = (u16, Option<String>);
+
+fn pins(fixed: &[FixedPhrase]) -> Vec<Pin> {
+    fixed
+        .iter()
+        .map(|phrase| (phrase.chars, phrase.text.clone()))
+        .collect()
+}
+
+/// A pinned phrase with its text.
+pub fn pin(chars: u16, text: &str) -> Pin {
+    (chars, Some(text.to_string()))
 }
 
 /// Wraps the real engine: records what was asked, and can be told to
@@ -40,9 +65,19 @@ pub struct Spy {
     pub down: bool,
     /// Fail the next request this way, once.
     pub fail_next: Option<EngineError>,
-    /// Extra candidates appended to every `SET_READING` reply, so that
-    /// lists longer than the fixture dictionary can produce exist.
+    /// Extra candidates appended to every list of a phrase's candidates,
+    /// so that lists longer than the fixture dictionary can produce exist.
     pub padding: usize,
+    /// Pretend the host speaks version 1 of the protocol: it refuses what
+    /// version 2 added.
+    pub version_1: bool,
+    /// An update to hand out as if the host had pushed it on the current
+    /// connection.
+    pub pushed: Option<Update>,
+    /// How often the machine looked for an update.
+    pub polls: usize,
+    /// The revision of the composition in the host's last reply.
+    pub revision: u32,
     /// Number of questions asked (`connection`, `ready`), for tests that
     /// check that nothing at all reaches the engine.
     pub questions: usize,
@@ -63,6 +98,22 @@ impl Spy {
         }
         run(&mut self.inner)
     }
+
+    /// A request that only version 2 has.
+    fn intercept_2<R>(
+        &mut self,
+        call: Call,
+        run: impl FnOnce(&mut HostEngine) -> Result<R, EngineError>,
+    ) -> Result<R, EngineError> {
+        let old = self.version_1;
+        self.intercept(call, |engine| {
+            if old {
+                Err(EngineError::Unsupported)
+            } else {
+                run(engine)
+            }
+        })
+    }
 }
 
 impl Engine for Spy {
@@ -80,25 +131,22 @@ impl Engine for Spy {
     }
 
     fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError> {
-        self.intercept(Call::Input(keys.to_string()), |e| e.input(keys, want))
+        let reply = self.intercept(Call::Input(keys.to_string()), |e| e.input(keys, want))?;
+        self.revision = reply.revision;
+        Ok(reply)
     }
 
     fn backspace(&mut self, want: Want) -> Result<Composition, EngineError> {
-        self.intercept(Call::Backspace, |e| e.backspace(want))
+        let reply = self.intercept(Call::Backspace, |e| e.backspace(want))?;
+        self.revision = reply.revision;
+        Ok(reply)
     }
 
     fn set_reading(&mut self, reading: &str, want: Want) -> Result<Composition, EngineError> {
-        let padding = if want.candidates > 0 { self.padding } else { 0 };
-        let mut reply = self.intercept(Call::SetReading(reading.to_string()), |e| {
+        let reply = self.intercept(Call::SetReading(reading.to_string()), |e| {
             e.set_reading(reading, want)
         })?;
-        for n in 0..padding {
-            reply.candidates.push(Candidate {
-                text: format!("候補{n}"),
-                cost: 0,
-                segments: Vec::new(),
-            });
-        }
+        self.revision = reply.revision;
         Ok(reply)
     }
 
@@ -119,6 +167,43 @@ impl Engine for Spy {
             e.set_left_context(text)
         })
     }
+
+    fn phrases(&mut self, fixed: &[FixedPhrase]) -> Result<PhraseList, EngineError> {
+        self.intercept_2(Call::Phrases(pins(fixed)), |e| e.phrases(fixed))
+    }
+
+    fn phrase_candidates(
+        &mut self,
+        fixed: &[FixedPhrase],
+        count: u8,
+    ) -> Result<Vec<String>, EngineError> {
+        let mut texts = self.intercept_2(Call::PhraseCandidates(pins(fixed)), |e| {
+            e.phrase_candidates(fixed, count)
+        })?;
+        for n in 0..self.padding {
+            texts.push(format!("候補{n}"));
+        }
+        Ok(texts)
+    }
+
+    fn undo_commit(&mut self) -> Result<(), EngineError> {
+        self.intercept_2(Call::UndoCommit, |e| e.undo_commit())
+    }
+
+    fn set_secure(&mut self, on: bool) -> Result<(), EngineError> {
+        self.intercept_2(Call::SetSecure(on), |e| e.set_secure(on))
+    }
+
+    fn poll_update(&mut self) -> Option<(u64, Update)> {
+        self.polls += 1;
+        if self.down {
+            return None;
+        }
+        if let Some(update) = self.pushed.take() {
+            return Some((self.inner.link().generation(), update));
+        }
+        self.inner.poll_update()
+    }
 }
 
 pub struct Rig {
@@ -126,6 +211,9 @@ pub struct Rig {
     dictionary: PathBuf,
     endpoint: Endpoint,
     host: Option<Host>,
+    /// How long the host's stand-in for the neural lane takes; `None`: the
+    /// host pushes nothing.
+    late: Option<Duration>,
     pub engine: Spy,
     pub machine: Machine,
     /// What the application's document holds: everything committed, and
@@ -136,7 +224,22 @@ pub struct Rig {
 impl Rig {
     /// A running host, a connected machine in Japanese input.
     pub fn new() -> Rig {
+        Rig::started(Rig::without_host())
+    }
+
+    /// The same with a host that pushes a second answer for every reading,
+    /// `delay` after the key that produced it, and a frontend that asked
+    /// for them.
+    pub fn with_updates(delay: Duration) -> Rig {
         let mut rig = Rig::without_host();
+        rig.late = Some(delay);
+        let mut options = rig.link_options();
+        options.settings = vec![HostEngine::update_setting()];
+        rig.engine.inner = HostEngine::new(options);
+        Rig::started(rig)
+    }
+
+    fn started(mut rig: Rig) -> Rig {
         rig.start_host();
         let out = rig.machine.enter(Policy::Normal, &mut rig.engine);
         assert_eq!(out, Outcome::default());
@@ -158,7 +261,33 @@ impl Rig {
         let dictionary = dir.join("mini.dic");
         build_dictionary(&dictionary);
 
-        let mut options = LinkOptions::new(endpoint.clone());
+        let mut rig = Rig {
+            dir,
+            dictionary,
+            endpoint: endpoint.clone(),
+            host: None,
+            late: None,
+            engine: Spy {
+                inner: HostEngine::new(LinkOptions::new(endpoint)),
+                calls: Vec::new(),
+                down: false,
+                fail_next: None,
+                padding: 0,
+                version_1: false,
+                pushed: None,
+                polls: 0,
+                revision: 0,
+                questions: 0,
+            },
+            machine: Machine::new(true),
+            document: String::new(),
+        };
+        rig.engine.inner = HostEngine::new(rig.link_options());
+        rig
+    }
+
+    fn link_options(&self) -> LinkOptions {
+        let mut options = LinkOptions::new(self.endpoint.clone());
         // Generous deadlines (these tests check behaviour, not speed, and
         // CI machines stall) and short pauses between attempts to connect,
         // so that a restarted host is found without long sleeps.
@@ -166,30 +295,22 @@ impl Rig {
             call_timeout: Duration::from_secs(20),
             connect_timeout: Duration::from_secs(20),
         };
+        options.probation_timeout = Duration::from_secs(20);
         options.retry_min = Duration::from_millis(1);
         options.retry_max = Duration::from_millis(4);
-        Rig {
-            dir,
-            dictionary,
-            endpoint,
-            host: None,
-            engine: Spy {
-                inner: HostEngine::new(options),
-                calls: Vec::new(),
-                down: false,
-                fail_next: None,
-                padding: 0,
-                questions: 0,
-            },
-            machine: Machine::new(true),
-            document: String::new(),
-        }
+        options
     }
 
     pub fn start_host(&mut self) {
         assert!(self.host.is_none());
         let mut options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
         options.events = None;
+        // A user dictionary and learning of its own, so that the tests can
+        // see what a commit teaches.
+        options.user_data.dir = Some(self.dir.join("user"));
+        if let Some(delay) = self.late {
+            options.late_source = Some(Arc::new(StubLateSource::new(delay)));
+        }
         let host = Host::start(options).expect("the host starts");
         assert_eq!(
             host.wait_until_warm(Duration::from_secs(30)),
@@ -216,9 +337,71 @@ impl Rig {
         std::thread::sleep(Duration::from_millis(1));
     }
 
+    /// What the host says about its user data (through the machine's own
+    /// connection; the composition is not touched).
+    pub fn user_data(&mut self) -> UserDataStatus {
+        self.engine
+            .inner
+            .link_mut()
+            .with(Instant::now(), |client| client.user_data())
+            .expect("the host answers")
+    }
+
+    /// Number of (reading, spelling) pairs the host has learned.
+    pub fn lessons(&mut self) -> u32 {
+        let status = self.user_data();
+        assert!(status.available && status.learning);
+        status.lessons
+    }
+
+    /// Makes the engine hand out an update for the composition as it is,
+    /// as if the host had pushed it: one candidate, made of `words`
+    /// (reading, spelling).
+    pub fn push_update(&mut self, words: &[(&str, &str)]) {
+        self.engine.pushed = Some(Update {
+            revision: self.engine.revision,
+            source: UpdateSource::Stub,
+            candidates: vec![Candidate {
+                text: words.iter().map(|(_, surface)| *surface).collect(),
+                cost: 0,
+                segments: words
+                    .iter()
+                    .map(|(reading, surface)| Segment {
+                        reading: reading.to_string(),
+                        surface: surface.to_string(),
+                        known: true,
+                    })
+                    .collect(),
+            }],
+            truncated: false,
+            last: true,
+        });
+    }
+
+    /// Calls `Machine::poll` until it changes something or `patience` is
+    /// over. Returns whether it changed something.
+    pub fn poll_until_changed(&mut self, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        loop {
+            let before = (self.machine.preedit(), self.machine.candidates());
+            let out = self.machine.poll(&mut self.engine);
+            assert!(!out.eaten && out.commit.is_none() && !out.mode_changed);
+            self.check_display();
+            if out.changed {
+                return true;
+            }
+            assert_eq!(before, (self.machine.preedit(), self.machine.candidates()));
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Presses a key the way Windows does: asks first, then delivers, and
     /// checks that the two answers agree. A character that is not eaten
-    /// lands in the document, as it would in an application.
+    /// lands in the document, as it would in an application, and the
+    /// machine hears that the key went there.
     pub fn press(&mut self, event: KeyEvent) -> Outcome {
         let asked = self.machine.would_eat(&event);
         let again = self.machine.would_eat(&event);
@@ -230,11 +413,16 @@ impl Rig {
             assert_eq!(out.commit, None, "a key that was not eaten committed text");
             assert!(!out.changed && !out.mode_changed);
             assert_eq!(before, (self.machine.preedit(), self.machine.candidates()));
-            if let Key::Char(c) = event.key {
-                self.document.push(c);
-            } else if event.key == Key::Space {
-                self.document.push(' ');
+            // What an application does with the keys the tests use.
+            match event.key {
+                Key::Char(c) if !event.ctrl && !event.alt => self.document.push(c),
+                Key::Space if !event.ctrl && !event.alt => self.document.push(' '),
+                Key::Backspace => {
+                    self.document.pop();
+                }
+                _ => {}
             }
+            self.machine.key_passed(&event, &mut self.engine);
         }
         if !out.changed {
             assert_eq!(

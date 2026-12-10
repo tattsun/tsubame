@@ -114,33 +114,26 @@ fn a_sentence_is_split_into_segments_that_take_the_focus_in_turn() {
     assert_eq!(rig.preedit(), "[猫が]|肴を|食べる");
     rig.key(Key::End);
     assert_eq!(rig.preedit(), "猫が|肴を|[食べる]");
-    // Resizing a segment is not there yet; the keys are swallowed.
-    let out = rig.press(KeyEvent::shifted(Key::Left));
-    assert!(out.eaten && !out.changed);
-
     rig.key(Key::Enter);
     assert_eq!(rig.document, "猫が肴を食べる");
 }
 
 #[test]
-fn the_host_sees_the_commit_against_the_whole_reading() {
+fn the_host_keeps_the_reading_while_candidates_are_looked_up() {
     let mut rig = Rig::new();
     rig.type_keys("nekoga");
-    rig.key(Key::Space);
     rig.take_calls();
-    rig.key(Key::Space); // looks up the segment's candidates
-    assert_eq!(rig.take_calls(), [Call::SetReading("ねこが".to_string())]);
+    rig.key(Key::Space);
+    assert_eq!(rig.take_calls(), [Call::Phrases(vec![])]);
+    rig.key(Key::Space); // looks up the phrase's candidates
+    assert_eq!(rig.take_calls(), [Call::PhraseCandidates(vec![(3, None)])]);
+    // Once per phrase: walking the list asks nothing.
+    rig.key(Key::Space);
+    rig.key(Key::Up);
+    assert_eq!(rig.take_calls(), []);
     rig.key(Key::Enter);
-    let calls = rig.take_calls();
-    // Whatever was looked up in between, the reading is put back before
-    // the commit, so that the host can pair the two.
-    assert_eq!(
-        calls,
-        [
-            Call::SetReading("ねこが".to_string()),
-            Call::Commit(rig.document.clone())
-        ]
-    );
+    // The host still has the whole reading, and pairs the commit with it.
+    assert_eq!(rig.take_calls(), [Call::Commit(rig.document.clone())]);
 }
 
 #[test]
@@ -246,7 +239,6 @@ fn escape_and_backspace_leave_a_conversion() {
         let mut rig = Rig::new();
         rig.type_keys("neko");
         rig.key(Key::Space);
-        rig.key(Key::Space); // the host's reading is now the segment's
         rig.key(key);
         assert_eq!(rig.preedit(), "ねこ");
         assert_eq!(rig.machine.phase(), Phase::Composing);
@@ -306,36 +298,31 @@ fn function_keys_write_kana() {
     assert_eq!(rig.preedit(), "[ねこ]");
     rig.key(Key::NonConvert);
     assert_eq!(rig.preedit(), "[ネコ]");
-    // The engine's candidates are still reachable from there.
+    // Nothing was converted yet: Space still does that.
+    assert!(rig.machine.candidates().is_none());
     rig.key(Key::Space);
-    assert!(rig.page().items.contains(&"猫".to_string()));
-    rig.key(Key::Escape);
+    assert_eq!(rig.preedit(), "[猫]");
+    assert!(rig.machine.candidates().is_none());
     rig.key(Key::Hiragana);
     rig.key(Key::Enter);
     assert_eq!(rig.document, "ねこ");
 
     // In a conversion they apply to the focused segment.
+    let mut rig = Rig::new();
     rig.type_keys("nekogasakanawo");
     rig.key(Key::Space);
     rig.key(Key::Right);
     rig.key(Key::Katakana);
     assert_eq!(rig.preedit(), "猫が|[サカナヲ]");
     rig.key(Key::Enter);
-    assert_eq!(rig.document, "ねこ猫がサカナヲ");
+    assert_eq!(rig.document, "猫がサカナヲ");
 }
 
 #[test]
 fn keys_the_composition_has_no_use_for() {
     let mut rig = Rig::new();
-    // Nothing composed: everything but characters passes.
-    for key in [
-        Key::Space,
-        Key::Enter,
-        Key::Left,
-        Key::Tab,
-        Key::Escape,
-        Key::Delete,
-    ] {
+    // Nothing composed: everything but characters and Space passes.
+    for key in [Key::Enter, Key::Left, Key::Tab, Key::Escape, Key::Delete] {
         assert!(!rig.key(key).eaten, "{key:?}");
     }
     assert!(!rig.key(Key::Modifier).eaten);
@@ -351,16 +338,17 @@ fn keys_the_composition_has_no_use_for() {
     };
     assert!(!rig.press(ctrl_c).eaten);
     assert!(!rig.press(alt_f).eaten);
-    assert_eq!(rig.document, " cf", "the rig's document types what passes");
-    rig.document.clear();
+    assert_eq!(rig.document, "");
 
     // While composing, and while converting: swallowed without effect,
     // except bare modifiers, unknown keys and Alt combinations.
     rig.type_keys("neko");
     for round in 0..2 {
         for key in [Key::Left, Key::Tab, Key::Delete, Key::Home] {
-            if round == 1 && key != Key::Tab && key != Key::Delete {
-                continue; // Left and Home move the focus in a conversion
+            if round == 1 && key != Key::Delete {
+                // In a conversion Left and Home move the focus, and Tab
+                // walks the candidates.
+                continue;
             }
             let out = rig.key(key);
             assert!(out.eaten && !out.changed, "{key:?}");
@@ -433,7 +421,8 @@ fn a_secure_field_gets_nothing_and_tells_nothing() {
     ] {
         assert!(!rig.key(key).eaten, "{key:?}");
     }
-    assert_eq!(rig.document, "hunter2 ");
+    // (The rig's document does what an application does with Backspace.)
+    assert_eq!(rig.document, "hunter2");
     assert_eq!(rig.preedit(), "");
     assert_eq!(rig.take_calls(), []);
     assert_eq!(rig.engine.questions, 0, "the engine was not even asked");
@@ -442,23 +431,6 @@ fn a_secure_field_gets_nothing_and_tells_nothing() {
     rig.machine.enter(Policy::Normal, &mut rig.engine);
     rig.type_keys("neko");
     assert_eq!(rig.preedit(), "ねこ");
-}
-
-#[test]
-fn a_private_field_composes_but_reports_no_commit() {
-    let mut rig = Rig::new();
-    rig.machine.enter(Policy::Private, &mut rig.engine);
-    rig.take_calls();
-    rig.type_keys("neko");
-    rig.key(Key::Space);
-    rig.key(Key::Enter);
-    assert_eq!(rig.document, "猫");
-    let calls = rig.take_calls();
-    assert!(
-        calls.iter().all(|call| !matches!(call, Call::Commit(_))),
-        "{calls:?}"
-    );
-    assert_eq!(calls.last(), Some(&Call::Cancel));
 }
 
 #[test]

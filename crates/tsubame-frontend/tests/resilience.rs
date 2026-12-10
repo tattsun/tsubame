@@ -186,7 +186,9 @@ fn a_host_that_dies_during_a_conversion() {
     rig.wait_for_retry();
     rig.key(Key::Space);
     assert!(rig.page().total > 3);
-    // Escape goes back to the kana, which the new host is then told.
+    // Escape closes the list, Escape again goes back to the kana, which
+    // the new host has been told.
+    rig.key(Key::Escape);
     rig.key(Key::Escape);
     rig.type_keys("sakana");
     rig.key(Key::Space);
@@ -238,10 +240,14 @@ fn a_request_the_host_refuses_changes_nothing() {
     let out = rig.key(Key::Char('k'));
     assert!(out.eaten && !out.changed);
     assert_eq!(rig.preedit(), "ね");
+    // Phrases refused: the best conversion as one phrase instead.
+    rig.take_calls();
     rig.engine.fail_next = Some(EngineError::Refused);
-    let out = rig.key(Key::Space);
-    assert!(out.eaten && !out.changed);
-    assert_eq!(rig.machine.phase(), Phase::Composing);
+    rig.key(Key::Space);
+    assert_eq!(rig.take_calls(), [Call::Phrases(vec![]), Call::Candidates]);
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    assert_eq!(rig.machine.preedit().unwrap().spans.len(), 1);
+    rig.key(Key::Escape);
     // The very first key of a composition, refused: no composition.
     rig.key(Key::Escape);
     rig.take_calls();
@@ -271,7 +277,7 @@ impl Rng {
 }
 
 fn random_event(rng: &mut Rng) -> KeyEvent {
-    const LETTERS: &[u8] = b"aiueoknstgbrmywh,.-12390NX";
+    const LETTERS: &[u8] = b"aiueoknstgbrmywhz,.-12390NX";
     const KEYS: &[Key] = &[
         Key::Space,
         Key::Space,
@@ -293,6 +299,9 @@ fn random_event(rng: &mut Rng) -> KeyEvent {
         Key::NonConvert,
         Key::Hiragana,
         Key::Katakana,
+        Key::HalfKatakana,
+        Key::FullAlphanumeric,
+        Key::HalfAlphanumeric,
         Key::ToggleMode,
         Key::ModeOn,
         Key::ModeOff,
@@ -312,18 +321,53 @@ fn random_event(rng: &mut Rng) -> KeyEvent {
     }
 }
 
-/// Random keys, a host that comes and goes, focus changes and compositions
-/// ended from outside. `Rig::press` checks on every key that the test and
-/// the key agree, that a key that was not eaten did nothing, and that the
-/// display is well formed; here the whole text is accounted for as well.
+/// Random keys, a host that comes and goes, focus changes, compositions
+/// ended from outside and updates pushed at any moment. `Rig::press`
+/// checks on every key that the test and the key agree, that a key that
+/// was not eaten did nothing, and that the display is well formed; here,
+/// that an update changes the display only where the machine said it was
+/// waiting for one.
 #[test]
 fn random_typing_with_a_host_that_comes_and_goes() {
-    for seed in 1..=12u64 {
+    for seed in 1..=16u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut rig = Rig::new();
+        // Every fourth run against a host that pushes updates of its own,
+        // every fifth against one that speaks version 1.
+        let mut rig = if seed % 4 == 0 {
+            Rig::with_updates(std::time::Duration::ZERO)
+        } else {
+            Rig::new()
+        };
+        rig.engine.version_1 = seed % 5 == 0;
         rig.engine.padding = (seed % 3) as usize * 7;
         for _ in 0..600 {
             match rng.below(100) {
+                7..=9 => {
+                    // An update for the reading as it is, with words that
+                    // may or may not be a split of it.
+                    let reading = "ねこがさかなをたべる";
+                    let cut = rng.below(4) as usize * 3;
+                    let (left, right) = reading.split_at(cut.min(reading.len()));
+                    rig.push_update(&[(left, "更"), (right, "新")]);
+                    if rng.below(3) == 0 {
+                        rig.push_update(&[]);
+                    }
+                }
+                10..=17 => {
+                    let waiting = rig.machine.wants_poll();
+                    let before = (rig.machine.preedit(), rig.machine.candidates());
+                    let phase = rig.machine.phase();
+                    let out = rig.machine.poll(&mut rig.engine);
+                    assert!(!out.eaten && out.commit.is_none() && !out.mode_changed);
+                    assert_eq!(rig.machine.phase(), phase);
+                    if !waiting {
+                        assert!(!out.changed, "an update nobody waited for was applied");
+                    }
+                    if !out.changed {
+                        assert_eq!(before, (rig.machine.preedit(), rig.machine.candidates()));
+                    }
+                    rig.check_display();
+                }
                 0..=2 => rig.engine.down = !rig.engine.down,
                 3 => {
                     rig.engine.fail_next = Some(if rng.below(2) == 0 {

@@ -2,10 +2,11 @@
 //!
 //! One [`Machine`] belongs to one place the user types into (on Windows:
 //! one text service instance, which serves one thread). It is driven by
-//! events — keys, focus changes, the application ending the composition —
-//! and answers each with an [`Outcome`]; what to display afterwards is read
-//! from [`Machine::preedit`] and [`Machine::candidates`]. It never touches
-//! a document, a window or the operating system.
+//! events — keys, focus changes, the application ending the composition,
+//! a timer tick — and answers each with an [`Outcome`]; what to display
+//! afterwards is read from [`Machine::preedit`] and
+//! [`Machine::candidates`]. It never touches a document, a window or the
+//! operating system.
 //!
 //! # The flow
 //!
@@ -21,10 +22,15 @@
 //!
 //! * **Composing**: the kana typed so far, plus the keys that do not form a
 //!   kana yet. Nothing is converted until the user asks.
-//! * **Converting**: the reading split into segments, each with a list of
-//!   candidates. One segment has the focus; Space and the arrow keys walk
-//!   its candidates, Left and Right move the focus. Segments cannot be
-//!   resized yet.
+//! * **Converting**: the reading split into phrases (文節) by the engine,
+//!   each with a list of candidates that is fetched when it is first
+//!   needed. One phrase has the focus; Space, Tab and the arrow keys walk
+//!   its candidates, Left and Right move the focus, Shift with Left or
+//!   Right makes the phrase shorter or longer, after which the engine
+//!   converts everything from that phrase on again.
+//!
+//! The keys, stage by stage, are in the table of `docs/windows-testing.md`,
+//! which the tests of this crate follow.
 //!
 //! # Eaten keys
 //!
@@ -54,14 +60,38 @@
 //!   them again, so nothing is lost; when the engine returns they are sent
 //!   to it together. Enter commits what is displayed. If the engine stays
 //!   away for more than [`MAX_UNSENT_KEYS`] keys, the text is committed as
-//!   it stands.
+//!   it stands;
+//! * a conversion that is on screen stays; what needs the engine (another
+//!   phrase's candidates, resizing) does nothing until it is back.
+//!
+//! # What the engine is told, and what it is not
+//!
+//! * In a place with [`Policy::Disabled`] (a password field) nothing is
+//!   sent at all.
+//! * In a place with [`Policy::Private`] the connection is put into the
+//!   protocol's *secure input* before the first key, and taken out of it
+//!   before the first key somewhere else. The host then keeps nothing of
+//!   what is committed. A host that does not know the setting (protocol
+//!   version 1) is told that each composition was abandoned instead.
+//! * A commit that the user takes back at once is taken back on the host
+//!   too (`UNDO_COMMIT`), so that a slip does not teach it anything; see
+//!   [`Machine::key_passed`].
+//!
+//! # Pushed updates
+//!
+//! The host may push better candidates for a reading it has already
+//! answered. [`Machine::poll`] applies one to a conversion on screen only
+//! while the user has done nothing to that conversion: no candidate
+//! chosen, no focus moved, nothing resized. From the first such key on,
+//! nothing the user sees is replaced. While typing (before Space) updates
+//! are not looked at: live conversion is not built here.
 
 use std::fmt;
 
-use tsubame_ipc::proto::{Candidate, Composition, Want};
+use tsubame_ipc::proto::{Candidate, Composition, FixedPhrase, Phrase, Update, Want};
 
 use crate::engine::{Engine, EngineError};
-use crate::kana::{Script, script, to_katakana};
+use crate::kana::{letter_cases, to_full_width_ascii, to_half_width, to_katakana};
 use crate::key::{Key, KeyEvent};
 use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle};
 
@@ -72,8 +102,16 @@ pub const PAGE_SIZE: usize = 9;
 /// it is committed as it stands.
 pub const MAX_UNSENT_KEYS: usize = 24;
 
-/// Candidates requested for a segment.
-const SEGMENT_CANDIDATES: u8 = 64;
+/// Candidates requested for a phrase.
+const PHRASE_CANDIDATES: u8 = 64;
+
+/// Most phrases a request may pin (the protocol's limit).
+const MAX_FIXED: usize = 1024;
+
+/// What Space types when nothing is being composed in Japanese input: the
+/// full-width space. Shift+Space is left to the application, which types
+/// the ordinary one.
+const FULL_WIDTH_SPACE: &str = "\u{3000}";
 
 /// What may be done in the place that has the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,9 +119,8 @@ pub enum Policy {
     /// An ordinary text field.
     Normal,
     /// A field whose contents should leave no trace (a private browsing
-    /// window): composition works, but the engine is told that the
-    /// composition was abandoned rather than what was committed, so that it
-    /// has nothing to learn from.
+    /// window): composition works as usual, and the engine is told to keep
+    /// nothing of what is committed (the protocol's secure input).
     Private,
     /// A password field, or a place that accepts no text: nothing is
     /// composed, no key is eaten, and nothing is sent to the engine.
@@ -129,6 +166,53 @@ impl fmt::Debug for Outcome {
     }
 }
 
+/// Things a machine has done, for diagnostics. Counts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Pushed updates that replaced a conversion on screen.
+    pub updates_applied: u32,
+    /// Pushed updates that arrived for a conversion on screen and changed
+    /// nothing: the user had already worked on it, or it said the same.
+    pub updates_ignored: u32,
+    /// Commits taken back on the host because the user took them back.
+    pub commits_undone: u32,
+    /// Phrases made shorter or longer.
+    pub resizes: u32,
+}
+
+/// The keys that produced a stretch of kana.
+#[derive(Clone, PartialEq, Eq)]
+struct Chunk {
+    /// The keys as typed; empty if they are no longer known (part of the
+    /// kana they produced was deleted).
+    keys: String,
+    /// How many characters of kana they produced.
+    kana: usize,
+}
+
+/// How a composition changed, for keeping track of the typed keys.
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    /// These keys were typed.
+    Typed(&'a str),
+    /// The last key or kana was deleted.
+    Erased,
+    /// Nothing was typed: the host caught up with what it had missed.
+    CaughtUp,
+}
+
+fn count(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// The characters `from..to` of `text`; less if it is shorter.
+fn slice(text: &str, from: usize, to: usize) -> String {
+    text.chars()
+        .skip(from)
+        .take(to.saturating_sub(from))
+        .collect()
+}
+
 /// What has been typed and not converted.
 #[derive(Clone, PartialEq, Eq, Default)]
 struct Typing {
@@ -139,9 +223,13 @@ struct Typing {
     /// What would be converted: the kana and the pending keys resolved as
     /// far as they can be.
     reading: String,
-    /// The host's revision of this reading, if the host has it. Pushed
-    /// updates (live conversion, later) are matched against it.
-    revision: Option<u32>,
+    /// The connection that has this reading and the host's revision of it
+    /// there, if the host has it. Pushed updates are matched against it.
+    revision: Option<(u64, u32)>,
+    /// The typed keys behind `kana`, in order (F9 and F10 write them).
+    chunks: Vec<Chunk>,
+    /// The typed keys behind `pending`.
+    loose: String,
 }
 
 impl Typing {
@@ -153,11 +241,80 @@ impl Typing {
         format!("{}{}", self.kana, self.pending)
     }
 
-    fn adopt(&mut self, composition: Composition) {
+    /// Takes over what the host says the composition is now.
+    fn adopt(&mut self, composition: Composition, connection: Option<u64>, change: Change<'_>) {
+        let before = count(&self.kana);
+        let after = count(&composition.kana);
+        let pending = count(&composition.pending);
+        if let Change::Typed(keys) = change {
+            self.loose.push_str(keys);
+        }
+        if after > before {
+            // The keys that are no longer pending are the ones that made
+            // the new kana.
+            let used = count(&self.loose).saturating_sub(pending);
+            let keys = slice(&self.loose, 0, used);
+            self.loose = slice(&self.loose, used, usize::MAX);
+            self.chunks.push(Chunk {
+                keys,
+                kana: after - before,
+            });
+        } else {
+            self.forget_kana(before - after);
+        }
+        let loose = count(&self.loose);
+        if loose > pending {
+            self.loose = match change {
+                // Deleting takes the last key away.
+                Change::Erased => slice(&self.loose, 0, pending),
+                _ => slice(&self.loose, loose - pending, usize::MAX),
+            };
+        } else if loose < pending {
+            // Pending keys we did not see typed: what the host shows is
+            // all there is to know about them.
+            self.loose.clone_from(&composition.pending);
+        }
         self.kana = composition.kana;
         self.pending = composition.pending;
         self.reading = composition.reading;
-        self.revision = Some(composition.revision);
+        self.revision = connection.map(|connection| (connection, composition.revision));
+    }
+
+    /// Drops the record of the keys behind the last `chars` kana.
+    fn forget_kana(&mut self, mut chars: usize) {
+        while chars > 0 {
+            let Some(last) = self.chunks.last_mut() else {
+                return;
+            };
+            if last.kana <= chars {
+                chars -= last.kana;
+                self.chunks.pop();
+            } else {
+                // Which of its keys made the kana that are left cannot be
+                // told any more.
+                last.kana -= chars;
+                last.keys.clear();
+                chars = 0;
+            }
+        }
+    }
+
+    /// Appends a key the host has not seen.
+    fn type_locally(&mut self, c: char) {
+        self.pending.push(c);
+        self.loose.push(c);
+        self.changed_locally();
+    }
+
+    /// What the host does for a backspace: the last pending key goes, or
+    /// else the last kana.
+    fn erase_locally(&mut self) {
+        if self.pending.pop().is_some() {
+            self.loose.pop();
+        } else if self.kana.pop().is_some() {
+            self.forget_kana(1);
+        }
+        self.changed_locally();
     }
 
     /// Brings `reading` up to date after a change the host did not make.
@@ -171,9 +328,44 @@ impl Typing {
             pending => pending,
         });
     }
+
+    /// The keys that were typed for the characters `from..to` of the
+    /// reading. Where they are not known (a kana produced together with
+    /// one that is outside the range, or with one that was deleted), the
+    /// reading itself stands in.
+    fn keys_of(&self, from: usize, to: usize) -> String {
+        let mut out = String::new();
+        let mut at = 0;
+        for chunk in &self.chunks {
+            let end = at + chunk.kana;
+            if end > from && at < to {
+                if at >= from && end <= to && !chunk.keys.is_empty() {
+                    out.push_str(&chunk.keys);
+                } else {
+                    out.push_str(&slice(&self.reading, at.max(from), end.min(to)));
+                }
+            }
+            at = end;
+        }
+        // What follows the kana with known keys: kana without a record (a
+        // host that was caught up), then what the pending keys resolve to.
+        let kana = count(&self.kana).max(at);
+        if kana > at && kana > from && at < to {
+            out.push_str(&slice(&self.reading, at.max(from), kana.min(to)));
+        }
+        let total = count(&self.reading);
+        if to > kana && total > kana {
+            if from <= kana && to >= total && !self.loose.is_empty() {
+                out.push_str(&self.loose);
+            } else {
+                out.push_str(&slice(&self.reading, kana.max(from), to));
+            }
+        }
+        out
+    }
 }
 
-/// One segment of a conversion.
+/// One phrase of a conversion.
 #[derive(Clone, PartialEq, Eq)]
 struct Segment {
     reading: String,
@@ -195,7 +387,14 @@ impl Segment {
     }
 
     fn text(&self) -> &str {
-        &self.candidates[self.selected]
+        self.candidates
+            .get(self.selected)
+            .or(self.candidates.first())
+            .map_or("", String::as_str)
+    }
+
+    fn chars(&self) -> usize {
+        count(&self.reading)
     }
 
     /// Makes `text` a candidate if it is not one, and returns its index.
@@ -211,22 +410,89 @@ impl Segment {
             }
         }
     }
+
+    fn fixed(&self, with_text: bool) -> FixedPhrase {
+        FixedPhrase {
+            chars: u16::try_from(self.chars()).unwrap_or(u16::MAX),
+            text: with_text.then(|| self.text().to_string()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct Conversion {
     /// What was typed, to return to on Escape.
     typing: Typing,
-    /// Never empty.
+    /// Never empty; their readings, in order, are the reading.
     segments: Vec<Segment>,
+    /// Which segment has the focus; always a valid index.
     focus: usize,
-    /// Whether the candidate window is open.
-    listing: bool,
+    /// `Some` while the candidate window is open: the candidate the
+    /// focused segment had when it opened, which Escape goes back to.
+    listing: Option<usize>,
+    /// The user has done something to this conversion. From then on no
+    /// pushed update changes it.
+    touched: bool,
+    /// The whole reading written out by a function key, not converted by
+    /// the engine: Space converts it.
+    plain: bool,
+    /// The host may still push something for this conversion.
+    awaiting: bool,
 }
 
 impl Conversion {
     fn text(&self) -> String {
         self.segments.iter().map(Segment::text).collect()
+    }
+
+    /// The segment that has the focus.
+    fn focused(&mut self) -> Option<&mut Segment> {
+        self.segments.get_mut(self.focus)
+    }
+
+    /// Where the focused segment starts and ends, in characters of the
+    /// reading.
+    fn focus_range(&self) -> (usize, usize) {
+        let start: usize = self
+            .segments
+            .iter()
+            .take(self.focus)
+            .map(Segment::chars)
+            .sum();
+        let len = self.segments.get(self.focus).map_or(0, Segment::chars);
+        (start, start + len)
+    }
+
+    /// The segments before the focus as pinned phrases, then the focused
+    /// one with `chars` characters and no text. `None` if that is more
+    /// than a request can carry.
+    fn pins(&self, chars: usize, with_text: bool) -> Option<Vec<FixedPhrase>> {
+        if self.focus >= MAX_FIXED {
+            return None;
+        }
+        let mut fixed: Vec<FixedPhrase> = self
+            .segments
+            .iter()
+            .take(self.focus)
+            .map(|segment| segment.fixed(with_text))
+            .collect();
+        fixed.push(FixedPhrase {
+            chars: u16::try_from(chars).ok()?,
+            text: None,
+        });
+        Some(fixed)
+    }
+
+    /// Whether the segments still add up to the reading.
+    fn adds_up(&self) -> bool {
+        !self.segments.is_empty()
+            && self.focus < self.segments.len()
+            && self
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<String>()
+                == self.typing.reading
     }
 }
 
@@ -235,6 +501,26 @@ enum State {
     Idle,
     Composing(Typing),
     Converting(Conversion),
+}
+
+/// What the host has been told about secure input on a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Secure {
+    connection: u64,
+    on: bool,
+    /// False for a host that does not know the setting.
+    supported: bool,
+}
+
+/// A commit that can still be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Undo {
+    /// The connection that was told.
+    connection: u64,
+    /// Characters committed.
+    total: usize,
+    /// How many of them have not been deleted again.
+    left: usize,
 }
 
 /// The state of one composition context. See the module documentation.
@@ -252,6 +538,9 @@ pub struct Machine {
     synced: Option<u64>,
     /// The host's left context is from another document.
     stale_context: bool,
+    secure: Option<Secure>,
+    undo: Option<Undo>,
+    stats: Stats,
 }
 
 impl fmt::Debug for Machine {
@@ -293,6 +582,9 @@ impl Machine {
             state: State::Idle,
             synced: None,
             stale_context: false,
+            secure: None,
+            undo: None,
+            stats: Stats::default(),
         }
     }
 
@@ -318,6 +610,11 @@ impl Machine {
     /// Whether the engine could convert when last asked.
     pub fn engine_available(&self) -> bool {
         self.engine_ok
+    }
+
+    /// Counts of what the machine has done.
+    pub fn stats(&self) -> Stats {
+        self.stats
     }
 
     /// The composition text to display, if a composition is in progress.
@@ -350,14 +647,12 @@ impl Machine {
         let State::Converting(conversion) = &self.state else {
             return None;
         };
-        if !conversion.listing {
-            return None;
-        }
-        let segment = &conversion.segments[conversion.focus];
+        conversion.listing?;
+        let segment = conversion.segments.get(conversion.focus)?;
         let first = segment.selected / PAGE_SIZE * PAGE_SIZE;
         let last = (first + PAGE_SIZE).min(segment.candidates.len());
         Some(CandidatePage {
-            items: segment.candidates[first..last].to_vec(),
+            items: segment.candidates.get(first..last)?.to_vec(),
             selected: segment.selected - first,
             position: segment.selected + 1,
             total: segment.candidates.len(),
@@ -379,9 +674,18 @@ impl Machine {
             return false;
         }
         match &self.state {
-            // Only a key that starts a composition, and only if there is an
-            // engine to compose with.
-            State::Idle => matches!(event.key, Key::Char(_)) && !event.ctrl && self.engine_ok,
+            // Only a key that starts a composition, or the space bar, and
+            // only if there is an engine to compose with: without one the
+            // user is typing direct input, spaces included.
+            State::Idle => {
+                !event.ctrl
+                    && self.engine_ok
+                    && match event.key {
+                        Key::Char(_) => true,
+                        Key::Space => !event.shift,
+                        _ => false,
+                    }
+            }
             // With a composition on screen every key is ours: one that
             // reached the application would act on a document that has
             // unfinished text in it.
@@ -396,6 +700,8 @@ impl Machine {
             return out;
         }
         out.eaten = true;
+        // Whatever was committed last, this key is not taking it back.
+        self.undo = None;
         match event.key {
             Key::ToggleMode => self.switch_mode(!self.open, engine, &mut out),
             Key::ModeOn => self.switch_mode(true, engine, &mut out),
@@ -423,6 +729,68 @@ impl Machine {
         }
     }
 
+    /// A key press that was not consumed has gone to the application.
+    ///
+    /// This is how the machine notices that the user takes back what they
+    /// have just committed: Ctrl+Z as the very next key, or as many
+    /// Backspaces in a row as the commit had characters. The host is then
+    /// told to take the commit back as well (`UNDO_COMMIT`), so that what
+    /// the commit taught it is unlearned. Any other key ends the chance;
+    /// modifiers on their own do not count as keys.
+    pub fn key_passed(&mut self, event: &KeyEvent, engine: &mut dyn Engine) {
+        let Some(mut undo) = self.undo else {
+            return;
+        };
+        let taken_back = match event.key {
+            Key::Modifier => return,
+            Key::Backspace if !event.ctrl && !event.alt => {
+                undo.left = undo.left.saturating_sub(1);
+                undo.left == 0
+            }
+            Key::Char('z' | 'Z') if event.ctrl && !event.alt && !event.shift => {
+                if undo.left != undo.total {
+                    // Part of it is deleted already; what the application
+                    // undoes now is that deletion.
+                    self.undo = None;
+                    return;
+                }
+                true
+            }
+            _ => {
+                self.undo = None;
+                return;
+            }
+        };
+        if !taken_back {
+            self.undo = Some(undo);
+            return;
+        }
+        self.undo = None;
+        if engine.connection() == Some(undo.connection) && engine.undo_commit().is_ok() {
+            self.stats.commits_undone += 1;
+        }
+    }
+
+    /// Whether [`Machine::poll`] has something to wait for: a conversion on
+    /// screen that the user has not worked on, for which the host may still
+    /// push a better answer.
+    pub fn wants_poll(&self) -> bool {
+        matches!(&self.state, State::Converting(conversion)
+            if conversion.awaiting && !conversion.touched)
+    }
+
+    /// Looks for a pushed update, without waiting, and applies it to the
+    /// conversion on screen if the user has not worked on that conversion.
+    /// Call it from a timer while [`Machine::wants_poll`] holds. Outside a
+    /// conversion it does nothing, and takes nothing from the engine.
+    pub fn poll(&mut self, engine: &mut dyn Engine) -> Outcome {
+        let mut out = Outcome::default();
+        if let State::Converting(conversion) = &mut self.state {
+            Self::take_update(&mut self.stats, self.synced, conversion, engine, &mut out);
+        }
+        out
+    }
+
     /// The focus has moved to another place to type, with this policy. Any
     /// composition should have been finished first ([`Machine::finish`],
     /// applied to the place that lost the focus); one that is still there
@@ -436,6 +804,7 @@ impl Machine {
         }
         self.policy = policy;
         self.stale_context = true;
+        self.undo = None;
         if policy != Policy::Disabled {
             self.engine_ok = engine.ready();
         }
@@ -468,6 +837,8 @@ impl Machine {
             }
         };
         self.tell_committed(&text, engine);
+        // Where the cursor is now is anybody's guess: nothing to take back.
+        self.undo = None;
         out.changed = true;
         out
     }
@@ -500,13 +871,14 @@ impl Machine {
     // -- Idle ---------------------------------------------------------------
 
     fn key_idle(&mut self, event: &KeyEvent, engine: &mut dyn Engine, out: &mut Outcome) -> State {
-        let Key::Char(c) = event.key else {
-            return State::Idle;
-        };
-        if self.stale_context && engine.set_left_context("").is_ok() {
-            self.stale_context = false;
+        match event.key {
+            Key::Char(c) => self.type_char(Typing::default(), c, engine, out),
+            Key::Space => {
+                out.add_commit(FULL_WIDTH_SPACE);
+                State::Idle
+            }
+            _ => State::Idle,
         }
-        self.type_char(Typing::default(), c, engine, out)
     }
 
     // -- Composing ----------------------------------------------------------
@@ -518,25 +890,22 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        if event.ctrl {
-            // No shortcuts inside a composition yet; the key is swallowed
-            // so that it does not act on the document underneath.
+        if event.ctrl && matches!(event.key, Key::Char(_) | Key::Space) {
+            // No shortcuts inside a composition; the key is swallowed so
+            // that it does not act on the document underneath.
             return State::Composing(typing);
         }
         match event.key {
             Key::Char(c) => self.type_char(typing, c, engine, out),
             Key::Backspace => {
-                match self.with_engine(&mut typing, engine, |engine| engine.backspace(Want::NONE)) {
-                    Ok(composition) => typing.adopt(composition),
-                    Err(EngineError::Refused) => {}
+                let erased =
+                    self.with_engine(&mut typing, engine, |engine| engine.backspace(Want::NONE));
+                match erased {
+                    Ok(composition) => typing.adopt(composition, self.synced, Change::Erased),
+                    Err(EngineError::Refused | EngineError::Unsupported) => {}
                     Err(EngineError::Unavailable) => {
                         self.engine_ok = false;
-                        // What the host would have done: the last pending
-                        // key, or else the last kana.
-                        if typing.pending.pop().is_none() {
-                            typing.kana.pop();
-                        }
-                        typing.changed_locally();
+                        typing.erase_locally();
                     }
                 }
                 out.changed = true;
@@ -556,10 +925,32 @@ impl Machine {
                 State::Idle
             }
             Key::Space | Key::Convert => self.convert(typing, engine, out),
-            Key::Hiragana => self.convert_to_kana(typing, false, out),
-            Key::Katakana | Key::NonConvert => self.convert_to_kana(typing, true, out),
-            // Moving the cursor inside the composition is not supported
-            // yet; the keys are swallowed.
+            Key::Hiragana
+            | Key::Katakana
+            | Key::HalfKatakana
+            | Key::FullAlphanumeric
+            | Key::HalfAlphanumeric
+            | Key::NonConvert => {
+                // The whole reading written another way, as a conversion
+                // of one phrase. Needs no engine.
+                let reading = typing.reading.clone();
+                let keys = typing.keys_of(0, count(&reading));
+                let mut segment = Segment::new(reading.clone(), reading.clone());
+                segment.selected = segment.offer(rewritten(event.key, &reading, &keys, &reading));
+                out.changed = true;
+                State::Converting(Conversion {
+                    typing,
+                    segments: vec![segment],
+                    focus: 0,
+                    listing: None,
+                    touched: true,
+                    plain: true,
+                    awaiting: false,
+                })
+            }
+            // Moving the cursor inside the composition is not supported,
+            // and there are no predictions for Tab to pick from: the keys
+            // are swallowed.
             _ => State::Composing(typing),
         }
     }
@@ -576,11 +967,11 @@ impl Machine {
         let keys: &str = c.encode_utf8(&mut buffer);
         match self.with_engine(&mut typing, engine, |engine| engine.input(keys, Want::NONE)) {
             Ok(composition) => {
-                typing.adopt(composition);
+                typing.adopt(composition, self.synced, Change::Typed(keys));
                 out.changed = true;
             }
             // A limit of the composition: the key is dropped.
-            Err(EngineError::Refused) => {}
+            Err(EngineError::Refused | EngineError::Unsupported) => {}
             Err(EngineError::Unavailable) => {
                 self.engine_ok = false;
                 if typing.is_empty() {
@@ -589,14 +980,13 @@ impl Machine {
                     out.add_commit(keys);
                     return State::Idle;
                 }
-                if typing.pending.chars().count() >= MAX_UNSENT_KEYS {
+                if count(&typing.pending) >= MAX_UNSENT_KEYS {
                     let mut text = typing.display();
                     text.push(c);
                     out.add_commit(&text);
                     return State::Idle;
                 }
-                typing.pending.push(c);
-                typing.changed_locally();
+                typing.type_locally(c);
                 out.changed = true;
             }
         }
@@ -607,46 +997,57 @@ impl Machine {
         }
     }
 
-    /// Space: asks the engine to convert the reading.
+    /// Space: asks the engine to convert the reading into phrases.
     fn convert(&mut self, mut typing: Typing, engine: &mut dyn Engine, out: &mut Outcome) -> State {
-        let want = Want::BEST.with_segments();
-        match self.with_engine(&mut typing, engine, |engine| engine.candidates(want, "")) {
-            Ok(list) => {
-                let segments = segments_of(list.candidates.first(), &typing.reading);
-                out.changed = true;
-                State::Converting(Conversion {
-                    typing,
-                    segments,
-                    focus: 0,
-                    listing: false,
-                })
-            }
+        let asked = self.with_engine(&mut typing, engine, |engine| engine.phrases(&[]));
+        let segments = match asked {
+            Ok(list) => segments_from(list.phrases, &typing.reading)
+                .filter(|_| list.found)
+                // No phrases for this reading (it is not kana, for one):
+                // it is shown as typed and can still be committed.
+                .unwrap_or_else(|| whole(&typing.reading, None)),
             Err(EngineError::Unavailable) => {
                 // No conversion without the engine; the kana stay as they
                 // are and Enter still commits them.
                 self.engine_ok = false;
                 out.changed = true;
-                State::Composing(typing)
+                return State::Composing(typing);
             }
-            Err(EngineError::Refused) => State::Composing(typing),
-        }
-    }
-
-    /// F6 and F7: the whole reading as kana, as a conversion of one
-    /// segment. Needs no engine.
-    fn convert_to_kana(&mut self, typing: Typing, katakana: bool, out: &mut Outcome) -> State {
-        let reading = typing.reading.clone();
-        let mut segment = Segment::new(reading.clone(), reading);
-        if katakana {
-            segment.selected = segment.offer(to_katakana(&segment.reading));
-        }
+            // A host that has no phrases (protocol version 1), or more
+            // phrases than a reply can carry: the best conversion as one
+            // phrase.
+            Err(EngineError::Unsupported | EngineError::Refused) => {
+                let best = self.with_engine(&mut typing, engine, |engine| {
+                    engine.candidates(Want::BEST, "")
+                });
+                match best {
+                    Ok(list) => whole(&typing.reading, list.candidates.first()),
+                    Err(EngineError::Unavailable) => {
+                        self.engine_ok = false;
+                        out.changed = true;
+                        return State::Composing(typing);
+                    }
+                    Err(_) => {
+                        out.changed = true;
+                        return State::Composing(typing);
+                    }
+                }
+            }
+        };
         out.changed = true;
-        State::Converting(Conversion {
+        let mut conversion = Conversion {
             typing,
-            segments: vec![segment],
+            segments,
             focus: 0,
-            listing: false,
-        })
+            listing: None,
+            touched: false,
+            plain: false,
+            awaiting: true,
+        };
+        // A better answer that arrived while the user was still typing
+        // this reading is used from the start.
+        Self::take_update(&mut self.stats, self.synced, &mut conversion, engine, out);
+        State::Converting(conversion)
     }
 
     // -- Converting ---------------------------------------------------------
@@ -658,12 +1059,17 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
-        if event.ctrl {
+        if event.ctrl && matches!(event.key, Key::Char(_) | Key::Space) {
             return State::Converting(conversion);
         }
-        let last = conversion.segments.len() - 1;
+        let last = conversion.segments.len().saturating_sub(1);
         match event.key {
-            Key::Space | Key::Convert => {
+            Key::Space | Key::Convert if conversion.plain => {
+                // What a function key wrote out is converted for real.
+                out.changed = true;
+                return self.convert(conversion.typing, engine, out);
+            }
+            Key::Space | Key::Convert | Key::Tab => {
                 let step = if event.shift { -1 } else { 1 };
                 self.step(&mut conversion, step, engine, out);
             }
@@ -671,47 +1077,62 @@ impl Machine {
             Key::Up => self.step(&mut conversion, -1, engine, out),
             Key::PageDown => self.turn_page(&mut conversion, 1, engine, out),
             Key::PageUp => self.turn_page(&mut conversion, -1, engine, out),
-            // Shift with an arrow would resize the segment; not yet.
-            Key::Left if !event.shift => {
-                move_focus(&mut conversion, |focus| focus.saturating_sub(1), out)
-            }
-            Key::Right if !event.shift => {
-                move_focus(&mut conversion, |focus| (focus + 1).min(last), out);
-            }
+            Key::Left if event.shift => self.resize(&mut conversion, -1, engine, out),
+            Key::Right if event.shift => self.resize(&mut conversion, 1, engine, out),
+            Key::Left => move_focus(&mut conversion, |focus| focus.saturating_sub(1), out),
+            Key::Right => move_focus(&mut conversion, |focus| (focus + 1).min(last), out),
             Key::Home => move_focus(&mut conversion, |_| 0, out),
             Key::End => move_focus(&mut conversion, |_| last, out),
-            Key::Hiragana | Key::Katakana | Key::NonConvert => {
-                let segment = &mut conversion.segments[conversion.focus];
-                let kana = if event.key == Key::Hiragana {
-                    segment.reading.clone()
-                } else {
-                    to_katakana(&segment.reading)
-                };
-                segment.selected = segment.offer(kana);
-                out.changed = true;
+            Key::Hiragana
+            | Key::Katakana
+            | Key::HalfKatakana
+            | Key::FullAlphanumeric
+            | Key::HalfAlphanumeric
+            | Key::NonConvert => {
+                let (from, to) = conversion.focus_range();
+                let keys = conversion.typing.keys_of(from, to);
+                if let Some(segment) = conversion.focused() {
+                    let text = rewritten(event.key, &segment.reading, &keys, segment.text());
+                    segment.selected = segment.offer(text);
+                    conversion.touched = true;
+                    out.changed = true;
+                }
             }
             Key::Enter => {
                 self.commit_conversion(conversion, engine, out);
                 return State::Idle;
+            }
+            Key::Escape if conversion.listing.is_some() => {
+                // The first level: the list closes and the phrase is
+                // written as it was before the list was opened.
+                let before = conversion.listing.take();
+                if let (Some(segment), Some(before)) = (conversion.focused(), before)
+                    && before < segment.candidates.len()
+                {
+                    segment.selected = before;
+                }
+                out.changed = true;
             }
             Key::Escape | Key::Backspace => {
                 out.changed = true;
                 return State::Composing(conversion.typing);
             }
             Key::Char(c) => {
-                if conversion.listing
+                if conversion.listing.is_some()
                     && let Some(digit) = c.to_digit(10)
                     && digit >= 1
                 {
                     // Picks from the page on screen; a digit with nothing
                     // behind it does nothing.
-                    let segment = &mut conversion.segments[conversion.focus];
-                    let index = segment.selected / PAGE_SIZE * PAGE_SIZE + digit as usize - 1;
-                    if index < segment.candidates.len() {
-                        segment.selected = index;
-                        conversion.listing = false;
-                        conversion.focus = (conversion.focus + 1).min(last);
-                        out.changed = true;
+                    if let Some(segment) = conversion.focused() {
+                        let index = segment.selected / PAGE_SIZE * PAGE_SIZE + digit as usize - 1;
+                        if index < segment.candidates.len() {
+                            segment.selected = index;
+                            conversion.listing = None;
+                            conversion.focus = (conversion.focus + 1).min(last);
+                            conversion.touched = true;
+                            out.changed = true;
+                        }
                     }
                 } else {
                     // Typing on accepts the conversion and starts the next
@@ -734,11 +1155,15 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) {
-        self.load_candidates(&mut conversion.segments[conversion.focus], engine);
-        let segment = &mut conversion.segments[conversion.focus];
-        let count = segment.candidates.len() as isize;
-        segment.selected = (segment.selected as isize + by).rem_euclid(count) as usize;
-        conversion.listing = true;
+        self.load_candidates(conversion, engine);
+        let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
+            return;
+        };
+        let before = segment.selected;
+        let total = segment.candidates.len().max(1) as isize;
+        segment.selected = (segment.selected as isize + by).rem_euclid(total) as usize;
+        conversion.listing.get_or_insert(before);
+        conversion.touched = true;
         out.changed = true;
     }
 
@@ -751,43 +1176,162 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) {
-        self.load_candidates(&mut conversion.segments[conversion.focus], engine);
-        let segment = &mut conversion.segments[conversion.focus];
+        self.load_candidates(conversion, engine);
+        let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
+            return;
+        };
+        let before = segment.selected;
         let page = (segment.selected / PAGE_SIZE) as isize + by;
         if page >= 0 && (page as usize) * PAGE_SIZE < segment.candidates.len() {
             segment.selected = page as usize * PAGE_SIZE;
         }
-        conversion.listing = true;
+        conversion.listing.get_or_insert(before);
+        conversion.touched = true;
         out.changed = true;
     }
 
-    /// Asks the engine for the ways to write a segment, once.
-    ///
-    /// The protocol has no request for "candidates of this other reading",
-    /// so the segment's reading is made the reading of the connection for a
-    /// moment. The composition the host had is put back before anything
-    /// builds on it again ([`Machine::synchronise`]).
-    fn load_candidates(&mut self, segment: &mut Segment, engine: &mut dyn Engine) {
+    /// Asks the engine for the ways to write the focused segment, once.
+    /// The phrases before it are sent along as they are shown: they are
+    /// the context the candidates are ranked in.
+    fn load_candidates(&mut self, conversion: &mut Conversion, engine: &mut dyn Engine) {
+        let Some(segment) = conversion.segments.get(conversion.focus) else {
+            return;
+        };
         if segment.complete {
             return;
         }
-        if engine.connection().is_some() {
-            self.synced = None;
-            match engine.set_reading(&segment.reading, Want::top(SEGMENT_CANDIDATES)) {
-                Ok(composition) => {
-                    for candidate in composition.candidates {
-                        segment.offer(candidate.text);
-                    }
-                    segment.complete = true;
+        let chars = segment.chars();
+        let kana = [segment.reading.clone(), to_katakana(&segment.reading)];
+        let alone = conversion.segments.len() == 1;
+        let mut found: Vec<String> = Vec::new();
+        let mut complete = true;
+        // With the texts before it as shown. A host that cannot spell one
+        // of them (a phrase written out by a function key) answers with
+        // the kana alone; it is then asked with their lengths only.
+        for with_text in [true, false] {
+            let Some(fixed) = conversion.pins(chars, with_text) else {
+                break;
+            };
+            let asked = self.with_engine(&mut conversion.typing, engine, |engine| {
+                engine.phrase_candidates(&fixed, PHRASE_CANDIDATES)
+            });
+            match asked {
+                Ok(texts)
+                    if with_text
+                        && conversion.focus > 0
+                        && texts.iter().all(|text| kana.contains(text)) =>
+                {
+                    found = texts;
                 }
-                Err(EngineError::Refused) => segment.complete = true,
+                Ok(texts) => {
+                    found = texts;
+                    break;
+                }
+                // A host without phrases shows one, the whole reading,
+                // whose candidates it does have.
+                Err(EngineError::Unsupported) if alone => {
+                    let asked = self.with_engine(&mut conversion.typing, engine, |engine| {
+                        engine.candidates(Want::top(PHRASE_CANDIDATES), "")
+                    });
+                    match asked {
+                        Ok(list) => found = list.candidates.into_iter().map(|c| c.text).collect(),
+                        Err(EngineError::Unavailable) => {
+                            self.engine_ok = false;
+                            complete = false;
+                        }
+                        Err(_) => {}
+                    }
+                    break;
+                }
+                Err(EngineError::Unsupported | EngineError::Refused) => break,
                 // Asked again the next time the list is opened.
-                Err(EngineError::Unavailable) => self.engine_ok = false,
+                Err(EngineError::Unavailable) => {
+                    self.engine_ok = false;
+                    complete = false;
+                    break;
+                }
             }
         }
+        if !conversion.adds_up() {
+            // Catching a new host up changed the reading under the
+            // conversion. It should not; if it does, what it offers is for
+            // another reading.
+            found.clear();
+        }
+        let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
+            return;
+        };
+        for text in found {
+            segment.offer(text);
+        }
+        segment.complete = complete;
         // Always on offer, engine or not: the reading itself, both ways.
         segment.offer(segment.reading.clone());
         segment.offer(to_katakana(&segment.reading));
+    }
+
+    /// Shift with an arrow: makes the focused phrase one character shorter
+    /// or longer. The phrases before it stay as they are; the engine
+    /// converts the rest again.
+    fn resize(
+        &mut self,
+        conversion: &mut Conversion,
+        by: isize,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        conversion.touched = true;
+        let (start, end) = conversion.focus_range();
+        let total = count(&conversion.typing.reading);
+        let Some(chars) = (end - start).checked_add_signed(by) else {
+            return;
+        };
+        if chars < 1 || start + chars > total {
+            return;
+        }
+        for with_text in [true, false] {
+            let Some(fixed) = conversion.pins(chars, with_text) else {
+                return;
+            };
+            let asked = self.with_engine(&mut conversion.typing, engine, |engine| {
+                engine.phrases(&fixed)
+            });
+            let phrases = match asked {
+                Ok(list) if list.found => list.phrases,
+                // Not with these spellings in front; perhaps without.
+                Ok(_) => continue,
+                Err(EngineError::Unavailable) => {
+                    self.engine_ok = false;
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(mut segments) = segments_from(phrases, &conversion.typing.reading) else {
+                return;
+            };
+            // The reply must keep what was pinned: the same phrases in
+            // front, and the resized one as long as asked.
+            let kept = segments
+                .iter()
+                .zip(&conversion.segments)
+                .take(conversion.focus)
+                .all(|(new, old)| new.reading == old.reading);
+            let resized = segments
+                .get(conversion.focus)
+                .is_some_and(|segment| segment.chars() == chars);
+            if !kept || !resized || !conversion.adds_up() {
+                return;
+            }
+            // In front of the focus: ours, with the choices made there.
+            conversion.segments.truncate(conversion.focus);
+            conversion
+                .segments
+                .extend(segments.drain(conversion.focus..));
+            conversion.listing = None;
+            self.stats.resizes += 1;
+            out.changed = true;
+            return;
+        }
     }
 
     fn commit_conversion(
@@ -797,16 +1341,98 @@ impl Machine {
         out: &mut Outcome,
     ) {
         // The host should see the commit against the reading it was made
-        // from, not against the segment that was looked up last.
+        // from, also when it is a new host that never saw that reading.
         let _ = self.synchronise(&mut conversion.typing, engine);
         self.commit(conversion.text(), engine, out);
     }
 
+    /// Applies a pushed update to a conversion, if one has arrived for its
+    /// reading and the user has not worked on it.
+    fn take_update(
+        stats: &mut Stats,
+        synced: Option<u64>,
+        conversion: &mut Conversion,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        if !conversion.awaiting {
+            return;
+        }
+        if conversion.touched {
+            // Whatever arrives now is too late; it is left with the engine,
+            // which drops it when the reading changes.
+            conversion.awaiting = false;
+            return;
+        }
+        let Some((connection, update)) = engine.poll_update() else {
+            return;
+        };
+        if synced != Some(connection)
+            || conversion.typing.revision != Some((connection, update.revision))
+        {
+            stats.updates_ignored += 1;
+            return;
+        }
+        conversion.awaiting = !update.last;
+        if apply_update(conversion, &update) {
+            stats.updates_applied += 1;
+            out.changed = true;
+        } else {
+            stats.updates_ignored += 1;
+        }
+    }
+
     // -- Talking to the engine ----------------------------------------------
 
+    /// What must be right on a connection before anything is composed on
+    /// it: whether the host keeps what is committed, and that its left
+    /// context is not another document's.
+    fn prepare(&mut self, connection: u64, engine: &mut dyn Engine) -> Result<(), EngineError> {
+        let private = self.policy == Policy::Private;
+        // A connection the host has not been told anything on starts out
+        // of secure input.
+        let told = self
+            .secure
+            .filter(|secure| secure.connection == connection)
+            .unwrap_or(Secure {
+                connection,
+                on: false,
+                supported: true,
+            });
+        if told.on != private && told.supported {
+            let on = match engine.set_secure(private) {
+                Ok(()) => Secure {
+                    connection,
+                    on: private,
+                    supported: true,
+                },
+                // A host from before the setting existed. Commits in a
+                // private place are then not reported to it at all.
+                Err(EngineError::Unsupported | EngineError::Refused) => Secure {
+                    connection,
+                    on: false,
+                    supported: false,
+                },
+                Err(EngineError::Unavailable) => return Err(EngineError::Unavailable),
+            };
+            self.secure = Some(on);
+        } else {
+            self.secure = Some(told);
+        }
+        if self.stale_context && engine.set_left_context("").is_ok() {
+            self.stale_context = false;
+        }
+        Ok(())
+    }
+
+    /// Whether the host keeps nothing of what is committed on `connection`.
+    fn is_secure(&self, connection: u64) -> bool {
+        self.secure
+            .is_some_and(|secure| secure.connection == connection && secure.on)
+    }
+
     /// Makes the host's composition equal to `typing` if it is not: after a
-    /// new connection, after typing without the engine, after a segment's
-    /// candidates were looked up.
+    /// new connection, or after typing without the engine.
     fn synchronise(
         &mut self,
         typing: &mut Typing,
@@ -816,6 +1442,7 @@ impl Machine {
             self.synced = None;
             return Err(EngineError::Unavailable);
         };
+        self.prepare(connection, engine)?;
         if self.synced == Some(connection) {
             return Ok(());
         }
@@ -830,7 +1457,9 @@ impl Machine {
             // away; what it answers is the composition from here on.
             let pending = std::mem::take(&mut typing.pending);
             match engine.input(&pending, Want::NONE) {
-                Ok(composition) => typing.adopt(composition),
+                Ok(composition) => {
+                    typing.adopt(composition, Some(connection), Change::CaughtUp);
+                }
                 Err(error) => {
                     typing.pending = pending;
                     return Err(error);
@@ -879,15 +1508,36 @@ impl Machine {
     /// document. Best effort: the text is in the document either way.
     fn tell_committed(&mut self, text: &str, engine: &mut dyn Engine) {
         let connection = engine.connection();
-        let told = match self.policy {
-            // Nothing to learn from: the engine only hears that the
-            // composition is over.
-            Policy::Private | Policy::Disabled => engine.cancel(),
-            Policy::Normal => engine.commit(text),
+        // Whether the host has the reading this text was made from.
+        let in_step = connection.is_some() && connection == self.synced;
+        let commit = match self.policy {
+            Policy::Normal => true,
+            // Only to a host that has been told to keep nothing of it.
+            Policy::Private => in_step && connection.is_some_and(|id| self.is_secure(id)),
+            Policy::Disabled => false,
+        };
+        let told = if commit {
+            engine.commit(text)
+        } else {
+            // The engine only hears that the composition is over.
+            engine.cancel()
         };
         // Either request leaves the host with an empty composition, as
         // here.
         self.synced = connection.filter(|_| told.is_ok());
+        self.undo = match connection {
+            Some(connection)
+                if told.is_ok() && in_step && commit && self.policy == Policy::Normal =>
+            {
+                let total = count(text);
+                Some(Undo {
+                    connection,
+                    total,
+                    left: total,
+                })
+            }
+            _ => None,
+        };
     }
 
     /// Tells the engine that the composition was given up.
@@ -899,186 +1549,152 @@ impl Machine {
 }
 
 fn move_focus(conversion: &mut Conversion, to: impl FnOnce(usize) -> usize, out: &mut Outcome) {
-    conversion.focus = to(conversion.focus);
-    conversion.listing = false;
+    conversion.focus = to(conversion.focus).min(conversion.segments.len().saturating_sub(1));
+    conversion.listing = None;
+    conversion.touched = true;
     out.changed = true;
 }
 
-/// Splits a conversion into the segments the user walks through.
-///
-/// The engine's segments are words, particles and endings included, which
-/// is finer than anyone wants to step through. Words are grouped into
-/// phrases with a rule of thumb: a word written only in hiragana belongs to
-/// the phrase before it, and punctuation stands alone. The engine has the
-/// information to do this properly (word classes); the protocol does not
-/// carry it yet.
-fn segments_of(best: Option<&Candidate>, reading: &str) -> Vec<Segment> {
-    let whole = |text: &str| vec![Segment::new(reading.to_string(), text.to_string())];
-    let Some(best) = best else {
-        return whole(reading);
+/// The reading as one segment, written as `best` says if it says anything.
+fn whole(reading: &str, best: Option<&Candidate>) -> Vec<Segment> {
+    let text = match best {
+        Some(best) if !best.text.is_empty() => best.text.clone(),
+        _ => reading.to_string(),
     };
-    if best.text.is_empty() {
-        return whole(reading);
-    }
-    let consistent = !best.segments.is_empty()
-        && best
-            .segments
-            .iter()
-            .all(|s| !s.reading.is_empty() && !s.surface.is_empty())
-        && best
-            .segments
-            .iter()
-            .map(|s| s.reading.as_str())
-            .collect::<String>()
-            == reading
-        && best
-            .segments
-            .iter()
-            .map(|s| s.surface.as_str())
-            .collect::<String>()
-            == best.text;
-    if !consistent {
-        return whole(&best.text);
-    }
-
-    let mut segments: Vec<Segment> = Vec::new();
-    let mut previous = Script::Punctuation;
-    for word in &best.segments {
-        let kind = script(&word.surface);
-        let joins = kind == Script::Hiragana && previous != Script::Punctuation;
-        match segments.last_mut() {
-            Some(segment) if joins => {
-                segment.reading.push_str(&word.reading);
-                segment.candidates[0].push_str(&word.surface);
-            }
-            _ => segments.push(Segment::new(word.reading.clone(), word.surface.clone())),
-        }
-        previous = kind;
-    }
-    segments
+    vec![Segment::new(reading.to_string(), text)]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tsubame_ipc::proto::Segment as Word;
+/// The engine's phrases as segments, if they are a split of `reading`:
+/// none empty, and their readings, in order, the reading.
+fn segments_from(phrases: Vec<Phrase>, reading: &str) -> Option<Vec<Segment>> {
+    let sound = !phrases.is_empty()
+        && phrases
+            .iter()
+            .all(|phrase| !phrase.reading.is_empty() && !phrase.text.is_empty())
+        && phrases
+            .iter()
+            .map(|phrase| phrase.reading.as_str())
+            .collect::<String>()
+            == reading;
+    sound.then(|| {
+        phrases
+            .into_iter()
+            .map(|phrase| Segment::new(phrase.reading, phrase.text))
+            .collect()
+    })
+}
 
-    fn candidate(words: &[(&str, &str)]) -> Candidate {
-        Candidate {
-            text: words.iter().map(|(_, surface)| *surface).collect(),
-            cost: 0,
-            segments: words
+/// What a function key makes of a phrase: `reading` is its kana, `keys`
+/// the keys typed for it, `current` how it is written now. Keys that have
+/// several spellings step to the next one each time they are pressed.
+fn rewritten(key: Key, reading: &str, keys: &str, current: &str) -> String {
+    let next = |spellings: Vec<String>| {
+        let at = spellings.iter().position(|spelling| spelling == current);
+        let index = at.map_or(0, |at| (at + 1) % spellings.len().max(1));
+        spellings.get(index).cloned().unwrap_or_default()
+    };
+    match key {
+        Key::Katakana => to_katakana(reading),
+        Key::HalfKatakana => to_half_width(reading),
+        Key::FullAlphanumeric => next(
+            letter_cases(keys)
                 .iter()
-                .map(|(reading, surface)| Word {
-                    reading: reading.to_string(),
-                    surface: surface.to_string(),
-                    known: true,
-                })
+                .map(|case| to_full_width_ascii(case))
                 .collect(),
+        ),
+        Key::HalfAlphanumeric => next(letter_cases(keys)),
+        // 無変換 steps through the kana: hiragana, katakana, half-width.
+        Key::NonConvert => next(vec![
+            reading.to_string(),
+            to_katakana(reading),
+            to_half_width(reading),
+        ]),
+        _ => reading.to_string(),
+    }
+}
+
+/// Makes a conversion the user has not worked on show the first candidate
+/// of a pushed update. Returns whether anything changed.
+///
+/// An update carries a whole conversion and the words it is made of, not
+/// phrases. The phrases on screen are kept wherever the update's words
+/// allow it: a boundary between two phrases stays if it is also a boundary
+/// between two words of the update. Where it is not, the phrases on both
+/// sides become one. Nothing is guessed: with an update that has no usable
+/// words the conversion becomes a single phrase, which the user can still
+/// make shorter.
+fn apply_update(conversion: &mut Conversion, update: &Update) -> bool {
+    let Some(best) = update.candidates.first() else {
+        return false;
+    };
+    if best.text.is_empty() || best.text == conversion.text() {
+        return false;
+    }
+    let reading = &conversion.typing.reading;
+    let words_add_up = !best.segments.is_empty()
+        && best
+            .segments
+            .iter()
+            .all(|word| !word.reading.is_empty() && !word.surface.is_empty())
+        && best
+            .segments
+            .iter()
+            .map(|word| word.reading.as_str())
+            .collect::<String>()
+            == *reading
+        && best
+            .segments
+            .iter()
+            .map(|word| word.surface.as_str())
+            .collect::<String>()
+            == best.text;
+
+    let mut segments: Vec<Segment> = Vec::new();
+    if words_add_up {
+        // Walk both splits of the reading; cut where both have a boundary.
+        let mut words = best.segments.iter().peekable();
+        let mut word_end = 0;
+        let mut phrase_end = 0;
+        let mut pending = Segment::new(String::new(), String::new());
+        let mut previous = String::new();
+        for old in &conversion.segments {
+            phrase_end += old.chars();
+            pending.reading.push_str(&old.reading);
+            previous.push_str(old.text());
+            while word_end < phrase_end {
+                let Some(word) = words.next() else {
+                    break;
+                };
+                word_end += count(&word.reading);
+                if let Some(text) = pending.candidates.first_mut() {
+                    text.push_str(&word.surface);
+                }
+            }
+            if word_end == phrase_end {
+                // What was shown stays on offer as the second candidate.
+                pending.offer(std::mem::take(&mut previous));
+                segments.push(std::mem::replace(
+                    &mut pending,
+                    Segment::new(String::new(), String::new()),
+                ));
+            }
+        }
+        let sound = pending.reading.is_empty()
+            && words.peek().is_none()
+            && segments
+                .iter()
+                .all(|segment| !segment.reading.is_empty() && !segment.text().is_empty());
+        if !sound {
+            segments.clear();
         }
     }
-
-    fn shape(segments: &[Segment]) -> Vec<(String, String)> {
-        segments
-            .iter()
-            .map(|s| (s.reading.clone(), s.text().to_string()))
-            .collect()
+    if segments.is_empty() {
+        let mut segment = Segment::new(reading.clone(), best.text.clone());
+        segment.offer(conversion.text());
+        segments.push(segment);
     }
-
-    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
-        expected
-            .iter()
-            .map(|(reading, text)| (reading.to_string(), text.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn words_are_grouped_into_phrases() {
-        let best = candidate(&[
-            ("きょう", "今日"),
-            ("は", "は"),
-            ("いい", "いい"),
-            ("てんき", "天気"),
-            ("です", "です"),
-            ("ね", "ね"),
-        ]);
-        assert_eq!(
-            shape(&segments_of(Some(&best), "きょうはいいてんきですね")),
-            pairs(&[
-                ("きょうはいい", "今日はいい"),
-                ("てんきですね", "天気ですね")
-            ])
-        );
-    }
-
-    #[test]
-    fn punctuation_stands_alone_and_hiragana_can_lead() {
-        let best = candidate(&[
-            ("そう", "そう"),
-            ("です", "です"),
-            ("、", "、"),
-            ("たべ", "食べ"),
-            ("ます", "ます"),
-            ("。", "。"),
-        ]);
-        assert_eq!(
-            shape(&segments_of(Some(&best), "そうです、たべます。")),
-            pairs(&[
-                ("そうです", "そうです"),
-                ("、", "、"),
-                ("たべます", "食べます"),
-                ("。", "。"),
-            ])
-        );
-        // Hiragana right after punctuation starts a phrase of its own.
-        let best = candidate(&[("、", "、"), ("は", "は"), ("ねこ", "猫")]);
-        assert_eq!(
-            shape(&segments_of(Some(&best), "、はねこ")),
-            pairs(&[("、", "、"), ("は", "は"), ("ねこ", "猫")])
-        );
-    }
-
-    #[test]
-    fn a_candidate_that_does_not_add_up_is_one_segment() {
-        // No segments at all.
-        let mut best = candidate(&[("ねこ", "猫")]);
-        best.segments.clear();
-        assert_eq!(
-            shape(&segments_of(Some(&best), "ねこ")),
-            pairs(&[("ねこ", "猫")])
-        );
-        // Readings that are not the reading.
-        let best = candidate(&[("ねこ", "猫"), ("が", "が")]);
-        assert_eq!(
-            shape(&segments_of(Some(&best), "ねこを")),
-            pairs(&[("ねこを", "猫が")])
-        );
-        // Surfaces that are not the text.
-        let mut best = candidate(&[("ねこ", "猫")]);
-        best.text = "犬".to_string();
-        assert_eq!(
-            shape(&segments_of(Some(&best), "ねこ")),
-            pairs(&[("ねこ", "犬")])
-        );
-        // An empty word.
-        let best = candidate(&[("ねこ", "猫"), ("", "")]);
-        assert_eq!(
-            shape(&segments_of(Some(&best), "ねこ")),
-            pairs(&[("ねこ", "猫")])
-        );
-        // Nothing from the engine: the reading itself.
-        assert_eq!(
-            shape(&segments_of(None, "ねこ")),
-            pairs(&[("ねこ", "ねこ")])
-        );
-    }
-
-    #[test]
-    fn outcomes_print_sizes() {
-        let mut out = Outcome::default();
-        out.add_commit("秘密");
-        let printed = format!("{out:?}");
-        assert!(!printed.contains("秘密"), "{printed}");
-        assert!(printed.contains("<6 bytes>"), "{printed}");
-    }
+    conversion.segments = segments;
+    conversion.focus = 0;
+    conversion.listing = None;
+    true
 }
