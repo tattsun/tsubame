@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Fixture, wait_for};
 use tsubame_host::event::Event;
 use tsubame_host::userdata::{
-    DAMAGED_DICTIONARY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE, LEARNING_FILE,
+    DAMAGED_DICTIONARY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE, HISTORY_FILE, LEARNING_FILE,
     LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
 };
 use tsubame_host::{Host, HostOptions};
@@ -200,9 +200,12 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         .add_entry(&entry("つばめ", "燕", "名詞"))
         .expect("the entry is added");
 
-    // Nobody asked for a save; it happens by itself.
+    // Nobody asked for a save; it happens by itself. The commit also goes
+    // into the input history, which a save writes after the other two:
+    // until it is there, the save may still be writing it.
     assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)
-        && exists(&fixture, DICTIONARY_FILE)));
+        && exists(&fixture, DICTIONARY_FILE)
+        && exists(&fixture, HISTORY_FILE)));
     let learned = file(&fixture, LEARNING_FILE).unwrap();
     assert!(learned.starts_with("#tsubame-learning\t1\n"), "{learned}");
     assert!(learned.contains("ねこ\tネコ\t"), "{learned}");
@@ -212,6 +215,7 @@ fn what_was_learned_is_saved_privately_and_survives_a_restart() {
         assert_eq!(mode(&user_dir(&fixture)), 0o700);
         assert_eq!(mode(&user_dir(&fixture).join(LEARNING_FILE)), 0o600);
         assert_eq!(mode(&user_dir(&fixture).join(DICTIONARY_FILE)), 0o600);
+        assert_eq!(mode(&user_dir(&fixture).join(HISTORY_FILE)), 0o600);
     }
     // No temporary file is left next to them.
     let names: Vec<String> = std::fs::read_dir(user_dir(&fixture))
