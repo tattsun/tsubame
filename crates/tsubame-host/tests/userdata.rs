@@ -15,6 +15,7 @@ use tsubame_host::userdata::{
 };
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
+use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{ErrorCode, FixedPhrase, UserEntry, Want};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -133,6 +134,52 @@ fn a_committed_choice_comes_first_next_time_and_can_be_taken_back() {
 
     drop(client);
     drop(other);
+    host.shutdown();
+}
+
+/// The Windows text service uses the thread-free client, which speaks
+/// version 1 of the protocol. It needs none of version 2 to be learned from:
+/// its commits teach like anyone's, and a composition it cancels (which is
+/// what it does in a private field) teaches nothing.
+#[test]
+fn a_version_1_frontend_is_learned_from_without_knowing() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(10),
+    };
+    let mut frontend = InlineClient::connect(&fixture.endpoint, options).unwrap();
+    assert_eq!(frontend.protocol_version(), 1);
+    assert_eq!(frontend.status().unwrap().protocol_version, 1);
+
+    let first = |frontend: &mut InlineClient, reading: &str| {
+        let composition = frontend.set_reading(reading, Want::BEST).unwrap();
+        composition.candidates[0].text.clone()
+    };
+    assert_eq!(first(&mut frontend, "ねこ"), "猫");
+    frontend.commit("ネコ").unwrap();
+    assert_eq!(first(&mut frontend, "ねこ"), "ネコ");
+    frontend.cancel().unwrap();
+
+    // Cancelled instead of committed: nothing to learn from.
+    assert_eq!(first(&mut frontend, "さかな"), "魚");
+    frontend.cancel().unwrap();
+    assert_eq!(first(&mut frontend, "さかな"), "魚");
+    frontend.cancel().unwrap();
+
+    // A version 2 client sees what the version 1 frontend taught, and the
+    // other way round.
+    let client = fixture.client();
+    assert_eq!(client.protocol_version(), 2);
+    assert_eq!(best(&client, "ねこ"), "ネコ");
+    assert!(client.user_data().unwrap().lessons > 0);
+    commit(&client, "さかな", "肴");
+    assert_eq!(first(&mut frontend, "さかな"), "肴");
+    frontend.cancel().unwrap();
+
+    drop(frontend);
+    drop(client);
     host.shutdown();
 }
 

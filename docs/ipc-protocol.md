@@ -399,6 +399,10 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
+`Client` speaks versions 1 and 2. `InlineClient` makes the requests of
+version 1 only and offers nothing newer, so a version 2 host serves it as a
+version 1 frontend.
+
 The rules:
 
 * every call has a deadline (by default 250 ms in the threaded client and
