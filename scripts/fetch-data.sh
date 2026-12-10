@@ -5,18 +5,21 @@
 #     tables of symbols, emoticons and emoji
 #   * AJIMEE-Bench (the accuracy benchmark)
 #   * the KNB corpus (source of the larger evaluation set)
-#   * with --postal: Japan Post's postal code file (postal code to address)
+#   * Japan Post's postal code file (postal code to address)
 #
 # Every file is fetched at a pinned upstream commit, or as a versioned release
 # archive, and checked against a SHA-256 recorded here, so a build is
 # reproducible and a changed or tampered download fails loudly. Files that are
 # already present and intact are kept.
 #
-# Usage: scripts/fetch-data.sh [--postal] [DEST_DIR]        (default: data)
+# Usage: scripts/fetch-data.sh [--no-postal] [DEST_DIR]     (default: data)
 #
-# See THIRD_PARTY_NOTICES for the licenses of what this downloads, and
-# docs/special-conversions.md for why the postal code file is only fetched on
-# request.
+# --no-postal leaves the postal code file out; `tsubame dict build` then
+# builds a dictionary without postal codes.
+#
+# See THIRD_PARTY_NOTICES for the licenses and terms of what this downloads,
+# and docs/special-conversions.md for what is known about the postal code
+# file's terms and how it goes out of date.
 set -euo pipefail
 
 MOZC_COMMIT=2b9916deb8204f121a91e6ddad7bf88f0567d706
@@ -26,10 +29,10 @@ MOZC_BASE="https://raw.githubusercontent.com/google/mozc/${MOZC_COMMIT}"
 AJIMEE_BASE="https://raw.githubusercontent.com/azooKey/AJIMEE-Bench/${AJIMEE_COMMIT}"
 
 dest=data
-postal=0
+postal=1
 for arg in "$@"; do
   case "$arg" in
-    --postal) postal=1 ;;
+    --no-postal) postal=0 ;;
     -*) echo "error: unknown option $arg" >&2; exit 2 ;;
     *) dest="$arg" ;;
   esac
@@ -110,7 +113,7 @@ else
   echo "$KNBC_SHA256" > "$dest/knbc/$KNBC_RELEASE/.extracted"
 fi
 
-# --- Japan Post postal codes (only with --postal) ----------------------------
+# --- Japan Post postal codes (unless --no-postal) ----------------------------
 # Japan Post publishes one file under one name and replaces it every month,
 # so its own address cannot be pinned. This is a mirror that keeps each
 # edition under version control (the one Mozc's build pins too); the archive
@@ -119,12 +122,18 @@ fi
 JAPANPOST_MIRROR_COMMIT=fcb89b058f3dc8d1b97de2216bf44c7a78406350
 JAPANPOST_EDITION=2026-11-30
 JAPANPOST_CSV_SHA256=b2e2ebc544e91e3779d9bffdba39a676035374afe9588d98c3d48ff9dd801a29
-postal_note=""
-if [ "$postal" = 1 ]; then
-  if ! command -v unzip >/dev/null 2>&1; then
-    echo "error: need unzip to extract the postal code file" >&2
-    exit 1
+# Writes one member of a zip archive to standard output: unzip where there is
+# one, otherwise a tar that reads zip archives (bsdtar: macOS, Windows).
+unzip_member() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$1" "$2"
+  elif command -v bsdtar >/dev/null 2>&1; then
+    bsdtar -xOf "$1" "$2"
+  else
+    tar -xOf "$1" "$2"
   fi
+}
+if [ "$postal" = 1 ]; then
   fetch "https://raw.githubusercontent.com/hiroyuki-komatsu/japanpost_zipcode/${JAPANPOST_MIRROR_COMMIT}/utf_ken_all.zip" \
     "$dest/postal/utf_ken_all.zip" a091fca4727f031abdf17235f6835984de6e4a8f14b053e9c5424d6aa1108cf4
   csv="$dest/postal/utf_ken_all.csv"
@@ -132,16 +141,24 @@ if [ "$postal" = 1 ]; then
     echo "ok       $csv"
   else
     echo "extracting $csv"
-    unzip -p "$dest/postal/utf_ken_all.zip" utf_ken_all.csv > "$csv.part"
+    unzip_member "$dest/postal/utf_ken_all.zip" utf_ken_all.csv > "$csv.part" || true
     if [ "$(sha256 "$csv.part")" != "$JAPANPOST_CSV_SHA256" ]; then
       rm -f "$csv.part"
-      echo "error: checksum mismatch for the extracted postal code file" >&2
+      echo "error: could not extract the postal code file, or its checksum does not match" >&2
+      echo "  (needs unzip, or a tar that reads zip archives; --no-postal skips this file)" >&2
       exit 1
     fi
     mv "$csv.part" "$csv"
   fi
-  postal_note=" \\
-      --postal $csv --note postal_edition=$JAPANPOST_EDITION"
+  # `tsubame dict build` records this in the dictionary, so that a
+  # dictionary says which month's postal codes it has.
+  echo "$JAPANPOST_EDITION" > "$dest/postal/edition.txt"
+else
+  # A file left from an earlier run would be compiled in all the same.
+  if [ -e "$dest/postal/utf_ken_all.csv" ]; then
+    echo "note: $dest/postal/utf_ken_all.csv is there from an earlier run;" >&2
+    echo "      build with --no-postal for a dictionary without postal codes" >&2
+  fi
 fi
 
 cat <<NEXT
@@ -150,7 +167,7 @@ Data is in $dest/. Build the dictionary with:
 
   cargo run --release -p tsubame-cli -- dict build \\
       --mozc $dest/mozc --output $dest/tsubame.dic \\
-      --note mozc_commit=$MOZC_COMMIT$postal_note
+      --note mozc_commit=$MOZC_COMMIT
 
 and the evaluation set with:
 
