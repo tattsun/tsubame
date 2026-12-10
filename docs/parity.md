@@ -409,6 +409,8 @@ speed or accuracy; it is a list of properties.
 Ranked by how much each item stands between a Microsoft IME or Google
 Japanese Input user and switching, and by what has to exist first. Items
 marked *decision* need a choice by the owner before work can start.
+(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, and for
+item 11 the owner has decided that sandboxed applications must be supported.)
 
 1. **A person uses the Windows build in real applications** and works
    through the list in [windows-testing.md](windows-testing.md). Everything
