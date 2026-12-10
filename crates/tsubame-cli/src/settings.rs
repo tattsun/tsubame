@@ -359,13 +359,19 @@ fn read_table(file: &str) -> Result<String, String> {
 /// Reads the text of a table setting from a file: UTF-8 or UTF-16 with a
 /// byte order mark, line ends made `\n`, no longer than the setting takes.
 fn read_text(file: &str, name: &str, max_bytes: usize, what: &str) -> Result<String, String> {
+    let too_long = || format!("{file}: longer than {what} may be ({max_bytes} bytes)");
+    // A table that fits takes at most four bytes in the file for each byte
+    // of the setting: a line end, "\n", is "\r\n" in UTF-16. A longer file
+    // cannot fit, and reading one byte more tells; a shorter one is read
+    // whole, never cut.
+    let most = 4 * max_bytes as u64 + 4;
     let mut bytes = Vec::new();
     std::fs::File::open(file)
-        .and_then(|f| {
-            // Twice the limit: UTF-16 takes two bytes for what UTF-8 takes one.
-            f.take(2 * max_bytes as u64 + 4).read_to_end(&mut bytes)
-        })
+        .and_then(|f| f.take(most + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("{file}: {e}"))?;
+    if bytes.len() as u64 > most {
+        return Err(too_long());
+    }
     let text = decode_text(&bytes).ok_or_else(|| {
         format!("{file}: not text (expected UTF-8, or UTF-16 with a byte order mark)")
     })?;
@@ -373,9 +379,7 @@ fn read_text(file: &str, name: &str, max_bytes: usize, what: &str) -> Result<Str
     let table = text.replace("\r\n", "\n");
     let spec = settings::spec(name).expect("a setting of the registry");
     spec.check(&table).map_err(|why| match why {
-        settings::Invalid::TooLong => {
-            format!("{file}: longer than {what} may be ({max_bytes} bytes)")
-        }
+        settings::Invalid::TooLong => too_long(),
         why => format!("{file}: {why}"),
     })?;
     Ok(table)
@@ -567,5 +571,44 @@ mod tests {
         );
         assert_eq!(normalize(preset, " ATOK "), "atok");
         assert_eq!(normalize(table, " x "), " x ");
+    }
+
+    #[test]
+    fn a_table_file_is_read_whole_or_refused_as_too_long() {
+        let path = std::env::temp_dir().join(format!("tsubame-cli-table-{}", std::process::id()));
+        let file = path.to_str().unwrap();
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            read_text(file, ROMAJI_TABLE, MAX_ROMAJI_TABLE_BYTES, "a romaji table")
+        };
+
+        // UTF-16 with "\r\n" takes 2.5 times the bytes of the setting here,
+        // more than twice the limit, and still fits: the last line is kept.
+        let mut text = "a\tb\r\n".repeat(12_000);
+        text.push_str("zz\tend\r\n");
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert!(utf16.len() > 2 * MAX_ROMAJI_TABLE_BYTES + 4);
+        let table = read(&utf16).unwrap();
+        assert!(table.len() <= MAX_ROMAJI_TABLE_BYTES);
+        assert!(
+            table.ends_with("b\nzz\tend\n"),
+            "{:?}",
+            &table[table.len() - 20..]
+        );
+
+        // Too long, whether it is cut in a character or not.
+        for text in [
+            "か".repeat(70_000),
+            "か".repeat(17_000),
+            "a".repeat(300_000),
+        ] {
+            let why = read(text.as_bytes()).unwrap_err();
+            assert!(
+                why.ends_with("longer than a romaji table may be (49152 bytes)"),
+                "{why}"
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }
