@@ -412,8 +412,10 @@ jobs:
       # The settings program as installed: each window opened the way a user
       # gets to it, at the integrity level of an ordinary program, driven
       # with the messages its own controls send, checked through the engine
-      # host and with UI Automation (accessible names), and photographed at
-      # 100% and, if the runner's display lets itself be set there, 200%.
+      # host and with UI Automation (accessible names, through the same COM
+      # interface screen readers use), and photographed at 100% and at 200%
+      # or, where the runner's display does not offer 200%, the largest
+      # scale it does (175% at 1920x1080).
       # The probe above has already opened word registration with Ctrl+F7
       # and the settings from the mode button's menu. See
       # crates/tsubame-settings/src/bin/check.rs.
@@ -432,7 +434,7 @@ jobs:
           if (-not $shortcuts) { Write-Host 'the installer did not put the three shortcuts in the Start menu' }
           & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
               --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
-              --uia "$PWD\scripts\ci-uia-names.ps1" --scale 200 |
+              --scale 200 |
             Tee-Object -FilePath evidence\settings-check.txt
           $code = $LASTEXITCODE
           $lines = @(Get-Content evidence\settings-check.txt | Where-Object { $_ -match '^check: ' })

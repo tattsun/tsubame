@@ -806,10 +806,14 @@ program never writes the host's files.
 * **The welcome.** The first time the text service is activated in an
   ordinary program, it reads one value, `HKCU\Software\tsubame\WelcomeShown`,
   and if it is not set starts `tsubame-settings first-run` (once per
-  process). The program sets the value before it shows anything, shows the
-  welcome only if the host keeps user data and the user dictionary is
-  empty, and does not take the focus: the window appears and flashes in the
-  taskbar. A named mutex keeps it to one window when several programs start
+  process). The text service is starting the host at the same moment, so
+  the program waits for the host's answer (up to 30 seconds; it starts the
+  host itself if none is running). It sets the value as soon as the host
+  has answered, before it shows anything, and shows the welcome only if
+  the host keeps user data and the user dictionary is empty. Without an
+  answer it sets nothing, and the offer comes again the next time the text
+  service is first used in a program. The window does not take the focus:
+  it appears and flashes in the taskbar. A named mutex keeps it to one window when several programs start
   it at once. This is the only per-user value the DLL reads, and it only
   decides whether to start a program that checks again. Google Japanese
   Input offers its import at first run as well (G1 in parity.md); it reads
@@ -1478,13 +1482,22 @@ look at it, both written by the same AI model as the windows.
   rows as the host has entries; searching narrows them); the import of a
   made-up Microsoft IME export in UTF-16 (the window describes it, the
   import runs, the words are in the host). For each window it asks UI
-  Automation for the names of the controls and fails on a nameless one,
-  and it photographs the windows, also with `--theme dark`. Then it tries
-  to set the display to 200% (through an undocumented call that Windows'
-  Settings app makes, after raising the display's resolution if 200% is
-  not offered at the current one), opens the windows again, checks the DPI
-  they were made for and photographs them; the step's log says what scale
-  was reached. Everything it added is removed at the end.
+  Automation what the controls are and what they are called, through the
+  COM interface that screen readers use (`IUIAutomation`; the .NET client
+  has proxies of its own for Win32 controls, which called every control a
+  pane and named a field by its contents). It fails on a control that can
+  be reached or operated but has no name, and on a field named only by
+  what is in it rather than by its label. It photographs the windows, also
+  with `--theme dark`. Then it tries to set the display to 200% (through
+  an undocumented call that Windows' Settings app makes, after raising the
+  display's resolution if 200% is not offered at the current one) or, if
+  the display does not offer 200% at any resolution, to the largest scale
+  it offers; it opens the windows again, checks the DPI they were made for
+  and photographs them. The step's log says what scale was reached: on the
+  hosted runner, whose largest mode is 1920x1080, that is 175%. If a
+  welcome is open before its check (the text service starts one by itself
+  the first time it is used while the mark is not set), the log says which
+  process started it. Everything it added is removed at the end.
 
 What this cannot show: what the windows look like to a person (only the
 screenshots, of one display, show that); the mouse; moving through a window
@@ -1669,7 +1682,8 @@ Stated plainly, for whoever reviews this:
 * **Private mode ends when the host restarts**, which it does after a crash
   or at sign-in; the settings window shows the box unticked again, and
   nothing else tells the user.
-* **The 200% screenshots depend on an undocumented call** and on the
-  runner's virtual display offering a resolution where Windows allows that
-  scale. When either fails, the step says so and there are no pictures at
-  200%; the check does not fail for it.
+* **The high-DPI screenshots depend on an undocumented call** and on the
+  runner's virtual display. The hosted runner's display goes up to
+  1920x1080, where Windows offers at most 175%, so the pictures are at
+  175%, not 200%. When the call fails, the step says so and there are no
+  pictures above 100%; the check does not fail for it.

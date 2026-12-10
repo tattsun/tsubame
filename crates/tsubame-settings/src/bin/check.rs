@@ -1,7 +1,8 @@
 //! `tsubame-settings-check`: opens each window of the settings program the
 //! way a user gets to it, checks what it shows and what it does through the
-//! engine host, checks that the controls have accessible names (UI
-//! Automation, through a PowerShell script), and saves screenshots.
+//! engine host, checks that the controls have accessible names (asking UI
+//! Automation, as a screen reader does; see `check/uia.rs`), and saves
+//! screenshots.
 //!
 //! For CI on the Windows runner, after installation
 //! (`docs/windows-testing.md`). It is not in the package: it changes the
@@ -11,7 +12,7 @@
 //!
 //! ```text
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
-//!                        [--uia <script.ps1>] [--scale <percent>]
+//!                        [--scale <percent>]
 //!                        [--integrity medium]
 //! ```
 //!
@@ -38,8 +39,13 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "check/uia.rs"]
+mod uia;
+
+#[cfg(windows)]
 mod check {
     use core::ptr::{null, null_mut};
+    use std::fmt::Write as _;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -74,12 +80,17 @@ mod check {
         TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
-        PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenMutexW,
+        OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+        WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
     use windows_sys::Win32::UI::HiDpi::{
@@ -204,6 +215,96 @@ mod check {
         // SAFETY: the callback only uses the search, which outlives the call.
         unsafe { EnumWindows(Some(each), (&raw mut search) as LPARAM) };
         (!search.found.is_null()).then_some(search.found)
+    }
+
+    /// The visible top-level windows with this title, of any process, with
+    /// their process ids.
+    fn windows_titled(title: &str) -> Vec<(HWND, u32)> {
+        struct Search {
+            title: String,
+            found: Vec<(HWND, u32)>,
+        }
+        unsafe extern "system" fn each(window: HWND, data: LPARAM) -> i32 {
+            // SAFETY: `data` is the search below, alive during EnumWindows.
+            let search = unsafe { &mut *(data as *mut Search) };
+            // SAFETY: a window handle EnumWindows gave.
+            if unsafe { IsWindowVisible(window) } != 0 && title_of(window) == search.title {
+                let mut owner = 0;
+                // SAFETY: as above; the out-pointer is valid.
+                unsafe { GetWindowThreadProcessId(window, &mut owner) };
+                search.found.push((window, owner));
+            }
+            1
+        }
+        let mut search = Search {
+            title: title.to_string(),
+            found: Vec::new(),
+        };
+        // SAFETY: the callback only uses the search, which outlives the call.
+        unsafe { EnumWindows(Some(each), (&raw mut search) as LPARAM) };
+        search.found
+    }
+
+    /// A process's program name and its parent's id and program name, as
+    /// far as they are still known.
+    fn lineage(pid: u32) -> String {
+        let mut table = Vec::new();
+        // SAFETY: a snapshot handle, closed below; the entry's size is set
+        // as the calls require.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot.is_null() || snapshot as isize == -1 {
+                return format!("process {pid}");
+            }
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+                table.push((
+                    entry.th32ProcessID,
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..end]),
+                ));
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        let name = |pid: u32| {
+            table
+                .iter()
+                .find(|(id, _, _)| *id == pid)
+                .map_or_else(|| "gone".to_string(), |(_, _, name)| name.clone())
+        };
+        let parent = table
+            .iter()
+            .find(|(id, _, _)| *id == pid)
+            .map(|(_, parent, _)| *parent);
+        match parent {
+            Some(parent) => format!(
+                "process {pid} ({}), started by process {parent} ({})",
+                name(pid),
+                name(parent)
+            ),
+            None => format!("process {pid}"),
+        }
+    }
+
+    /// Whether some process holds the lock that lets only one welcome be
+    /// shown at a time (crates/tsubame-settings/src/win/welcome.rs).
+    fn welcome_lock_held() -> bool {
+        let name = wide("Local\\tsubame-settings-welcome");
+        // SAFETY: a NUL-terminated name; the handle is closed at once.
+        unsafe {
+            let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+            if mutex.is_null() {
+                return false;
+            }
+            CloseHandle(mutex);
+            true
+        }
     }
 
     /// Sends a message to a window of another process, giving up after a
@@ -752,7 +853,6 @@ mod check {
     struct Check {
         program: PathBuf,
         out: PathBuf,
-        uia: Option<PathBuf>,
         failures: Vec<String>,
         /// Appended to the names of screenshots (`-200` at 200%).
         suffix: String,
@@ -817,19 +917,24 @@ mod check {
                 window.is_some()
             });
             let exited = child.try_wait().ok().flatten();
-            self.check(
-                &format!("{name}/open"),
-                shown,
+            let detail = if shown {
                 format!(
-                    "`{}` showed its window in {} ms{}",
+                    "`{}` showed its window in {} ms",
+                    args.join(" "),
+                    started.elapsed().as_millis()
+                )
+            } else {
+                format!(
+                    "`{}` showed no window in {} ms; {}",
                     args.join(" "),
                     started.elapsed().as_millis(),
                     match exited {
-                        Some(status) if !shown => format!(" (it ended: {status})"),
-                        _ => String::new(),
+                        Some(status) => format!("it ended ({status})"),
+                        None => "it is still running".to_string(),
                     }
-                ),
-            );
+                )
+            };
+            self.check(&format!("{name}/open"), shown, detail);
             if !shown {
                 let _ = child.kill();
                 return None;
@@ -859,83 +964,72 @@ mod check {
             }
         }
 
-        /// Asks UI Automation what the window's controls are called, as a
-        /// screen reader would, and checks that none is nameless.
+        /// Asks UI Automation what the window's controls are and what they
+        /// are called, as a screen reader does, and checks that every
+        /// control a user can reach or operate has a name, and that no
+        /// field is named only by what is in it (a field takes its name
+        /// from the label in front of it).
         fn names(&mut self, opened: &Opened, name: &str) {
-            let Some(script) = &self.uia else {
-                return;
-            };
-            let powershell = std::env::var_os("SystemRoot")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
-                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-            let output = Command::new(powershell)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                ])
-                .arg(script)
-                .args(["-Window", &(opened.window as usize).to_string()])
-                .stdin(Stdio::null())
-                .output();
-            let output = match output {
-                Ok(output) if output.status.success() => output,
-                Ok(output) => {
-                    self.check(
-                        &format!("{name}/accessible-names"),
-                        false,
-                        format!(
-                            "the UI Automation script failed ({}): {}",
-                            output.status,
-                            String::from_utf8_lossy(&output.stderr).trim()
-                        ),
-                    );
-                    return;
-                }
+            let check = format!("{name}/accessible-names");
+            let controls = match crate::uia::controls(opened.window) {
+                Ok(controls) => controls,
                 Err(error) => {
-                    self.check(
-                        &format!("{name}/accessible-names"),
-                        false,
-                        error.to_string(),
-                    );
+                    self.check(&check, false, format!("UI Automation: {error}"));
                     return;
                 }
             };
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
             let path = self
                 .out
                 .join(format!("settings-{name}{}-uia.txt", self.suffix));
-            let _ = std::fs::write(&path, &text);
-            // Type, automation id, keyboard-focusable, enabled, name.
-            let mut controls = 0;
-            let mut nameless = Vec::new();
-            for line in text.lines() {
-                let fields: Vec<&str> = line.split('\t').collect();
-                let [kind, id, _focusable, _enabled, label] = fields[..] else {
+            // Type, automation id, class, keyboard-focusable, enabled, name.
+            let mut report = String::new();
+            let mut operable = 0;
+            let mut problems = Vec::new();
+            for control in &controls {
+                let _ = writeln!(
+                    report,
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    control.kind,
+                    control.automation_id,
+                    control.class,
+                    control.focusable,
+                    control.enabled,
+                    control.name.replace(['\r', '\n', '\t'], " ")
+                );
+                let field = matches!(
+                    control.kind.as_str(),
+                    "Edit" | "ComboBox" | "List" | "DataGrid" | "Table" | "Tree" | "Slider"
+                );
+                let operated = field
+                    || matches!(
+                        control.kind.as_str(),
+                        "Button" | "CheckBox" | "RadioButton" | "SplitButton" | "Hyperlink"
+                    );
+                if !(control.focusable || operated) {
                     continue;
-                };
-                if matches!(
-                    kind,
-                    "Button" | "CheckBox" | "Edit" | "ComboBox" | "List" | "Group" | "RadioButton"
-                ) {
-                    controls += 1;
-                    if label.trim().is_empty() {
-                        nameless.push(format!("{kind} {id}"));
+                }
+                operable += 1;
+                let which = format!("{} {}", control.kind, control.automation_id);
+                if control.name.trim().is_empty() {
+                    problems.push(format!("{which} has no name"));
+                } else if field && control.window != 0 {
+                    let own = text_of(control.window as HWND);
+                    if !own.is_empty() && own.trim() == control.name.trim() {
+                        problems.push(format!("{which} is named by its own contents"));
                     }
                 }
             }
+            let _ = std::fs::write(&path, &report);
             self.check(
-                &format!("{name}/accessible-names"),
-                controls > 0 && nameless.is_empty(),
+                &check,
+                operable > 0 && problems.is_empty(),
                 format!(
-                    "{controls} control(s) seen by UI Automation, without a name: {} ({})",
-                    if nameless.is_empty() {
-                        "none".to_string()
+                    "{} control(s) seen by UI Automation, {operable} of them operable; {} ({})",
+                    controls.len(),
+                    if problems.is_empty() {
+                        "each of those has a name of its own".to_string()
                     } else {
-                        nameless.join(", ")
+                        problems.join(", ")
                     },
                     path.file_name().unwrap_or_default().to_string_lossy()
                 ),
@@ -976,8 +1070,9 @@ mod check {
         // -- The windows ------------------------------------------------------
 
         fn welcome(&mut self) {
-            let empty = self
-                .host()
+            let host = self.host();
+            let status = host.as_ref().and_then(|host| host.status().ok());
+            let empty = host
                 .and_then(|host| host.entries().ok())
                 .is_none_or(|entries| entries.is_empty());
             if !empty {
@@ -986,9 +1081,35 @@ mod check {
                     "the user dictionary is not empty: the welcome is not offered then",
                 );
             }
+            // The text service starts a welcome by itself the first time it
+            // is used while the mark is not set, and such a welcome waits
+            // until someone answers it. One open now would keep this one
+            // from showing: say where it came from, and close it.
+            for (window, pid) in windows_titled(t(T::FirstRunTitle)) {
+                self.note(
+                    "welcome/already-open",
+                    format!("a welcome was open before this check: {}", lineage(pid)),
+                );
+                // SAFETY: a posted message; a window that has gone ignores it.
+                unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+                wait_for(Duration::from_secs(10), || !welcome_lock_held());
+            }
+            let held = welcome_lock_held();
             forget_welcome();
             let Some(opened) = self.open("welcome", &["first-run"], None, t(T::FirstRunTitle))
             else {
+                // Why not, as far as can be seen from here: it marks the
+                // welcome as shown only after it has the lock and has
+                // found the mark unset.
+                self.note(
+                    "welcome/why-not",
+                    format!(
+                        "before the start, another process held the single-welcome lock: \
+                         {held}; the host reported {status:?} (None: no host was running, \
+                         the welcome starts one); afterwards the mark is set: {}",
+                        welcome_shown()
+                    ),
+                );
                 return;
             };
             // SAFETY: a query.
@@ -1325,6 +1446,24 @@ mod check {
                     sleep(Duration::from_secs(2));
                 }
             }
+            // Windows offers scales up to a limit that depends on the
+            // display's size (175% at 1920x1080). If the asked scale is
+            // beyond it, the largest one offered still shows the windows
+            // at a high DPI, and at a fractional scale at that.
+            let asked = percent;
+            let percent = match largest_scale() {
+                Some(largest) if largest < asked && largest > 100 => {
+                    self.note(
+                        "display/scale",
+                        format!(
+                            "{asked}% is not offered at this display's size; the largest \
+                             scale offered, {largest}%, is used instead"
+                        ),
+                    );
+                    largest
+                }
+                _ => asked,
+            };
             let set = set_scale(percent);
             if set {
                 restore.scale = before;
@@ -1418,7 +1557,6 @@ mod check {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
         let mut program = None;
         let mut out = None;
-        let mut uia = None;
         let mut scale = None;
         let mut medium = false;
         let mut expect_medium = false;
@@ -1430,7 +1568,6 @@ mod check {
             match option.as_str() {
                 "--program" => program = Some(PathBuf::from(value)),
                 "--out" => out = Some(PathBuf::from(value)),
-                "--uia" => uia = Some(PathBuf::from(value)),
                 "--scale" => match value.parse::<u32>() {
                     Ok(percent) => scale = Some(percent),
                     Err(_) => return usage(),
@@ -1459,7 +1596,6 @@ mod check {
         let mut check = Check {
             program,
             out,
-            uia,
             failures: Vec::new(),
             suffix: String::new(),
         };
@@ -1515,7 +1651,7 @@ mod check {
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
-             [--uia <script.ps1>] [--scale <percent>] [--integrity medium]"
+             [--scale <percent>] [--integrity medium]"
         );
         2
     }

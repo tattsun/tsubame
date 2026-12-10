@@ -8,7 +8,14 @@
 //!
 //! Nothing is offered to someone who has words in the dictionary already,
 //! or whose engine host keeps no user data. Either way the offer is made
-//! only once: the mark is set before anything is shown.
+//! only once: the mark is set as soon as the host has said which it is,
+//! before anything is shown. The text service starts the host and this
+//! program at about the same time, so the host may still be starting: it
+//! is waited for. If it does not answer at all, nothing is marked, and the
+//! offer is made the next time the text service is first used in a
+//! program.
+
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
@@ -30,6 +37,8 @@ const WIDTH: i16 = 260;
 const BUTTON_HEIGHT: i16 = 14;
 const MIN_BUTTON_WIDTH: i16 = 50;
 const ID_IMPORT: u16 = 101;
+/// How long to wait for an engine host that is still starting.
+const HOST_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Window {
@@ -48,13 +57,21 @@ pub fn show(ui: &Ui) {
     if already || welcome_shown() {
         return;
     }
+    let deadline = Instant::now() + HOST_WAIT;
+    let status = loop {
+        match ui.host().and_then(|host| UserDataHost::status(&*host)) {
+            Ok(status) => break status,
+            Err(error) => {
+                ui.after(error);
+                if Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    };
     mark_welcome_shown();
-    let empty = ui
-        .host()
-        .ok()
-        .and_then(|host| UserDataHost::status(&*host).ok())
-        .is_some_and(|status| status.available && status.entries == 0);
-    if !empty {
+    if !(status.available && status.entries == 0) {
         return;
     }
     let mut window = Window::default();
