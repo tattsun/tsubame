@@ -164,6 +164,7 @@ mod probe {
     const EM_UNDO: u32 = 0x00C7;
     const EM_REPLACESEL: u32 = 0x00C2;
     const EM_EMPTYUNDOBUFFER: u32 = 0x00CD;
+    const EM_STOPGROUPTYPING: u32 = 0x0400 + 88;
     const SCF_SELECTION: WPARAM = 0x0001;
     const CFM_BOLD: u32 = 0x0001;
     const CFM_ITALIC: u32 = 0x0002;
@@ -407,22 +408,20 @@ mod probe {
             .collect()
     }
 
-    /// Whether an ordinary edit of the control lands in its undo history
-    /// (the control for the notes on what a reconversion leaves there):
-    /// a letter typed over the end, then taken back.
-    fn undo_works(control: HWND) -> bool {
+    /// Types `letter` at the end of a rich edit control as an edit the
+    /// control can undo, and closes it, so that nothing that comes after
+    /// is merged into it: the history that a reconversion must leave
+    /// alone.
+    fn type_undoable(control: HWND, letter: &str) {
         let units = text_of(control).encode_utf16().count();
         // SAFETY: messages to our own control; the string is
         // NUL-terminated and outlives the call.
         unsafe {
-            SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
             SendMessageW(control, EM_SETSEL, units as WPARAM, units as LPARAM);
-            SendMessageW(control, EM_REPLACESEL, 1, wide("x").as_ptr() as LPARAM);
-            let undoable = SendMessageW(control, EM_CANUNDO, 0, 0) != 0;
-            SendMessageW(control, EM_UNDO, 0, 0);
-            pump(Duration::from_millis(50));
-            undoable
+            SendMessageW(control, EM_REPLACESEL, 1, wide(letter).as_ptr() as LPARAM);
+            SendMessageW(control, EM_STOPGROUPTYPING, 0, 0);
         }
+        pump(Duration::from_millis(50));
     }
 
     /// Whether the control has something to undo, then what undoing
@@ -578,6 +577,74 @@ mod probe {
         }
         grab.done.set(true);
         0
+    }
+
+    /// What an [`Experiment`] does with the selection, given the edit
+    /// cookie; it says what happened.
+    type Work = Box<dyn Fn(u32, &ITfRange) -> String>;
+
+    /// A read-write edit session of the probe's own that does `work` with
+    /// the selection of a document, as another text service could: to see
+    /// what the control itself does with what a text service writes.
+    struct Experiment {
+        context: ITfContext,
+        work: Work,
+        result: Cell<Option<String>>,
+        done: Cell<bool>,
+    }
+
+    impl ComClass for Experiment {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Experiment>,
+                AddRef: object_add_ref::<Experiment>,
+                Release: object_release::<Experiment>,
+            },
+            DoEditSession: experiment_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn experiment_session(this: *mut c_void, ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let experiment = unsafe { object_data::<Experiment>(this) };
+        let mut selection = TF_SELECTION::default();
+        let mut fetched = 0;
+        // SAFETY: there is room for the one selection asked for; a
+        // returned range comes with a reference for us.
+        let said = unsafe {
+            let hr = experiment.context.GetSelection(
+                ec,
+                TF_DEFAULT_SELECTION,
+                1,
+                &mut selection,
+                &mut fetched,
+            );
+            match ITfRange::from_raw(selection.range) {
+                Some(range) if hr >= 0 && fetched == 1 => (experiment.work)(ec, &range),
+                _ => format!("the selection could not be read: {}", hex(hr)),
+            }
+        };
+        experiment.result.set(Some(said));
+        experiment.done.set(true);
+        0
+    }
+
+    /// The text of `range`, as code points.
+    fn range_text(ec: u32, range: &ITfRange) -> String {
+        let mut text = [0u16; 64];
+        let mut got = 0u32;
+        // SAFETY: the buffer is valid for the length passed; flags 0 do
+        // not move the range.
+        let hr = unsafe { range.GetText(ec, 0, text.as_mut_ptr(), text.len() as u32, &mut got) };
+        if hr < 0 {
+            return format!("unreadable ({})", hex(hr));
+        }
+        code_points(&String::from_utf16_lossy(
+            &text[..(got as usize).min(text.len())],
+        ))
     }
 
     /// Types `neko` and Enter, and says how many edit sessions the text
@@ -771,6 +838,42 @@ mod probe {
                 let result = busy.result.get();
                 object_release::<Busy>(session);
                 result
+            }
+        }
+
+        /// Runs `work` on the selection of `context` in a read-write edit
+        /// session of the probe's own ([`Experiment`]); what it says, or
+        /// why it did not run.
+        fn experiment(
+            &self,
+            context: &ITfContext,
+            work: impl Fn(u32, &ITfRange) -> String + 'static,
+        ) -> String {
+            let session = new_object(Experiment {
+                context: context.clone(),
+                work: Box::new(work),
+                result: Cell::new(None),
+                done: Cell::new(false),
+            });
+            let mut granted = -1;
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below; `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(
+                    self.client,
+                    session,
+                    TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+                    &mut granted,
+                );
+                if hr < 0 || granted < 0 {
+                    object_release::<Experiment>(session);
+                    return format!("no edit session: {}, {}", hex(hr), hex(granted));
+                }
+                let experiment = object_data::<Experiment>(session);
+                wait_for(Duration::from_secs(5), || experiment.done.get());
+                let said = experiment.result.take();
+                object_release::<Experiment>(session);
+                said.unwrap_or_else(|| "the session did not run".to_string())
             }
         }
 
@@ -2066,76 +2169,177 @@ mod probe {
             self.clear(control);
         }
 
+        /// Puts `日本語を話す` into a rich edit control with `effects` (bold
+        /// or italic, by UTF-16 unit) and nothing to undo, and selects
+        /// `0..select` of it. Returns the formatting: `.` plain, `b` bold,
+        /// `i` italic, `B` both.
+        fn lay_out(&self, control: HWND, effects: &[(isize, u32)], select: isize) -> String {
+            self.clear(control);
+            put_text(control, "日本語を話す", 0, 0);
+            set_effects(control, 0, -1, 0);
+            for &(at, effect) in effects {
+                set_effects(control, at, at + 1, effect);
+            }
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            let before = effects_of(control);
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, select as LPARAM);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// [`Probe::lay_out`], then a letter typed after the text that the
+        /// control can undo (the history a reconversion must keep), and
+        /// all of `日本語を話す` selected: two phrases, 日本語を | 話す.
+        fn formatted(&self, control: HWND, effects: &[(isize, u32)]) -> String {
+            self.lay_out(control, effects, 0);
+            type_undoable(control, "x");
+            let before = effects_of(control);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, 6);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// After a reconversion of [`Probe::formatted`] text that left it
+        /// as it was: the reconversion added nothing to the control's undo
+        /// history, and took nothing out. One undo takes back the letter
+        /// typed before it, and leaves the text and its formatting as they
+        /// were before that letter.
+        fn check_undo_history(&mut self, name: &str, control: HWND, before: &str) {
+            let (undoable, text, effects) = undo_once(control);
+            let ok =
+                undoable && text == "日本語を話す" && before.get(..6) == Some(effects.as_str());
+            self.check(
+                name,
+                ok,
+                format!(
+                    "the control could undo: {undoable}; one undo left {} formatted {effects} \
+                     (before the letter: {})",
+                    code_points(&text),
+                    before.get(..6).unwrap_or_default()
+                ),
+            );
+        }
+
         /// What a reconversion does to the formatting of the text it takes,
-        /// and to the control's undo history: cancelled, and committed
-        /// unchanged. The composition writes the taken text over itself
-        /// when it starts. Reported, not judged: what Microsoft IME does
-        /// here is not known.
+        /// and to the control's undo history: committed unchanged,
+        /// cancelled (Escape back through the reading to the original),
+        /// and committed with one phrase changed. The text is
+        /// `日本語を話す` and a letter typed after it that the control can
+        /// undo; the reconversion takes `日本語を話す`, whose first phrase is
+        /// formatted in one of two ways.
         fn reconversion_formatting(&mut self, control: HWND) {
             self.focus(control);
             self.japanese();
-            // Whether "nothing to undo" below means anything: an ordinary
-            // edit of this control can be undone.
-            self.clear(control);
-            put_text(control, "日本語を話す", 0, 0);
-            let control_undoes = undo_works(control);
-            self.note(
-                "richedit/undo-of-an-ordinary-edit",
-                format!(
-                    "a letter typed with EM_REPLACESEL can be undone: {control_undoes}; the \
-                     control has {} after undoing it",
-                    code_points(&text_of(control))
-                ),
-            );
-            // 日本語を話す, 日本語 selected and formatted in two ways: the
-            // first character plain (本 bold, 語 italic), and the first
-            // character bold (日 bold, 本 italic). Whether the taken text
-            // follows its first character or the control's default.
-            let ways = [
+            // The first character plain (本 bold, 語 italic), and bold (日
+            // bold, 本 italic). Text written over itself takes the format
+            // of its first character in this control, so each layout shows
+            // a rewrite in its own way.
+            let layouts: [(&str, [(isize, u32); 2]); 2] = [
                 ("first-plain", [(1, CFE_BOLD), (2, CFE_ITALIC)]),
                 ("first-bold", [(0, CFE_BOLD), (1, CFE_ITALIC)]),
             ];
-            for ((first, effects), (how, commit)) in ways
-                .into_iter()
-                .flat_map(|way| [(way, ("cancelled", false)), (way, ("unchanged", true))])
-            {
-                // Nothing to undo yet.
-                self.clear(control);
-                put_text(control, "日本語を話す", 0, 0);
-                for (at, effect) in effects {
-                    set_effects(control, at, at + 1, effect);
-                }
-                let before = effects_of(control);
-                // SAFETY: messages to our own control.
-                unsafe {
-                    SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
-                    SendMessageW(control, EM_SETSEL, 0, 3);
-                }
-                pump(Duration::from_millis(100));
+            for (layout, effects) in layouts {
+                // Committed unchanged: nothing may have been written.
+                let before = self.formatted(control, &effects);
                 let made = counter("reconversions");
                 press(VK_CONVERT);
                 let made = counter("reconversions") - made;
-                let back = if commit {
-                    press(VK_RETURN);
-                    wait_for(TEXT_TIMEOUT, || {
-                        text_of(control) == "日本語を話す" && self.phase() == "idle"
-                    })
-                } else {
-                    self.escape_back(control, "にほんごを話す", "日本語を話す")
-                        .1
-                };
+                let phase = self.phase();
+                press(VK_RETURN);
+                let back = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "日本語を話すx" && self.phase() == "idle"
+                });
                 let after = effects_of(control);
-                let (undoable, undone, undone_effects) = undo_once(control);
-                self.note(
-                    &format!("richedit/reconvert-{how}-formatting-{first}"),
+                self.check(
+                    &format!("richedit/reconvert-unchanged-keeps-formatting-{layout}"),
+                    made == 1 && phase == "converting" && back && after == before,
                     format!(
-                        "before: {before}; reconverted: {made}; the text is back: {back}; \
-                         after: {after}; the control can undo: {undoable}, and undoing once \
-                         leaves {} formatted {undone_effects}",
-                        code_points(&undone)
+                        "reconverted: {made}, the text service was `{phase}`; after Enter the \
+                         text is as it was: {back}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-unchanged-leaves-undo-history-{layout}"),
+                    control,
+                    &before,
+                );
+
+                // Cancelled: the reading is written over the text, and the
+                // original over the reading.
+                let before = self.formatted(control, &effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let (read, restored) =
+                    self.escape_back(control, "にほんごをはなすx", "日本語を話すx");
+                let after = effects_of(control);
+                self.check(
+                    &format!("richedit/reconvert-cancelled-keeps-formatting-{layout}"),
+                    made == 1 && read && restored && after == before,
+                    format!(
+                        "reconverted: {made}; Escape showed the reading: {read}, then the \
+                         original: {restored}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-cancelled-leaves-undo-history-{layout}"),
+                    control,
+                    &before,
+                );
+
+                // Changed: another candidate for the second phrase. Only
+                // that phrase is written; the first, which has the
+                // formatting, and the letter after are not touched.
+                let before = self.formatted(control, &effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                press(VK_RIGHT);
+                press(VK_DOWN);
+                press(VK_RETURN);
+                let settled = wait_for(TEXT_TIMEOUT, || {
+                    self.phase() == "idle" && text_of(control) != "日本語を話すx"
+                });
+                let got = text_of(control);
+                let after = effects_of(control);
+                let kept = got.starts_with("日本語を")
+                    && got.ends_with('x')
+                    && after.get(..4) == before.get(..4)
+                    && after.chars().last() == before.chars().last();
+                self.check(
+                    &format!("richedit/reconvert-changed-keeps-the-rest-{layout}"),
+                    made == 1 && settled && kept,
+                    format!(
+                        "reconverted: {made}; after →, ↓ and Enter the control has {}, \
+                         formatted {after} (before: {before})",
+                        code_points(&got)
+                    ),
+                );
+                // What undo makes of it is the control's: reported.
+                let (once, text_once, effects_once) = undo_once(control);
+                let (twice, text_twice, effects_twice) = undo_once(control);
+                self.note(
+                    &format!("richedit/reconvert-changed-undo-{layout}"),
+                    format!(
+                        "could undo: {once}, which left {} formatted {effects_once}; could undo \
+                         again: {twice}, which left {} formatted {effects_twice} (before: {} \
+                         formatted {before})",
+                        code_points(&text_once),
+                        code_points(&text_twice),
+                        code_points("日本語を話すx"),
                     ),
                 );
             }
+            self.formatting_experiments(control);
             // Plain again, nothing to undo, for the checks that follow.
             set_effects(control, 0, -1, 0);
             // SAFETY: a message to our own control.
@@ -2143,6 +2347,111 @@ mod probe {
                 SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
             }
             self.clear(control);
+        }
+
+        /// What this control does when a text service writes, outside any
+        /// composition, through an edit session of the probe's own: the
+        /// facts behind what a reconversion can keep. `日本語を話す` with
+        /// `本` bold and `語` italic, `日本語` selected. Reported, not
+        /// judged.
+        fn formatting_experiments(&mut self, control: HWND) {
+            use windows_sys::Win32::UI::TextServices::{TF_IE_CORRECTION, TF_ST_CORRECTION};
+            let effects = [(1, CFE_BOLD), (2, CFE_ITALIC)];
+            let Some(context) = self
+                .framework
+                .as_ref()
+                .and_then(|framework| framework.focused_document())
+            else {
+                self.note(
+                    "richedit/control-experiments",
+                    "the framework would not say which document has the focus".to_string(),
+                );
+                return;
+            };
+            // The same text over itself, plainly and as a correction.
+            for (name, flags) in [
+                ("settext-same", 0),
+                ("settext-same-correction", TF_ST_CORRECTION),
+            ] {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let text: Vec<u16> = "日本語".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length.
+                            let hr = unsafe {
+                                range.SetText(ec, flags, text.as_ptr(), text.len() as i32)
+                            };
+                            format!("SetText: {}", hex(hr))
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    &format!("richedit/control-{name}"),
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
+            // The formatted text taken out as a data object, the reading
+            // written over it, and the data object put back over the
+            // reading: whether the formatting can be restored this way.
+            for (name, flags) in [("embedded", 0), ("embedded-correction", TF_IE_CORRECTION)] {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let mut raw = null_mut();
+                            // SAFETY: the out-pointer is valid; a data object
+                            // comes with a reference for us.
+                            let (got, data) = unsafe {
+                                let got = range.GetFormattedText(ec, &mut raw);
+                                (got, IUnknown::from_raw(raw))
+                            };
+                            let Some(data) = data.filter(|_| got >= 0) else {
+                                return format!("GetFormattedText: {}, no data object", hex(got));
+                            };
+                            let reading: Vec<u16> = "にほんご".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length; the data
+                            // object is live.
+                            unsafe {
+                                let set =
+                                    range.SetText(ec, 0, reading.as_ptr(), reading.len() as i32);
+                                let between = range_text(ec, range);
+                                let inserted = range.InsertEmbedded(ec, flags, data.as_raw());
+                                format!(
+                                    "GetFormattedText: {}; the reading written: {}, the range \
+                                 holds {between}; InsertEmbedded: {}, the range holds {}",
+                                    hex(got),
+                                    hex(set),
+                                    hex(inserted),
+                                    range_text(ec, range)
+                                )
+                            }
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    &format!("richedit/control-{name}"),
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
         }
 
         /// An application that is busy with its document when the keys
