@@ -227,6 +227,27 @@ fn caps_lock_is_the_systems_unless_ctrl_is_held() {
 }
 
 #[test]
+fn a_mode_key_made_with_a_modifier_counts_as_pressed_alone() {
+    let mut rig = Rig::new();
+    // Ctrl+英数 on a Japanese layout: the ひらがな key, Ctrl still held.
+    rig.key(Key::KatakanaKey);
+    let out = rig.press(ctrl(Key::HiraganaKey));
+    assert!(out.eaten && out.mode_changed);
+    assert_eq!(rig.machine.input_mode(), InputMode::Hiragana);
+    // Shift+ひらがな: the カタカナ key, Shift still held.
+    let out = rig.press(shifted(Key::KatakanaKey));
+    assert!(out.eaten && out.mode_changed);
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    // A table that names the modifier means the key.
+    let (keys, problems) =
+        Keymap::default().overlaid("Precomposition\tCtrl Hiragana\tInputModeHalfKatakana\n");
+    assert_eq!(problems, []);
+    rig.machine.set_keymap(Arc::new(keys));
+    rig.key(Key::HiraganaKey);
+    assert_eq!(rig.machine.input_mode(), InputMode::HalfKatakana);
+}
+
+#[test]
 fn mode_keys_that_a_table_leaves_unbound_are_the_applications() {
     let mut rig = Rig::new();
     let (bare, problems) = Keymap::default().overlaid("Composition\tEnter\tCommit\n");

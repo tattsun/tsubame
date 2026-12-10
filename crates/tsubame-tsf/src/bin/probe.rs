@@ -51,11 +51,12 @@ fn main() {
 mod probe {
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use tsubame_frontend::InputMode;
     use tsubame_ipc::client::{Client, ClientOptions};
     use tsubame_ipc::proto::UserDataStatus;
     use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
@@ -71,6 +72,7 @@ mod probe {
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
+    use tsubame_tsf::modes;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -97,7 +99,7 @@ mod probe {
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
         MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
     };
@@ -116,8 +118,8 @@ mod probe {
         GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowRect, GetWindowTextLengthW,
         GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsWindowVisible, MSG, PM_REMOVE,
         PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos,
-        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WNDCLASSEXW,
-        WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_KEYDOWN,
+        WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     // Virtual-key codes the tests press.
@@ -197,6 +199,32 @@ mod probe {
         format!("{:#010x}", hr as u32)
     }
 
+    thread_local! {
+        /// The keys that reached the windows (that no text service took),
+        /// while they are being written down.
+        static ARRIVED: RefCell<Option<Vec<u16>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts writing down the keys that reach the windows.
+    fn watch_keys() {
+        ARRIVED.with(|keys| *keys.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The keys that reached the windows since [`watch_keys`], as
+    /// virtual-key codes; stops writing them down.
+    fn keys_arrived() -> String {
+        let keys = ARRIVED
+            .with(|keys| keys.borrow_mut().take())
+            .unwrap_or_default();
+        if keys.is_empty() {
+            return "none".to_string();
+        }
+        keys.iter()
+            .map(|vk| format!("{vk:#04x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Handles the messages that are waiting, for at least `duration`.
     fn pump(duration: Duration) {
         let until = Instant::now() + duration;
@@ -206,6 +234,13 @@ mod probe {
             // thread's own.
             unsafe {
                 while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN {
+                        ARRIVED.with(|keys| {
+                            if let Some(keys) = keys.borrow_mut().as_mut() {
+                                keys.push(message.wParam as u16);
+                            }
+                        });
+                    }
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
@@ -830,8 +865,10 @@ mod probe {
             })
         }
 
-        /// Puts the text service into Japanese input if an earlier test
-        /// left it elsewhere, so that one failure is not reported as many.
+        /// Puts the text service into Japanese input, hiragana, if an
+        /// earlier test left it elsewhere, so that one failure is not
+        /// reported as many. (The input mode outlives the process: the
+        /// system keeps it for the next one.)
         fn japanese(&self) {
             if self.mode() != "japanese" {
                 self.set_open(true);
@@ -839,6 +876,11 @@ mod probe {
                     press(VK_KANJI);
                     self.mode_becomes("japanese");
                 }
+            }
+            if self.input_mode() != "hiragana" {
+                let current = self.conversion().unwrap_or(0) as u32;
+                self.set_conversion(modes::with_mode(current, InputMode::Hiragana) as i32);
+                wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
             }
         }
 
@@ -1400,24 +1442,39 @@ mod probe {
                 "ﾈｺ",
             );
             // Ctrl+Caps Lock is the ひらがな key of a keyboard without one.
-            // Whether Windows still toggles Caps Lock under it is the
-            // keyboard driver's business, not the text service's: noted.
+            // Whether Windows still toggles Caps Lock under it, and which
+            // key the layout makes of it, is the keyboard layout's
+            // business, not the text service's: noted.
             self.clear(control);
-            // SAFETY: plain query of this thread's keyboard state.
-            let caps_before = unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1 != 0;
+            // SAFETY: plain queries of this thread's keyboard state and
+            // layout.
+            let (caps_before, layout) = unsafe {
+                (
+                    GetKeyState(i32::from(VK_CAPITAL)) & 1 != 0,
+                    GetKeyboardLayout(0) as usize,
+                )
+            };
+            let taken = counter("keys");
+            watch_keys();
             chord(VK_CONTROL, VK_CAPITAL);
             let arrived = wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
+            let passed = keys_arrived();
+            let taken = counter("keys") - taken;
             // SAFETY: as above.
             let caps_after = unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1 != 0;
             self.check(
                 &format!("{kind}/mode-ctrl-caps-lock"),
                 arrived,
-                format!("input mode `{}` (wanted `hiragana`)", self.input_mode()),
+                format!(
+                    "input mode `{}` (wanted `hiragana`); the text service took {taken} key(s); \
+                     the window got {passed}",
+                    self.input_mode()
+                ),
             );
             self.note(
                 &format!("{kind}/mode-ctrl-caps-lock-toggle"),
                 format!(
-                    "Caps Lock was {}, and is {} after Ctrl+Caps Lock",
+                    "Caps Lock was {}, and is {} after Ctrl+Caps Lock; keyboard layout {layout:#x}",
                     if caps_before { "on" } else { "off" },
                     if caps_after { "on" } else { "off" }
                 ),

@@ -415,8 +415,17 @@ impl Chord {
                 chord.ctrl = false;
                 chord.alt = false;
             }
-            // Shift is what makes the key report itself as this one.
-            Key::KatakanaKey => chord.shift = false,
+            // A Japanese layout makes these keys out of a modifier and a
+            // key, and the modifier is still held when they arrive: Shift
+            // with the カタカナ/ひらがな key is カタカナ, Ctrl with Caps
+            // Lock is ひらがな. They count as pressed alone, as in Google
+            // Japanese Input, which clears the modifiers of these keys
+            // (win32/base/keyevent_handler.cc).
+            Key::HiraganaKey | Key::KatakanaKey | Key::Eisu => {
+                chord.shift = false;
+                chord.ctrl = false;
+                chord.alt = false;
+            }
             Key::Char(c) if c.is_ascii_alphabetic() => {
                 chord.key = Key::Char(c.to_ascii_lowercase());
             }
