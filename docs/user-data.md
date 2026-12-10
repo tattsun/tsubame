@@ -43,6 +43,7 @@ The directory holds:
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
+| `live-conversion.txt` | The live conversion setting (below), as `key=value` lines. Present only while it differs from the defaults. Nothing typed. |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 
 There is no cache, no history of sentences and no copy anywhere else.
@@ -95,6 +96,34 @@ delete `learning.tsv`. The host does not need either file to exist.
 
 If the user deletes or retypes what they have just committed, the frontend
 tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
+
+## Live conversion
+
+Whether text converts while it is typed, and how
+([live-conversion.md](live-conversion.md)), is a setting of the user, kept
+by the host for every application:
+
+```sh
+tsubame live status             # on or off, the policy, and what the host measured
+tsubame live on                 # off by default
+tsubame live preset calm        # steady (the default), eager, calm; or held, raw
+tsubame live enter twice        # what Enter does while part of the text is still kana
+tsubame live policy calm,pause=500   # a preset with settings changed
+tsubame live off
+```
+
+| Name in the file | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | `on`, `off` | `off` | Live conversion on. Off, text converts on Space as before |
+| `enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of the text is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter |
+| `policy` | a preset, optionally with settings | `steady` | The display policy, in the form of [live-conversion.md](live-conversion.md#settings-and-presets) |
+
+A change applies from the next composition. Frontends use the same setting
+through the protocol (`LIVE_SETTINGS`, `SET_LIVE_SETTINGS`). A file the
+host cannot read, or a line it does not understand, leaves that setting at
+its default. What the host measures to adapt the policy (how long the
+model takes to answer, the gaps between keys) is kept in memory only and
+is lost when the host stops; it contains no text.
 
 ## Secure input
 

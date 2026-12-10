@@ -8,11 +8,16 @@ appears, changes with every key, and is then replaced by the verified text:
 the display twitches.
 
 This document describes the component that decides what is shown when
-([`tsubame_core::live`](../crates/tsubame-core/src/live/mod.rs)), the
-measurements its defaults rest on, the presets, and what is still open. All
-numbers are from GitHub's shared CI runners (the "Live conversion study"
-workflow prints every table here); the typing is simulated, and [what that
-cannot show](#what-the-simulation-cannot-show) is a section of its own.
+([`tsubame_core::live`](../crates/tsubame-core/src/live/mod.rs)), how the
+engine host runs it for a frontend ([In the engine host](#in-the-engine-host)),
+the measurements its defaults rest on, the presets, and what is still open.
+All numbers are from GitHub's shared CI runners (the "Live conversion
+study" workflow and the CI's neural job print every table here); the typing
+is simulated or scripted, and [what that cannot
+show](#what-the-simulation-cannot-show) is a section of its own. The
+component, the host's part, the simulation and this document were written,
+and their results read, by an AI model; nobody has typed with live
+conversion yet.
 
 ## In short
 
@@ -60,10 +65,11 @@ every platform, with or without a model, and its tests need no model.
 
 | Event | Call |
 | --- | --- |
-| A key changed the reading, or only the pending romaji | `Live::typed(now, session, revision, pending)` |
+| A key changed the reading, or only the pending romaji (with the caret: `Live::set_caret` first) | `Live::typed(now, session, revision, pending)` |
 | A verification arrived, for this reading or an older one | `Live::verified(now, session, &verification)` |
 | Time passed | `Live::tick(now, session)` |
 | The user asked for the conversion now (Enter) | `Live::flush(now, session)` |
+| The caret moved without the reading changing | `Live::moved(now, session, caret)` |
 | The user chose a conversion by hand | `Live::decide(now, session, &phrases)` |
 | The candidate list was opened or closed | `Live::set_selecting(now, session, on)` |
 | The composition ended | `Live::reset()` |
@@ -174,6 +180,28 @@ Around these:
 * **With no model** (`Live::set_verification(false)`: none installed, or it
   failed) nothing is ordered and nothing waits: the same rules give a
   dictionary-only live conversion.
+* **The caret.** The words held back are the ones at the caret, wherever it
+  is, not the last ones; a converted word the caret is inside is shown in
+  kana (the user is editing it). Editing in the middle keeps what was
+  converted after the change converted; a word the change cuts through
+  starts over. Moving the caret back out shows the word converted again.
+* **A burst of keys** (`burst`): three keys or more in a row, each less
+  than 15 ms after the one before, are not typing but a paste, a macro or
+  keys that queued up. Nothing is ordered for them key by key, and the burst
+  does not count as typing to hold back or freeze: once no key has come for
+  three times that gap, one verification is ordered for the whole reading,
+  and until it answers the burst's text stays kana (or waits `patience`, as
+  any word does). Before, each key of a pasted sentence ordered its own
+  verification, and the policy froze and showed drafts on the way.
+* **Adapting** (`adapt`). `patience` and `pause` are starting values. Where
+  the policy runs for a long time (the engine host), the answer times of
+  the model and the gaps between the user's keys are measured, and each
+  composition starts with patience covering nine answers in ten (1.25 × the
+  90th percentile, between half and four times the configured value) and a
+  pause of 2.5 × the median gap (never shorter than configured, never longer
+  than 1.2 s), once at least 5 answers and 8 gaps have been seen. Gaps
+  shorter than 15 ms or longer than 1.5 s are not typing and are not
+  counted. The last 64 of each are kept, in memory only.
 
 ## Settings and presets
 
@@ -198,6 +226,8 @@ writes it.
 | `stale` | `salvage`, `drop` | `salvage` | What happens to a result for an older reading |
 | `interrupt` | `on`, `off` | `off` | Whether a key cancels the running verification |
 | `budget` | ms, `off` | 150 | Time budget of one request |
+| `burst` | ms, `off` | 15 | Keys this close together, three or more, are a burst: converted once it is over |
+| `adapt` | `on`, `off` | `on` | `patience` and `pause` follow the measured model and typist (in the engine host) |
 
 The presets:
 
@@ -206,7 +236,7 @@ The presets:
 | **`steady`** (default) | | One word behind the cursor, as the model read it |
 | **`eager`** | `tail=draft`, `hold=0`, `min=1`, `keep-last=on` | Everything at once from the dictionary's draft; the model corrects afterwards |
 | **`calm`** | `hold=2` | Two words behind the cursor; hardly ever changes what it has shown |
-| `held` | `tail=draft`, `hold=0`, `min=1`, `window=off`, `stale=drop`, `interrupt=on`, `budget=off`, `patience=off` | Baseline: the draft on every key, kept to the verified words. What the README suggested before there was a policy |
+| `held` | `tail=draft`, `hold=0`, `min=1`, `window=off`, `stale=drop`, `interrupt=on`, `budget=off`, `patience=off`, `burst=off`, `adapt=off` | Baseline: the draft on every key, kept to the verified words. What the README suggested before there was a policy |
 | `raw` | `held` with `keep=off` | Baseline: both lanes shown as they come |
 
 ## How it is measured
@@ -269,6 +299,36 @@ the time-based measures and count as wrong in the sentence counts.
 The sets: the first 60 sentences of AJIMEE-Bench, and every 36th sentence of
 the KNB dev set (60 sentences from all authors). The KNB held-out set was not
 run or looked at for any of this.
+
+**Typists.** The *exact* typist types every reading right, as above. The
+*editing* typist (`--typist editing`) mistypes a vowel in 55 of 1,000 kana:
+40 it notices after 250 to 450 ms and fixes with Backspace and the right
+keys; 15 it notices only 3 to 8 kana later, moves the caret back to them,
+fixes them there and moves the caret to the end again. It looks at the
+display for 250 ms after each `。`, `、`, `！` or `？` and for 400 ms after
+its last key, and where a complete word before the caret is shown wrong it
+opens the candidates, takes 500 ms, and picks the reference's words up to
+that one (`decide`). For it the measures follow edits anywhere in the
+reading: a display the typist caused by moving the caret or choosing is not
+a rewrite, nor is a word that became part of the word being edited (it is
+shown in kana while the caret is in it); the time-based measures look only
+at the part of the reading that agrees with the reference. Text the typist
+chose that is later shown otherwise is counted, and fails the run, like text
+going back to kana.
+
+**Adapting.** As in the host, the policy's `patience` and `pause` adapt to
+the answer times and key gaps of the sentences typed before (`adapt=on`, the
+default). The tables in the sections that follow were measured before
+`adapt` and `burst` existed, and are what `adapt=off,burst=off` gives; what
+the two change is in [With edits and through the
+host](#with-edits-and-through-the-host).
+
+**Through the host.** `bench typing --through-host --live` replays the same
+typists' actions against a real `tsubame-host`, in real time, with live
+conversion switched on as a user would: every key is an `EDIT`, the
+displays come in the replies and pushed by the host, and they are measured
+in the same way. It also times every key's round trip, against the same
+keys sent with live conversion off.
 
 ## One sentence, display by display
 
@@ -498,6 +558,10 @@ The order of the presets and the size of the effects are the same. The
 sentences end in `。`, so the last word is followed by another key and is
 converted before Enter: with `steady` at ×1, one sentence of 60 has text at
 Enter that the typist had not seen, instead of 19.
+
+## With edits and through the host
+
+(The numbers are added from the CI runs of the pull request that brought these changes.)
 
 ## How each setting was decided
 
@@ -893,24 +957,24 @@ engine concludes. Three checks:
   kana until the next begins. Typists used to seeing kanji appear under their
   fingers may find that worse than a rewrite. The simulation measures the
   delay; it cannot weigh it against the rewrites.
-* **Real typing.** The typist here never makes a mistake, never backspaces,
-  never moves the cursor, never looks at the candidates, and types every
-  sentence in one go at a constant pace or in a simple pattern of bursts.
-  Real pauses fall where the typist thinks, which is where held-back words
-  would convert.
-* **Editing by hand.** `decide`, `set_selecting` and deletion are covered by
-  unit tests and a randomised test of the promises, not by the simulation:
-  there is no model of when a user corrects what.
+* **Real typing.** The exact typist never makes a mistake; the editing
+  typist makes one kind (a wrong vowel), fixes it in one of two scripted
+  ways, and chooses from the candidates only where a word is plainly wrong,
+  always picking the reference, after fixed delays. Both type at a constant
+  pace or in a simple pattern of bursts. Real pauses fall where the typist
+  thinks, which is where held-back words would convert; real mistakes are
+  of many kinds, and real people move the caret for other reasons.
 * **Real model timing.** The model's cost is a formula fitted to one kind of
   machine. It has no variance, no competition for the CPU from the
   application being typed into, no thermal throttling, no cold start. The ×N
   rows are meant to cover that range, not to predict a machine.
 * **Reading.** Whether the user is reading the composition at all while
   typing, and where, decides how much any of this matters.
-* **Anybody's hands.** Nobody has typed with this. The component is not wired
-  into a frontend, and every statement here about what a typist sees comes
-  from counts and from display traces read by the AI model that wrote the
-  component, not from a person at a keyboard.
+* **Anybody's hands.** Nobody has typed with this. Every statement here
+  about what a typist sees comes from counts and from display traces read
+  by the AI model that wrote the component, not from a person at a
+  keyboard. Typing through the host replays the simulated typists' actions
+  against the real host in real time; it is not a person either.
 * **Sample size.** 60 sentences per set. Differences of one or two sentences
   in the "right" columns are noise; the rewrite counts are over 1,746 kana
   and steadier, but have no intervals.
@@ -933,11 +997,10 @@ engine concludes. Three checks:
   and the simulation reports the second. The third is the classic behaviour
   and probably the right default; it is a frontend decision that this work
   does not make.
-* **The pause is a fixed 350 ms.** A typist slower than that pauses between
-  every key by that measure and gets `eager`'s behaviour. The threshold
-  should probably follow the typist's own pace. Not done: it adds state
-  across compositions, and the simulation's typists are too simple to tune it
-  on.
+* **The pause follows the typist, coarsely.** It is 2.5 times the median
+  gap between keys, never under 350 ms. One number for all of a person's
+  typing; a typist who is fast in bursts and slow in between gets the
+  median's pause. The factor was not tuned on anybody's typing.
 * **Words are the dictionary's words.** "The word at the cursor" is a segment
   of the lattice path, which for a half-typed word is often a fragment: `へいめ`
   is `へい|め`, so `へい` is released and shown as `兵` one key before `平面`
@@ -945,16 +1008,17 @@ engine concludes. Three checks:
   makes are of this kind. `settle` addresses it at the price of delay; a hold
   by phrase (bunsetsu) rather than by word might do better, and the core has
   no such segmentation for a half-typed reading yet.
-* **Patience is one number for every machine.** 150 ms is wasted on every
-  word when the model is slower than that, and too short for a model that
-  answers in 200 ms. The policy could measure how long answers take, and wait
-  as long as they usually need or not at all. Not done, for the same reason
-  as the pause. The same goes for `stale`: salvaging is right for a slow
+* **Patience follows the machine, within limits.** The host waits for the
+  model as long as nine answers in ten need, between 75 and 600 ms. A model
+  slower than that still has its draft shown first; one that is slow only
+  sometimes (a busy machine) moves the 90th percentile and so the wait of
+  every word. `stale` is still one setting: salvaging is right for a slow
   machine and slightly wrong for a middling one.
-* **A burst of keys is not a paste.** Fed a whole sentence at 1 ms per key,
-  the policy ends with a few sentences fewer right than either typing or
-  converting whole (see the time budget above). Nothing in the component
-  recognises that case.
+* **A burst is recognised by timing alone.** Keys less than 15 ms apart.
+  A fast typist's rollover can produce two such gaps (a burst needs three
+  keys); keys that queued up behind a slow application produce bursts that
+  are typing. Either way the text waits a little longer to convert, which
+  is the price measured below.
 * **"Verified" means "the model did not object", once.** A verified word is
   displayed as such although the model may object to it after the next word.
   The states are honest about where text came from, not about how likely it
@@ -965,36 +1029,58 @@ engine concludes. Three checks:
   because the request for key *k* is what makes the answer for the word
   before it arrive in time.
 
-## What wiring it in needs
+## In the engine host
 
-Out of scope here, designed for:
+The host runs one `Live` per composition, next to the `Session` it reads, so
+that every frontend shows the same thing (the macOS frontend will not be
+Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-4);
+in short:
 
-* **Where it runs.** In the host, next to the `Session` it reads, one `Live`
-  per composition. The macOS frontend will not be Rust, and two frontends
-  must not differ in what they show; a frontend should receive the pieces,
-  not compute them.
-* **The protocol** (`docs/ipc-protocol.md`) today pushes candidates
-  (`UPDATE`) for the current revision and tells the frontend to drop anything
-  older. Live conversion needs:
-  * a display message: the pieces (reading length, text, state, settled) and
-    the pending romaji, sent with the reply to a key and pushed whenever
-    `Step::changed` is true between keys (a verification, a timer);
-  * the host to keep late results instead of dropping them: a result for an
-    older revision goes to `Live::verified`, which uses what still applies.
-    The frontend's rule "apply only the current revision" stays, applied to
-    display messages;
-  * the frontend to say when the candidate list opens and closes
-    (`set_selecting`), which phrases the user has decided (`decide`), and
-    that Enter was pressed (`flush`);
-  * the policy as a setting (`CONFIGURE`): the text form above is meant to
-    travel as it is.
-* **A timer in the host**: `Step::wake` is at most one deadline per
-  composition.
-* **The lane**: `Lane::queue` next to `Lane::submit`, and `VerifyRequest`
-  with `locked` and `time_budget`, are in this change. Code that builds a
-  `VerifyRequest` by hand needs `..VerifyRequest::default()`.
-* **Without the model**: `Live::set_verification(false)` when the model is
-  missing or has failed; nothing else changes.
+* **One owner of the reading.** With `EDIT` the host keeps the whole reading
+  and the caret in it (kana before the caret, the keys being composed there,
+  kana after it). The frontend sends what the user did: keys, Backspace,
+  Delete, a caret move, Enter (`FLUSH`). A key is `Live::typed` (after
+  `Live::set_caret`), a caret move that changes nothing else is `Live::moved`.
+* **What to show** comes back in the reply to every request (`DISPLAY`: the
+  pieces with their state, the caret, the pending keys) and, between keys,
+  is pushed when a result or a timer changed it. Every request of a live
+  composition gets a new revision, and a pushed display is only ever sent
+  after the reply that started its revision has been written, for the
+  current revision: the frontend's rule "apply only the current revision"
+  needs no exception.
+* **The timer.** One thread of the host (`tsubame-live`) keeps the next
+  `Step::wake` of every composition and calls `Live::tick` then; it is the
+  only thread that pushes displays.
+* **The lane.** Orders queue; a running verification is interrupted only if
+  the policy asks (`interrupt`) or the composition ended. A result for an
+  older revision is not dropped: it goes to `Live::verified`, which uses
+  what still applies. The order's `locked` text and time budget go with the
+  request. Verification is on while the lane is ready and the connection is
+  not in secure input; otherwise the policy runs without a model.
+* **Adapting.** The host measures the time from each order to its answer
+  and the gaps between the keys of a composition, for all connections, and
+  gives every new composition the policy adapted to them (`adapt`).
+  `tsubame live status` and `LIVE_SETTINGS` show the values in use.
+* **Space and candidates.** `CONVERTING` says the candidate list opened or
+  closed (`Live::set_selecting`); `PHRASES` without fixed phrases splits the
+  reading as it is displayed (`Session::phrases_spelled`), so that opening
+  the list does not change what is on screen; `DECIDE` passes the phrases
+  the user chose (`Live::decide`).
+* **Enter.** The setting `enter` says what the frontend does while part of
+  the text is still kana: commit what is shown (the default), convert and
+  commit, or convert and commit on a second Enter. Converting is `FLUSH`.
+* **Commit.** Committing exactly what was shown, with words still in kana
+  that the policy would have converted, teaches the learner nothing
+  ([learning.md](learning.md#with-the-neural-lane)).
+* **The setting** is the user's, off by default: `tsubame live on`,
+  `tsubame live preset calm`, `tsubame live enter twice`, `tsubame live
+  policy calm,pause=500` ([user-data.md](user-data.md#live-conversion)). Off,
+  nothing changes for anybody: the frontends keep converting on Space with
+  the requests they used before, and the tests of that path are unchanged.
+* **The keystroke path.** The policy runs on the key's own request, before
+  the reply: it is what the reply carries. It costs microseconds; `bench
+  ipc` times a key with live conversion on and off, and the policy alone
+  ([measured below](#with-edits-and-through-the-host)).
 
 ## Reproducing
 
@@ -1006,6 +1092,15 @@ target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --i
 target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60 \
     --neural --no-timings --score-cache answers.tsv \
     --policy steady --policy steady,hold=2 --pace 120,bursty --model-speed 1,4,10,none
+
+# Before and after this work's changes, with an editing typist:
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60 \
+    --neural --no-timings --policy steady,adapt=off,burst=off --policy steady \
+    --typist exact,editing --pace 120,bursty --model-speed 1,4
+
+# The same through a real host, in real time (needs tsubame-host and tsubame-infer):
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+    --through-host --live --paced-items 6
 
 # Every display of one sentence, to read rather than count:
 target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 5 \

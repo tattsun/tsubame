@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 3
+# The tsubame IPC protocol, versions 1 to 4
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 3. A later version may add message
+This document describes versions 1 to 4. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -91,6 +91,17 @@ frontend that has switched late updates on (possible since version 1) now
 gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
+
+**Version 4** adds live conversion, marked (4) below: the host runs the
+display policy ([live-conversion.md](live-conversion.md)) and tells the
+frontend what to show, word by word, in the reply to every key and, between
+keys, in pushed `DISPLAY` messages. It adds five requests (`LIVE_SETTINGS`,
+`SET_LIVE_SETTINGS`, `EDIT`, `DECIDE`, `CONVERTING`) and two replies
+(`LIVE_SETTINGS`, `DISPLAY`). The reading gets one owner: with `EDIT` the
+host keeps the whole reading *and the caret in it*, and the frontend sends
+what the user did (a key, Backspace, Delete, a caret move) instead of a
+new reading. A frontend that does not use the new requests is served
+exactly as before, whether live conversion is on or off.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -144,6 +155,11 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
+| 0x27 | `LIVE_SETTINGS` (4) | none | `LIVE_SETTINGS` |
+| 0x28 | `SET_LIVE_SETTINGS` (4) | `live` | `ACK` |
+| 0x29 | `EDIT` (4) | `op`: u8, then the operation's fields | `DISPLAY` |
+| 0x2a | `DECIDE` (4) | `fixed`, every phrase with its text | `DISPLAY` |
+| 0x2b | `CONVERTING` (4) | `on`: u8, 0 or 1 | `DISPLAY` |
 
 What they do:
 
@@ -252,6 +268,75 @@ where it matters, or the user should switch learning off.
 The composition is limited to 4096 bytes of reading. An `INPUT` that would
 exceed it is refused with `LimitExceeded` and changes nothing.
 
+### Live conversion (4)
+
+Live conversion is a setting of the user, not of the connection: the host
+keeps one for everyone, in the user's data ([user-data.md](user-data.md)),
+and reads it when a composition starts.
+
+```
+live = flags:u8 enter:u8 policy:string     flag bit 0: enabled
+```
+
+* **`LIVE_SETTINGS`** asks for the setting and what the host has measured
+  (the reply below). **`SET_LIVE_SETTINGS`** replaces it for the user:
+  `enabled` switches live conversion on; `enter` is what Enter should do
+  while part of the text is still kana (0 commit as shown, 1 convert and
+  commit, 2 convert, and commit on a second Enter: the host does not act on
+  it, the frontend does); `policy` is the display policy in the text form
+  of [live-conversion.md](live-conversion.md#settings-and-presets), printable
+  ASCII, at most 512 bytes (`steady`, `calm,pause=500`). A policy that does
+  not parse is refused with `InvalidSetting` and nothing changes. Both are
+  answered with `NotReady` while the host is warming. The defaults: off,
+  commit as shown, `steady`. A change applies from the next composition.
+
+* **`EDIT`** changes the composition at the caret and returns what to
+  display:
+
+  ```
+  op 1 INSERT       keys:string        1 to 64 bytes, as for INPUT
+  op 2 BACKSPACE                       the last pending key, or else the kana before the caret
+  op 3 DELETE                          the kana after the caret
+  op 4 CARET        to:u16             the caret to this character of the reading (past the end: the end)
+  op 5 SET_READING  caret:u16 reading:string   up to 4096 bytes; replaces the reading
+  op 6 FLUSH                           the user wants the conversion now (Enter)
+  ```
+
+  Keys are composed at the caret. Pending keys are settled first (as far as
+  they make kana; a trailing `n` is `ん`) by `DELETE`, `CARET` and anything
+  that moves the caret. The reading in `DISPLAY` does not contain pending
+  keys: they are sent apart, in `pending`, and shown at the caret. An edit
+  that would make the reading longer than 4096 bytes is refused with
+  `LimitExceeded` and changes nothing. With live conversion off, `EDIT`
+  works the same and the display is the reading as typed, in one piece.
+
+* **`DECIDE`** says that the user decided how the start of the composition
+  is written: the phrases in `fixed`, from the first character, each with
+  its text (a phrase without text does not decode: `InvalidMessage`). From then on
+  nothing automatic changes that text: not the dictionary, not the model,
+  not a timer. Only another `DECIDE`, or the user deleting into it, does. A
+  frontend sends it when the user chose a candidate or moved a phrase
+  boundary, with the phrases up to and including the last one the user
+  touched.
+
+* **`CONVERTING`** says that the user opened (1) or closed (0) the candidate
+  list. While it is open the display is the user's: results that arrive are
+  set aside, timers do nothing. `PHRASES` sent in a live composition
+  without `fixed` splits the reading as it is displayed, so that opening the
+  candidates does not change what the user sees.
+
+**Mixing.** A connection may use requests of protocol 1 to 3 and 4 in turn.
+A request of protocol 1 to 3 that changes the reading (`INPUT`,
+`BACKSPACE`, `SET_READING`) ends live conversion for the composition: the
+caret goes to the end and replies are `COMPOSITION`s from then on.
+`COMMIT` and `CANCEL` end the composition either way. A frontend should
+choose one way per composition.
+
+**Commit.** In a live composition the frontend commits with `COMMIT` as
+before, with the text the user accepted. If that is exactly what was
+displayed while part of it was still kana waiting to be converted, the host
+does not take it as a correction to learn from ([learning.md](learning.md)).
+
 ## Replies
 
 ```
@@ -267,6 +352,9 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
+LIVE_SETTINGS   0x99   live patience_millis:u32 pause_millis:u32 answers:u16 gaps:u16 (4)
+DISPLAY         0x9A   revision:u32 flags:u8 caret:u16 reading:string               (4)
+                       pending:string count:u16 piece*
 NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
                        starts:u32 faults:u32 timeouts:u32 verified:u32
                        changed:u32 abandoned:u32 budget_millis:u32
@@ -307,6 +395,33 @@ segment    = reading:string surface:string known:u8
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
+* `LIVE_SETTINGS` (4): the user's setting (`live`, as in the request), and
+  what the policy of the next composition will use: how long a word waits
+  for the model (`patience_millis`, 0 if the host has no model to wait for)
+  and how long a pause is (`pause_millis`), adapted to the answer times and
+  key gaps the host has measured, of which it counts `answers` and `gaps`
+  (at most 64 each are kept, in memory only).
+* `DISPLAY` (4): what to show for the composition.
+
+  ```
+  piece = chars:u16 state:u8 flags:u8 text:string     flag bit 0: settled
+  ```
+
+  `reading` is the whole reading, before and after the caret, without the
+  pending keys; `caret` is in characters of it (the length of the reading:
+  at the end); `pending` is the keys typed at the caret that do not form a
+  kana yet. The pieces cover the reading in order: each covers `chars`
+  characters (at least 1) and shows `text`; their `chars` add up to the
+  length of the reading. `state` is 0 kana (as typed), 1 the dictionary's
+  conversion, 2 verified by the model, 3 decided by the user; `settled`
+  says nothing automatic will change the piece any more. Flags of the
+  message: bit 0 `changed` (not what the previous display of this
+  composition showed), bit 1 `more` (the host may still push a display
+  without a key: a timer is armed or a result is awaited), bit 2 `live`
+  (live conversion is on for this composition). The decoder refuses a
+  display whose pieces do not add up to the reading or whose caret lies
+  outside it. A frontend shows the texts in order with `pending` at the
+  caret, and may style pieces by state.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -357,7 +472,9 @@ Every reply that describes the composition carries a `revision`: a number
 the host assigns, which changes whenever the reading changes (`INPUT`,
 `BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, a new romaji table). It
 identifies one state of the reading on one connection. Compare revisions
-for equality only.
+for equality only. Every `EDIT`, `DECIDE` and `CONVERTING` (4) gets a new
+revision, whether or not the reading changed: a pushed `DISPLAY` is then
+always for the state the latest reply described or a later one.
 
 ## Updates
 
@@ -394,6 +511,17 @@ because the two can always cross on the wire.
 The host gives a frontend a short time (250 ms by default) to accept an
 update. A frontend that does not read loses the update, not the host's
 attention.
+
+**`DISPLAY` pushed (4).** In a live composition the host also pushes
+`DISPLAY` messages (`seq` 0) between keys: when a result of the model
+arrived or a timer of the policy fired and the display changed. They need
+no `CONFIGURE`. The host pushes a display only after the reply to the
+request that started its revision has been written, and only for the
+current revision; the frontend applies the same rule as for updates: a
+pushed `DISPLAY` whose revision is not the one of its latest reply is
+dropped. Results of the model for an older reading are not dropped by the
+host in a live composition: they go to the display policy, which uses what
+still applies to the reading as it is now.
 
 ### What the neural lane sends
 

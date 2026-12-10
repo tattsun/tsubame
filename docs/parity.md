@@ -147,7 +147,7 @@ convenience.
 | Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M3, M4 |
 | Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M2, M20; G4; A18, A20 |
 | Input by Unicode code point | ❓ | ✅ `U+xxxx` | ❓ | ❌ | P3 | Z `rewriter/unicode_rewriter.cc` |
-| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ engine core: a display policy decides which words are shown converted and when (by default a word converts when the next one is begun, as the neural lane read it; what the user chose by hand is kept); measured by simulated typing only, **typed with by nobody**, and not yet in the engine host or the protocol. Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
+| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 4, `EDIT`/`DISPLAY`, with the caret in the reading); a setting of the user, **off by default** (`tsubame live on`), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. The Windows frontend does not use it yet: Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
 | Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ❌ only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2 |
 
 Why the top tier: phrase resizing and in-place editing are how a wrong
@@ -277,7 +277,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the core has the display policy for it (which words are shown converted, and when), measured by simulated typing; the engine host and the protocol do not carry it yet | A5; R1, R10 |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 4), switched on by a setting; the Windows frontend does not use it yet | A5; R1, R10 |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ | | A18 |
@@ -443,10 +443,10 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    model in a process of its own, results pushed as updates), and the
    Windows frontend takes an update for a conversion the user has not
    touched. What is missing before the installed product has the accuracy
-   this project reports: the display policy that decides when converted
-   and corrected text is shown while typing (it is in the core and
-   measured by simulation; [live-conversion.md](live-conversion.md) lists
-   what the host and the protocol need for it), and the model on the
+   this project reports: the frontend showing what the display policy
+   decides while typing (the host runs the policy and the protocol carries
+   it, behind a setting that is off by default;
+   [live-conversion.md](live-conversion.md)), and the model on the
    machine. *Depends on:* how the 74 MB model is delivered (*decision*:
    today a script the user runs).
 6. **Suggestions while typing**, from the user's history and the
