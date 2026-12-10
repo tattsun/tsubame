@@ -22,8 +22,9 @@ to 3 and 7 are downloaded by scripts/fetch-data.sh, at pinned upstream commits
 or as a pinned release archive, with SHA-256 checks; sections 5 and 6 likewise
 by scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
 fragments used by the test suite (crates/tsubame-core/src/testutil.rs,
-crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) were
-written for tsubame and are not derived from any of the data below.
+crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) and
+the readings in crates/tsubame-cli/benchdata were written for tsubame and are
+not derived from any of the data below.
 
 
 -------------------------------------------------------------------------------

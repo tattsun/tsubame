@@ -297,6 +297,28 @@ steered into them. The lane verifies the first candidate only; it does not
 look at the rest of the list, so a special candidate the user picks from it
 is not something the model gets to correct.
 
+**In the engine host** the lane verifies on a lattice of its own, a session
+like any other, so the digits and the two rules are there as in one process
+(the loop is the same code on any lattice). The host hands the words that
+the lane's lattice *added* to the connection's lattice; the special words of
+this stage are not among them (`Session::added_words`), because in another
+lattice they would be ordinary words that every search may use, and the
+first candidate would change. The connection's session makes its own when it
+is asked for the verified text, and a commit of that text teaches what it
+teaches in one process. A user who is shown `45年` and commits `四十五年` has
+corrected the model like anywhere else, and the lane leaves `四十五年` alone
+from then on.
+
+What was checked, all by tests and CI and none by a person typing: the lists
+for special readings through the host are the lists of a session in one
+process, word for word (host tests with a small dictionary; and in CI, 25
+readings with the real dictionary and the real model, `neural lane through
+the engine host`); committing a special candidate through the host teaches
+the same; the digits and both rules through the host's lane with a stand-in
+model. For this the host and `bench accuracy` take `--now`, a fixed date and
+time: the host otherwise reads the system's clock and the benchmarks have
+none.
+
 ## Data
 
 | Data | Source | In the default dictionary | Compiled size |

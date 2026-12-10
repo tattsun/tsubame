@@ -89,7 +89,7 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
 | `crates/tsubame-neural` | The neural lane, Rust only: the verification loop, its worker thread, model pinning, and the messages by which the loop asks a model in another process. [Its README](crates/tsubame-neural/README.md). |
 | `crates/tsubame-infer` | The `tsubame-infer` binary: the inference process. llama.cpp is compiled into this program only (behind its `llama` feature); the engine host starts it with reduced rights and never links it. [Its README](crates/tsubame-infer/README.md) covers the build. |
-| `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
+| `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. Its `benchdata/` holds 25 readings for the special conversions and what each must offer, written for tsubame. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
@@ -1191,8 +1191,8 @@ Digits for a spelled-out number (`よんじゅうご` → `45`, never `54`) used
 admitted the same way. They no longer need to be: the core's search under a
 prefix that contains digits offers the numbers the reading spells itself
 ([special conversions](docs/special-conversions.md#the-neural-lane)), so the
-model's constraint finds a path, in the verifier's session and in the one
-that displays the result. Two rules keep what the admission guaranteed. A
+model's constraint finds a path, in the verifier's session, in the lattice
+the engine host verifies on, and in the session that displays the result. Two rules keep what the admission guaranteed. A
 number that the reading spells in kana is accepted only where a word of the
 draft begins: `じゅうに` inside `あすじゅうに` (明日中に) spells twelve, and a
 model that wants a `1` there is not believed. And when the model asked for
