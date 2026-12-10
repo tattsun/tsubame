@@ -780,6 +780,100 @@ fn a_chosen_number_form_is_learned_as_a_word() {
     assert_eq!(user.lesson_count(), 0);
 }
 
+/// The learned form of a number is a number to what follows it. As a word
+/// of no particular class, `百` before `えん` was followed by a noun (`百園`)
+/// where the digits it replaced had been followed by the counter.
+#[test]
+fn a_learned_number_form_is_followed_as_digits_are() {
+    let dict = dict();
+    for (number, chosen) in [("100", "百"), ("100", "１００"), ("1200", "1,200")] {
+        let reading = format!("{number}えん");
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = with_user(&user);
+        assert_eq!(list(&mut session, &reading, 1), [format!("{number}円")]);
+        // Chosen for the number alone, with nothing after it.
+        session.set_reading(number);
+        let report = session.commit(chosen);
+        assert!(
+            report.recognized && report.learned > 0,
+            "{chosen}: {report:?}"
+        );
+        session.clear();
+        assert_eq!(list(&mut session, number, 1), [chosen]);
+        assert_eq!(list(&mut session, &reading, 1), [format!("{chosen}円")]);
+        assert_eq!(
+            list(&mut session, &format!("{reading}で"), 1),
+            [format!("{chosen}円で")]
+        );
+    }
+}
+
+/// One dictionary file carries this stage's two tables and the index of
+/// reverse lookup, each optional and each checked by `verify`.
+#[test]
+fn one_dictionary_has_the_special_tables_and_the_reverse_index() {
+    let dict = dict();
+    dict.verify().expect("verified");
+    let sizes = dict.section_sizes();
+    for name in ["special entries", "postal codes", "reverse index"] {
+        let size = sizes.iter().find(|(section, _)| *section == name);
+        assert!(
+            matches!(size, Some((_, bytes)) if *bytes > 0),
+            "{name}: {sizes:?}"
+        );
+    }
+    // And each is read: an address for a code, a reading for a text.
+    let mut session = session(&dict);
+    assert!(list(&mut session, "100-0001", 10).contains(&"東京都千代田区千代田".to_string()));
+    assert_eq!(
+        session.reconvert("猫").map(|found| found.reading),
+        Some("ねこ".to_string())
+    );
+}
+
+/// Text that is converted again gets the stage's candidates like text that
+/// is being typed, without the stage changing how the text is read back or
+/// split, and a form chosen there is learned as it is when typed.
+#[test]
+fn a_reconverted_number_is_offered_its_forms_and_teaches_the_one_chosen() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    let found = session.reconvert("100円").expect("read back");
+    assert_eq!(found.reading, "100えん");
+    let phrases: Vec<&str> = found.phrases.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(phrases, ["100円"]);
+    let offered = session.phrase_candidates(&[fixed(5, None)], 10);
+    assert_eq!(offered[0], "100円", "{offered:?}");
+    assert!(position(&offered, "１００円") < position(&offered, "百円"));
+
+    // Without the stage: read back and split the same, and no forms.
+    let mut plain = Session::with_user_data(Arc::clone(&user));
+    plain.set_rewriter(Rewriter::off());
+    assert_eq!(plain.reconvert("100円"), Some(found));
+    let unhelped = plain.phrase_candidates(&[fixed(5, None)], 10);
+    assert_eq!(unhelped[0], "100円");
+    assert!(!unhelped.iter().any(|text| text == "百円"), "{unhelped:?}");
+
+    // Only the number changed, so the number is what is learned, as when
+    // `百` is chosen for `100` typed alone.
+    let report = session.commit_reconversion("百円", "100円");
+    assert!(report.recognized && report.learned > 0, "{report:?}");
+    session.clear();
+    assert_eq!(list(&mut session, "100えん", 1), ["百円"]);
+    assert_eq!(list(&mut session, "100", 1), ["百"]);
+    let file = user.learning_file();
+    assert!(file.contains("100\t百\t"), "{file}");
+    assert!(!file.contains('円'), "{file}");
+
+    // Taking it back takes the lesson back.
+    let mut session = with_user(&user);
+    session.reconvert("100円").expect("read back");
+    session.commit_reconversion("１００円", "100円");
+    assert!(session.undo_commit());
+    assert!(!user.learning_file().contains('１'));
+}
+
 #[test]
 fn a_chosen_symbol_is_remembered_for_its_reading_only() {
     let dict = dict();

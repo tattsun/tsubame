@@ -232,7 +232,17 @@ impl UserData {
                 }
                 let in_user = node.entries.iter().any(|e| e.word == lesson.surface);
                 if lesson.word && !in_system && !in_user {
-                    let class = dict.unknown_id();
+                    // A number the user wants written another way (`百` for
+                    // `100`) is still a number: what follows it is what
+                    // follows digits (`百円`, not `百園`).
+                    let class = if is_written_number(&lesson.surface) {
+                        self.pos_classes
+                            .get("number")
+                            .copied()
+                            .unwrap_or_else(|| dict.unknown_id())
+                    } else {
+                        dict.unknown_id()
+                    };
                     add_word(UserWord {
                         left_id: class,
                         right_id: class,
@@ -867,6 +877,13 @@ impl UserData {
         }
         self.changed(changed);
     }
+}
+
+/// Whether `surface` is a number and nothing else: digits of either width
+/// or kanji numerals, with or without commas between the thousands.
+fn is_written_number(surface: &str) -> bool {
+    let plain: String = surface.chars().filter(|&c| c != ',' && c != '，').collect();
+    crate::rewrite::number::written(&plain).is_some()
 }
 
 #[cfg(test)]
