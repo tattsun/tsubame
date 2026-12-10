@@ -1,0 +1,912 @@
+//! Key bindings as data: which action a key performs at each stage of a
+//! composition.
+//!
+//! A [`Keymap`] is a table of `(stage, key with modifiers) → action`. The
+//! state machine asks it about every key that is not a plain character
+//! (a character typed without Ctrl or Alt is always typed), and a key it
+//! has no binding for does nothing in the middle of a composition and is
+//! the application's otherwise.
+//!
+//! # The format
+//!
+//! Tables are text, one binding per line, three fields separated by tabs:
+//!
+//! ```text
+//! status<TAB>key<TAB>command
+//! Composition<TAB>Ctrl u<TAB>ConvertToHiragana
+//! ```
+//!
+//! This is the format in which Google Japanese Input (and Mozc, its open
+//! source base) exports a keymap, with its names for the stages, the keys
+//! and the commands, so that such an export can be read. tsubame adds a
+//! few commands of its own for what it does differently, and `None`, which
+//! removes a binding. A line whose first field is `status`, an empty line
+//! and a line starting with `#` are skipped.
+//!
+//! Commands tsubame does not have (reconversion, prediction, the
+//! configuration dialogs, …), stages it does not have (`Prediction`,
+//! `Suggestion`) and keys it cannot tell apart are reported as
+//! [`Problem`]s and the line is left out; the rest of the table is used.
+//!
+//! # Presets and the user's table
+//!
+//! A [`Preset`] is a complete table that ships with tsubame. The user's
+//! own table is laid over one: each of its lines replaces the preset's
+//! binding of the same key at the same stage, or adds one. Everything else
+//! stays as the preset has it.
+//!
+//! # Untrusted input
+//!
+//! The user's table reaches the text service through the engine host, and
+//! the text service runs in every application. It is parsed with a bound
+//! on its size and its number of lines; nothing in it can make the
+//! parser loop, allocate more than the text itself, or fail in a way that
+//! affects anything but that line.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use crate::key::{Key, KeyEvent};
+
+/// The longest table that is read, in bytes. A full table of Google
+/// Japanese Input is about 6 KB.
+pub const MAX_TABLE_BYTES: usize = 32 * 1024;
+
+/// The most lines of a table that are read.
+pub const MAX_TABLE_LINES: usize = 1024;
+
+/// The most problems reported for one table; the rest are counted.
+const MAX_PROBLEMS: usize = 64;
+
+/// Where the state machine is when a key arrives: the stages of Google
+/// Japanese Input's keymaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    /// Japanese input is off (`DirectInput`).
+    Direct,
+    /// Japanese input is on and nothing is being typed
+    /// (`Precomposition`).
+    Idle,
+    /// Kana are being typed (`Composition`).
+    Composing,
+    /// Candidates are being chosen (`Conversion`).
+    Converting,
+}
+
+impl Stage {
+    /// Every stage.
+    pub const ALL: [Stage; 4] = [
+        Stage::Direct,
+        Stage::Idle,
+        Stage::Composing,
+        Stage::Converting,
+    ];
+
+    /// The name in a table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Direct => "DirectInput",
+            Stage::Idle => "Precomposition",
+            Stage::Composing => "Composition",
+            Stage::Converting => "Conversion",
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    fn parse(name: &str) -> Option<Stage> {
+        Stage::ALL
+            .into_iter()
+            .find(|stage| stage.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// What a key does. Each action has a meaning at the stages listed for it
+/// ([`Action::applies_at`]); a table that binds it elsewhere is told so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Action {
+    /// Switch Japanese input on (finishing what is being typed).
+    ImeOn,
+    /// Switch Japanese input off, committing what is being typed.
+    ImeOff,
+    /// With nothing typed: a full-width space.
+    InsertSpace,
+    /// With nothing typed, right after a commit: the commit becomes the
+    /// composition it was (Ctrl+Backspace).
+    Undo,
+    /// Convert what was typed.
+    Convert,
+    /// Commit what is shown.
+    Commit,
+    /// While typing: discard it. While converting: back to what was
+    /// typed.
+    Cancel,
+    /// One level back: close the candidate list if it is open, else as
+    /// [`Action::Cancel`].
+    StepBack,
+    /// Delete in front of the cursor.
+    Backspace,
+    /// Delete behind the cursor.
+    Delete,
+    /// Move the cursor one character to the left.
+    CursorLeft,
+    /// Move the cursor one character to the right.
+    CursorRight,
+    /// Move the cursor to the start.
+    CursorHome,
+    /// Move the cursor to the end.
+    CursorEnd,
+    /// Write the reading (or the focused phrase) in hiragana.
+    ToHiragana,
+    /// … in katakana.
+    ToKatakana,
+    /// … in half-width katakana.
+    ToHalfKatakana,
+    /// … as the keys typed, in full-width letters.
+    ToFullAlphanumeric,
+    /// … as the keys typed.
+    ToHalfAlphanumeric,
+    /// … as hiragana, katakana, half-width katakana in turn.
+    CycleKana,
+    /// The next candidate; a reading that a function key wrote out is
+    /// converted first (the space bar).
+    ConvertNext,
+    /// The previous candidate; a reading that a function key wrote out is
+    /// converted first.
+    ConvertPrev,
+    /// The next candidate in the list.
+    CandidateNext,
+    /// The previous candidate in the list.
+    CandidatePrev,
+    /// The first candidate of the next page.
+    PageNext,
+    /// The first candidate of the previous page.
+    PagePrev,
+    /// Focus the phrase to the left.
+    FocusLeft,
+    /// Focus the phrase to the right.
+    FocusRight,
+    /// Focus the first phrase.
+    FocusFirst,
+    /// Focus the last phrase.
+    FocusLast,
+    /// Make the focused phrase one character shorter.
+    Shrink,
+    /// Make the focused phrase one character longer.
+    Expand,
+}
+
+const ANY: u8 = 0b1111;
+const IDLE: u8 = 1 << Stage::Idle as u8;
+const COMPOSING: u8 = 1 << Stage::Composing as u8;
+const CONVERTING: u8 = 1 << Stage::Converting as u8;
+
+/// Every action: its name in a table, other names it is read under, and
+/// the stages where it means something.
+const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
+    (Action::ImeOn, "IMEOn", &[], ANY),
+    (Action::ImeOff, "IMEOff", &[], ANY),
+    (Action::InsertSpace, "InsertSpace", &[], IDLE),
+    (Action::Undo, "Undo", &[], IDLE),
+    (Action::Convert, "Convert", &[], COMPOSING),
+    (Action::Commit, "Commit", &[], COMPOSING | CONVERTING),
+    (Action::Cancel, "Cancel", &[], COMPOSING | CONVERTING),
+    (Action::StepBack, "StepBack", &[], COMPOSING | CONVERTING),
+    (Action::Backspace, "Backspace", &[], COMPOSING),
+    (Action::Delete, "Delete", &[], COMPOSING),
+    (Action::CursorLeft, "MoveCursorLeft", &[], COMPOSING),
+    (Action::CursorRight, "MoveCursorRight", &[], COMPOSING),
+    (Action::CursorHome, "MoveCursorToBeginning", &[], COMPOSING),
+    (Action::CursorEnd, "MoveCursorToEnd", &[], COMPOSING),
+    (
+        Action::ToHiragana,
+        "ConvertToHiragana",
+        &["DisplayAsHiragana"],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::ToKatakana,
+        "ConvertToFullKatakana",
+        &["DisplayAsFullKatakana"],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::ToHalfKatakana,
+        "ConvertToHalfWidth",
+        &[
+            "ConvertToHalfKatakana",
+            "DisplayAsHalfWidth",
+            "DisplayAsHalfKatakana",
+        ],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::ToFullAlphanumeric,
+        "ConvertToFullAlphanumeric",
+        &["DisplayAsFullAlphanumeric"],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::ToHalfAlphanumeric,
+        "ConvertToHalfAlphanumeric",
+        &["DisplayAsHalfAlphanumeric"],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::CycleKana,
+        "SwitchKanaType",
+        &[],
+        COMPOSING | CONVERTING,
+    ),
+    (Action::ConvertNext, "ConvertNext", &[], CONVERTING),
+    (Action::ConvertPrev, "ConvertPrev", &[], CONVERTING),
+    (Action::CandidateNext, "CandidateNext", &[], CONVERTING),
+    (Action::CandidatePrev, "CandidatePrev", &[], CONVERTING),
+    (Action::PageNext, "ConvertNextPage", &[], CONVERTING),
+    (Action::PagePrev, "ConvertPrevPage", &[], CONVERTING),
+    (Action::FocusLeft, "SegmentFocusLeft", &[], CONVERTING),
+    (Action::FocusRight, "SegmentFocusRight", &[], CONVERTING),
+    (Action::FocusFirst, "SegmentFocusFirst", &[], CONVERTING),
+    (Action::FocusLast, "SegmentFocusLast", &[], CONVERTING),
+    (Action::Shrink, "SegmentWidthShrink", &[], CONVERTING),
+    (Action::Expand, "SegmentWidthExpand", &[], CONVERTING),
+];
+
+/// Commands of Google Japanese Input that tsubame does not have. A line
+/// with one of them is reported as such, not as a typing mistake.
+const NOT_HERE: &[&str] = &[
+    "CancelAndIMEOff",
+    "CommitFirstSuggestion",
+    "CommitOnlyFirstSegment",
+    "CompositionModeFullAlphanumeric",
+    "CompositionModeFullKatakana",
+    "CompositionModeHalfAlphanumeric",
+    "CompositionModeHalfKatakana",
+    "CompositionModeHiragana",
+    "CompositionModeSwitchKanaType",
+    "ConvertWithoutHistory",
+    "DeleteSelectedCandidate",
+    "InputModeFullAlphanumeric",
+    "InputModeFullKatakana",
+    "InputModeHalfAlphanumeric",
+    "InputModeHalfKatakana",
+    "InputModeHiragana",
+    "InputModeSwitchKanaType",
+    "InsertAlternateSpace",
+    "InsertFullSpace",
+    "InsertHalfSpace",
+    "LaunchConfigDialog",
+    "LaunchDictionaryTool",
+    "LaunchWordRegisterDialog",
+    "PredictAndConvert",
+    "Reconvert",
+    "ReportBug",
+    "Revert",
+    "ToggleAlphanumericMode",
+    "ZeroQuerySuggestion",
+];
+
+impl Action {
+    /// The name in a table.
+    pub fn name(self) -> &'static str {
+        ACTIONS
+            .iter()
+            .find(|(action, ..)| *action == self)
+            .map_or("", |(_, name, ..)| name)
+    }
+
+    /// Whether the action means something at `stage`.
+    pub fn applies_at(self, stage: Stage) -> bool {
+        ACTIONS
+            .iter()
+            .find(|(action, ..)| *action == self)
+            .is_some_and(|(.., stages)| stages & stage.bit() != 0)
+    }
+
+    fn parse(name: &str) -> Option<Action> {
+        ACTIONS.iter().find_map(|(action, main, others, _)| {
+            (main.eq_ignore_ascii_case(name) || others.iter().any(|o| o.eq_ignore_ascii_case(name)))
+                .then_some(*action)
+        })
+    }
+}
+
+/// A key with the modifiers that matter for a binding.
+///
+/// A character key is named by its character. With Ctrl held a letter is
+/// named in lower case, with Shift as a modifier (`Ctrl Shift r`); any
+/// other character already says whether Shift was held (`@`), so Shift is
+/// not part of its name. The keys that switch modes on a Japanese keyboard
+/// are bound without modifiers, as Windows reports them with whatever was
+/// held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Chord {
+    /// The key.
+    pub key: Key,
+    /// Shift is held.
+    pub shift: bool,
+    /// Ctrl is held.
+    pub ctrl: bool,
+    /// Alt is held.
+    pub alt: bool,
+}
+
+impl Chord {
+    /// The chord a key press is looked up as.
+    pub fn of(event: &KeyEvent) -> Chord {
+        let mut chord = Chord {
+            key: event.key,
+            shift: event.shift,
+            ctrl: event.ctrl,
+            alt: event.alt,
+        };
+        match event.key {
+            Key::ToggleMode | Key::ModeOn | Key::ModeOff => {
+                chord.shift = false;
+                chord.ctrl = false;
+                chord.alt = false;
+            }
+            Key::Char(c) if c.is_ascii_alphabetic() => {
+                chord.key = Key::Char(c.to_ascii_lowercase());
+            }
+            Key::Char(_) => chord.shift = false,
+            _ => {}
+        }
+        chord
+    }
+
+    /// Parses Google Japanese Input's notation: modifiers, then the key,
+    /// separated by spaces (`Ctrl Shift Space`).
+    fn parse(text: &str) -> Result<Chord, String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let Some((name, modifiers)) = words.split_last() else {
+            return Err("no key".to_string());
+        };
+        let mut chord = Chord {
+            key: key_named(name).ok_or_else(|| format!("unknown key `{name}`"))?,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        for modifier in modifiers {
+            match modifier.to_ascii_lowercase().as_str() {
+                "shift" | "leftshift" | "rightshift" => chord.shift = true,
+                "ctrl" | "control" | "leftctrl" | "rightctrl" => chord.ctrl = true,
+                "alt" | "leftalt" | "rightalt" => chord.alt = true,
+                other => return Err(format!("unknown modifier `{other}`")),
+            }
+        }
+        // A capital letter is the letter with Shift.
+        if let Key::Char(c) = chord.key
+            && c.is_ascii_uppercase()
+        {
+            chord.shift = true;
+        }
+        let normal = Chord::of(&KeyEvent {
+            key: chord.key,
+            shift: chord.shift,
+            ctrl: chord.ctrl,
+            alt: chord.alt,
+        });
+        if let Key::Char(_) = normal.key
+            && !normal.ctrl
+            && !normal.alt
+        {
+            return Err("a key that types a character cannot be bound without Ctrl".to_string());
+        }
+        if normal.alt {
+            return Err("keys with Alt are the application's".to_string());
+        }
+        Ok(normal)
+    }
+}
+
+impl fmt::Display for Chord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ctrl {
+            f.write_str("Ctrl ")?;
+        }
+        if self.shift {
+            f.write_str("Shift ")?;
+        }
+        if self.alt {
+            f.write_str("Alt ")?;
+        }
+        match self.key {
+            Key::Char(c) => write!(f, "{c}"),
+            key => f.write_str(key_name(key)),
+        }
+    }
+}
+
+/// The names of the keys that are not characters, as Google Japanese Input
+/// writes them; the first name of a key is the one tsubame writes.
+const KEY_NAMES: &[(Key, &[&str])] = &[
+    (Key::Space, &["Space"]),
+    (Key::Enter, &["Enter", "Return"]),
+    (Key::Escape, &["ESC", "Escape"]),
+    (Key::Backspace, &["Backspace", "BS"]),
+    (Key::Tab, &["Tab"]),
+    (Key::Delete, &["Delete", "Del"]),
+    (Key::Insert, &["Insert"]),
+    (Key::Left, &["Left"]),
+    (Key::Right, &["Right"]),
+    (Key::Up, &["Up"]),
+    (Key::Down, &["Down"]),
+    (Key::PageUp, &["PageUp"]),
+    (Key::PageDown, &["PageDown"]),
+    (Key::Home, &["Home"]),
+    (Key::End, &["End"]),
+    (Key::Convert, &["Henkan"]),
+    (Key::NonConvert, &["Muhenkan"]),
+    (Key::Hiragana, &["F6"]),
+    (Key::Katakana, &["F7"]),
+    (Key::HalfKatakana, &["F8"]),
+    (Key::FullAlphanumeric, &["F9"]),
+    (Key::HalfAlphanumeric, &["F10"]),
+    (
+        Key::ToggleMode,
+        &["Hankaku/Zenkaku", "Hankaku", "Zenkaku", "Kanji"],
+    ),
+    (Key::ModeOn, &["ON"]),
+    (Key::ModeOff, &["OFF"]),
+];
+
+fn key_named(name: &str) -> Option<Key> {
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return c.is_ascii_graphic().then_some(Key::Char(c));
+    }
+    if let Some(found) = KEY_NAMES
+        .iter()
+        .find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+    {
+        return Some(found.0);
+    }
+    let number = name
+        .strip_prefix(['F', 'f'])
+        .and_then(|n| n.parse::<u8>().ok())?;
+    match number {
+        1..=5 | 11..=24 => Some(Key::Function(number)),
+        _ => None,
+    }
+}
+
+fn key_name(key: Key) -> &'static str {
+    const F: [&str; 25] = [
+        "", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13",
+        "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+    ];
+    if let Key::Function(n) = key {
+        return F.get(usize::from(n)).copied().unwrap_or("");
+    }
+    KEY_NAMES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, names)| names.first())
+        .copied()
+        .unwrap_or("")
+}
+
+/// A line of a table that was left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// 1-based line number; 0 for the table as a whole.
+    pub line: usize,
+    /// What is wrong with it.
+    pub message: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line == 0 {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "line {}: {}", self.line, self.message)
+        }
+    }
+}
+
+/// A key table that ships with tsubame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Preset {
+    /// Microsoft IME's keys: the default.
+    #[default]
+    MsIme,
+}
+
+impl Preset {
+    /// Every preset.
+    pub const ALL: [Preset; 1] = [Preset::MsIme];
+
+    /// The name a setting gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::MsIme => "ms-ime",
+        }
+    }
+
+    /// The preset with this name.
+    pub fn parse(name: &str) -> Option<Preset> {
+        Preset::ALL
+            .into_iter()
+            .find(|preset| preset.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The preset as a table, in the format of this module.
+    pub fn table(self) -> &'static str {
+        match self {
+            Preset::MsIme => include_str!("ms-ime.tsv"),
+        }
+    }
+
+    /// The preset's key map, built once.
+    pub fn keymap(self) -> Arc<Keymap> {
+        static MS_IME: OnceLock<Arc<Keymap>> = OnceLock::new();
+        let cell = match self {
+            Preset::MsIme => &MS_IME,
+        };
+        Arc::clone(cell.get_or_init(|| {
+            let (keymap, _) = Keymap::default().overlaid(self.table());
+            Arc::new(keymap)
+        }))
+    }
+}
+
+/// A key table: which action each key performs at each stage.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Keymap {
+    bindings: BTreeMap<(Stage, Chord), Action>,
+}
+
+impl fmt::Debug for Keymap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keymap")
+            .field("bindings", &self.bindings.len())
+            .finish()
+    }
+}
+
+impl Keymap {
+    /// The action of a key press at a stage, if it has one.
+    pub fn action(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
+        self.bindings.get(&(stage, Chord::of(event))).copied()
+    }
+
+    /// The bindings, in order of stage and key.
+    pub fn bindings(&self) -> impl Iterator<Item = (Stage, Chord, Action)> + '_ {
+        self.bindings
+            .iter()
+            .map(|(&(stage, chord), &action)| (stage, chord, action))
+    }
+
+    /// Number of bindings.
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    /// Whether there are no bindings.
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    /// This table with the lines of `table` laid over it, and what was
+    /// wrong with the lines that were left out. Never fails as a whole:
+    /// a table that is too long is read up to its limits.
+    pub fn overlaid(&self, table: &str) -> (Keymap, Vec<Problem>) {
+        let mut keymap = self.clone();
+        let mut problems = Vec::new();
+        let report = |problems: &mut Vec<Problem>, line: usize, message: String| {
+            if problems.len() < MAX_PROBLEMS {
+                problems.push(Problem { line, message });
+            }
+        };
+        let mut text = table;
+        if text.len() > MAX_TABLE_BYTES {
+            report(
+                &mut problems,
+                0,
+                format!("the table is longer than {MAX_TABLE_BYTES} bytes; the rest is left out"),
+            );
+            let mut end = MAX_TABLE_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text = &text[..end];
+        }
+        for (index, line) in text.lines().enumerate() {
+            let number = index + 1;
+            if index >= MAX_TABLE_LINES {
+                report(
+                    &mut problems,
+                    0,
+                    format!(
+                        "the table has more than {MAX_TABLE_LINES} lines; the rest is left out"
+                    ),
+                );
+                break;
+            }
+            let line = line.trim_end_matches('\r');
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+            let [stage, key, command] = fields[..] else {
+                report(
+                    &mut problems,
+                    number,
+                    "expected three fields separated by tabs: status, key, command".to_string(),
+                );
+                continue;
+            };
+            if stage.eq_ignore_ascii_case("status") {
+                continue;
+            }
+            let Some(stage) = Stage::parse(stage) else {
+                let message = if ["Prediction", "Suggestion"]
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(stage))
+                {
+                    format!("tsubame has no `{stage}` stage (it has no suggestions)")
+                } else {
+                    format!("unknown status `{stage}`")
+                };
+                report(&mut problems, number, message);
+                continue;
+            };
+            if key.eq_ignore_ascii_case("ASCII") || key.eq_ignore_ascii_case("TextInput") {
+                // Typing characters is not a binding in tsubame: they are
+                // always typed.
+                if !command.eq_ignore_ascii_case("InsertCharacter") {
+                    report(
+                        &mut problems,
+                        number,
+                        "keys that type a character always type it".to_string(),
+                    );
+                }
+                continue;
+            }
+            let chord = match Chord::parse(key) {
+                Ok(chord) => chord,
+                Err(message) => {
+                    report(&mut problems, number, message);
+                    continue;
+                }
+            };
+            if command.eq_ignore_ascii_case("None") {
+                keymap.bindings.remove(&(stage, chord));
+                continue;
+            }
+            let Some(action) = Action::parse(command) else {
+                let message = if NOT_HERE.iter().any(|c| c.eq_ignore_ascii_case(command)) {
+                    format!("tsubame does not have `{command}`")
+                } else {
+                    format!("unknown command `{command}`")
+                };
+                report(&mut problems, number, message);
+                continue;
+            };
+            if !action.applies_at(stage) {
+                report(
+                    &mut problems,
+                    number,
+                    format!("`{command}` does nothing at `{}`", stage.name()),
+                );
+                continue;
+            }
+            keymap.bindings.insert((stage, chord), action);
+        }
+        (keymap, problems)
+    }
+
+    /// The table in the format it is read in, one binding per line, with
+    /// a header line.
+    pub fn to_table(&self) -> String {
+        let mut out = String::from("status\tkey\tcommand\n");
+        for (stage, chord, action) in self.bindings() {
+            out.push_str(stage.name());
+            out.push('\t');
+            out.push_str(&chord.to_string());
+            out.push('\t');
+            out.push_str(action.name());
+            out.push('\n');
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(key: Key, shift: bool, ctrl: bool, alt: bool) -> KeyEvent {
+        KeyEvent {
+            key,
+            shift,
+            ctrl,
+            alt,
+        }
+    }
+
+    #[test]
+    fn every_preset_is_read_without_a_problem() {
+        for preset in Preset::ALL {
+            let (keymap, problems) = Keymap::default().overlaid(preset.table());
+            assert_eq!(problems, [], "{}", preset.name());
+            assert!(keymap.len() > 50, "{}", preset.name());
+            assert_eq!(*preset.keymap(), keymap);
+        }
+    }
+
+    #[test]
+    fn every_action_has_a_name_that_reads_back() {
+        for (action, name, others, stages) in ACTIONS {
+            assert_eq!(Action::parse(name), Some(*action));
+            assert_eq!(action.name(), *name);
+            for other in *others {
+                assert_eq!(Action::parse(other), Some(*action));
+            }
+            assert_ne!(*stages, 0);
+            assert!(!NOT_HERE.contains(name), "{name}");
+        }
+        assert_eq!(Action::parse("convertnext"), Some(Action::ConvertNext));
+        assert_eq!(Action::parse("Reconvert"), None);
+    }
+
+    #[test]
+    fn a_table_reads_back_as_it_was_written() {
+        let keymap = Preset::MsIme.keymap();
+        let (again, problems) = Keymap::default().overlaid(&keymap.to_table());
+        assert_eq!(problems, []);
+        assert_eq!(again, *keymap);
+    }
+
+    #[test]
+    fn chords_are_named_as_google_japanese_input_names_them() {
+        for (text, chord) in [
+            ("Ctrl Shift Space", event(Key::Space, true, true, false)),
+            ("ctrl u", event(Key::Char('u'), false, true, false)),
+            ("Ctrl U", event(Key::Char('u'), true, true, false)),
+            ("Ctrl @", event(Key::Char('@'), false, true, false)),
+            ("Ctrl Shift @", event(Key::Char('@'), false, true, false)),
+            (
+                "Hankaku/Zenkaku",
+                event(Key::ToggleMode, false, false, false),
+            ),
+            ("Kanji", event(Key::ToggleMode, false, false, false)),
+            ("Shift Henkan", event(Key::Convert, true, false, false)),
+            ("F10", event(Key::HalfAlphanumeric, false, false, false)),
+            ("F12", event(Key::Function(12), false, false, false)),
+            ("ESC", event(Key::Escape, false, false, false)),
+        ] {
+            assert_eq!(Chord::parse(text), Ok(Chord::of(&chord)), "{text}");
+        }
+        for text in [
+            "",
+            "a",
+            "Shift a",
+            "Ctrl Nowhere",
+            "Hyper a",
+            "Alt Space",
+            "F25",
+        ] {
+            assert!(Chord::parse(text).is_err(), "{text}");
+        }
+        // How a chord is written reads back as the same chord.
+        for text in [
+            "Ctrl Shift Space",
+            "Ctrl u",
+            "Ctrl Shift u",
+            "Henkan",
+            "Ctrl @",
+        ] {
+            let chord = Chord::parse(text).unwrap();
+            assert_eq!(chord.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn what_a_key_press_is_looked_up_as() {
+        // A letter with Ctrl, whatever the case it came in.
+        let upper = Chord::of(&event(Key::Char('U'), true, true, false));
+        let lower = Chord::of(&event(Key::Char('u'), true, true, false));
+        assert_eq!(upper, lower);
+        assert_eq!(upper.key, Key::Char('u'));
+        // The mode keys without their modifiers.
+        let toggle = Chord::of(&event(Key::ToggleMode, true, true, true));
+        assert_eq!(toggle, Chord::of(&KeyEvent::plain(Key::ToggleMode)));
+    }
+
+    #[test]
+    fn a_users_table_is_laid_over_the_preset() {
+        let base = Preset::MsIme.keymap();
+        let f7 = KeyEvent::plain(Key::Katakana);
+        let ctrl_k = event(Key::Char('k'), false, true, false);
+        assert_eq!(base.action(Stage::Composing, &f7), Some(Action::ToKatakana));
+        assert_eq!(base.action(Stage::Composing, &ctrl_k), None);
+        let (keymap, problems) = base.overlaid(
+            "# mine\n\
+             status\tkey\tcommand\n\
+             Composition\tCtrl k\tMoveCursorLeft\n\
+             Composition\tF7\tNone\n\
+             \n",
+        );
+        assert_eq!(problems, []);
+        assert_eq!(keymap.action(Stage::Composing, &f7), None);
+        assert_eq!(
+            keymap.action(Stage::Composing, &ctrl_k),
+            Some(Action::CursorLeft)
+        );
+        // Elsewhere the preset is untouched.
+        assert_eq!(
+            keymap.action(Stage::Converting, &f7),
+            Some(Action::ToKatakana)
+        );
+        assert_eq!(keymap.len(), base.len());
+    }
+
+    #[test]
+    fn what_is_wrong_is_said_and_left_out() {
+        let (keymap, problems) = Keymap::default().overlaid(
+            "Composition\tCtrl k\tMoveCursorLeft\n\
+             Composition\tCtrl j\n\
+             Nowhere\tCtrl j\tCommit\n\
+             Suggestion\tDown\tPredictAndConvert\n\
+             Composition\tCtrl Nothing\tCommit\n\
+             Composition\tCtrl j\tReconvert\n\
+             Composition\tCtrl j\tFlyAway\n\
+             DirectInput\tCtrl j\tCommit\n\
+             Composition\ta\tCommit\n\
+             Composition\tASCII\tInsertCharacter\n\
+             Composition\tAlt a\tCommit\n",
+        );
+        assert_eq!(keymap.len(), 1);
+        let lines: Vec<usize> = problems.iter().map(|p| p.line).collect();
+        assert_eq!(lines, [2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        assert!(
+            problems[3].message.contains("unknown key"),
+            "{}",
+            problems[3]
+        );
+        assert!(
+            problems[4].message.contains("does not have"),
+            "{}",
+            problems[4]
+        );
+        assert!(
+            problems[5].message.contains("unknown command"),
+            "{}",
+            problems[5]
+        );
+        assert!(
+            problems[6].message.contains("does nothing"),
+            "{}",
+            problems[6]
+        );
+    }
+
+    #[test]
+    fn a_table_is_read_within_its_limits() {
+        // Too many lines: the first ones count.
+        let line = "Composition\tCtrl k\tCommit\n";
+        assert!(line.len() * (MAX_TABLE_LINES + 10) < MAX_TABLE_BYTES);
+        let (keymap, problems) = Keymap::default().overlaid(&line.repeat(MAX_TABLE_LINES + 10));
+        assert_eq!(keymap.len(), 1);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].line, 0);
+        // Too long: cut, and never in the middle of a character.
+        let long = format!("{}\n", "#あ".repeat(MAX_TABLE_BYTES));
+        let (keymap, problems) = Keymap::default().overlaid(&long);
+        assert!(keymap.is_empty());
+        assert_eq!(problems.len(), 1);
+        // Garbage of every kind: lines are left out, nothing more.
+        let garbage: String = (0u32..2000)
+            .filter_map(|n| char::from_u32(n * 37 % 0x3100))
+            .collect();
+        let (_, problems) = Keymap::default().overlaid(&garbage);
+        assert!(problems.len() <= MAX_PROBLEMS);
+    }
+}
