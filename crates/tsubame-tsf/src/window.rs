@@ -72,7 +72,7 @@ const OFF_SCREEN: i32 = -32000;
 const REMOVE_HINT: &str = "Ctrl+Delete で削除";
 
 /// What the window lists, whichever list it is.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Listing {
     items: Vec<String>,
     selected: Option<usize>,
@@ -108,6 +108,9 @@ impl Listing {
 /// What the window procedure needs to paint.
 struct Paint {
     listing: Option<Listing>,
+    /// The rectangle the window was last placed against, as left, top,
+    /// right, bottom.
+    anchor: Option<[i32; 4]>,
     dpi: u32,
     font: HFONT,
     /// The monitor the measurements were made for.
@@ -192,6 +195,7 @@ impl CandidateWindow {
         }
         let paint = Box::new(RefCell::new(Paint {
             listing: None,
+            anchor: None,
             dpi: 0,
             font: core::ptr::null_mut(),
             monitor: core::ptr::null_mut(),
@@ -306,6 +310,16 @@ impl CandidateWindow {
         let Ok(mut paint) = cell.try_borrow_mut() else {
             return;
         };
+        // While suggestions are listed the window is placed at every key,
+        // and again when the application has laid the text out. Showing
+        // what is already on screen, where it already is, costs a
+        // measurement and a move for nothing.
+        let corners = [anchor.left, anchor.top, anchor.right, anchor.bottom];
+        // SAFETY: the handle is ours.
+        let visible = unsafe { IsWindowVisible(self.window) } != 0;
+        if visible && paint.anchor == Some(corners) && paint.listing.as_ref() == Some(&page) {
+            return;
+        }
         // SAFETY: plain calls on our own window with valid pointers; the
         // device context is released before returning.
         unsafe {
@@ -395,6 +409,7 @@ impl CandidateWindow {
                 .clamp(work.left, (work.right - width).max(work.left));
 
             paint.listing = Some(page);
+            paint.anchor = Some(corners);
             drop(paint);
             trace::time(Timer::WindowMeasure, measuring.elapsed());
             let placing = Instant::now();
