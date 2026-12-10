@@ -46,8 +46,9 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
-/// Protocol 4.
-const T_PRIVATE_MODE: u8 = 0x27;
+// Protocol 4. A block of its own, away from the numbers that other
+// additions in progress take (docs/ipc-protocol.md).
+const T_PRIVATE_MODE: u8 = 0x50;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -63,9 +64,9 @@ const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
-/// Protocol 4.
-const T_PRIVATE_MODE_REPLY: u8 = 0x99;
 const T_UPDATE: u8 = 0xa0;
+// Protocol 4, with T_PRIVATE_MODE.
+const T_PRIVATE_MODE_REPLY: u8 = 0xd0;
 const T_ERROR: u8 = 0xff;
 
 // Setting ids.

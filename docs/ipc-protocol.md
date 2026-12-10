@@ -94,8 +94,10 @@ the switch alone is served exactly as before, whatever version it speaks.
 
 **Version 4** adds one request, `PRIVATE_MODE`, marked (4) below: the
 user's switch for the whole host, which makes every connection behave as
-if it were in secure input. Nothing else changed. On an older connection it
-is answered with `ERROR Unsupported`, as above.
+if it were in secure input. It and its reply are new message types in a
+block of their own (0x50 and 0xD0), away from the numbers other additions
+in progress take; nothing existing was renumbered or changed. On an older
+connection it is answered with `ERROR Unsupported`, as above.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -149,7 +151,7 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x27 | `PRIVATE_MODE` (4) | `set:u8` | `PRIVATE_MODE` |
+| 0x50 | `PRIVATE_MODE` (4) | `set:u8` | `PRIVATE_MODE` |
 
 What they do:
 
@@ -289,7 +291,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
-PRIVATE_MODE    0x99   on:u8                                                           (4)
+PRIVATE_MODE    0xD0   on:u8                                                           (4)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
