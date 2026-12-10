@@ -2208,23 +2208,23 @@ mod probe {
             before
         }
 
-        /// After a reconversion of [`Probe::formatted`] text that left it
-        /// as it was: the reconversion added nothing to the control's undo
-        /// history, and took nothing out. One undo takes back the letter
-        /// typed before it, and leaves the text and its formatting as they
-        /// were before that letter.
-        fn check_undo_history(&mut self, name: &str, control: HWND, before: &str) {
+        /// After a reconversion of [`Probe::formatted`] text that left the
+        /// text as it was: the reconversion added nothing to the control's
+        /// undo history, and took nothing out. One undo takes back the
+        /// letter typed before it and changes nothing else: the text and
+        /// its formatting are as they were just before the undo, without
+        /// the letter.
+        fn check_undo_history(&mut self, name: &str, control: HWND) {
+            let now = effects_of(control);
             let (undoable, text, effects) = undo_once(control);
-            let ok =
-                undoable && text == "日本語を話す" && before.get(..6) == Some(effects.as_str());
+            let ok = undoable && text == "日本語を話す" && now.get(..6) == Some(effects.as_str());
             self.check(
                 name,
                 ok,
                 format!(
                     "the control could undo: {undoable}; one undo left {} formatted {effects} \
-                     (before the letter: {})",
-                    code_points(&text),
-                    before.get(..6).unwrap_or_default()
+                     (before the undo: {now})",
+                    code_points(&text)
                 ),
             );
         }
@@ -2239,17 +2239,21 @@ mod probe {
         fn reconversion_formatting(&mut self, control: HWND) {
             self.focus(control);
             self.japanese();
-            // The first character plain (本 bold, 語 italic), and bold (日
-            // bold, 本 italic). Text written over itself takes the format
-            // of its first character in this control, so each layout shows
-            // a rewrite in its own way.
-            let layouts: [(&str, [(isize, u32); 2]); 2] = [
-                ("first-plain", [(1, CFE_BOLD), (2, CFE_ITALIC)]),
-                ("first-bold", [(0, CFE_BOLD), (1, CFE_ITALIC)]),
+            // The first character plain (本 bold, 語 italic, and 話 of the
+            // second phrase bold), and bold (日 bold, 本 italic). Text
+            // written over itself takes the format of its first character
+            // in this control, so each layout shows a rewrite in its own
+            // way.
+            let layouts: [(&str, &[(isize, u32)]); 2] = [
+                (
+                    "first-plain",
+                    &[(1, CFE_BOLD), (2, CFE_ITALIC), (4, CFE_BOLD)],
+                ),
+                ("first-bold", &[(0, CFE_BOLD), (1, CFE_ITALIC)]),
             ];
             for (layout, effects) in layouts {
                 // Committed unchanged: nothing may have been written.
-                let before = self.formatted(control, &effects);
+                let before = self.formatted(control, effects);
                 let made = counter("reconversions");
                 press(VK_CONVERT);
                 let made = counter("reconversions") - made;
@@ -2270,12 +2274,11 @@ mod probe {
                 self.check_undo_history(
                     &format!("richedit/reconvert-unchanged-leaves-undo-history-{layout}"),
                     control,
-                    &before,
                 );
 
                 // Cancelled: the reading is written over the text, and the
                 // original over the reading.
-                let before = self.formatted(control, &effects);
+                let before = self.formatted(control, effects);
                 let made = counter("reconversions");
                 press(VK_CONVERT);
                 let made = counter("reconversions") - made;
@@ -2293,13 +2296,12 @@ mod probe {
                 self.check_undo_history(
                     &format!("richedit/reconvert-cancelled-leaves-undo-history-{layout}"),
                     control,
-                    &before,
                 );
 
                 // Changed: another candidate for the second phrase. Only
                 // that phrase is written; the first, which has the
                 // formatting, and the letter after are not touched.
-                let before = self.formatted(control, &effects);
+                let before = self.formatted(control, effects);
                 let made = counter("reconversions");
                 press(VK_CONVERT);
                 let made = counter("reconversions") - made;
@@ -2324,18 +2326,33 @@ mod probe {
                         code_points(&got)
                     ),
                 );
-                // What undo makes of it is the control's: reported.
+                // Undo: the control may record the change as one step that
+                // brings the original back, or not record it at all; either
+                // way the letter typed before must still be undoable, and
+                // nothing may come back in parts.
                 let (once, text_once, effects_once) = undo_once(control);
                 let (twice, text_twice, effects_twice) = undo_once(control);
-                self.note(
+                let changed = got.strip_suffix('x').unwrap_or_default();
+                let unrecorded = once && text_once == changed && !twice;
+                let one_step =
+                    once && text_once == "日本語を話すx" && twice && text_twice == "日本語を話す";
+                self.check(
                     &format!("richedit/reconvert-changed-undo-{layout}"),
+                    made == 1 && settled && (unrecorded || one_step),
                     format!(
                         "could undo: {once}, which left {} formatted {effects_once}; could undo \
-                         again: {twice}, which left {} formatted {effects_twice} (before: {} \
-                         formatted {before})",
+                         again: {twice}, which left {} formatted {effects_twice} (before the \
+                         reconversion: {} formatted {before}); {}",
                         code_points(&text_once),
                         code_points(&text_twice),
                         code_points("日本語を話すx"),
+                        if one_step {
+                            "the change was one undo step"
+                        } else if unrecorded {
+                            "the control did not record the change, and kept what it had"
+                        } else {
+                            "neither one step nor left out"
+                        }
                     ),
                 );
             }
@@ -2403,7 +2420,7 @@ mod probe {
             // The formatted text taken out as a data object, the reading
             // written over it, and the data object put back over the
             // reading: whether the formatting can be restored this way.
-            for (name, flags) in [("embedded", 0), ("embedded-correction", TF_IE_CORRECTION)] {
+            {
                 let before = self.lay_out(control, &effects, 3);
                 let said = self
                     .framework
@@ -2427,7 +2444,8 @@ mod probe {
                                 let set =
                                     range.SetText(ec, 0, reading.as_ptr(), reading.len() as i32);
                                 let between = range_text(ec, range);
-                                let inserted = range.InsertEmbedded(ec, flags, data.as_raw());
+                                let inserted =
+                                    range.InsertEmbedded(ec, TF_IE_CORRECTION, data.as_raw());
                                 format!(
                                     "GetFormattedText: {}; the reading written: {}, the range \
                                  holds {between}; InsertEmbedded: {}, the range holds {}",
@@ -2443,7 +2461,7 @@ mod probe {
                 // SAFETY: a message to our own control.
                 let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
                 self.note(
-                    &format!("richedit/control-{name}"),
+                    "richedit/control-embedded",
                     format!(
                         "{said}; the control has {}, formatted {} (before: {before}); it can \
                          undo: {undoable}",
@@ -2452,6 +2470,28 @@ mod probe {
                     ),
                 );
             }
+            // Whether this control can undo a composition at all: a word
+            // typed and converted as usual, then undone.
+            self.lay_out(control, &[], 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 6, 6);
+            }
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let typed = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == "日本語を話す日本語" && self.phase() == "idle"
+            });
+            let (undoable, undone, _) = undo_once(control);
+            self.note(
+                "richedit/control-undo-of-a-typed-word",
+                format!(
+                    "a word typed, converted and committed after the text: {typed}; the control \
+                     can undo: {undoable}, and one undo leaves {}",
+                    code_points(&undone)
+                ),
+            );
         }
 
         /// An application that is busy with its document when the keys
