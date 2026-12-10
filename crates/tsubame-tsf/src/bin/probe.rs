@@ -2122,9 +2122,11 @@ mod probe {
             );
 
             // The word at the caret stays kana until a pause, which the
-            // host pushes and the timer picks up.
+            // host pushes and the timer picks up. (Not `nihongo`: with the
+            // full dictionary `steady` shows it converted on its last key,
+            // and nothing is left for a pause.)
             let steady = set_live(&live(
-                "steady,burst=off,adapt=off,pause=200",
+                "steady,burst=off,adapt=off,pause=400",
                 EnterMode::Shown,
             ));
             self.focus(other);
@@ -2132,9 +2134,9 @@ mod probe {
             self.japanese();
             let displays = counter("live_displays");
             self.clear(control);
-            type_text("nihongo");
+            type_text("sakana");
             let kana = text_of(control);
-            let converted = wait_for(Duration::from_secs(3), || text_of(control) == "日本語");
+            let converted = wait_for(Duration::from_secs(3), || text_of(control) == "魚");
             self.check(
                 &format!("{kind}/live-pause"),
                 steady && converted && counter("live_displays") > displays,
@@ -2147,7 +2149,7 @@ mod probe {
                 ),
             );
             press(VK_RETURN);
-            self.expect_text(&format!("{kind}/live-pause-commit"), control, "日本語");
+            self.expect_text(&format!("{kind}/live-pause-commit"), control, "魚");
 
             // A choice made by hand: the pause passes, the timer runs, and
             // the choice stands until it is committed.

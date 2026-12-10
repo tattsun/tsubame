@@ -968,9 +968,9 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 * *Live conversion*, in the rich edit control: the probe switches it on
   through the protocol, moves the focus away and back, and checks that
   `nihongo` shows as `日本語` before Enter (preset `eager`) and is committed
-  so without leaving live conversion; that with `steady` and a 200 ms pause
-  the word stays kana right after the keys and converts by itself through
-  the DLL's timer (the `live_displays` counter goes up); and that a
+  so without leaving live conversion; that with `steady` and a 400 ms pause
+  `sakana` stays kana right after the keys and converts to `魚` by itself
+  through the DLL's timer (the `live_displays` counter goes up); and that a
   candidate chosen with Space and ↓ is still what the control shows a
   second later, while the pause passes, and is what Enter commits. Then it
   puts the setting back as it was. Without a model: the installed host has
