@@ -84,7 +84,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
         env:
           # Enables the access-control tests that need a second user (macOS;
           # the Windows ones need no switch).

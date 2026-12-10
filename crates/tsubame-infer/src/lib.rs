@@ -10,7 +10,7 @@
 //!   host passed down (`tsubame_ipc::worker`), give up every right that is
 //!   not needed, check the model's hash, load it, and then answer the
 //!   host's questions (`tsubame_neural::wire`) until the pipe closes.
-//! * `llama` and [`LlamaScorer`] (feature `llama`) are the binding to the
+//! * `llama` and `LlamaScorer` (feature `llama`) are the binding to the
 //!   pinned llama.cpp and the scorer built on it. The command-line tool
 //!   links them directly for its in-process `--neural` mode and for the
 //!   benchmarks; the engine host must not (CI checks its dependency tree).

@@ -49,9 +49,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid,
-    GetTokenInformation, IsTokenRestricted, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
-    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+    GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary, TokenRestrictedSids,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -536,15 +536,24 @@ pub(super) fn inherit() -> io::Result<Inherited> {
     })
 }
 
+/// The pseudo handle of this process's own token: `GetCurrentProcessToken`
+/// in the SDK headers, where it is an inline function and so not something
+/// to link to. It is good for queries and needs no access check, which
+/// matters here: the token's own access list names the user, and a
+/// restricted token cannot open what is granted to the user in person,
+/// itself included.
+const CURRENT_PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
+
 /// The RID of the token's integrity level.
-fn integrity_rid(token: &OwnedHandle) -> Option<u32> {
+fn integrity_rid(token: HANDLE) -> Option<u32> {
     let mut buffer = [0u64; 16];
     let mut written = 0u32;
     // SAFETY: `buffer` is writable for the length passed and aligned for
-    // any token structure.
+    // any token structure; a handle that is not a token makes the call
+    // fail.
     let ok = unsafe {
         GetTokenInformation(
-            token.as_raw_handle(),
+            token,
             TokenIntegrityLevel,
             buffer.as_mut_ptr().cast(),
             std::mem::size_of_val(&buffer) as u32,
@@ -566,22 +575,52 @@ fn integrity_rid(token: &OwnedHandle) -> Option<u32> {
     }
 }
 
+/// Whether the token has a list of restricting SIDs.
+fn has_restricting_sids(token: HANDLE) -> Option<bool> {
+    let mut buffer = [0u64; 128];
+    let mut written = 0u32;
+    // SAFETY: as in `integrity_rid`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenRestrictedSids,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+            &raw mut written,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // The answer is a TOKEN_GROUPS, which starts with the number of SIDs.
+    Some(buffer[0] as u32 != 0)
+}
+
 /// On Windows the worker cannot take anything away from itself that
 /// matters; it checks that its parent did, and refuses to run otherwise
 /// (started by hand, or by something that is not the host).
 pub(super) fn lockdown() -> Result<u16, LockdownError> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: the pseudo handle of this process is always valid; `token` is
-    // a valid place for the result.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
-        return Err(LockdownError("the process token cannot be read"));
+    // The pseudo handle first; a real one where the system does not know
+    // it (before Windows 8), which a restricted process may be refused.
+    let opened;
+    let token = if integrity_rid(CURRENT_PROCESS_TOKEN).is_some() {
+        CURRENT_PROCESS_TOKEN
+    } else {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: the pseudo handle of this process is always valid;
+        // `token` is a valid place for the result.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+            return Err(LockdownError("the process token cannot be read"));
+        }
+        opened = owned(token);
+        opened.as_raw_handle()
+    };
+    match has_restricting_sids(token) {
+        Some(true) => {}
+        Some(false) => return Err(LockdownError("the process token is not restricted")),
+        None => return Err(LockdownError("the token's restrictions cannot be read")),
     }
-    let token = owned(token);
-    // SAFETY: a live token opened with TOKEN_QUERY.
-    if unsafe { IsTokenRestricted(token.as_raw_handle()) } == 0 {
-        return Err(LockdownError("the process token is not restricted"));
-    }
-    if !integrity_rid(&token).is_some_and(|rid| rid < RID_MEDIUM) {
+    if !integrity_rid(token).is_some_and(|rid| rid < RID_MEDIUM) {
         return Err(LockdownError("the process is not at low integrity"));
     }
 
