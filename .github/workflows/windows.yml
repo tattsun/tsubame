@@ -170,6 +170,7 @@ jobs:
           dist/tsubame-windows/tools/x86/tsubame-tsf-probe.exe exports "$out\\x86\\tsubame_tsf.dll"
 
       - name: Install
+        id: install
         shell: powershell
         run: |
           & .\dist\tsubame-windows\install.ps1 -AddToLanguageList
@@ -187,7 +188,22 @@ jobs:
       # The end-to-end test: real edit controls, synthesized key presses, the
       # installed DLL, the real host (which the DLL has to start itself) and
       # the full dictionary. See crates/tsubame-tsf/src/bin/probe.rs.
-      - name: Type through it (64-bit program)
+      #
+      # The runner's shell is elevated, which an ordinary program is not, and
+      # the host's pipe is named and secured by integrity level. So the first
+      # run restarts itself at medium integrity, the level of a program
+      # started from the Start menu; the other two run elevated.
+      - name: Type through it (64-bit program, ordinary integrity level)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          & "$dir\tools\tsubame-tsf-probe.exe" run --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\medium.bmp" |
+            Tee-Object -FilePath evidence\probe-medium.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Type through it (64-bit program, elevated)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $dir = "$env:ProgramFiles\tsubame"
@@ -195,10 +211,12 @@ jobs:
           & "$dir\tools\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x64.bmp" |
             Tee-Object -FilePath evidence\probe-x64.txt
           if ($LASTEXITCODE) { exit 1 }
-      - name: Type through it (32-bit program)
+      - name: Type through it (32-bit program, elevated)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
           & "$dir\tools\x86\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x86.bmp" |
             Tee-Object -FilePath evidence\probe-x86.txt
           if ($LASTEXITCODE) { exit 1 }
@@ -210,10 +228,10 @@ jobs:
             echo 'Measured inside the DLL while the probe typed. `key_down` is a consumed key from start to finish:'
             echo 'the request to the engine host and, when the application grants the edit at once, updating the'
             echo 'document and the candidate window. Percentiles are upper bounds of histogram buckets.'
-            for arch in x64 x86; do
+            for arch in medium x64 x86; do
               if [ -f "evidence/probe-$arch.txt" ]; then
                 echo
-                echo "$arch program:"
+                echo "$arch run:"
                 echo '```'
                 grep -E '^\s+(time\.|count\.(keys|keys_eaten|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics)=|link=|engine=)' \
                   "evidence/probe-$arch.txt" | sed 's/^ *//' || true
@@ -222,6 +240,7 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics script
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           & "$env:ProgramFiles\tsubame\diagnose.ps1" | Tee-Object -FilePath evidence\diagnose.txt
@@ -238,6 +257,7 @@ jobs:
           }
 
       - name: Uninstall
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
         run: |
           & "$env:ProgramFiles\tsubame\uninstall.ps1"

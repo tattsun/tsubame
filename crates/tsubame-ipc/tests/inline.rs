@@ -298,7 +298,13 @@ fn a_host_that_stops_answering_costs_one_timeout() {
     let error = client.input("k", Want::BEST).unwrap_err();
     let elapsed = started.elapsed();
     assert!(matches!(error, ClientError::TimedOut), "{error:?}");
-    assert!(elapsed >= timeout, "returned early after {elapsed:?}");
+    // A Windows wait counts in timer ticks and may return a fraction of a
+    // tick before the time asked for.
+    let tick = Duration::from_millis(20);
+    assert!(
+        elapsed + tick >= timeout,
+        "returned early after {elapsed:?}"
+    );
     assert!(elapsed < Duration::from_secs(5), "hung for {elapsed:?}");
 
     // The connection is given up: the host's state is unknown.

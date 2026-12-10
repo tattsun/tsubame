@@ -20,8 +20,14 @@
 //!
 //! ```text
 //! tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>]
+//!                       [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! ```
+//!
+//! `--integrity medium` makes an elevated probe start itself again the way
+//! an ordinary program runs, and report that run's result. CI needs it: the
+//! runner's account is elevated, and an elevated program uses a different
+//! host and pipe than the programs people type in.
 
 #[cfg(not(windows))]
 fn main() {
@@ -49,19 +55,31 @@ mod probe {
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
     use windows_sys::Win32::Foundation::LRESULT;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLOR_WINDOW, CreateCompatibleBitmap,
         CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
         SRCCOPY, SelectObject, UpdateWindow,
     };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+        GetTokenInformation, PSID, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+    };
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::{
         GetModuleHandleW, GetProcAddress, LoadLibraryW,
     };
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::System::Threading::{
+        AttachThreadInput, CreateProcessAsUserW, GetCurrentProcess, GetCurrentThreadId,
+        GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+        WaitForSingleObject,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-        MapVirtualKeyW, SendInput, SetFocus,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
     };
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE,
@@ -72,8 +90,8 @@ mod probe {
         BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
         GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
-        SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage,
-        WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SW_SHOW, SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW, ShowWindow,
+        TranslateMessage, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     // Virtual-key codes the tests press.
@@ -716,7 +734,167 @@ mod probe {
                 }
                 pump(Duration::from_millis(200));
             }
+            // What a person would do: click on it. The window is topmost,
+            // so the click lands on it; the title bar is clicked, which
+            // activates without doing anything else.
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            SetCursorPos((frame.left + frame.right) / 2, frame.top + 12);
+            for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                let input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dx: 0,
+                            dy: 0,
+                            mouseData: 0,
+                            dwFlags: flags,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                SendInput(1, &input, size_of::<INPUT>() as i32);
+                pump(Duration::from_millis(50));
+            }
+            pump(Duration::from_millis(300));
             GetForegroundWindow() == window
+        }
+    }
+
+    /// The integrity level of this process: 0x2000 is medium (an ordinary
+    /// program), 0x3000 high (an elevated one), 0x1000 low.
+    fn integrity_level() -> Option<u32> {
+        // A label is a pointer, attributes and a SID of one sub-authority;
+        // pointer-aligned room for much more than that.
+        let mut buffer = [0usize; 16];
+        // SAFETY: the buffer is writable for the size passed and aligned
+        // for the structure; the SID read is the one the system wrote into
+        // it, and its last sub-authority exists when the count is not zero.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut used = 0;
+            let read = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &mut used,
+            );
+            CloseHandle(token);
+            if read == 0 {
+                return None;
+            }
+            let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+            let count = *GetSidSubAuthorityCount(label.Label.Sid);
+            (count > 0).then(|| *GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
+        }
+    }
+
+    /// Starts this program again with the same arguments, as a process of
+    /// medium integrity (what a program started from the Start menu is),
+    /// lets it write to the same output, and returns its exit code.
+    fn run_at_medium_integrity(arguments: &[String]) -> i32 {
+        let Ok(exe) = std::env::current_exe() else {
+            return 2;
+        };
+        let mut command = format!("\"{}\" run --integrity is-medium", exe.display());
+        for argument in arguments {
+            // Paths may contain spaces; nothing here contains a quote.
+            command.push_str(&format!(" \"{argument}\""));
+        }
+        let mut command = wide(&command);
+        // SAFETY: every pointer passed points to a live local of the right
+        // type; handles are checked before use and closed exactly once; the
+        // SID allocated by ConvertStringSidToSidW is freed after its last
+        // use.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                &mut token,
+            ) == 0
+            {
+                println!("probe: FAILED  could not open the process token");
+                return 1;
+            }
+            let mut copy: HANDLE = null_mut();
+            let duplicated = DuplicateTokenEx(
+                token,
+                0,
+                null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut copy,
+            );
+            CloseHandle(token);
+            if duplicated == 0 {
+                println!("probe: FAILED  could not duplicate the process token");
+                return 1;
+            }
+            let mut sid: PSID = null_mut();
+            // The well-known SID of the medium integrity level.
+            if ConvertStringSidToSidW(wide("S-1-16-8192").as_ptr(), &mut sid) == 0 {
+                CloseHandle(copy);
+                return 1;
+            }
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: sid,
+                    // SE_GROUP_INTEGRITY
+                    Attributes: 0x20,
+                },
+            };
+            let lowered = SetTokenInformation(
+                copy,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
+            );
+            LocalFree(sid);
+            if lowered == 0 {
+                println!("probe: FAILED  could not lower the integrity level of the token");
+                CloseHandle(copy);
+                return 1;
+            }
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut info = PROCESS_INFORMATION::default();
+            // Handles are inherited so that the child writes where we do.
+            let created = CreateProcessAsUserW(
+                copy,
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                0,
+                null(),
+                null(),
+                &startup,
+                &mut info,
+            );
+            CloseHandle(copy);
+            if created == 0 {
+                println!(
+                    "probe: FAILED  could not start the probe at medium integrity: {}",
+                    std::io::Error::last_os_error()
+                );
+                return 1;
+            }
+            println!("probe: running again at medium integrity, as an ordinary program would");
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let mut code = 1u32;
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+            code as i32
         }
     }
 
@@ -791,7 +969,7 @@ mod probe {
         }
     }
 
-    fn run(host: Option<PathBuf>, screenshot: Option<PathBuf>) -> i32 {
+    fn run(host: Option<PathBuf>, screenshot: Option<PathBuf>, expect_medium: bool) -> i32 {
         // SAFETY: plain initialization and window creation; every pointer
         // passed is valid for the call.
         let frame = unsafe {
@@ -841,6 +1019,15 @@ mod probe {
         let plain = probe.control("EDIT", 0, 1);
         pump(Duration::from_millis(200));
 
+        let integrity = integrity_level();
+        probe.check(
+            "setup/integrity",
+            !expect_medium || integrity == Some(0x2000),
+            format!(
+                "this process runs at integrity level {} (0x2000 medium, 0x3000 high)",
+                integrity.map_or("unknown".into(), |level| format!("{level:#x}"))
+            ),
+        );
         let foreground = take_foreground(frame);
         probe.check(
             "setup/foreground",
@@ -887,6 +1074,12 @@ mod probe {
         if !ready {
             return finish(probe);
         }
+        let mode = diagnostic("mode").unwrap_or_default();
+        probe.check(
+            "setup/mode",
+            mode == "japanese",
+            format!("a newly selected tsubame is in `{mode}` input"),
+        );
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
@@ -1019,15 +1212,35 @@ mod probe {
             Some("run") => {
                 let mut host = None;
                 let mut screenshot = None;
-                let mut rest = arguments[1..].iter();
-                while let Some(argument) = rest.next() {
-                    match (argument.as_str(), rest.next()) {
-                        ("--host", Some(value)) => host = Some(PathBuf::from(value)),
-                        ("--screenshot", Some(value)) => screenshot = Some(PathBuf::from(value)),
+                let mut medium = false;
+                let mut expect_medium = false;
+                // What a rerun at medium integrity is started with: the
+                // same options without `--integrity`.
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--screenshot" => screenshot = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        // How the rerun is told what it should find.
+                        "--integrity" if value == "is-medium" => {
+                            expect_medium = true;
+                            continue;
+                        }
                         _ => return usage(),
                     }
+                    passed_on.extend([option.clone(), value.clone()]);
                 }
-                run(host, screenshot)
+                if medium {
+                    return run_at_medium_integrity(&passed_on);
+                }
+                run(host, screenshot, expect_medium)
             }
             _ => usage(),
         }
@@ -1035,7 +1248,8 @@ mod probe {
 
     fn usage() -> i32 {
         eprintln!(
-            "usage: tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>]\n       \
+            "usage: tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>] \
+             [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>"
         );
         2

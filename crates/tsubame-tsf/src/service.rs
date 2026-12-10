@@ -659,18 +659,17 @@ impl Core {
                     ITfCompartment::from_raw(raw)
                 }
             });
-        let open = match mode.as_ref().map(read_mode) {
-            Some(Some(open)) => open,
-            // Never set on this thread: start in Japanese input, which is
-            // what selecting a Japanese input method asks for.
-            Some(None) => {
-                if let Some(compartment) = &mode {
-                    write_mode(compartment, client, true);
-                }
-                true
-            }
-            None => true,
-        };
+        // Activation starts in Japanese input, whatever the compartment was
+        // left at (the system leaves it closed on a thread that began with
+        // a keyboard layout, and another input method leaves its own
+        // state). There is no mode indicator yet, so a text service that
+        // came up in direct input would look as if it did nothing.
+        if let Some(compartment) = &mode
+            && read_mode(compartment) != Some(true)
+        {
+            write_mode(compartment, client, true);
+        }
+        let open = true;
         let mode_sink = mode
             .as_ref()
             .and_then(|compartment| compartment.cast::<ITfSource>().ok())

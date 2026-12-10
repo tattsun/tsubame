@@ -229,9 +229,19 @@ set it instead of using `CANCEL`.
 
 The mode is kept in TSF's per-thread compartment for it
 (`GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`), where Windows and other components
-can read and change it; tsubame follows changes from outside. A thread that
-has never had a mode starts in Japanese input. In direct input no key is
-consumed except the keys that switch back.
+can read and change it; tsubame follows changes from outside. In direct input
+no key is consumed except the keys that switch back.
+
+When tsubame is activated on a thread it switches to Japanese input, whatever
+the compartment held. Respecting the value found there was the first
+implementation, and the first run on the CI runner showed what it means: a
+thread that began with a keyboard layout has the compartment at "closed", so a
+freshly selected tsubame passed every key through and looked broken. Without a
+mode indicator the user cannot see why, so until there is one, selecting
+tsubame means Japanese input. The cost: every program starts in Japanese
+input, where Microsoft's input method can start in direct input, and switching
+away and back forgets a thread's direct mode. This wants a setting once there
+is somewhere to show the mode.
 
 ## Starting and finding the host
 
@@ -488,7 +498,8 @@ Stated plainly, for whoever reviews this:
 * **The first key after a focus change can be lost to direct input** if the
   application defers the read lock needed to look at the field. This is the
   price of never composing in a field that has not been checked.
-* **No mode indicator**, and the mode keys are handled as ordinary keys
+* **No mode indicator**, which is also why activation always starts in
+  Japanese input (see above), and the mode keys are handled as ordinary keys
   rather than registered as preserved keys; some applications may not route
   them. On a keyboard without 半角/全角 the only switch is Alt+\`.
 * **One connection per typing thread, kept open.** The host serves 256

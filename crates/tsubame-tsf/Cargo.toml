@@ -33,6 +33,10 @@ tsubame-ipc = { path = "../tsubame-ipc" }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # The next two are for the test probe only: it can start itself again at
+    # the integrity level of an ordinary program.
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
