@@ -21,6 +21,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tsubame_core::{Candidate, Dictionary, Entry, Session};
 
@@ -34,10 +35,23 @@ pub struct VerifyOptions {
     /// runs out the best draft so far is returned, and the next request for a
     /// longer reading starts from what was confirmed.
     pub inference_limit: usize,
+    /// No further forward pass is started once the request has run this
+    /// long (the first one always runs). Forward passes cost time in
+    /// proportion to the length of the text, so a long reading converted at
+    /// once can take far longer than a keystroke's worth of work; this
+    /// bounds it. `None` leaves only `inference_limit`, which makes results
+    /// independent of the machine's speed (the benchmarks rely on that).
+    pub time_budget: Option<Duration>,
     /// A disagreement is acted on only if the model prefers its own
     /// character by at least this much (difference of natural-log
-    /// probabilities). 0 acts on every disagreement, as Zenzai does; a
-    /// larger value leaves near-ties alone and so changes the display less.
+    /// probabilities; 1 means "about 2.7 times as likely").
+    ///
+    /// 0 acts on every disagreement, as Zenzai does. Most near-ties are two
+    /// spellings of the same word (`時`/`とき`), where changing the draft
+    /// gains nothing on average and disturbs the display. On the KNB dev set
+    /// values from 0 to 2 gave the same accuracy within noise, while the
+    /// number of drafts that were right and became wrong fell with each
+    /// step; 1 is the default for that reason. See the README.
     pub min_margin: f32,
     /// Start from the confirmed part of the previous result when the new
     /// reading continues the previous one.
@@ -50,7 +64,8 @@ impl Default for VerifyOptions {
     fn default() -> Self {
         VerifyOptions {
             inference_limit: 8,
-            min_margin: 0.0,
+            time_budget: None,
+            min_margin: 1.0,
             carry: true,
             admission: Admission::default(),
         }
@@ -79,8 +94,8 @@ pub enum Status {
     /// The model agrees with the result except where it wanted something the
     /// lattice cannot produce (and that was not admitted).
     Unresolved,
-    /// The allowance of forward passes ran out; the result is confirmed only
-    /// up to [`Verified::confirmed`].
+    /// The allowance of forward passes or of time ran out; the result is
+    /// confirmed only up to [`Verified::confirmed`].
     LimitReached,
     /// Nothing was verified: the reading is empty or does not fit the model.
     Skipped,
@@ -276,6 +291,7 @@ impl<S: Scorer> Verifier<S> {
 
     /// Verifies the conversion of `request.reading`.
     pub fn verify(&mut self, request: &VerifyRequest) -> Verified {
+        let started = Instant::now();
         self.session.set_left_context(&request.left_context);
         self.session.set_reading(&request.reading);
         let sync_draft = self.session.best();
@@ -345,7 +361,11 @@ impl<S: Scorer> Verifier<S> {
             let disagreements = match pending.take() {
                 Some(remaining) => remaining,
                 None => {
-                    if result.passes as usize >= limit {
+                    let out_of_time = self
+                        .options
+                        .time_budget
+                        .is_some_and(|budget| result.passes > 0 && started.elapsed() >= budget);
+                    if result.passes as usize >= limit || out_of_time {
                         break;
                     }
                     match self.scorer.score(&ScoreRequest {

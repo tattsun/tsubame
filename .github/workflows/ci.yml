@@ -235,6 +235,21 @@ jobs:
         run: |
           cargo test --release --locked -p tsubame-neural --features llama
           cargo test --release --locked -p tsubame-cli --features neural
+      # A look at the lane on each system, on the hand-written test
+      # dictionary (no data to download): which backend was built, and how
+      # long a keystroke's verification takes for a short sentence.
+      - name: Smoke run (typing two short sentences)
+        run: |
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output mini.dic
+          cat > mini.json <<'ITEMS'
+          [{"index": "1", "context_text": "", "input": "ネコガサカナヲタベル",
+            "expected_output": ["猫が魚を食べる"]},
+           {"index": "2", "context_text": "", "input": "ニホンゴヲベンキョウスル",
+            "expected_output": ["日本語を勉強する"]}]
+          ITEMS
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --neural --cache-items 2 --paced-items 2 | tee neural-smoke.txt
       - name: Clippy (with the runtime)
         if: runner.os == 'Linux'
         run: |
@@ -272,6 +287,15 @@ jobs:
             --summary --dump dev-dictionary.tsv > /dev/null
           target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
             --neural --baseline dev-dictionary.tsv --fail-under 53 | tee neural-knbc-dev.txt
+      # The same loop with a stand-in for the model that always prefers a
+      # reference answer: how many sentences the lattice can write at all.
+      - name: What the lattice allows at best (no model)
+        if: runner.os == 'Linux'
+        run: |
+          target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
+            --oracle --summary | tee neural-oracle-ajimee.txt
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --oracle --summary | tee neural-oracle-knbc-dev.txt
       # Held-out: totals only, and only on main (see the benchmarks job).
       - name: Accuracy with verification (KNB corpus, held-out, totals only, main only)
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -284,15 +308,19 @@ jobs:
           target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
             --neural --items 60 --cache-items 15 --paced-items 10 | tee neural-typing.txt
       - name: Summary
-        if: always() && runner.os == 'Linux'
+        if: always()
         run: |
           {
-            for part in ajimee:'AJIMEE-Bench' knbc-dev:'KNB corpus dev set' \
+            for part in smoke:'two short sentences on the test dictionary' \
+                        ajimee:'AJIMEE-Bench' knbc-dev:'KNB corpus dev set' \
                         knbc-heldout:'KNB corpus held-out set (main only)' \
+                        oracle-ajimee:'AJIMEE-Bench with an oracle for a model' \
+                        oracle-knbc-dev:'KNB corpus dev set with an oracle for a model' \
                         typing:'typing simulation'; do
+              [ -f "neural-${part%%:*}.txt" ] || continue
               echo "### Neural lane, ${part#*:} (shared CI runner, CPU only)"
               echo '```'
-              cat "neural-${part%%:*}.txt" 2>/dev/null || echo 'not run'
+              cat "neural-${part%%:*}.txt"
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"

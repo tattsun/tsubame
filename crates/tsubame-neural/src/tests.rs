@@ -94,6 +94,39 @@ fn the_inference_limit_stops_the_loop_with_a_partly_confirmed_result() {
 }
 
 #[test]
+fn a_time_budget_stops_the_loop_too() {
+    // Three passes are needed; each takes 50 ms.
+    let oracle = || {
+        OracleScorer::new()
+            .with("きょうはいいてんき", "今日は良い転機")
+            .with_delay(Duration::from_millis(50))
+    };
+    let budgeted = |budget: Duration| {
+        let mut verifier = Verifier::new(
+            dictionary(),
+            oracle(),
+            VerifyOptions {
+                time_budget: Some(budget),
+                ..VerifyOptions::default()
+            },
+        );
+        verifier.verify(&request(1, "きょうはいいてんき"))
+    };
+    // The first pass always runs.
+    let result = budgeted(Duration::ZERO);
+    assert_eq!(result.passes, 1);
+    assert_eq!(result.status, Status::LimitReached);
+    assert_eq!(result.text(), "今日は良い天気");
+    // No pass starts after the budget is spent.
+    let result = budgeted(Duration::from_millis(75));
+    assert!(result.passes < 3, "{}", result.passes);
+    assert_eq!(result.status, Status::LimitReached);
+    // With time to spare the loop finishes.
+    let result = budgeted(Duration::from_secs(60));
+    assert_eq!((result.passes, result.status), (3, Status::Agreed));
+}
+
+#[test]
 fn weak_disagreements_can_be_left_alone() {
     let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
     let mut verifier = Verifier::new(

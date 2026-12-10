@@ -33,7 +33,7 @@ NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
         --threads <N>         Inference threads [default: logical cores, at most 4]
         --gpu-layers <N>      Layers to offload to a GPU backend, -1 for all [default: 0]
         --inference-limit <N> Forward passes over a draft per request [default: 8]
-        --min-margin <X>      Ignore disagreements weaker than X nats [default: 0]
+        --min-margin <X>      Ignore disagreements weaker than X nats [default: 1]
         --no-carry            Do not start from the previous keystroke's result
         --no-admit            Never accept a word the dictionary does not have
 ";

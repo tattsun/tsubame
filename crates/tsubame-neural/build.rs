@@ -172,11 +172,14 @@ fn stamp_path(source: &Path) -> PathBuf {
 /// A build directory under Cargo's target directory that debug, release and
 /// test builds share, so llama.cpp is compiled once.
 fn default_build_dir(cpu: &str) -> Result<PathBuf, String> {
-    // OUT_DIR is <target>[/<triple>]/<profile>/build/<package>-<hash>/out.
+    // OUT_DIR is <target>[/<triple>]/<profile>/build/.../out; how many
+    // directories lie between `build` and `out` depends on Cargo's version.
     let out_dir = PathBuf::from(env_var("OUT_DIR")?);
     let base = out_dir
         .ancestors()
-        .nth(4)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .and_then(Path::parent)
         .ok_or("unexpected OUT_DIR layout; set TSUBAME_LLAMA_BUILD_DIR")?;
     Ok(base.join("tsubame-llama").join(cpu))
 }

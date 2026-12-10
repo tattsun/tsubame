@@ -429,9 +429,19 @@ instead. At the first character where the model prefers something else, the
 draft up to there plus the model's character becomes a prefix constraint, the
 lattice is searched again, and the new draft is read again. The loop ends when
 the model agrees with a whole draft, or after a fixed number of forward passes
-(8 by default; the benchmark reports how many are used). Because a new draft
-shares its beginning with the one before, the second pass onwards evaluates
-only the part that changed.
+(8 by default; the benchmark reports how many are used), or optionally after
+a time budget. Because a new draft shares its beginning with the one before,
+the second pass onwards evaluates only the part that changed.
+
+**Near-ties are left alone.** A disagreement is acted on only if the model
+finds its own character at least about 2.7 times as likely as the draft's (a
+margin of 1 in log-probability; `--min-margin`). Zenzai acts on every
+disagreement, which is a margin of 0. Most near-ties turned out to be two
+spellings of one word (`時` or `とき`), where following the model changes the
+display for no gain on average. On the KNB dev set, margins of 0, 1 and 2 gave
+the same accuracy within noise, but with each step fewer drafts that were
+right became wrong, and fewer forward passes were needed. The margin was
+chosen on the dev set only.
 
 **Dead ends.** Sometimes no path through the lattice starts the way the model
 wants: the model drifted from the reading, or wants a word the dictionary
