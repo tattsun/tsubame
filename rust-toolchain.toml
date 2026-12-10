@@ -1,0 +1,7 @@
+# The toolchain CI builds and lints with. Pinned so that a new compiler or
+# clippy release cannot change results under an unrelated pull request.
+# The minimum supported version is `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,20 @@
+[package]
+name = "tsubame-cli"
+description = "Command-line tools for tsubame: convert, build dictionaries, run benchmarks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+[[bin]]
+name = "tsubame"
+path = "src/main.rs"
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+
+[lints]
+workspace = true

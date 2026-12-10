@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/tsubame-core", "crates/tsubame-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tattsun/tsubame"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# The accuracy and latency benchmarks are only meaningful with optimizations,
+# and dictionary builds in tests are much faster with them.
+[profile.dev.package.tsubame-core]
+opt-level = 2

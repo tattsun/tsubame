@@ -1,0 +1,17 @@
+[package]
+name = "tsubame-core"
+description = "Core engine of the tsubame Japanese input method: romaji composer, mmapped dictionary, lattice + Viterbi converter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+[dependencies]
+# Memory-maps the compiled dictionary on Linux, macOS and Windows.
+memmap2 = "0.9"
+
+[lints]
+workspace = true

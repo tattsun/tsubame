@@ -1,0 +1,33 @@
+//! Core engine of **tsubame**, a Japanese input method.
+//!
+//! This crate is the platform-independent part shared by every frontend. It
+//! has no UI, no OS integration and performs no network access. It contains:
+//!
+//! * [`romaji`]: an incremental romaji-to-kana composer with a customisable
+//!   table;
+//! * [`dict`]: the compiled dictionary format, a memory-mapped reader, and a
+//!   builder with pluggable sources (Mozc's open-source dictionary to start
+//!   with);
+//! * [`mod@convert`]: kana-kanji conversion over the dictionary (lattice +
+//!   Viterbi, N-best, prefix-constrained search, incremental updates).
+//!
+//! This is the synchronous lane of tsubame's two-lane design: it answers every
+//! keystroke immediately from the dictionary alone. The asynchronous lane, a
+//! small neural model that checks the draft and sends back prefix constraints,
+//! is built on top of [`Session::candidates_with_prefix`].
+
+// The single exception is mapping the dictionary file, in `dict`.
+#![deny(unsafe_code)]
+
+pub mod convert;
+pub mod dict;
+pub mod kana;
+pub mod romaji;
+#[cfg(test)]
+mod testutil;
+
+pub use convert::{Candidate, MAX_READING_CHARS, Request, Segment, Session, convert};
+pub use dict::builder::{BuildError, BuildStats, build_to_file, compile};
+pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};
+pub use dict::{DictError, Dictionary, Entry};
+pub use romaji::{Composer, RomajiTable};
