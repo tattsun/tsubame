@@ -105,6 +105,18 @@ jobs:
           target/release/tsubame bench typing $AJIMEE --neural --no-timings \
             --policy steady --policy eager --policy calm \
             --pace 60,250,bursty --model-speed 1,4 | tee study-pace.txt
+      # This work's changes, against the policy as it was: the time
+      # constants adapted to the measured model and typist, bursts of keys
+      # converted once they are over; typed right and typed with mistakes,
+      # corrections and candidate choices.
+      - name: Before and after (adapting, bursts; exact and editing typists)
+        run: |
+          target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+            --policy steady,adapt=off,burst=off --policy steady --policy eager --policy calm \
+            --typist exact,editing --pace 120,bursty --model-speed 1,4 | tee study-after.txt
+          target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+            --policy steady,adapt=off,burst=off --policy steady,adapt=off --policy steady \
+            --pace 5 --model-speed 1,4 | tee -a study-after.txt
       - name: Presets on the KNB corpus (dev, 60 sentences)
         run: |
           target/release/tsubame bench typing $KNB --neural --no-timings \
@@ -179,6 +191,7 @@ jobs:
           {
             echo '## Live conversion study (shared CI runner; simulated typing on a virtual clock)'
             for part in presets:'Presets by model speed' pace:'Presets by typing pace' \
+                        after:'Before and after: adapting, bursts, editing typist' \
                         knb:'Presets on the KNB corpus dev sample' \
                         settings:'One setting at a time' no-model:'Without a model' \
                         trace:'One sentence, display by display' \

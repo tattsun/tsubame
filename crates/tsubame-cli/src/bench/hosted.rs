@@ -45,7 +45,7 @@ const PATIENCE: Duration = Duration::from_secs(120);
 
 /// How often a pushed update is looked for. Also the resolution of the
 /// times from a key to its verified result.
-const POLL: Duration = Duration::from_micros(200);
+pub(crate) const POLL: Duration = Duration::from_micros(200);
 
 /// What to start.
 #[derive(Debug, Clone)]
@@ -129,7 +129,7 @@ fn client_options() -> ClientOptions {
     }
 }
 
-fn call<T>(what: &str, result: Result<T, ClientError>) -> Result<T, String> {
+pub(crate) fn call<T>(what: &str, result: Result<T, ClientError>) -> Result<T, String> {
     result.map_err(|e| format!("{what}: {e}"))
 }
 

@@ -3,6 +3,7 @@
 
 pub mod accuracy;
 pub mod hosted;
+pub mod hosted_live;
 pub mod ipc;
 pub mod knbc;
 pub mod latency;
