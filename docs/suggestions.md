@@ -415,8 +415,12 @@ What this measure cannot tell:
 * **Suggestions with nothing typed**, after a commit. Mozc does this on
   Android only, and Microsoft IME is not confirmed to do it.
 * **Dates, times and conversions** (`きょう` → today's date) as
-  suggestions. Microsoft IME offers them (sec.). They belong with candidate
-  rewriting ([parity.md](parity.md#4-special-conversions)).
+  suggestions. Microsoft IME offers them (sec.). The candidate-rewriting
+  stage now makes them as candidates
+  ([special-conversions.md](special-conversions.md)). Offering them in this
+  list would take asking that stage about the reading at each key, within
+  the keystroke's budget. They would still never be recorded in the
+  history.
 * **Presentation mode**, which hides suggestions for a while without
   changing the setting.
 * **An × button** on an entry. Only Ctrl+Delete removes one.

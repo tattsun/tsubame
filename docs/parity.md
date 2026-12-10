@@ -471,7 +471,7 @@ sandboxed applications must be supported.)
    * the list grows to nine when it is entered, as Microsoft IME
      reportedly does;
    * an × button on an entry;
-   * dates and times as suggestions (item 8);
+   * dates and times as suggestions, from the rewriting stage of item 8;
    * the settings on the settings screen (item 9);
    * continuations from the neural model.
 
