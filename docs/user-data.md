@@ -52,7 +52,6 @@ The directory holds:
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
-| `suggestions.txt` | The suggestion settings, as `name=value` lines ([suggestions.md](suggestions.md#settings)). Nothing typed is in it. Not there until a setting is changed. |
 | `settings.tsv` | The settings that are a choice, one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
@@ -210,8 +209,6 @@ system dictionary.
   `learning.tsv.damaged` and learning starts empty. Nothing is half-used.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
-* In `suggestions.txt`, a line that cannot be read is passed over, and
-  that setting keeps its default.
 * `user-dictionary.tsv` is read line by line, and lines that are not an
   entry are skipped, so that a hand-edited file loses only its bad lines.
   Before the host writes the file again without them, it keeps the original
@@ -237,6 +234,11 @@ settings the same way.
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown under what is typed ([suggestions.md](suggestions.md#settings)). `tsubame suggest on` and `off` change it too. |
+| `suggest.count` | `1` to `9` | `5` | How many suggestions are shown at most. |
+| `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
+| `suggest.history` | `on`, `off` | `on` | Suggest what the user typed before, and their own words. Off, the input history is still kept (`tsubame suggest clear` forgets it). |
+| `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary. |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes
@@ -272,8 +274,8 @@ the rest of the user's data ([Saving](#saving)).
 
 A host that keeps no user data (the elevated one on Windows, a host started
 with `--no-user-data`) has every setting at its default and refuses to
-change them: elevated applications get Microsoft IME's keys whatever the
-user chose.
+change them: elevated applications get Microsoft IME's keys and the
+default suggestion settings whatever the user chose.
 
 ## The user dictionary
 

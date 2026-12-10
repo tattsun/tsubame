@@ -22,8 +22,8 @@ use super::{
     MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES,
     MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase,
     PhraseList, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
-    SuggestionSettings, SuggestionSource, SuggestionStatus, TextList, Update, UpdateSource,
-    UserDataStatus, UserEntry, Want,
+    SuggestionSource, SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
+    Want,
 };
 
 // Message types, client to host.
@@ -58,13 +58,12 @@ const T_GET_SETTING: u8 = 0x40;
 const T_SET_SETTING: u8 = 0x41;
 // Protocol 6, in a block of its own for the same reason (0x40 and 0x50,
 // with 0xc0 and 0xd0, are taken by other additions; tests use 0x60 and
-// 0x7e as types nobody has). SUGGESTION_STATUS answers
-// SUGGESTION_SETTINGS (0x71 | 0x80); SUGGESTED stands for COMPOSITION when
+// 0x7e as types nobody has). The reply SUGGESTION_STATUS answers the
+// request of that name (0x71 | 0x80); SUGGESTED stands for COMPOSITION when
 // the composition has suggestions.
 const T_FORGET_SUGGESTION: u8 = 0x70;
-const T_SUGGESTION_SETTINGS: u8 = 0x71;
-const T_SET_SUGGESTION_SETTINGS: u8 = 0x72;
-const T_CLEAR_HISTORY: u8 = 0x73;
+const T_SUGGESTION_STATUS_REQUEST: u8 = 0x71;
+const T_CLEAR_HISTORY: u8 = 0x72;
 
 // Message types, host to client.
 const T_HELLO_ACK: u8 = 0x81;
@@ -106,11 +105,8 @@ const FLAG_AVAILABLE: u8 = 0x01;
 const FLAG_LEARNING: u8 = 0x02;
 const FLAG_SECURE: u8 = 0x04;
 const FLAG_USER_SET: u8 = 0x01;
-const FLAG_SUGGEST_ON: u8 = 0x01;
-const FLAG_SUGGEST_HISTORY: u8 = 0x02;
-const FLAG_SUGGEST_DICTIONARY: u8 = 0x04;
-const FLAG_SUGGEST_STORED: u8 = 0x08;
-const FLAG_SUGGEST_SECURE: u8 = 0x10;
+const FLAG_HISTORY_STORED: u8 = 0x01;
+const FLAG_HISTORY_SECURE: u8 = 0x02;
 
 /// Bytes a candidate list occupies before its first candidate.
 const CANDIDATE_LIST_HEADER: usize = 1;
@@ -324,30 +320,6 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn suggestion_settings(
-        &mut self,
-        settings: &SuggestionSettings,
-        extra: u8,
-    ) -> Result<(), EncodeError> {
-        if !settings.is_valid() {
-            return Err(EncodeError::InvalidValue("suggestion settings"));
-        }
-        let mut flags = extra;
-        if settings.on {
-            flags |= FLAG_SUGGEST_ON;
-        }
-        if settings.history {
-            flags |= FLAG_SUGGEST_HISTORY;
-        }
-        if settings.dictionary {
-            flags |= FLAG_SUGGEST_DICTIONARY;
-        }
-        self.u8(flags);
-        self.u8(settings.count);
-        self.u8(settings.min_chars);
-        Ok(())
-    }
-
     fn entry(&mut self, entry: &UserEntry) -> Result<(), EncodeError> {
         if !entry.is_valid() {
             return Err(EncodeError::InvalidValue("entry"));
@@ -496,12 +468,7 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
             w.string("reading", reading, MAX_SUGGESTION_BYTES)?;
             w.string("text", text, MAX_SUGGESTION_BYTES)
         }),
-        Request::SuggestionSettings => framed(out, T_SUGGESTION_SETTINGS, seq, |_| Ok(())),
-        Request::SetSuggestionSettings(settings) => {
-            framed(out, T_SET_SUGGESTION_SETTINGS, seq, |w| {
-                w.suggestion_settings(settings, 0)
-            })
-        }
+        Request::SuggestionStatus => framed(out, T_SUGGESTION_STATUS_REQUEST, seq, |_| Ok(())),
         Request::ClearHistory => framed(out, T_CLEAR_HISTORY, seq, |_| Ok(())),
     }
 }
@@ -537,14 +504,14 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             framed(out, message_type, seq, |w| w.composition(composition))
         }
         Reply::Suggestions(status) => framed(out, T_SUGGESTION_STATUS, seq, |w| {
-            let mut extra = 0;
+            let mut flags = 0;
             if status.stored {
-                extra |= FLAG_SUGGEST_STORED;
+                flags |= FLAG_HISTORY_STORED;
             }
             if status.secure_input {
-                extra |= FLAG_SUGGEST_SECURE;
+                flags |= FLAG_HISTORY_SECURE;
             }
-            w.suggestion_settings(&status.settings, extra)?;
+            w.u8(flags);
             w.u32(status.history);
             Ok(())
         }),
@@ -1022,23 +989,6 @@ impl<'a> Reader<'a> {
         Ok(suggestions)
     }
 
-    /// Suggestion settings, and the flags besides theirs that `extra` allows.
-    fn suggestion_settings(&mut self, extra: u8) -> Result<(SuggestionSettings, u8), DecodeError> {
-        let flags =
-            self.flags(FLAG_SUGGEST_ON | FLAG_SUGGEST_HISTORY | FLAG_SUGGEST_DICTIONARY | extra)?;
-        let settings = SuggestionSettings {
-            on: flags & FLAG_SUGGEST_ON != 0,
-            history: flags & FLAG_SUGGEST_HISTORY != 0,
-            dictionary: flags & FLAG_SUGGEST_DICTIONARY != 0,
-            count: self.u8()?,
-            min_chars: self.u8()?,
-        };
-        if !settings.is_valid() {
-            return Err(DecodeError::InvalidValue);
-        }
-        Ok((settings, flags))
-    }
-
     fn entry(&mut self) -> Result<UserEntry, DecodeError> {
         let entry = UserEntry {
             reading: self.string(MAX_ENTRY_FIELD_BYTES)?,
@@ -1182,8 +1132,7 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             }
             Request::ForgetSuggestion { reading, text }
         }
-        T_SUGGESTION_SETTINGS => Request::SuggestionSettings,
-        T_SET_SUGGESTION_SETTINGS => Request::SetSuggestionSettings(r.suggestion_settings(0)?.0),
+        T_SUGGESTION_STATUS_REQUEST => Request::SuggestionStatus,
         T_CLEAR_HISTORY => Request::ClearHistory,
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
@@ -1357,12 +1306,10 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             })
         }
         T_SUGGESTION_STATUS => {
-            let (settings, flags) =
-                r.suggestion_settings(FLAG_SUGGEST_STORED | FLAG_SUGGEST_SECURE)?;
+            let flags = r.flags(FLAG_HISTORY_STORED | FLAG_HISTORY_SECURE)?;
             Reply::Suggestions(SuggestionStatus {
-                settings,
-                stored: flags & FLAG_SUGGEST_STORED != 0,
-                secure_input: flags & FLAG_SUGGEST_SECURE != 0,
+                stored: flags & FLAG_HISTORY_STORED != 0,
+                secure_input: flags & FLAG_HISTORY_SECURE != 0,
                 history: r.u32()?,
             })
         }
@@ -1546,15 +1493,7 @@ mod tests {
                 reading: "おせわになって".to_string(),
                 text: "お世話になって".to_string(),
             },
-            Request::SuggestionSettings,
-            Request::SetSuggestionSettings(SuggestionSettings::default()),
-            Request::SetSuggestionSettings(SuggestionSettings {
-                on: false,
-                count: SuggestionSettings::MAX_COUNT,
-                min_chars: SuggestionSettings::MAX_MIN_CHARS,
-                history: false,
-                dictionary: true,
-            }),
+            Request::SuggestionStatus,
             Request::ClearHistory,
         ]
     }
@@ -1729,13 +1668,6 @@ mod tests {
             }),
             Reply::Suggestions(SuggestionStatus::default()),
             Reply::Suggestions(SuggestionStatus {
-                settings: SuggestionSettings {
-                    on: false,
-                    count: 9,
-                    min_chars: 3,
-                    history: true,
-                    dictionary: false,
-                },
                 stored: true,
                 secure_input: true,
                 history: 1234,
@@ -2275,7 +2207,7 @@ mod tests {
             assert!(out.is_empty());
         }
 
-        // The setting and the settings hold their ranges.
+        // The setting holds its range, and the status its flags.
         assert_eq!(
             decode_request(&with(
                 T_CONFIGURE,
@@ -2284,41 +2216,22 @@ mod tests {
             Err(DecodeError::TooLong)
         );
         assert_eq!(
-            decode_request(&with(T_SET_SUGGESTION_SETTINGS, &[1, 3, 1])).map(|(_, r)| r),
-            Ok(Request::SetSuggestionSettings(SuggestionSettings {
-                on: true,
-                count: 3,
-                min_chars: 1,
-                history: false,
-                dictionary: false,
-            }))
-        );
-        for rest in [
-            [0x08, 3, 1],
-            [1, 0, 1],
-            [1, SuggestionSettings::MAX_COUNT + 1, 1],
-            [1, 3, 0],
-            [1, 3, SuggestionSettings::MAX_MIN_CHARS + 1],
-        ] {
-            assert_eq!(
-                decode_request(&with(T_SET_SUGGESTION_SETTINGS, &rest)),
-                Err(DecodeError::InvalidValue)
-            );
-        }
-        assert_eq!(
-            decode_reply(&with(T_SUGGESTION_STATUS, &[0x20, 3, 1, 0, 0, 0, 0])),
+            decode_reply(&with(T_SUGGESTION_STATUS, &[0x04, 0, 0, 0, 0])),
             Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_reply(&with(T_SUGGESTION_STATUS, &[0x03, 1, 0, 0, 0])).map(|(_, r)| r),
+            Ok(Reply::Suggestions(SuggestionStatus {
+                stored: true,
+                secure_input: true,
+                history: 1,
+            }))
         );
         assert_eq!(
             decode_request(&with(T_FORGET_SUGGESTION, &[0, 0, 0, 0])),
             Err(DecodeError::InvalidValue)
         );
         let mut out = Vec::new();
-        let bad = Request::SetSuggestionSettings(SuggestionSettings {
-            count: 0,
-            ..SuggestionSettings::default()
-        });
-        assert!(encode_request(1, &bad, &mut out).is_err());
         let bad = Request::Configure(Setting::Suggestions(MAX_SUGGESTIONS as u8 + 1));
         assert!(encode_request(1, &bad, &mut out).is_err());
         let bad = Request::ForgetSuggestion {

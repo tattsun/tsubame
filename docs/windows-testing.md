@@ -433,8 +433,8 @@ they work and how they differ from Microsoft IME's)
     you type it again.
 41. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
     next key there should be no list, in every program. `suggest on`
-    brings it back. Also try `suggest set --count 3 --min-chars 2`, and
-    `suggest status`.
+    brings it back. Also try `settings set suggest.count 3`, `settings set
+    suggest.min-chars 2`, and `suggest status`.
 42. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
     later. A password field should show no list.

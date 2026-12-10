@@ -347,8 +347,9 @@ it sets these conditions:
   plan), its connections must get no history and no user-dictionary
   suggestions. At most they may get the system dictionary's. They must
   also be refused the requests that change or reveal the user's data:
-  * `FORGET_SUGGESTION`, `CLEAR_HISTORY` and `SET_SUGGESTION_SETTINGS`;
-  * `SUGGESTION_SETTINGS`, which reveals the size of the history;
+  * `FORGET_SUGGESTION`, `CLEAR_HISTORY`, and `SET_SETTING` (the
+    suggestion settings among the user's settings);
+  * `SUGGESTION_STATUS`, which reveals the size of the history;
   * the learning and user-dictionary requests of version 2.
 * **Secure input shows nothing.** A connection in secure input gets no
   suggestions at all, not even the system dictionary's. Nothing it

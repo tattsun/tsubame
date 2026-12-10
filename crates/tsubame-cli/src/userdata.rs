@@ -14,6 +14,7 @@ use tsubame_core::user::dictionary::{MAX_FILE_BYTES, decode_text, parse_entries}
 use tsubame_core::{PosKind, UserEntry};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{self, ErrorCode};
+use tsubame_ipc::settings;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 use crate::args::{Args, Opt, flag, value};
@@ -352,45 +353,23 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
     }
 }
 
-/// The suggestion settings of a host that has them.
+/// The input history of a host that has one.
 fn suggestions_of(client: &Client) -> Option<proto::SuggestionStatus> {
     if client.protocol_version() < 6 {
         return None;
     }
-    client.suggestion_settings().ok()
+    client.suggestion_status().ok()
 }
 
 const SUGGEST_USAGE: &str = "usage: tsubame suggest status|on|off|clear\n       \
-     tsubame suggest set [--count <N>] [--min-chars <N>] [--history on|off] \
-     [--dictionary on|off]\n       tsubame suggest forget <READING> <TEXT>";
-
-fn on_off(value: &str, name: &str) -> Result<bool, String> {
-    match value {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => Err(format!("--{name} is `on` or `off`")),
-    }
-}
-
-fn number(value: &str, name: &str, max: u8) -> Result<u8, String> {
-    match value.parse::<u8>() {
-        Ok(n) if (1..=max).contains(&n) => Ok(n),
-        _ => Err(format!("--{name} is a number from 1 to {max}")),
-    }
-}
+     tsubame suggest forget <READING> <TEXT>\n\
+     The other suggestion settings: tsubame settings set suggest.count <1-9> (and \
+     suggest.min-chars, suggest.history, suggest.dictionary)";
 
 /// `tsubame suggest`: the suggestions while typing, and the input history.
 pub fn suggest(raw: &[String]) -> Result<(), String> {
     let command = raw.first().map(String::as_str);
-    let args = Args::parse(
-        raw.get(1..).unwrap_or(&[]),
-        &spec(&[
-            value("count", None),
-            value("min-chars", None),
-            value("history", None),
-            value("dictionary", None),
-        ]),
-    )?;
+    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
     let positional = args.positional.len();
     let client = || -> Result<Client, String> {
         let client = connect(&args)?;
@@ -401,62 +380,35 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
     };
     match (command, positional) {
         (Some("status"), 0) => {
-            let status = client()?.suggestion_settings().map_err(explain)?;
-            let settings = status.settings;
-            let on = |b: bool| if b { "on" } else { "off" };
-            println!("suggestions         {}", on(settings.on));
-            println!("at most             {}", settings.count);
-            println!("from                {} characters", settings.min_chars);
-            println!("input history       {}", on(settings.history));
-            println!("system dictionary   {}", on(settings.dictionary));
+            let client = client()?;
+            for spec in settings::ALL
+                .iter()
+                .filter(|spec| spec.name.starts_with("suggest."))
+            {
+                let setting = client.setting(spec.name).map_err(explain)?;
+                println!("{:<20}{}", spec.name, setting.value);
+            }
+            let status = client.suggestion_status().map_err(explain)?;
             if status.stored {
-                println!("history entries     {}", status.history);
+                println!("{:<20}{}", "history entries", status.history);
             } else {
                 println!(
-                    "the running tsubame-host keeps no user data: no input history, and these \
-                     settings last until it stops"
+                    "the running tsubame-host keeps no user data: no input history, and the \
+                     settings are their defaults"
                 );
             }
             Ok(())
         }
         (Some(switch @ ("on" | "off")), 0) => {
-            let client = client()?;
-            let mut settings = client.suggestion_settings().map_err(explain)?.settings;
-            settings.on = switch == "on";
-            client.set_suggestion_settings(settings).map_err(explain)?;
+            client()?
+                .set_setting(settings::SUGGEST_SHOW, switch)
+                .map_err(explain)?;
             println!("suggestions are {switch}");
-            Ok(())
-        }
-        (Some("set"), 0) => {
-            let client = client()?;
-            let mut settings = client.suggestion_settings().map_err(explain)?.settings;
-            if let Some(count) = args.get("count") {
-                settings.count = number(count, "count", proto::SuggestionSettings::MAX_COUNT)?;
-            }
-            if let Some(chars) = args.get("min-chars") {
-                settings.min_chars =
-                    number(chars, "min-chars", proto::SuggestionSettings::MAX_MIN_CHARS)?;
-            }
-            if let Some(history) = args.get("history") {
-                settings.history = on_off(history, "history")?;
-            }
-            if let Some(dictionary) = args.get("dictionary") {
-                settings.dictionary = on_off(dictionary, "dictionary")?;
-            }
-            client.set_suggestion_settings(settings).map_err(explain)?;
-            println!(
-                "suggestions: at most {}, from {} characters, input history {}, system \
-                 dictionary {}",
-                settings.count,
-                settings.min_chars,
-                if settings.history { "on" } else { "off" },
-                if settings.dictionary { "on" } else { "off" },
-            );
             Ok(())
         }
         (Some("clear"), 0) => {
             let client = client()?;
-            let before = client.suggestion_settings().map_err(explain)?.history;
+            let before = client.suggestion_status().map_err(explain)?.history;
             client.clear_history().map_err(explain)?;
             println!("forgot {before} entries of the input history");
             Ok(())

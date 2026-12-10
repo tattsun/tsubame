@@ -58,8 +58,8 @@ mod probe {
 
     use tsubame_frontend::InputMode;
     use tsubame_ipc::client::{Client, ClientOptions};
-    use tsubame_ipc::proto::{SuggestionStatus, UserDataStatus};
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+    use tsubame_ipc::proto::UserDataStatus;
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, SUGGEST_SHOW, Suggest};
     use tsubame_ipc::transport::{Endpoint, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -822,9 +822,13 @@ mod probe {
 
     /// How the user's suggestions are set in the host of this process's
     /// kind.
-    fn suggestion_status() -> Option<SuggestionStatus> {
+    fn suggestion_settings() -> Option<Suggest> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
-        client.suggestion_settings().ok()
+        // A host that cannot say has no settings to read.
+        client.setting(SUGGEST_SHOW).ok()?;
+        Some(Suggest::read(|name| {
+            client.setting(name).ok().map(|setting| setting.value)
+        }))
     }
 
     /// Whether the candidate window, which also lists the suggestions, is
@@ -1238,8 +1242,8 @@ mod probe {
         /// is committed is one of them and not what was typed is checked
         /// here.
         fn suggestions(&mut self, kind: &str, control: HWND) {
-            match suggestion_status() {
-                Some(status) if !status.settings.on => {
+            match suggestion_settings() {
+                Some(settings) if !settings.show => {
                     self.note(
                         &format!("{kind}/suggestions"),
                         "skipped: suggestions are switched off for this user".into(),

@@ -376,7 +376,7 @@ fn with_suggestions(
             call("commit", client.commit(&best.text))?;
         }
     }
-    let history = call("suggestion settings", client.suggestion_settings())?.history;
+    let history = call("suggestion status", client.suggestion_status())?.history;
 
     let mut suggesting = new_buckets();
     let mut without = Samples::default();

@@ -39,8 +39,8 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
-    Reply, Request, Setting, SettingValue, Status, SuggestionSettings, SuggestionStatus, TextList,
-    Update, UserDataStatus, UserEntry, Want,
+    Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList, Update,
+    UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -532,19 +532,13 @@ impl Client {
         self.configure(Setting::Suggestions(count))
     }
 
-    /// Protocol 6. The user's suggestion settings and the size of the input
-    /// history.
-    pub fn suggestion_settings(&self) -> Result<SuggestionStatus, ClientError> {
-        match self.call(&Request::SuggestionSettings)? {
+    /// Protocol 6. The size of the input history. The suggestion settings
+    /// are read and changed as any of the user's ([`Client::setting`]).
+    pub fn suggestion_status(&self) -> Result<SuggestionStatus, ClientError> {
+        match self.call(&Request::SuggestionStatus)? {
             Reply::Suggestions(status) => Ok(status),
-            _ => Err(self.protocol_error("unexpected reply to a suggestion settings request")),
+            _ => Err(self.protocol_error("unexpected reply to a suggestion status request")),
         }
-    }
-
-    /// Protocol 6. Changes the user's suggestion settings, for every
-    /// connection.
-    pub fn set_suggestion_settings(&self, settings: SuggestionSettings) -> Result<(), ClientError> {
-        self.ack(&Request::SetSuggestionSettings(settings))
     }
 
     /// Protocol 6. Removes `text` for `reading` from the input history.

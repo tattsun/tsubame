@@ -118,8 +118,10 @@ marked (6) below. It works as follows:
   with the list after it, so a keystroke stays one round trip.
 * A composition without suggestions is still `COMPOSITION`, byte for byte
   as before. A connection that never asks gets nothing new.
-* Four new requests read and change the user's suggestion settings and
-  edit the input history.
+* Three new requests edit the input history and count what is in it.
+  The user's suggestion settings are settings of version 5, `suggest.*`
+  ([user-data.md](user-data.md#settings)), read and changed with
+  `GET_SETTING` and `SET_SETTING`.
 
 Nothing existing was renumbered or reshaped. Clients do not send the new
 setting or requests on a connection that agreed on an older version. A
@@ -183,9 +185,8 @@ just typing.
 | 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
 | 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 | 0x70 | `FORGET_SUGGESTION` (6) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
-| 0x71 | `SUGGESTION_SETTINGS` (6) | none | `SUGGESTION_STATUS` |
-| 0x72 | `SET_SUGGESTION_SETTINGS` (6) | `settings` | `ACK` |
-| 0x73 | `CLEAR_HISTORY` (6) | none | `ACK` |
+| 0x71 | `SUGGESTION_STATUS` (6) | none | `SUGGESTION_STATUS` |
+| 0x72 | `CLEAR_HISTORY` (6) | none | `ACK` |
 
 What they do:
 
@@ -322,24 +323,12 @@ What they do:
   user's input history. A frontend sends it on Ctrl+Delete in the list.
   The reply counts the pairs removed: 1, or 0 if there was none.
   Dictionary words cannot be removed this way.
-* **`SUGGESTION_SETTINGS`** (6) asks for the user's suggestion settings,
-  whether they are stored, whether this connection is in secure input,
-  and how many pairs the history holds. It is answered with
-  `ERROR NotReady` while the host is warming.
-* **`SET_SUGGESTION_SETTINGS`** (6) changes the settings for the user,
-  that is, for every connection from the next keystroke on:
-
-  ```
-  settings = flags:u8 count:u8 min_chars:u8
-  ```
-
-  The flag bits are 0 `on`, 1 `history` (the input history and the user
-  dictionary) and 2 `dictionary` (the system dictionary). Other bits must
-  be 0. `count` is 1 to 9 and `min_chars` is 1 to 32. Anything else is a
-  decoding error.
-
-  A host that keeps user data stores the settings, and they survive a
-  restart. A host without user data keeps them until it stops.
+* **`SUGGESTION_STATUS`** (6) asks whether the host keeps an input
+  history, whether this connection is in secure input, and how many pairs
+  the history holds. It is answered with `ERROR NotReady` while the host
+  is warming. The suggestion settings are not in it: they are the user's
+  settings `suggest.*` (`GET_SETTING`), and a change to one applies to
+  every connection from its next keystroke.
 * **`CLEAR_HISTORY`** (6) forgets the whole input history, in memory and
   on disk. `CLEAR_LEARNING` does this too.
 * **`CONFIGURE`** changes a setting of this connection:
@@ -349,7 +338,7 @@ What they do:
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
   | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
-  | 8 | suggestions (6) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's `count` setting decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off, or with an empty composition. |
+  | 8 | suggestions (6) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's setting `suggest.count` decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off (`suggest.show`), or with an empty composition. |
 
 ### Secure input
 
@@ -389,7 +378,7 @@ RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16        
                        (reading:string text:string)*
 SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
 SUGGESTED       0xF0   the body of COMPOSITION, then suggestions                       (6)
-SUGGESTION_STATUS 0xF1 settings history:u32                                            (6)
+SUGGESTION_STATUS 0xF1 flags:u8 history:u32                                            (6)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -457,11 +446,11 @@ suggestion  = text:string reading:string source:u8
   host then takes it for the suggestion's whole reading, as long as the
   composition is still the one the suggestion came with. So the commit is
   learned and recorded like a conversion.
-* `SUGGESTION_STATUS` (6): the `settings` as in `SET_SUGGESTION_SETTINGS`.
-  Two more flag bits come with them: bit 3 `stored` (the host keeps user
-  data) and bit 4 `secure_input` (this connection has it on). `history`
-  is the number of (reading, text) pairs in the input history. These are
-  counts only: no message returns what is in the history.
+* `SUGGESTION_STATUS` (6): flag bit 0 `stored` (the host keeps user
+  data), bit 1 `secure_input` (this connection has it on); other bits must
+  be 0. `history` is the number of (reading, text) pairs in the input
+  history. These are counts only: no message returns what is in the
+  history.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -695,8 +684,8 @@ version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
 `GET_SETTING` of version 5; and of version 6 the suggestions setting and
 `FORGET_SUGGESTION` (the user dictionary, the learning switches, changing
-a setting and the suggestion settings are the command-line tool's business
-and stay with `Client`, and so does `NEURAL_STATUS` of version 3, which a
+a setting and the input history as a whole are the command-line tool's
+business and stay with `Client`, and so does `NEURAL_STATUS` of version 3, which a
 frontend does not need). An older host refuses the newer requests as
 unsupported; the connection stays usable, and the frontend falls back to
 what that version can do (without version 4, 変換 with nothing composed

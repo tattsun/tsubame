@@ -56,8 +56,6 @@ USAGE:
     tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run]
     tsubame keys export | reset
     tsubame suggest status|on|off|clear
-    tsubame suggest set [--count <N>] [--min-chars <N>] [--history on|off]
-                        [--dictionary on|off]
     tsubame suggest forget <READING> <TEXT>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
@@ -124,10 +122,10 @@ userdict, learning, suggest: the user's own words, what commits have taught,
   learning clear      Forget everything that was learned, and the input
                       history suggestions come from
   suggest status      The suggestion settings, and the size of the input history
-  suggest on|off      Show suggestions while typing, or not
-  suggest set         Change the settings: --count <N> at most (1-9, default
-                      5), --min-chars <N> typed first (default 1), --history
-                      on|off, --dictionary on|off (both on by default)
+  suggest on|off      Show suggestions while typing, or not (the setting
+                      suggest.show; the others are suggest.count,
+                      suggest.min-chars, suggest.history and
+                      suggest.dictionary: see `tsubame settings`)
   suggest clear       Forget the input history
   suggest forget      Remove one entry, as Ctrl+Delete on it does
         --instance <NAME>     The host's endpoint, if it is not the default one

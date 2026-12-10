@@ -41,6 +41,7 @@ use tsubame_ipc::proto::{
     SuggestionSource, SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
     Want,
 };
+use tsubame_ipc::settings::Suggest;
 use tsubame_ipc::transport::Connection;
 
 use crate::event::{CloseReason, Event};
@@ -107,6 +108,10 @@ struct State {
     secure: bool,
     /// How many suggestions the frontend can show; none by default.
     suggest: u8,
+    /// The user's suggestion settings as last read, with the generation of
+    /// the settings they were read at (0: the defaults of a host without
+    /// user data).
+    suggest_settings: Option<(u32, Suggest)>,
     /// The suggestions sent with the current revision, as (reading, text):
     /// a commit of one of the texts is a commit of its whole reading.
     offered: Vec<(String, String)>,
@@ -206,6 +211,7 @@ impl Conn {
                 late: Want::NONE,
                 secure: false,
                 suggest: 0,
+                suggest_settings: None,
                 offered: Vec::new(),
                 lane_reading: String::new(),
                 generation: 0,
@@ -619,6 +625,25 @@ impl State {
         }
     }
 
+    /// The user's suggestion settings, read again only after a change.
+    fn suggest_settings(&mut self, shared: &Shared) -> Suggest {
+        let store = store(shared).ok();
+        let generation = store
+            .as_ref()
+            .map_or(0, |store| store.settings.generation());
+        if let Some((seen, settings)) = self.suggest_settings
+            && seen == generation
+        {
+            return settings;
+        }
+        let settings = match &store {
+            Some(store) => Suggest::read(|name| store.settings.get(name).map(|(value, ..)| value)),
+            None => Suggest::default(),
+        };
+        self.suggest_settings = Some((generation, settings));
+        settings
+    }
+
     /// Suggestions for what the user has typed (`kana`, then keys that are
     /// not a kana yet), as the frontend can show them and the user's
     /// settings allow, and remembers them for the commit. None in secure
@@ -628,8 +653,8 @@ impl State {
         if self.suggest == 0 || self.secure || kana.is_empty() {
             return Vec::new();
         }
-        let settings = *lock(&shared.suggestions);
-        if !settings.on {
+        let settings = self.suggest_settings(shared);
+        if !settings.show {
             return Vec::new();
         }
         let next = (!pending.is_empty()).then(|| self.table.next_kana(pending));
@@ -1010,43 +1035,18 @@ impl State {
                     revision: self.revision,
                 })
             }
-            Request::SuggestionSettings => {
+            Request::SuggestionStatus => {
                 let stored = match store(shared) {
                     Ok(store) => Some(store),
-                    // Not loaded yet: the settings come with the user data.
+                    // Not loaded yet: the history comes with the user data.
                     Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
                     Err(_) => None,
                 };
                 Outcome::reply(Reply::Suggestions(SuggestionStatus {
-                    settings: *lock(&shared.suggestions),
                     stored: stored.is_some(),
                     secure_input: self.secure,
                     history: stored.map_or(0, |s| count(s.user.history_count())),
                 }))
-            }
-            Request::SetSuggestionSettings(settings) => {
-                let stored = match store(shared) {
-                    Ok(store) => Some(store),
-                    // Without user data the settings last until the host
-                    // stops.
-                    Err(ErrorCode::UserDataUnavailable) => None,
-                    // Set now, they would be overwritten by the file when
-                    // the user data loads.
-                    Err(code) => return Outcome::error(code),
-                };
-                {
-                    let mut current = lock(&shared.suggestions);
-                    if *current != settings {
-                        *current = settings;
-                        shared.suggestions_revision.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-                if let Some(store) = stored {
-                    store.save_soon();
-                }
-                Outcome::reply(Reply::Ack {
-                    revision: self.revision,
-                })
             }
             Request::ForgetSuggestion { reading, text } => match store(shared) {
                 Ok(store) => {

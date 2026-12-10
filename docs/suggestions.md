@@ -98,26 +98,62 @@ network: tsubame has no network code, so there is no online source.
 *Difference:* Microsoft IME reportedly shows up to nine once the list is
 entered (sec.). tsubame keeps showing the same five.
 
-**Keys** (`crates/tsubame-frontend/src/machine.rs`):
+**Keys.** They come from the key table, as every other key does
+([windows-frontend.md](windows-frontend.md#key-tables)), in the stages
+Google Japanese Input has for the list:
 
-| Key | Before entering the list | In the list |
-|---|---|---|
-| Tab, ↓ | enter at the first entry | next entry |
-| Shift+Tab, ↑ | enter at the last entry | previous entry |
-| Space | converts, as without suggestions | next entry |
-| Enter | commits what was typed | commits the selected entry |
-| 1–9 | typed as a digit | commits that entry |
-| A character | typed | commits the selected entry, then starts a new composition with the character |
-| Ctrl+Delete | — | removes the entry from the input history if it came from there; dictionary words cannot be removed |
-| Esc, Backspace | as without suggestions | leave the list, with the composition as typed |
-| Any other key | — | leaves the list, then does what it does while typing |
+* `Suggestion`: the list is shown and nothing in it is selected. A key
+  without a line there does what it does at `Composition`.
+* `Prediction`: an entry is selected. A key without a line there does
+  what it does at `Conversion`: the keys that walk the candidates walk the
+  list, Enter commits the entry, the keys that end a conversion
+  (`Cancel`, `StepBack`) go back to what was typed. Any other key leaves
+  the list and then does what it does with the list shown.
 
-Microsoft's page does not say what these keys do, so they are tsubame's
-choices:
+Characters are not in the table: a digit commits that entry, and any
+other character commits the selected entry and starts the next
+composition with it. The commands:
 
-* Enter before the list is entered commits what was typed, as Mozc does.
+* `PredictAndConvert`: select the first entry; in the list (and while
+  converting) the next. Google Japanese Input's.
+* `PredictAndConvertPrev`: select the last entry; in the list the
+  previous. tsubame's, for Microsoft IME's Shift+Tab and ↑.
+* `CommitFirstSuggestion`: commit the first entry without selecting it.
+  Google Japanese Input's.
+* `DeleteSelectedCandidate`: remove the selected entry from the input
+  history, if it came from there; dictionary words cannot be removed.
+  Google Japanese Input's.
+
+What the presets bind (`crates/tsubame-frontend/src/keymap/`):
+
+| Key | Microsoft IME (default) | ATOK | Kotoeri |
+|---|---|---|---|
+| Tab | enter at the first entry; next | the same | the same |
+| Shift+Tab | enter at the last entry; previous | in the list: previous | in the list: previous |
+| ↓ | enter at the first entry; next | the same; with Ctrl too | the same |
+| ↑ | enter at the last entry; previous | in the list: previous; with Ctrl too | in the list: previous |
+| Ctrl+N | — | — | enter at the first entry; next |
+| Space | converts; in the list: next | the same | the same |
+| Enter | commits what was typed; in the list: the entry | the same | the same |
+| Shift+Enter | commits what was typed; in the list: the entry | commits the first entry | commits the first entry |
+| Ctrl+Enter | commits what was typed | commits the first entry | — |
+| Ctrl+Delete | in the list: removes the entry | the same | the same |
+| Esc, Backspace | as without suggestions; in the list: back to what was typed | the same | the same |
+
+The lines of ATOK and Kotoeri are Google Japanese Input's keymaps of the
+same name, as they are (Mozc's `src/data/keymap/atok.tsv` and
+`kotoeri.tsv`). The Microsoft IME preset follows Microsoft's page for
+Tab, Shift+Tab, ↓, ↑ and Ctrl+Delete (M1). Microsoft's page does not say
+what the other keys do, so they are tsubame's choices:
+
+* Enter and Shift+Enter before the list is entered commit what was typed,
+  as without suggestions. Google Japanese Input's Microsoft IME keymap
+  has Shift+Enter commit the first entry instead; a line of the user's
+  (`Suggestion	Shift Enter	CommitFirstSuggestion`) does that.
 * Space moves within the list.
 * Esc leaves the list but keeps the composition.
+
+The list is shown only in hiragana mode; another input mode hides it.
 
 When the list is entered, the composition shows the selected entry.
 
@@ -144,19 +180,20 @@ and the user dictionary do not, and nothing is recorded.
 
 ## Settings
 
-The settings belong to the user, not to a program. The engine host keeps
-them in `suggestions.txt` in the user-data directory
-([user-data.md](user-data.md)) and applies them to every connection at the
-next keystroke. Until the settings window is built, they are changed from
-the command line:
+The settings belong to the user, not to a program. They are settings of
+the user's like the key table, kept by the engine host in `settings.tsv`
+in the user-data directory ([user-data.md](user-data.md#settings)), and
+apply to every connection from its next keystroke. Until the settings
+window is built, they are changed from the command line
+(`tsubame settings set <NAME> <VALUE>`):
 
-| Name | Values | Default | Command |
+| Name | Values | Default | What it does |
 |---|---|---|---|
-| `on` | on, off | on | `tsubame suggest on`, `tsubame suggest off` |
-| `count` | 1–9 | 5 | `tsubame suggest set --count <N>` |
-| `min_chars` | 1–32: kana typed before anything is suggested | 1 | `tsubame suggest set --min-chars <N>` |
-| `history` | on, off: suggest from the input history and the user dictionary | on | `tsubame suggest set --history on\|off` |
-| `dictionary` | on, off: suggest from the system dictionary | on | `tsubame suggest set --dictionary on\|off` |
+| `suggest.show` | `on`, `off` | `on` | Whether the list is shown at all. Also `tsubame suggest on`, `tsubame suggest off` |
+| `suggest.count` | `1` to `9` | `5` | How many entries at most |
+| `suggest.min-chars` | `1` to `9` | `1` | Kana typed before anything is suggested |
+| `suggest.history` | `on`, `off` | `on` | Suggest from the input history and the user dictionary |
+| `suggest.dictionary` | `on`, `off` | `on` | Suggest from the system dictionary |
 
 Other commands:
 
@@ -166,13 +203,11 @@ Other commands:
 * `tsubame suggest forget <READING> <TEXT>` removes one entry, as
   Ctrl+Delete does.
 
-Frontends use the protocol requests `SUGGESTION_SETTINGS`,
-`SET_SUGGESTION_SETTINGS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`
-([ipc-protocol.md](ipc-protocol.md)).
-
-The settings file is plain text: one `name=value` line per setting,
-with `0` and `1` for off and on. A line the host cannot read keeps that
-setting's default. The rest of the file is still used.
+Over the protocol ([ipc-protocol.md](ipc-protocol.md)), the settings are
+read and changed with `GET_SETTING` and `SET_SETTING`, and the history is
+counted and edited with `SUGGESTION_STATUS`, `FORGET_SUGGESTION` and
+`CLEAR_HISTORY`. A host without user data (the elevated one on Windows)
+has the defaults and changes none.
 
 ## The input history
 
@@ -239,11 +274,13 @@ data:
 
 ## The protocol
 
-Protocol version 5 adds new message types only. Nothing existing was
+Protocol version 6 adds new message types only. Nothing existing was
 renumbered or reshaped ([ipc-protocol.md](ipc-protocol.md)). Version 4 is
-reconversion ([reconversion.md](reconversion.md)), which was merged first;
-the suggestion types are in a block of their own, 0x70 to 0x73 and 0xF0
-to 0xF1, away from those that other additions in progress have taken.
+reconversion ([reconversion.md](reconversion.md)) and version 5 the user's
+settings, which were merged first; the suggestion settings are settings of
+version 5. The suggestion types are in a block of their own, 0x70 to 0x72
+and 0xF0 to 0xF1, away from those that other additions in progress have
+taken.
 
 * A connection asks for suggestions with `CONFIGURE` setting 8, giving how
   many it can show.
@@ -257,7 +294,7 @@ to 0xF1, away from those that other additions in progress have taken.
   decoder is fuzzed, with new seeds in `fuzz/seeds/`.
 * An older host or client never sees the new types. The client does not
   send setting 8 or the new requests on a connection that negotiated
-  version 4 or older, and a host refuses them there as unsupported.
+  version 5 or older, and a host refuses them there as unsupported.
 
 ## Measurements
 

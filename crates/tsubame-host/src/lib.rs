@@ -53,7 +53,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{Dictionary, Request, RomajiTable, Session};
-use tsubame_ipc::proto::{EngineState, SuggestionSettings};
+use tsubame_ipc::proto::EngineState;
 use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError};
 
 use conn::Conn;
@@ -209,12 +209,6 @@ pub(crate) struct Shared {
     pub(crate) neural: Option<NeuralLane>,
     pub(crate) timeouts: Timeouts,
     pub(crate) default_table: Arc<RomajiTable>,
-    /// The user's suggestion settings, for every connection. Loaded with
-    /// the user data, if the host keeps any; the defaults until then.
-    pub(crate) suggestions: Mutex<SuggestionSettings>,
-    /// Counts changes of `suggestions`, so that the saving thread can tell
-    /// whether the file is behind.
-    pub(crate) suggestions_revision: AtomicU64,
     max_connections: usize,
     events: Option<EventSink>,
     stopping: AtomicBool,
@@ -354,8 +348,6 @@ impl Host {
             neural: options.neural.map(NeuralLane::new),
             timeouts: options.timeouts,
             default_table: Arc::new(RomajiTable::default_table()),
-            suggestions: Mutex::new(SuggestionSettings::default()),
-            suggestions_revision: AtomicU64::new(0),
             max_connections: options.max_connections,
             events: options.events,
             stopping: AtomicBool::new(false),

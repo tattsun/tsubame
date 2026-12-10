@@ -137,7 +137,7 @@ pub enum Setting {
     /// Protocol 6. How many suggestions this frontend can show while the
     /// user types, at most [`MAX_SUGGESTIONS`]; 0 (the default) for none.
     /// The host sends at most this many, and fewer, or none, as the user's
-    /// [`SuggestionSettings`] say.
+    /// settings say (`suggest.*` in [`crate::settings`]).
     Suggestions(u8),
 }
 
@@ -303,12 +303,10 @@ pub enum Request {
         /// The suggestion's text.
         text: String,
     },
-    /// Protocol 6. Asks for the user's suggestion settings and the size of
-    /// the input history. Replied to with [`Reply::Suggestions`].
-    SuggestionSettings,
-    /// Protocol 6. Changes the user's suggestion settings, for every
-    /// connection. Replied to with [`Reply::Ack`].
-    SetSuggestionSettings(SuggestionSettings),
+    /// Protocol 6. Asks for the size of the input history. Replied to with
+    /// [`Reply::Suggestions`]. The suggestion settings are settings of the
+    /// user's like any other ([`Request::GetSetting`]).
+    SuggestionStatus,
     /// Protocol 6. Forgets the whole input history, in memory and on disk.
     /// Replied to with [`Reply::Ack`].
     ClearHistory,
@@ -358,8 +356,7 @@ impl Request {
             Request::GetSetting { .. } | Request::SetSetting { .. } => 5,
             Request::Configure(Setting::Suggestions(_))
             | Request::ForgetSuggestion { .. }
-            | Request::SuggestionSettings
-            | Request::SetSuggestionSettings(_)
+            | Request::SuggestionStatus
             | Request::ClearHistory => 6,
         }
     }
@@ -441,11 +438,7 @@ impl fmt::Debug for Request {
                 .field("reading", &Size(reading))
                 .field("text", &Size(text))
                 .finish(),
-            Request::SuggestionSettings => f.write_str("SuggestionSettings"),
-            Request::SetSuggestionSettings(settings) => f
-                .debug_tuple("SetSuggestionSettings")
-                .field(settings)
-                .finish(),
+            Request::SuggestionStatus => f.write_str("SuggestionStatus"),
             Request::ClearHistory => f.write_str("ClearHistory"),
         }
     }
@@ -646,59 +639,11 @@ pub struct UserDataStatus {
     pub lessons: u32,
 }
 
-/// The user's settings for suggestions while typing (protocol 6). They
-/// belong to the user, not to a connection: the host keeps them with the
-/// user's data, and a frontend says only how many it can show
-/// ([`Setting::Suggestions`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SuggestionSettings {
-    /// Whether suggestions are shown at all.
-    pub on: bool,
-    /// At most this many, 1 to [`SuggestionSettings::MAX_COUNT`].
-    pub count: u8,
-    /// Nothing until the reading typed has this many characters, 1 to 32.
-    pub min_chars: u8,
-    /// Suggest what the user committed before (and their own words).
-    pub history: bool,
-    /// Suggest from the system dictionary.
-    pub dictionary: bool,
-}
-
-impl Default for SuggestionSettings {
-    /// As Microsoft IME starts: on, from the first character, from the
-    /// input history and the system dictionary; five at a time.
-    fn default() -> Self {
-        SuggestionSettings {
-            on: true,
-            count: 5,
-            min_chars: 1,
-            history: true,
-            dictionary: true,
-        }
-    }
-}
-
-impl SuggestionSettings {
-    /// Largest [`SuggestionSettings::count`]: one per number key, as in
-    /// Microsoft IME's list and Google Japanese Input's setting.
-    pub const MAX_COUNT: u8 = 9;
-    /// Largest [`SuggestionSettings::min_chars`].
-    pub const MAX_MIN_CHARS: u8 = 32;
-
-    /// Whether the values are within their ranges.
-    pub fn is_valid(&self) -> bool {
-        (1..=Self::MAX_COUNT).contains(&self.count)
-            && (1..=Self::MAX_MIN_CHARS).contains(&self.min_chars)
-    }
-}
-
-/// The reply to [`Request::SuggestionSettings`] (protocol 6).
+/// The reply to [`Request::SuggestionStatus`] (protocol 6). Counts only:
+/// no message returns what is in the input history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SuggestionStatus {
-    /// The settings in effect.
-    pub settings: SuggestionSettings,
-    /// Whether the host keeps user data: without, the settings last until
-    /// it stops, and there is no history.
+    /// Whether the host keeps user data: without, there is no history.
     pub stored: bool,
     /// Whether this connection is in secure input, where nothing is
     /// suggested.
@@ -1246,7 +1191,7 @@ pub enum Reply {
     Reconversion(Reconversion),
     /// Protocol 5. Reply to [`Request::GetSetting`].
     Setting(SettingValue),
-    /// Protocol 6. Reply to [`Request::SuggestionSettings`].
+    /// Protocol 6. Reply to [`Request::SuggestionStatus`].
     Suggestions(SuggestionStatus),
     /// The request was refused.
     Error(ErrorCode),

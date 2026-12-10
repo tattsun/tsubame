@@ -94,10 +94,11 @@ been verified and by whom. For installing and trying a build, see
   back; applications can ask through the framework's reconversion
   function. See [Reconversion](#reconversion) and
   [reconversion.md](reconversion.md).
-* **Suggestions while typing** (protocol version 5): a list under the
+* **Suggestions while typing** (protocol version 6): a list under the
   composition, without Space, from the user's input history and the
-  dictionaries. It uses Microsoft IME's keys: Tab or ↓ to enter it, Enter
-  or a digit to commit, Ctrl+Delete to forget a phrase. See
+  dictionaries. Its keys are in the key table; with Microsoft IME's: Tab
+  or ↓ to enter it, Enter or a digit to commit, Ctrl+Delete to forget a
+  phrase. See
   [Candidate window](#candidate-window) and [suggestions.md](suggestions.md).
 
 Not in this milestone: **live conversion** (the conversion appearing while
@@ -621,11 +622,16 @@ character typed without Ctrl or Alt is always typed); a key the table has
 no line for does nothing in the middle of a composition and is the
 application's otherwise. The stages, keys and commands are those of Google
 Japanese Input's keymap export (`DirectInput`, `Precomposition`,
-`Composition`, `Conversion`; `Ctrl Shift Henkan`; `ConvertToHiragana`), so
-that a table exported from it can be read as it is, plus a few commands of
+`Composition`, `Conversion`, and `Suggestion` and `Prediction` for the
+list of suggestions; `Ctrl Shift Henkan`; `ConvertToHiragana`), so that a
+table exported from it can be read as it is, plus a few commands of
 tsubame's own for what Microsoft's templates do and Google's tables have no
 name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
-`IMEOnAndReconvertSelection`), and `None`, which removes a binding.
+`IMEOnAndReconvertSelection`, `PredictAndConvertPrev`), and `None`, which
+removes a binding. As in Google Japanese Input, `Suggestion` (the list is
+shown, nothing in it selected) falls back to `Composition`, and
+`Prediction` (an entry is selected) to `Conversion`; what each preset
+binds there is in [suggestions.md](suggestions.md#what-tsubame-does).
 
 **Presets.** A table that ships with tsubame, chosen with the `keys.preset`
 setting ([user-data.md](user-data.md#settings)):
@@ -649,10 +655,11 @@ setting ([user-data.md](user-data.md#settings)):
 
 Google's tables are from the Mozc source (BSD licence, attributed in
 `THIRD_PARTY_NOTICES`). Lines whose command tsubame does not have
-(prediction, the configuration dialogs) are left out, and
-each table's header lists them. One consequence in the ATOK table: ↓ while
-converting commits the first phrase in ATOK; here it walks the candidates,
-until tsubame can commit one phrase.
+(conversion without the history, the configuration dialogs) are left out,
+and each table's header lists them. Their lines for the list of
+suggestions are in, as Google has them. One consequence in the ATOK table:
+↓ while converting commits the first phrase in ATOK; here it walks the
+candidates, until tsubame can commit one phrase.
 
 **The user's table** (the `keys.table` setting, `keys.tsv` in the user-data
 directory) is laid over the preset: each of its lines replaces the preset's

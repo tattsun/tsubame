@@ -233,10 +233,11 @@ if ($data -and (Test-Path -LiteralPath $data)) {
     } else {
         Write-Output 'learning: on'
     }
-    # The suggestion settings hold nothing typed; only on or off is shown.
-    $settings = Join-Path $data 'suggestions.txt'
+    # The settings hold nothing typed; only whether suggestions are on is
+    # shown.
+    $settings = Join-Path $data 'settings.tsv'
     if ((Test-Path -LiteralPath $settings) -and
-        (Select-String -LiteralPath $settings -Pattern '^\s*on\s*=\s*0\s*$' -Quiet)) {
+        (Select-String -LiteralPath $settings -Pattern '^suggest\.show\toff\s*$' -Quiet)) {
         Write-Output 'suggestions: switched off'
     } else {
         Write-Output 'suggestions: on'

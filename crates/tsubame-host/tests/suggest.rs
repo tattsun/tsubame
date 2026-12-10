@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use common::{Fixture, wait_for};
 use tsubame_host::event::Event;
-use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE, SUGGESTIONS_FILE};
+use tsubame_host::settings::SETTINGS_FILE;
+use tsubame_host::userdata::{DAMAGED_HISTORY_FILE, HISTORY_FILE};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{
-    Composition, ErrorCode, Setting, SuggestionSettings, SuggestionSource, Want,
+use tsubame_ipc::proto::{Composition, ErrorCode, Setting, SuggestionSource, Want};
+use tsubame_ipc::settings::{
+    SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_MIN_CHARS, SUGGEST_SHOW, Suggest,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -150,7 +152,7 @@ fn a_reconversion_is_recorded_only_where_the_user_changed_it() {
     let fixture = Fixture::new();
     let host = host(&fixture);
     let client = suggesting(&fixture, 5);
-    let history = |client: &Client| client.suggestion_settings().unwrap().history;
+    let history = |client: &Client| client.suggestion_status().unwrap().history;
 
     // Text taken back from the document and committed unchanged, or
     // cancelled, is not the user's typing: nothing is recorded.
@@ -199,7 +201,7 @@ fn a_committed_suggestion_is_learned_and_suggested_first_next_time() {
     // The frontend commits the suggestion's text; the host takes it for
     // the conversion of にほんご, not of the にほ typed.
     client.commit("日本語").unwrap();
-    let status = client.suggestion_settings().unwrap();
+    let status = client.suggestion_status().unwrap();
     assert!(status.stored && !status.secure_input);
     assert_eq!(status.history, 1);
 
@@ -260,7 +262,7 @@ fn secure_input_shows_and_keeps_nothing() {
     client.commit("勉強").unwrap();
 
     client.set_secure_input(true).unwrap();
-    assert!(client.suggestion_settings().unwrap().secure_input);
+    assert!(client.suggestion_status().unwrap().secure_input);
     // Nothing is suggested, not even from the system dictionary.
     assert!(type_keys(&client, "be").suggestions.is_empty());
     client.cancel().unwrap();
@@ -269,7 +271,7 @@ fn secure_input_shows_and_keeps_nothing() {
     // Nothing committed here is remembered.
     client.set_reading("さかな", Want::BEST).unwrap();
     client.commit("肴").unwrap();
-    assert_eq!(client.suggestion_settings().unwrap().history, 1);
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
 
     client.set_secure_input(false).unwrap();
     assert_eq!(texts(&type_keys(&client, "be")), ["勉強"]);
@@ -309,7 +311,7 @@ fn the_history_is_kept_privately_and_cleared_with_learning() {
     first.shutdown();
     let second = host(&fixture);
     let client = suggesting(&fixture, 5);
-    assert_eq!(client.suggestion_settings().unwrap().history, 1);
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
     assert_eq!(texts(&type_keys(&client, "be")), ["勉強"]);
     client.cancel().unwrap();
 
@@ -319,7 +321,7 @@ fn the_history_is_kept_privately_and_cleared_with_learning() {
     client.cancel().unwrap();
     client.set_reading("にほんご", Want::BEST).unwrap();
     client.commit("日本語").unwrap();
-    assert_eq!(client.suggestion_settings().unwrap().history, 1);
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
     // The system dictionary still suggests: it holds nothing of the user's.
     assert_eq!(texts(&type_keys(&client, "niho")), ["日本", "日本語"]);
     client.cancel().unwrap();
@@ -327,7 +329,7 @@ fn the_history_is_kept_privately_and_cleared_with_learning() {
 
     // Clearing what was learned clears the history, in memory and on disk.
     client.clear_learning().unwrap();
-    assert_eq!(client.suggestion_settings().unwrap().history, 0);
+    assert_eq!(client.suggestion_status().unwrap().history, 0);
     assert!(type_keys(&client, "be").suggestions.is_empty());
     client.cancel().unwrap();
     assert!(wait_for(WAIT, || !exists(&fixture, HISTORY_FILE)));
@@ -337,11 +339,16 @@ fn the_history_is_kept_privately_and_cleared_with_learning() {
     client.commit("勉強").unwrap();
     assert!(wait_for(WAIT, || exists(&fixture, HISTORY_FILE)));
     client.clear_history().unwrap();
-    assert_eq!(client.suggestion_settings().unwrap().history, 0);
+    assert_eq!(client.suggestion_status().unwrap().history, 0);
     assert!(wait_for(WAIT, || !exists(&fixture, HISTORY_FILE)));
 
     drop(client);
     second.shutdown();
+}
+
+/// The suggestion settings as the host has them.
+fn suggest_settings(client: &Client) -> Suggest {
+    Suggest::read(|name| client.setting(name).ok().map(|setting| setting.value))
 }
 
 #[test]
@@ -350,51 +357,47 @@ fn the_settings_apply_to_every_connection_and_survive_a_restart() {
     let first = host(&fixture);
     let client = suggesting(&fixture, 9);
     let other = suggesting(&fixture, 9);
-    let status = client.suggestion_settings().unwrap();
-    assert_eq!(status.settings, SuggestionSettings::default());
-    assert!(!exists(&fixture, SUGGESTIONS_FILE));
+    assert_eq!(suggest_settings(&client), Suggest::default());
+    assert!(!exists(&fixture, SETTINGS_FILE));
 
-    // Off for the user: no connection gets any.
-    let off = SuggestionSettings {
-        on: false,
-        ..SuggestionSettings::default()
-    };
-    client.set_suggestion_settings(off).unwrap();
+    // Off for the user: no connection gets any, from the next key on.
+    client.set_setting(SUGGEST_SHOW, "off").unwrap();
     assert!(type_keys(&other, "niho").suggestions.is_empty());
     other.cancel().unwrap();
-    assert!(wait_for(WAIT, || file(&fixture, SUGGESTIONS_FILE)
-        .is_some_and(|text| text.contains("on=0\n"))));
+    assert!(wait_for(WAIT, || file(&fixture, SETTINGS_FILE)
+        .is_some_and(|text| text.contains("suggest.show\toff\n"))));
 
     // One at most, from the third character, and none from the system
     // dictionary.
-    let narrow = SuggestionSettings {
-        on: true,
-        count: 1,
-        min_chars: 3,
-        history: true,
-        dictionary: true,
-    };
-    client.set_suggestion_settings(narrow).unwrap();
+    client.set_setting(SUGGEST_SHOW, "on").unwrap();
+    client.set_setting(SUGGEST_COUNT, "1").unwrap();
+    client.set_setting(SUGGEST_MIN_CHARS, "3").unwrap();
     assert!(type_keys(&other, "niho").suggestions.is_empty());
     assert_eq!(texts(&type_keys(&other, "nn")), ["日本語"]);
     other.cancel().unwrap();
-    let no_dictionary = SuggestionSettings {
-        dictionary: false,
-        ..narrow
-    };
-    client.set_suggestion_settings(no_dictionary).unwrap();
+    client.set_setting(SUGGEST_DICTIONARY, "off").unwrap();
     assert!(type_keys(&other, "nihon").suggestions.is_empty());
     other.cancel().unwrap();
+    // A value the setting does not take is refused, and changes nothing.
+    assert!(matches!(
+        client.set_setting(SUGGEST_COUNT, "10"),
+        Err(ClientError::Host(ErrorCode::InvalidSetting))
+    ));
+    let narrow = Suggest {
+        show: true,
+        count: 1,
+        min_chars: 3,
+        history: true,
+        dictionary: false,
+    };
+    assert_eq!(suggest_settings(&client), narrow);
 
     drop(other);
     drop(client);
     first.shutdown();
     let second = host(&fixture);
     let client = fixture.client();
-    assert_eq!(
-        client.suggestion_settings().unwrap().settings,
-        no_dictionary
-    );
+    assert_eq!(suggest_settings(&client), narrow);
     drop(client);
     second.shutdown();
 }
@@ -415,8 +418,8 @@ fn a_damaged_history_is_set_aside() {
     )
     .unwrap();
     std::fs::write(
-        user_dir(&fixture).join(SUGGESTIONS_FILE),
-        "count=x\nmin_chars=2\n",
+        user_dir(&fixture).join(SETTINGS_FILE),
+        "suggest.count\tx\nsuggest.min-chars\t2\n",
     )
     .unwrap();
     let host = host(&fixture);
@@ -429,14 +432,14 @@ fn a_damaged_history_is_set_aside() {
     )));
     assert!(exists(&fixture, DAMAGED_HISTORY_FILE));
     let client = suggesting(&fixture, 5);
-    let status = client.suggestion_settings().unwrap();
+    let status = client.suggestion_status().unwrap();
     assert_eq!(status.history, 0);
     // What the settings file gets right is taken; the rest is the default.
     assert_eq!(
-        status.settings,
-        SuggestionSettings {
+        suggest_settings(&client),
+        Suggest {
             min_chars: 2,
-            ..SuggestionSettings::default()
+            ..Suggest::default()
         }
     );
     // Converting and suggesting from the dictionary go on as before.
@@ -450,7 +453,7 @@ fn a_host_without_user_data_suggests_from_the_dictionary_only() {
     let fixture = Fixture::new();
     let host = fixture.host();
     let client = suggesting(&fixture, 5);
-    let status = client.suggestion_settings().unwrap();
+    let status = client.suggestion_status().unwrap();
     assert!(!status.stored);
     assert_eq!(status.history, 0);
 
@@ -471,13 +474,9 @@ fn a_host_without_user_data_suggests_from_the_dictionary_only() {
         client.forget_suggestion("べんきょう", "勉強").map(|_| ())
     ));
     assert!(refused(client.clear_history()));
-    // Settings still change, for as long as the host runs.
-    let one = SuggestionSettings {
-        count: 1,
-        ..SuggestionSettings::default()
-    };
-    client.set_suggestion_settings(one).unwrap();
-    assert_eq!(texts(&type_keys(&client, "niho")), ["日本"]);
+    // The settings are the defaults, and cannot be changed.
+    assert_eq!(suggest_settings(&client), Suggest::default());
+    assert!(refused(client.set_setting(SUGGEST_COUNT, "1")));
     drop(client);
     host.shutdown();
 }
