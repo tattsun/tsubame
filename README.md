@@ -959,8 +959,15 @@ are from four runs or fewer, as said where it matters. Five runs on two
 processors are a range, not a distribution.
 
 **Start-up** (three starts per run). The host accepts connections after
-1.0 to 3.7 ms and converts with the dictionary after 88 to 124 ms, as
-before; it does not wait for the model. Conversions are also verified after
+1.0 to 3.7 ms and converted with the dictionary after 88 to 124 ms in those
+runs, as before the lane; it does not wait for the model. Most of that time
+is reading the whole dictionary to verify it, and the dictionary has grown
+since, from 56.4 to 62.5 MiB (the index for reverse lookup, symbols and
+emoji by reading, postal codes): in the run on `main` after those were
+merged the host converted after 118 to 121 ms on an `Intel Xeon 6975P-C`
+(four starts), and after 139 to 151 ms on an `AMD EPYC 7763` in the last run
+of the pull request merged there, which had the same files. Conversions are
+also verified after
 463 to 646 ms: 264 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
 15 ms loading it, 87 to 103 ms one pass over a long sentence, which the
 inference process runs to tell the host how fast the machine is. The hash
@@ -970,11 +977,11 @@ wrong. On the macOS runner (`Apple M1 (Virtual)`, three cores; three runs)
 the model was ready after 0.95 to 1.3 s (hash 455 to 630 ms), on the
 Windows runners after 0.5 to 0.7 s.
 
-**Memory.** Engine host 60 to 61 MiB resident with the full dictionary
-mapped (it was the same before the lane; 63 to 64 MiB in one later run with
-postal codes in the dictionary, and the index for reverse lookup has been
-added since); inference process 108 to 109 MiB
-when ready, 114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
+**Memory.** Engine host 66.2 to 67.5 MiB resident with the full dictionary
+mapped, in the run on `main` named under start-up (60 to 61 MiB in the five
+runs, with the smaller dictionary, and the same before the lane): it grows
+by what the dictionary grows. Inference process 108 to 109 MiB when ready,
+114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
 
 **Key to verified result**, 60 AJIMEE-Bench sentences typed key by key,
 each key waiting for its update (1,814 verifications):
