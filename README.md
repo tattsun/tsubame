@@ -490,6 +490,75 @@ system's page cache. The first launch after a reboot also pays for reading the
 touched pages from disk, which this benchmark cannot measure without
 privileges.
 
+### Latency with the user's data
+
+`bench latency` repeats the two measurements above with a session that has
+the user's data, and times commits, which is where learning happens. The
+user data is made to be in the way, not to be typical: a user dictionary of
+9,870 entries, 1,107 of them three-kana pieces of the benchmark's own
+readings (a real user dictionary mostly holds readings that rarely come up),
+and 367 learned reading-spelling pairs, from committing the second candidate
+of every reading once.
+
+From the first CI run of the pull request that added the user's data (the
+benchmark reported `AMD EPYC 7763 64-Core Processor | 4 logical cores | linux
+x86_64 | avx2`; a slower runner than the one in the table above). All three
+columns are from that one run, so they can be compared with each other. p95
+for readings of up to 30 kana:
+
+| | No user data | Empty user data (a new user) | The user data above |
+| --- | --- | --- | --- |
+| Full conversion | 68.1 µs | 64.6 µs | **76.1 µs** |
+| One keystroke | 5.5 µs | 5.5 µs | **6.4 µs** |
+
+So a large user dictionary and learned preferences on every reading cost
+about 12% of a full conversion and 16% of a keystroke here, and an empty
+store costs nothing that this benchmark can see (64.6 against 68.1 is the
+noise of one run). By length, with the user data above (p50 / p95 / p99; the
+same run without user data in brackets):
+
+| Call | Reading | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Full conversion, best candidate | 1–10 kana | 20.1 µs (16.9) | 31.3 µs (27.2) | 38.9 µs (29.5) |
+| | 11–20 kana | 39.0 µs (33.2) | 54.2 µs (46.9) | 63.9 µs (55.2) |
+| | 21–30 kana | 66.3 µs (58.1) | 84.3 µs (75.1) | 93.6 µs (89.3) |
+| | 31–60 kana | 108.7 µs (96.0) | 161.5 µs (142.6) | 174.9 µs (156.6) |
+| | 61+ kana | 192.7 µs (168.7) | 303.3 µs (270.3) | 333.8 µs (289.6) |
+| One keystroke (incremental) | 1–10 kana so far | 2.0 µs (1.7) | 5.7 µs (4.7) | 7.7 µs (6.3) |
+| | 11–20 kana so far | 3.1 µs (2.7) | 6.4 µs (5.5) | 8.2 µs (6.9) |
+| | 21–30 kana so far | 3.8 µs (3.3) | 7.4 µs (6.4) | 10.6 µs (8.5) |
+| | 31–60 kana so far | 5.0 µs (4.6) | 8.9 µs (7.9) | 11.5 µs (9.9) |
+| | 61+ kana so far | 7.2 µs (6.7) | 11.3 µs (10.4) | 14.9 µs (13.7) |
+
+A commit is not a keystroke, but it is on the typing path. It searches once
+more for the committed text, and when that was not the first candidate it
+adjusts weights and searches again, a few times at most. It never touches
+the disk; the host's saving thread does that.
+
+| Commit of a whole reading | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- |
+| The first candidate (nothing to learn) | 40.9 µs | 139.9 µs | 190.9 µs | 237.0 µs |
+| Another candidate (the session learns) | 95.1 µs | 408.9 µs | 1.15 ms | 2.18 ms |
+
+**Before and after, without user data.** The fair comparison is the same
+benchmark on the code before this change, on the same machine, and CI does
+not offer that: every run gets another virtual machine. The nearest thing is
+the run on `main` that started within seconds of the one above and reported
+the same processor model. It ran the code before the change and measured
+60.0 µs and 4.9 µs at p95, against the 68.1 µs and 5.5 µs above: the code
+after the change was 13% and 12% slower there. The measurements this change
+does not touch agreed between the two runs to within about 5%, some faster
+and some slower (ten candidates for a typed reading, opening the dictionary,
+process launch, the host's round trips). So either part of the difference
+is the change itself (the lattice and the search now look for the user's
+words and for learned adjustments even when there are none), or the two
+virtual machines differed in what these two measurements depend on most,
+which is walking a 56 MiB dictionary in memory. Alternating the two builds
+on one development machine did not show a difference (it was within that
+machine's noise of about 3%; an AI ran this, on an old processor that is
+not representative). It is recorded here as an open question, not as a
+result.
+
 ### Latency through the engine host
 
 `bench latency` ends by starting a real `tsubame-host` process, connecting to
