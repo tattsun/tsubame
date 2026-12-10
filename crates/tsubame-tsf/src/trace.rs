@@ -99,9 +99,20 @@ pub enum Counter {
     /// It was asked for, and its text was not in front of the cursor any
     /// more, or the application would not have it: the text stayed.
     RetractionsFailed,
+    /// A reconversion was asked for: by the conversion key with nothing
+    /// composed, or by an application.
+    ReconversionsAsked,
+    /// Text of a document was made a composition again.
+    Reconversions,
+    /// A reconversion found nothing to take, or the document could not be
+    /// read: nothing changed.
+    ReconversionsEmpty,
+    /// The host made a conversion of the text and the application would
+    /// not have a composition over it: the text stayed as it was.
+    ReconversionsFailed,
 }
 
-const COUNTERS: usize = Counter::RetractionsFailed as usize + 1;
+const COUNTERS: usize = Counter::ReconversionsFailed as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -135,6 +146,10 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "resizes",
     "retractions",
     "retractions_failed",
+    "reconversions_asked",
+    "reconversions",
+    "reconversions_empty",
+    "reconversions_failed",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

@@ -28,17 +28,17 @@ use std::time::{Duration, Instant};
 
 use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session};
 use tsubame_ipc::proto::codec::{
-    DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, UPDATE_OVERHEAD,
-    composition_overhead, decode_request, encode_reply, entry_len, fit_candidates, fit_texts,
-    phrase_len,
+    DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, RECONVERSION_OVERHEAD,
+    UPDATE_OVERHEAD, composition_overhead, decode_request, encode_reply, entry_len, fit_candidates,
+    fit_texts, phrase_len,
 };
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
     MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
-    MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, Reply,
-    Request, Segment, Setting, Status, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
-    Want,
+    MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList,
+    Reconversion, Reply, Request, Segment, Setting, Status, TextList, Update, UpdateSource,
+    UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::Connection;
 
@@ -100,6 +100,20 @@ struct State {
     generation: u64,
     /// What the neural lane found for the current generation.
     verified: Option<VerifiedResult>,
+    /// The composition is text of the document made a composition again
+    /// (protocol 4), until the reading changes.
+    reconverted: Option<Reconverted>,
+}
+
+/// A composition that [`Request::Reconvert`] made from text of the
+/// document.
+struct Reconverted {
+    /// The revision of the reading it made. A commit for it is learned from
+    /// as a reconversion; any change of the reading ends it.
+    revision: u32,
+    /// The text that was in the document. Held only while the reconversion
+    /// lasts; never logged, never learned from as such.
+    original: String,
 }
 
 /// A conversion the neural lane has verified.
@@ -174,6 +188,7 @@ impl Conn {
                 lane_reading: String::new(),
                 generation: 0,
                 verified: None,
+                reconverted: None,
             }),
             revision: AtomicU32::new(0),
             generation: AtomicU64::new(0),
@@ -439,6 +454,8 @@ impl State {
     /// Starts a new revision. What the neural lane found, or is finding,
     /// is not affected: that depends on [`State::touch`].
     fn renumber(&mut self, conn: &Conn) -> u32 {
+        // A reconversion lasts as long as the reading it made.
+        self.reconverted = None;
         self.revision = self.revision.wrapping_add(1);
         conn.revision.store(self.revision, Ordering::SeqCst);
         self.revision
@@ -705,6 +722,19 @@ impl State {
                 }))
             }
             Request::Commit { text } => {
+                // A reconversion teaches only what the user changed in the
+                // text (and nothing in secure input).
+                if let Some(reconverted) = self.reconverted.take()
+                    && reconverted.revision == self.revision
+                    && let Some(core) = &mut self.core
+                {
+                    core.session
+                        .commit_reconversion(&text, &reconverted.original);
+                    self.left_context.clear();
+                    self.left_context.push_str(core.session.left_context());
+                    let revision = self.clear_composition(conn);
+                    return Outcome::reply(Reply::Ack { revision });
+                }
                 match &mut self.core {
                     // The session learns from the commit (unless learning is
                     // off or the connection is in secure input), remembers
@@ -910,8 +940,79 @@ impl State {
                 })
             }
             Request::Cancel => {
+                // A reconversion that is cancelled puts the text that was
+                // there back, before the cursor: it is left context again,
+                // as if committed, but it teaches nothing.
+                if let Some(reconverted) = self.reconverted.take()
+                    && reconverted.revision == self.revision
+                    && !self.secure
+                {
+                    let context = format!("{}{}", self.left_context, reconverted.original);
+                    self.set_left_context(conn, &context);
+                }
                 let revision = self.clear_composition(conn);
                 Outcome::reply(Reply::Ack { revision })
+            }
+            Request::Reconvert { text, start, end } => {
+                if let Err(code) = self.core(shared) {
+                    return Outcome::error(code);
+                }
+                // Whatever was being composed is given up.
+                let revision = self.clear_composition(conn);
+                let not_found = Outcome::reply(Reply::Reconversion(Reconversion {
+                    revision,
+                    ..Reconversion::default()
+                }));
+                let core = self.core.as_mut().expect("the core was just created");
+                let Some((range, found)) =
+                    core.session
+                        .reconvert_in(&text, usize::from(start), usize::from(end))
+                else {
+                    return not_found;
+                };
+                let phrases: Vec<Phrase> = found
+                    .phrases
+                    .into_iter()
+                    .map(|phrase| Phrase {
+                        reading: phrase.reading,
+                        text: phrase.text,
+                    })
+                    .collect();
+                let size: usize = phrases.iter().map(phrase_len).sum();
+                let fits = found.reading.len() <= MAX_READING_BYTES
+                    && phrases.len() <= MAX_PHRASES
+                    && RECONVERSION_OVERHEAD + size <= MAX_FRAME_LEN
+                    && phrases
+                        .iter()
+                        .all(|p| p.reading.len().max(p.text.len()) <= MAX_TEXT_BYTES);
+                if !fits {
+                    // Nothing changes but the composition, given up above:
+                    // the text before stays what the frontend last said.
+                    core.session.set_reading("");
+                    core.session.set_left_context(&self.left_context);
+                    return Outcome::error(ErrorCode::LimitExceeded);
+                }
+                self.base = found.reading;
+                // In secure input the text around is not kept, as a commit
+                // there is not: the reconversion has no left context.
+                if self.secure {
+                    core.session.set_left_context("");
+                }
+                self.left_context.clear();
+                self.left_context.push_str(core.session.left_context());
+                let original: String = text.chars().skip(range.start).take(range.len()).collect();
+                // The reading is new, and so is what is before it.
+                self.touch(conn);
+                let revision = self.renumber(conn);
+                self.reconverted = Some(Reconverted { revision, original });
+                Outcome::reply(Reply::Reconversion(Reconversion {
+                    revision,
+                    found: true,
+                    // Within `text`, which has at most 2048 characters.
+                    start: range.start as u16,
+                    end: range.end as u16,
+                    phrases,
+                }))
             }
             Request::SetLeftContext { text } => {
                 self.set_left_context(conn, &text);

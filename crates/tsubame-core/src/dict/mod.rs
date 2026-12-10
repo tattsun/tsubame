@@ -39,6 +39,10 @@
 //!   META  UTF-8              free-form `key=value` lines describing the source
 //!   CLSF  u8 × classes       optional: what kind of word each class is
 //!                            (see [`class`]); absent in older files
+//!   RVRS  u32 × n            optional: the entries whose surface is not
+//!                            simply their reading, sorted by surface; the
+//!                            index of reverse lookup (see
+//!                            [`crate::reverse`]); absent in older files
 //! ```
 //!
 //! A reader ignores sections it does not know, so optional sections can be
@@ -79,6 +83,7 @@ pub(crate) const TAG_SURFACES: [u8; 4] = *b"SURF";
 pub(crate) const TAG_CONNECTION: [u8; 4] = *b"CONN";
 pub(crate) const TAG_META: [u8; 4] = *b"META";
 pub(crate) const TAG_CLASS_FLAGS: [u8; 4] = *b"CLSF";
+pub(crate) const TAG_REVERSE: [u8; 4] = *b"RVRS";
 
 /// What kind of word a context class is, as far as phrase segmentation needs
 /// to know. Bits of [`Dictionary::class_flags`].
@@ -174,6 +179,8 @@ pub struct Dictionary {
     meta: Range<usize>,
     /// Empty if the file has no `CLSF` section.
     class_flags: Range<usize>,
+    /// Empty if the file has no `RVRS` section.
+    reverse: Range<usize>,
     num_classes: usize,
     num_entries: u32,
     num_nodes: u32,
@@ -347,6 +354,10 @@ impl Dictionary {
         let connection = find(TAG_CONNECTION, Some(classes * classes * 2))?;
         let meta = find(TAG_META, None)?;
         let class_flags = find_optional(TAG_CLASS_FLAGS, Some(classes))?.unwrap_or(0..0);
+        let reverse = find_optional(TAG_REVERSE, None)?.unwrap_or(0..0);
+        if !reverse.len().is_multiple_of(4) {
+            return invalid("section RVRS is not a list of entry ids");
+        }
 
         for (name, id) in [
             ("BOS", bos_right_id),
@@ -369,6 +380,7 @@ impl Dictionary {
             connection,
             meta,
             class_flags,
+            reverse,
             num_classes,
             num_entries,
             num_nodes,
@@ -445,6 +457,7 @@ impl Dictionary {
         if std::str::from_utf8(&bytes[self.meta.clone()]).is_err() {
             return invalid("metadata is not UTF-8");
         }
+        crate::reverse::index::verify(self).map_err(DictError::Invalid)?;
         Ok(())
     }
 
@@ -546,6 +559,7 @@ impl Dictionary {
             ("connection matrix", self.connection.len()),
             ("metadata", self.meta.len()),
             ("class kinds", self.class_flags.len()),
+            ("reverse index", self.reverse.len()),
         ]
     }
 
@@ -650,6 +664,79 @@ impl Dictionary {
     #[inline]
     pub fn connection_cost(&self, left_word_right_id: u16, right_word_left_id: u16) -> i32 {
         row_cost(self.connection_row(right_word_left_id), left_word_right_id)
+    }
+
+    /// The raw `RVRS` section: entry ids, little-endian `u32`s, sorted by
+    /// surface. Empty if the file has none.
+    #[inline]
+    pub(crate) fn reverse_index(&self) -> &[u8] {
+        self.section(&self.reverse)
+    }
+
+    /// Whether the file has the index of reverse lookup.
+    pub fn has_reverse_index(&self) -> bool {
+        !self.reverse.is_empty()
+    }
+
+    /// The trie node whose reading entry `id` belongs to.
+    fn node_of_entry(&self, id: u32) -> u32 {
+        // `ENTS` is non-decreasing; the node is the last one whose first
+        // entry is at most `id`.
+        let table = self.section(&self.node_entries);
+        let (mut lo, mut hi) = (0usize, self.num_nodes as usize + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if read_u32(table, mid) <= id {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo.saturating_sub(1) as u32
+    }
+
+    /// The parent of a node other than the root.
+    fn parent(&self, node: u32) -> u32 {
+        // Children of one node are contiguous and in the order of their
+        // parents (breadth-first numbering): the parent is the last node
+        // whose first child is at most `node`.
+        let table = self.section(&self.children);
+        let (mut lo, mut hi) = (0usize, self.num_nodes as usize + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if read_u32(table, mid) <= node {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo.saturating_sub(1) as u32
+    }
+
+    /// The reading of entry `id`, found by walking the trie up from its
+    /// node. Empty if the entry does not exist.
+    pub fn reading_of_entry(&self, id: u32) -> String {
+        if id >= self.num_entries {
+            return String::new();
+        }
+        let labels = self.section(&self.labels);
+        let mut units = Vec::new();
+        let mut node = self.node_of_entry(id);
+        // A well-formed trie reaches the root in at most `max_key_units`
+        // steps; the bound keeps a damaged one from looping.
+        while node != TRIE_ROOT && units.len() <= self.max_key_units() {
+            units.push(read_u16(labels, node as usize));
+            let parent = self.parent(node);
+            if parent >= node {
+                return String::new();
+            }
+            node = parent;
+        }
+        if node != TRIE_ROOT {
+            return String::new();
+        }
+        units.reverse();
+        String::from_utf16(&units).unwrap_or_default()
     }
 }
 
