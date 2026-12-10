@@ -80,10 +80,12 @@ that built it and checks nothing. There is no run-time dispatch between
 instruction sets: a distributed build is `x86-64-v3`, and on an older
 processor tsubame converts with its dictionary alone.
 
-On Windows the program can be linked with the static C runtime
-(`RUSTFLAGS="-C target-feature=+crt-static"`; the build then compiles
-llama.cpp the same way), so that it needs no Visual C++ redistributable on
-the machine it is installed on. The Windows package is built so.
+On Windows (MSVC) the program is linked with the static C runtime, like
+everything tsubame builds for Windows (`.cargo/config.toml`), and the build
+script has CMake compile llama.cpp the same way, so that it needs no Visual
+C++ redistributable on the machine it is installed on. `RUSTFLAGS` in the
+environment replaces that setting: the crate refuses to compile for Windows
+without `crt-static`.
 
 Only the CPU backend is built, on every system (on macOS with Apple's
 Accelerate). The model runs in a process that is allowed nothing but

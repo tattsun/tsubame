@@ -108,7 +108,7 @@ fn build() -> Result<(), String> {
     // With MSVC, the C++ objects must use the C runtime the Rust ones use:
     // the DLLs by default, or, with `-C target-feature=+crt-static`, the
     // static libraries (a program that then needs no Visual C++ runtime to
-    // be installed: how the Windows package's inference program is built).
+    // be installed; `.cargo/config.toml` switches it on for this workspace).
     let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
     let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
         .is_ok_and(|features| features.split(',').any(|f| f == "crt-static"));

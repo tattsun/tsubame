@@ -507,6 +507,122 @@ does not load tsubame there:
   would load a tsubame that cannot reach its host;
 * *UI-less mode*: applications that draw candidates themselves.
 
+## The C runtime, and what the package may depend on
+
+**What went wrong.** The first package a person tried, on a freshly
+installed Windows 11, did not install: `regsvr32` exit code 3, which means
+Windows could not load `x64\tsubame_tsf.dll` at all. Rust's MSVC targets
+link the C runtime dynamically unless told otherwise, so every program in
+the package (both DLLs, the host, the tools) imported `VCRUNTIME140.dll`
+and the `api-ms-win-crt-*` sets. `VCRUNTIME140.dll` belongs to the Visual
+C++ redistributable, not to Windows; the tester's machine did not have it
+in `System32`.
+
+**What had been assumed.** That a package which installs and types on
+GitHub's Windows runner installs on Windows. The runner has Visual Studio,
+and with it everything a Visual Studio build can depend on, so no test that
+runs there can notice such a dependency. Nothing in this repository had
+said "the package depends on nothing but Windows"; it was taken for granted.
+
+**The rule now.** Everything in the Windows package runs on a freshly
+installed Windows 10 or 11 with nothing added. In particular the C runtime
+(and, for C++ code, the C++ runtime) is linked statically into every DLL
+and program:
+
+* `.cargo/config.toml` sets `-C target-feature=+crt-static` for every
+  `*-pc-windows-msvc` target, so a local `cargo build` and CI produce the
+  same thing, for x64, x86 and ARM64.
+* `RUSTFLAGS` in the environment *replaces* what the configuration file
+  sets. So the crates whose output is in the package (`tsubame-tsf`,
+  `tsubame-host`, `tsubame-cli`) refuse to compile for Windows without the
+  static runtime (`compile_error!`), with a message that says what to add.
+* Each DLL and program has its own copy of the runtime. That is safe here
+  because nothing allocated by one is freed by another: the DLL's only
+  interfaces are COM and the pipe to the host.
+
+**Native code linked into a Rust program must follow** (`/MT`, not `/MD`).
+Rust does not check this: objects compiled with `/MD` can link into a
+`crt-static` program with nothing worse than a linker warning, which cargo
+does not show, and the result imports `VCRUNTIME140.dll` and `MSVCP140.dll`
+again. The only native code
+today is llama.cpp and tsubame's C++ shim over it, built by CMake from a
+build script:
+
+* The build script (`crates/tsubame-infer/build.rs`; llama.cpp is linked
+  into the inference program and into nothing else) reads `crt-static`
+  from `CARGO_CFG_TARGET_FEATURE` and passes
+  `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` (or `MultiThreadedDLL`) to
+  CMake, and `CMakeLists.txt` keeps policy CMP0091 on for llama.cpp's
+  directory so that the variable is honoured there.
+* `tsubame-infer.exe` is in the package, so its crate has the
+  `compile_error!` guard too, it is built without a `RUSTFLAGS` of its own
+  (one that lacked `crt-static` would switch the static runtime off for
+  that build), and the import check below covers it like every other file.
+  The list of allowed DLLs needed no entry for it: with llama.cpp inside,
+  it imports `advapi32.dll`, `kernel32.dll`, `ntdll.dll` and the
+  synchronisation API set, and nothing else.
+* A different C++ dependency later (anything built with the `cc` crate
+  follows `crt-static` by itself; anything with its own build system does
+  not) has to do the same.
+
+**What CI proves now** (the *Windows frontend* workflow, on the staged
+package, so on the files a tester gets):
+
+* *No import outside Windows.* `scripts/check-pe-imports.py` reads the
+  import tables (ordinary and delay-loaded) of every `.dll` and `.exe` in
+  the package, the ARM64 DLL included, and fails if one names a DLL that is
+  not on an explicit list of DLLs of Windows itself. The list is exact
+  names, ten of them today, and has nothing for networking on it: a
+  program in the package that starts importing `ws2_32.dll` fails the
+  same check. The neural job of the *CI* workflow runs the same script on
+  the Windows program that contains llama.cpp, for the runtime DLLs only.
+* *The check can fail.* A control DLL built the way the first package was
+  (dynamic runtime) is rejected by the script in every run.
+* *The original failure, reproduced.* For the rest of the job the Visual
+  C++ runtime DLLs are renamed out of `System32` and `SysWOW64` and the
+  steps run with a search path of Windows' directories only. In that
+  state `regsvr32` on the control DLL exits with code 3, as on the
+  tester's machine, and the package installs, registers, is typed through
+  by the probe (64-bit at medium integrity, 64-bit and 32-bit elevated),
+  is diagnosed, fetches the language model with its own script, starts
+  the inference program and verifies conversions with it, and is
+  uninstalled.
+* *The install script's failures* (`scripts/ci-installer-failures.ps1`):
+  a package whose DLL needs the Visual C++ runtime is refused before
+  anything is copied, naming `VCRUNTIME140.dll`; a DLL for the wrong
+  architecture likewise; a DLL that loads but cannot be registered makes
+  the script take back what it had installed, the 64-bit registration
+  included, and nothing is left; in PowerShell's restricted language mode
+  the script stops with the reason; `diagnose.ps1` runs without an
+  installation and on a partial one, and `uninstall.ps1` removes the
+  partial one.
+
+**What it still cannot prove.**
+
+* The runner is not a fresh Windows 11. Renaming the runtime DLLs removes
+  the one difference that was hit; it is still Windows Server with
+  hundreds of programs installed, an elevated shell and no Smart App
+  Control. A dependency on something else the runner has and a new machine
+  lacks, that is not an imported DLL, would not be seen: a DLL loaded by
+  name at run time, a COM class, a font, a registry key. The DLL loads
+  nothing by name (it looks up one function in `msctf.dll`, which the
+  framework has loaded already); the classes it creates are the
+  framework's own.
+* The import check proves that the names are on the list, not that the
+  list is right for every edition of Windows. The ten names are DLLs
+  present since Windows 8 at least; a function missing from an older
+  version of one of them would only show on that version.
+* Smart App Control, App Control for Business and antivirus products have
+  not been met by this build anywhere. What the scripts print when
+  PowerShell is restricted was tested by switching PowerShell's
+  constrained language mode on in a session, which restricts the scripts
+  and nothing else: the error codes Windows gives for a blocked DLL, and the texts chosen
+  for them in `check-load.ps1`, come from documentation, not from a run.
+* The registry value read for Smart App Control's state
+  (`VerifiedAndReputablePolicyState`) is not a documented interface; the
+  script prints the raw number next to its reading of it.
+* No person has confirmed the fix yet on the machine where it failed.
+
 ## COM bindings: hand-written vtables
 
 TSF is a COM API. `windows-sys`, which tsubame already used, has functions,
@@ -714,7 +830,10 @@ in a way that assumes they will not come:
 
 Three levels, and nothing should be read as more than its level. All of it
 was done by an AI model and by automation; **no person has typed through
-this build**.
+this build**. One person has tried to: the package of the previous
+milestone could not be installed on their freshly installed Windows 11 (see
+[The C runtime](#the-c-runtime-and-what-the-package-may-depend-on)), which
+is how far any real machine has got.
 
 **Ran on GitHub's Windows runner (automation, not a person).** The *Windows
 frontend* workflow builds the DLL for x64 and x86, stages the package, runs
@@ -863,7 +982,8 @@ Office, terminals, games, Electron applications, elevated windows, password
 fields in real programs, UWP applications. Multiple monitors and mixed DPI.
 A Japanese keyboard (the 半角/全角 key). Sign-in start of the host. Running
 for more than a few minutes. Smart App Control, antivirus products,
-applications that only load signed code. The recovery steps in the testing
+applications that only load signed code. Installing the fixed package on a
+freshly installed Windows. The recovery steps in the testing
 guide. Whether the widths and the Latin runs are what Microsoft IME and
 Google Japanese Input do.
 
@@ -936,6 +1056,13 @@ Stated plainly, for whoever reviews this:
   looks up by name is not in it).
 * **The elevated host** is started by whichever elevated program types first
   and runs from then on; it is never stopped.
+* **"Runs on a fresh Windows" is checked by subtraction.** CI takes the
+  Visual C++ runtime away from a machine that has everything, and lists
+  what the programs import. Nothing installs the package on a Windows that
+  was never anything else, so a dependency of a kind nobody thought of
+  would again be found by a tester.
+* **The install script takes a failed upgrade back to nothing**, not to
+  the version that was installed before: it does not keep the old files.
 * **The probe is the only witness.** It is a program written by the same
   AI model as the DLL, with two controls and one page in a browser. What
   it shows is that the DLL does what its author expected in the cases its

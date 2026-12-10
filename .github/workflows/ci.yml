@@ -276,6 +276,16 @@ jobs:
           cargo build --release --locked -p tsubame-cli --features neural
           cargo build --release --locked -p tsubame-infer --features llama
           cargo build --release --locked -p tsubame-host
+      # The Rust side is linked with the static C runtime on Windows
+      # (.cargo/config.toml) and tsubame-infer's build.rs tells CMake to
+      # compile llama.cpp the same way. If the two ever disagree, the
+      # inference program imports the Visual C++ runtime DLLs again; this is
+      # where that shows.
+      - name: The C and C++ runtime is linked statically (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          python -I scripts/check-pe-imports.py --forbid-only
+          target/release/tsubame-infer.exe target/release/tsubame-host.exe target/release/tsubame.exe
       # tsubame-infer's tests start the inference process the way the engine
       # host does: with reduced rights, the model as an open file, and a
       # private pipe. They fail if the restrictions of that operating system

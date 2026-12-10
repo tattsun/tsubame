@@ -4,16 +4,21 @@
 #     powershell -ExecutionPolicy Bypass -File .\install.ps1
 #
 # What it does:
-#   1. copies the files to "%ProgramFiles%\tsubame" (writable by
+#   1. checks that Windows can load tsubame's DLLs and start its host on this
+#      machine (check-load.ps1); if not, it says why and changes nothing,
+#   2. copies the files to "%ProgramFiles%\tsubame" (writable by
 #      administrators only; the text service runs inside other programs,
 #      including elevated ones, so its files must not be writable by others),
-#   2. registers the text service, 64-bit and 32-bit, with regsvr32,
-#   3. makes the engine host start when a user signs in,
-#   4. tells Windows Firewall to keep the inference program (the process
+#   3. registers the text service, 64-bit and 32-bit, with regsvr32,
+#   4. makes the engine host start when a user signs in,
+#   5. tells Windows Firewall to keep the inference program (the process
 #      that runs the optional language model) off the network.
 #
 # It downloads nothing. The language model is optional and is fetched by a
 # separate script that you run yourself: fetch-model.ps1.
+#
+# If a step after the first fails, it removes what it had installed (with
+# uninstall.ps1) and says what, if anything, is left.
 #
 # It does not change any user's keyboard list unless -AddToLanguageList is
 # given: see docs\windows-testing.md for how to select tsubame.
@@ -45,6 +50,21 @@ function Fail([string]$Message) {
     exit 1
 }
 
+$Source = $PSScriptRoot
+$Checker = Join-Path $Source 'check-load.ps1'
+$PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# Before anything else, because nothing below works in that case: where an
+# application control policy is enforced, PowerShell runs unsigned scripts
+# in a restricted mode, and Windows does not load unsigned DLLs.
+if ([string]$ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    Write-Host 'error: tsubame cannot be installed on this machine as it is.' -ForegroundColor Red
+    if (Test-Path -LiteralPath $Checker) { & $Checker -Policy | ForEach-Object { Write-Host "  $_" } }
+    Write-Host 'This build is not signed. Nothing was installed and nothing was changed.'
+    Write-Host 'See "If the installation fails" in docs\windows-testing.md.'
+    exit 1
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -57,8 +77,10 @@ if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     Fail "this build is for 64-bit Intel/AMD Windows; this machine reports $env:PROCESSOR_ARCHITECTURE."
 }
 
-$Source = $PSScriptRoot
 $Dest = Join-Path $env:ProgramFiles 'tsubame'
+if ($Source -eq $Dest) {
+    Fail 'run the install.ps1 of the extracted package, not the copy in the installation directory.'
+}
 $Files = @(
     'tsubame-host.exe',
     'tsubame.dic',
@@ -70,23 +92,99 @@ foreach ($file in $Files) {
         Fail "missing file next to this script: $file"
     }
 }
+if (-not (Test-Path -LiteralPath $Checker)) { Fail 'missing file next to this script: check-load.ps1' }
 
-Write-Host "Installing tsubame to $Dest"
-
-# A host that is running keeps its files open; its inference process ends
-# with it, and is stopped here in case it has not yet.
-Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
-    try { $_ | Stop-Process -Force } catch { }
+# Runs check-load.ps1 in a PowerShell of its own (a DLL that cannot be loaded
+# must not take this script down with it) and returns its exit code.
+function Test-Load([string]$Kind, [string[]]$Paths) {
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Checker, '-Kind', $Kind) + $Paths
+    & $PowerShellExe @arguments | ForEach-Object { Write-Host "  $_" }
+    return $LASTEXITCODE
 }
-Start-Sleep -Milliseconds 300
 
-New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x64') | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x86') | Out-Null
+# Before anything is copied: can this Windows load these files at all? The
+# DLLs are loaded the way regsvr32 will load them. (The first build that a
+# person tried could not be loaded on a fresh Windows, and all the script
+# had to say was "regsvr32 failed, exit code 3".)
+Write-Host 'Checking that Windows can load tsubame on this machine'
+$checks = @(
+    (Test-Load '64' @((Join-Path $Source 'x64\tsubame_tsf.dll'), (Join-Path $Source 'tsubame-host.exe'))),
+    (Test-Load '32' @((Join-Path $Source 'x86\tsubame_tsf.dll')))
+)
+# Smart App Control's state, whatever the outcome: in evaluation mode it lets
+# tsubame load today and may stop doing so later.
+& $Checker -Policy | ForEach-Object { Write-Host "  $_" }
+if (@($checks | Where-Object { $_ -ne 0 -and $_ -ne 1 }).Count) {
+    # Not a reason to stop: regsvr32 will load the DLLs below, and a failure
+    # there is explained as well.
+    Write-Host '  (the check could not be made completely; going on)'
+}
+if ($checks -contains 1) {
+    Write-Host 'Nothing was installed and nothing on this machine was changed.'
+    Write-Host 'See "If the installation fails" in docs\windows-testing.md.'
+    Fail 'Windows cannot load tsubame on this machine (the reasons are above).'
+}
 
-# Left-overs of earlier upgrades that could not be deleted then.
-Get-ChildItem -LiteralPath $Dest -Recurse -Filter '*.old-*' -ErrorAction SilentlyContinue |
-    ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch { } }
+# What is there before this run changes anything, for the message if it fails.
+$hadInstallation = (Test-Path -LiteralPath (Join-Path $Dest 'tsubame-host.exe')) -or
+    (Test-Path -LiteralPath "HKLM:\SOFTWARE\Classes\CLSID\$Clsid")
+
+# What of tsubame is on the machine: files, registration, the sign-in entry.
+function Get-Installed {
+    $found = @()
+    if (Test-Path -LiteralPath $Dest) {
+        $found += @(Get-ChildItem -LiteralPath $Dest -Recurse -Force |
+            Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.FullName })
+    }
+    foreach ($view in @('HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node')) {
+        foreach ($key in @("$view\Classes\CLSID\$Clsid", "$view\Microsoft\CTF\TIP\$Clsid")) {
+            if (Test-Path -LiteralPath $key) { $found += "registry key $key" }
+        }
+    }
+    if (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue) {
+        $found += "registry value $RunName in $RunKey"
+    }
+    try {
+        foreach ($rule in @(Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue)) {
+            $found += "Windows Firewall rule $($rule.Name)"
+        }
+    } catch { }
+    return , $found
+}
+
+# A failed installation is taken back: a text service that is half there is
+# worse than none. Then say exactly what is left, if anything.
+function Undo-Install([string]$Reason) {
+    Write-Host "error: $Reason" -ForegroundColor Red
+    Write-Host 'The installation failed. Removing what was installed so far:'
+    $uninstall = Join-Path $Source 'uninstall.ps1'
+    if (Test-Path -LiteralPath $uninstall) {
+        try {
+            & $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $uninstall | ForEach-Object { Write-Host "  $_" }
+        } catch {
+            Write-Host "  uninstall.ps1 could not be run: $($_.Exception.Message)"
+        }
+    } else {
+        Write-Host '  uninstall.ps1 is not next to this script, so nothing was removed.'
+    }
+    $left = @()
+    try { $left = Get-Installed } catch { $left = @("(could not look: $($_.Exception.Message))") }
+    if ($left.Count -eq 0) {
+        Write-Host 'Nothing of tsubame is left on this machine: no files, no registration, no sign-in entry,'
+        Write-Host 'no firewall rule.'
+    } else {
+        Write-Host 'This is still on the machine:'
+        foreach ($item in $left) { Write-Host "  $item" }
+        Write-Host 'uninstall.ps1 (next to this script) removes it. Files that running programs still'
+        Write-Host 'have loaded are deleted when Windows restarts.'
+    }
+    if ($hadInstallation) {
+        Write-Host 'An earlier installation of tsubame was replaced by this attempt and is removed too.'
+        Write-Host 'To get it back, run the install.ps1 of that package.'
+    }
+    Write-Host 'diagnose.ps1 (next to this script) prints the state of this machine for a report.'
+    exit 1
+}
 
 function Install-File([string]$Relative) {
     $from = Join-Path $Source $Relative
@@ -106,71 +204,105 @@ function Install-File([string]$Relative) {
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
 
-foreach ($file in $Files) { Install-File $file }
-
-# Everything else in the package (the inference program, scripts, notices,
-# tools) is optional. A model that was fetched earlier stays where it is.
-foreach ($extra in @('tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
-        'install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'README.txt', 'BUILD-INFO.txt')) {
-    if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
-}
-foreach ($dir in @('licenses', 'tools', 'docs')) {
-    $from = Join-Path $Source $dir
-    if (Test-Path -LiteralPath $from) {
-        Copy-Item -LiteralPath $from -Destination $Dest -Recurse -Force
-    }
-}
-
-function Register-Dll([string]$Regsvr32, [string]$Dll) {
+function Register-Dll([string]$Kind, [string]$Regsvr32, [string]$Dll) {
     $process = Start-Process -FilePath $Regsvr32 -ArgumentList @('/s', ('"' + $Dll + '"')) -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        Fail "regsvr32 failed for $Dll (exit code $($process.ExitCode))"
-    }
+    $code = $process.ExitCode
+    if ($code -eq 0) { return }
+    # What regsvr32's exit codes mean.
+    $meaning = 'regsvr32 gave no reason'
+    if ($code -eq 3) { $meaning = 'Windows could not load the DLL' }
+    if ($code -eq 4) { $meaning = 'the DLL was loaded, but it has no DllRegisterServer: it is not the text service' }
+    if ($code -eq 5) { $meaning = 'the DLL was loaded, but its DllRegisterServer reported an error' }
+    Write-Host "regsvr32 failed for $Dll (exit code ${code}: $meaning)"
+    # The check that passed before copying, again, on the installed file.
+    [void](Test-Load $Kind @($Dll))
+    & $Checker -Policy | ForEach-Object { Write-Host "  $_" }
+    throw "the $Kind-bit text service could not be registered (regsvr32 exit code $code)"
 }
 
-Write-Host 'Registering the text service (64-bit and 32-bit)'
-Register-Dll (Join-Path $env:SystemRoot 'System32\regsvr32.exe') (Join-Path $Dest 'x64\tsubame_tsf.dll')
-Register-Dll (Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe') (Join-Path $Dest 'x86\tsubame_tsf.dll')
-
-if ($NoAutostart) {
-    Remove-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue
-} else {
-    $hostExe = Join-Path $Dest 'tsubame-host.exe'
-    $dict = Join-Path $Dest 'tsubame.dic'
-    $command = '"' + $hostExe + '" serve --dict "' + $dict + '" --quiet'
-    Set-ItemProperty -Path $RunKey -Name $RunName -Value $command
-    Write-Host 'The engine host will start when a user signs in'
-}
-
-# The inference program only computes. On Windows the restrictions it is
-# started with do not cover sockets, so the firewall is told instead.
+# The inference program: in the package, but nothing here depends on it.
 $infer = Join-Path $Dest 'tsubame-infer.exe'
-if (Test-Path -LiteralPath $infer) {
-    try {
-        Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        New-NetFirewallRule -Name $FirewallRules[0] -DisplayName 'tsubame inference process (no network)' `
-            -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
-        New-NetFirewallRule -Name $FirewallRules[1] -DisplayName 'tsubame inference process (no network)' `
-            -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
-        Write-Host 'Windows Firewall will keep the inference program off the network'
-    } catch {
-        Write-Host "note: could not add the firewall rules for the inference program: $($_.Exception.Message)"
-    }
-}
 
-if ($AddToLanguageList) {
-    $tip = '0411:' + $Clsid + $ProfileGuid
-    $list = Get-WinUserLanguageList
-    $japanese = $list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' } | Select-Object -First 1
-    if (-not $japanese) {
-        $list.Add('ja-JP')
-        $japanese = $list[$list.Count - 1]
+# From here on the machine is changed; if a step fails, it is taken back.
+Write-Host "Installing tsubame to $Dest"
+try {
+    # A host that is running keeps its files open; its inference process
+    # ends with it, and is stopped here in case it has not yet.
+    Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $_ | Stop-Process -Force } catch { }
     }
-    if (-not ($japanese.InputMethodTips -contains $tip)) {
-        $japanese.InputMethodTips.Add($tip)
+    Start-Sleep -Milliseconds 300
+
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x64') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'x86') | Out-Null
+
+    # Left-overs of earlier upgrades that could not be deleted then.
+    Get-ChildItem -LiteralPath $Dest -Recurse -Filter '*.old-*' -ErrorAction SilentlyContinue |
+        ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch { } }
+
+    foreach ($file in $Files) { Install-File $file }
+
+    # Everything else in the package (the inference program, scripts,
+    # notices, tools) is optional. A model that was fetched earlier stays
+    # where it is.
+    foreach ($extra in @('tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
+            'install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'check-load.ps1', 'README.txt', 'BUILD-INFO.txt')) {
+        if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
     }
-    Set-WinUserLanguageList -LanguageList $list -Force
-    Write-Host 'Added tsubame to the Japanese keyboards of the current user'
+    foreach ($dir in @('licenses', 'tools', 'docs')) {
+        $from = Join-Path $Source $dir
+        if (Test-Path -LiteralPath $from) {
+            Copy-Item -LiteralPath $from -Destination $Dest -Recurse -Force
+        }
+    }
+
+    Write-Host 'Registering the text service (64-bit and 32-bit)'
+    Register-Dll '64' (Join-Path $env:SystemRoot 'System32\regsvr32.exe') (Join-Path $Dest 'x64\tsubame_tsf.dll')
+    Register-Dll '32' (Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe') (Join-Path $Dest 'x86\tsubame_tsf.dll')
+
+    if ($NoAutostart) {
+        Remove-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue
+    } else {
+        $hostExe = Join-Path $Dest 'tsubame-host.exe'
+        $dict = Join-Path $Dest 'tsubame.dic'
+        $command = '"' + $hostExe + '" serve --dict "' + $dict + '" --quiet'
+        Set-ItemProperty -Path $RunKey -Name $RunName -Value $command
+        Write-Host 'The engine host will start when a user signs in'
+    }
+
+    # The inference program only computes. On Windows the restrictions it is
+    # started with do not cover sockets, so the firewall is told instead. A
+    # failure here is said and is not a reason to take the installation back.
+    if (Test-Path -LiteralPath $infer) {
+        try {
+            Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            New-NetFirewallRule -Name $FirewallRules[0] -DisplayName 'tsubame inference process (no network)' `
+                -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
+            New-NetFirewallRule -Name $FirewallRules[1] -DisplayName 'tsubame inference process (no network)' `
+                -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
+            Write-Host 'Windows Firewall will keep the inference program off the network'
+        } catch {
+            Write-Host "note: could not add the firewall rules for the inference program: $($_.Exception.Message)"
+        }
+    }
+
+    if ($AddToLanguageList) {
+        $tip = '0411:' + $Clsid + $ProfileGuid
+        $list = Get-WinUserLanguageList
+        $japanese = $list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' } | Select-Object -First 1
+        if (-not $japanese) {
+            $list.Add('ja-JP')
+            $japanese = $list[$list.Count - 1]
+        }
+        if (-not ($japanese.InputMethodTips -contains $tip)) {
+            $japanese.InputMethodTips.Add($tip)
+        }
+        Set-WinUserLanguageList -LanguageList $list -Force
+        Write-Host 'Added tsubame to the Japanese keyboards of the current user'
+    }
+} catch {
+    Undo-Install $_.Exception.Message
 }
 
 Write-Host ''
@@ -189,3 +321,4 @@ if (Test-Path -LiteralPath $infer) {
     }
 }
 Write-Host '  - To remove everything: uninstall.ps1 in the same directory.'
+exit 0
