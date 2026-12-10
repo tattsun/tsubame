@@ -483,6 +483,26 @@ fn high_word(value: usize) -> u16 {
     (value >> 16) as u16
 }
 
+/// `SetWindowLongPtrW`. 32-bit Windows has it as `SetWindowLongW`, declared
+/// with an `i32`, which is the width of a pointer there; nothing is lost.
+///
+/// # Safety
+///
+/// As for `SetWindowLongPtrW`: `window` is a window of this thread and
+/// `index` one of its slots.
+unsafe fn set_window_long(window: HWND, index: i32, value: isize) {
+    #[cfg(target_pointer_width = "64")]
+    // SAFETY: the caller's.
+    unsafe {
+        SetWindowLongPtrW(window, index, value)
+    };
+    #[cfg(target_pointer_width = "32")]
+    // SAFETY: the caller's.
+    unsafe {
+        SetWindowLongPtrW(window, index, value as i32)
+    };
+}
+
 unsafe extern "system" fn procedure(
     dialog: HWND,
     message: u32,
@@ -494,7 +514,7 @@ unsafe extern "system" fn procedure(
     // zero and nothing is done.
     let context = unsafe {
         if message == WM_INITDIALOG {
-            SetWindowLongPtrW(dialog, GWLP_USERDATA, lparam);
+            set_window_long(dialog, GWLP_USERDATA, lparam);
             lparam as *const Context<'_>
         } else {
             GetWindowLongPtrW(dialog, GWLP_USERDATA) as *const Context<'_>
@@ -573,7 +593,7 @@ fn handle(
             match result {
                 Some(value) => {
                     // SAFETY: a dialog's result slot.
-                    unsafe { SetWindowLongPtrW(dialog, DWLP_MSGRESULT as i32, value) };
+                    unsafe { set_window_long(dialog, DWLP_MSGRESULT as i32, value) };
                     1
                 }
                 None => 0,
