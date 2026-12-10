@@ -140,6 +140,31 @@ impl FakeHost {
             closer,
         }
     }
+
+    /// Like [`FakeHost::start`], but accepts one connection after another
+    /// until it is dropped, and runs `script` on each with its number
+    /// (from 0). Connections are served one at a time.
+    pub fn start_many(endpoint: &Endpoint, script: impl Fn(Peer, usize) + Send + 'static) -> Self {
+        let listener = Listener::bind(endpoint).expect("the test endpoint is free");
+        let closer = listener.closer();
+        let thread = std::thread::spawn(move || {
+            let mut number = 0;
+            while let Ok(connection) = listener.accept() {
+                script(
+                    Peer {
+                        connection,
+                        frames: FrameBuffer::new(),
+                    },
+                    number,
+                );
+                number += 1;
+            }
+        });
+        FakeHost {
+            thread: Some(thread),
+            closer,
+        }
+    }
 }
 
 impl Drop for FakeHost {

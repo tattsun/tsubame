@@ -1,0 +1,56 @@
+//! The tsubame text service for Windows.
+//!
+//! This is the DLL (`tsubame_tsf.dll`) that the Text Services Framework
+//! loads into every application the user types in while tsubame is the
+//! selected input method. It is deliberately thin:
+//!
+//! * **what a key does** is decided by `tsubame-frontend`, a
+//!   platform-independent state machine that is tested on every platform;
+//! * **conversion** happens in the engine host, another process, reached
+//!   with the thread-free client of `tsubame-ipc` whose calls have short
+//!   deadlines;
+//! * this crate only translates: key messages into key events, the state
+//!   machine's outcome into edits of the application's document (always
+//!   inside an edit session), its candidates into a small window.
+//!
+//! Three rules hold throughout, because the code runs inside other people's
+//! programs:
+//!
+//! * **no panic leaves the DLL**: every function the system calls (COM
+//!   methods, the exported functions, the window procedure, the thread-pool
+//!   callback) runs inside `guard::run`, and after a panic the service
+//!   lets every key through untouched;
+//! * **no unbounded wait on the application's thread, and no thread of our
+//!   own**: see `tsubame_ipc::inline`;
+//! * **nothing typed is logged**: the diagnostics (`trace`) are counters,
+//!   timings and states.
+//!
+//! `docs/windows-frontend.md` describes the design and what has and has not
+//! been verified. On other platforms the crate is empty.
+
+#![warn(missing_docs)]
+
+#[cfg(windows)]
+pub mod attrs;
+#[cfg(windows)]
+pub mod com;
+#[cfg(windows)]
+pub mod dll;
+#[cfg(windows)]
+pub mod edit;
+#[cfg(windows)]
+pub mod guard;
+#[cfg(windows)]
+pub mod guids;
+#[cfg(windows)]
+pub mod host;
+#[cfg(windows)]
+pub mod keys;
+#[cfg(windows)]
+pub mod register;
+#[cfg(windows)]
+pub mod service;
+#[cfg(windows)]
+pub mod trace;
+#[cfg(windows)]
+pub mod window;

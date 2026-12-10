@@ -145,14 +145,14 @@ impl std::error::Error for ClientError {
 
 /// How a connection ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Death {
+pub(crate) enum Death {
     Disconnected,
     TimedOut,
     Protocol(&'static str),
 }
 
 impl Death {
-    fn error(self) -> ClientError {
+    pub(crate) fn error(self) -> ClientError {
         match self {
             // A later call on a connection that timed out earlier reports
             // that the connection is gone, not a new timeout.
@@ -982,13 +982,14 @@ impl Drop for Supervisor {
 
 /// How long a connection must have lasted for the host that served it to
 /// count as healthy again.
-const HEALTHY_AFTER: Duration = Duration::from_secs(30);
+pub(crate) const HEALTHY_AFTER: Duration = Duration::from_secs(30);
 /// Longest pause between two attempts to start the host.
-const SPAWN_PAUSE_MAX: Duration = Duration::from_secs(60);
+pub(crate) const SPAWN_PAUSE_MAX: Duration = Duration::from_secs(60);
 /// How long a host that was just started is given to begin listening.
-const SPAWN_GRACE: Duration = Duration::from_secs(3);
+pub(crate) const SPAWN_GRACE: Duration = Duration::from_secs(3);
 
-fn describe(error: &ClientError) -> &'static str {
+/// A fixed description of why connecting failed; never contains user data.
+pub(crate) fn describe(error: &ClientError) -> &'static str {
     match error {
         ClientError::Connect(TransportError::NotRunning) => "no engine host is running",
         ClientError::Connect(TransportError::Untrusted(why)) => why,

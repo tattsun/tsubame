@@ -69,7 +69,7 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, ImpersonateNamedPipeClient,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    PIPE_WAIT, PeekNamedPipe,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetCurrentProcess,
@@ -950,6 +950,51 @@ impl Connection {
             self.verified.store(true, Ordering::SeqCst);
         }
         Ok(n)
+    }
+
+    /// Reads what has already arrived, without waiting. See
+    /// `Connection::try_read` in the parent module.
+    pub(super) fn try_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(Some(0));
+        }
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        let mut available = 0u32;
+        // SAFETY: the handle is a live pipe handle opened with read access.
+        // A null buffer of size zero asks only for the number of bytes
+        // waiting, which is written to `available`; the unused
+        // out-parameters are null as documented. The call does not wait.
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.handle.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &raw mut available,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            // SAFETY: GetLastError has no preconditions.
+            let code = unsafe { GetLastError() };
+            // A pipe whose other end is gone, with nothing left to read.
+            return end_of_stream_or_error(code, true).map(Some);
+        }
+        if available == 0 {
+            return Ok(None);
+        }
+        // The bytes are there, so the ordinary read completes at once; going
+        // through it keeps the rule that nothing a client sent is handed out
+        // before the client has been identified. The timeout only matters
+        // if another thread took the bytes in between, which the contract
+        // of `Connection` rules out (one reader).
+        match self.read(buf, Some(Duration::from_millis(1))) {
+            Ok(n) => Ok(Some(n)),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub(super) fn write_all(&self, bytes: &[u8], timeout: Duration) -> io::Result<()> {

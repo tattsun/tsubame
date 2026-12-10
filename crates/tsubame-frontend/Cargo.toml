@@ -1,0 +1,26 @@
+[package]
+name = "tsubame-frontend"
+description = "What a key does to a tsubame composition and what to display: the platform-independent half of every frontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+# No dependency on tsubame-core and none on any operating system: this is the
+# part of a frontend that can be unit-tested anywhere. It is linked into the
+# Windows text service, which is loaded into every application, so it stays
+# small and has no `unsafe`.
+
+[dependencies]
+tsubame-ipc = { path = "../tsubame-ipc" }
+
+[dev-dependencies]
+# The tests type through a real engine host running inside the test process.
+tsubame-core = { path = "../tsubame-core" }
+tsubame-host = { path = "../tsubame-host" }
+
+[lints]
+workspace = true
