@@ -3,27 +3,26 @@
 //! Every benchmark sentence is typed key by key, as romaji, the way a
 //! frontend would see it. On each key the dictionary lane converts at once
 //! (that is what is displayed), and whenever the key produced new kana the
-//! neural lane is asked to verify. Three things are measured:
+//! neural lane is asked to verify. Two things are measured here:
 //!
 //! * **Time to the corrected result**: from the key to the verified result
 //!   for that key, with the key-value cache reused between keys and, on a
 //!   subset, without.
-//! * **Churn**: how often, and how far back from the cursor, text that is
-//!   already on screen changes. Both when a verified result replaces the
-//!   draft and when the next key replaces the previous result.
 //! * **The keystroke path under load**: the dictionary lane's latency while
 //!   the neural lane is working on another thread, against the same keys
 //!   with the lane idle, typed at a fixed pace.
 //!
-//! The first two run the verifier on the calling thread, one key after the
-//! other, as if every result arrived before the next key: that makes them
-//! independent of typing speed and repeatable. The third runs the real
+//! The first runs the verifier on the calling thread, one key after the
+//! other, as if every result arrived before the next key: that makes it
+//! independent of typing speed and repeatable. The second runs the real
 //! [`Lane`] against the clock.
+//!
+//! What the typist *sees* (how often shown text changes, how long it waits)
+//! depends on the display policy and is measured by [`super::live`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::accuracy::edit_distance;
 use super::latency::{BUCKETS, Samples, bucket_of, format_ns};
 use super::{Item, machine};
 use tsubame_core::romaji::kana_to_romaji;
@@ -47,85 +46,6 @@ fn chars(text: &str) -> usize {
     text.chars().count()
 }
 
-fn common_prefix_chars(a: &str, b: &str) -> usize {
-    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
-}
-
-/// Changes to text that was already on screen.
-#[derive(Debug, Default, Clone)]
-struct Churn {
-    events: usize,
-    /// Events where some character already shown was replaced.
-    changed: usize,
-    /// For changed events: characters from the first replaced one to the end
-    /// of what was shown (how far back from the cursor the change reached).
-    reach: Vec<u64>,
-    /// For changed events: characters replaced, inserted or deleted.
-    edits: u64,
-}
-
-impl Churn {
-    /// `shown` was on screen and is replaced by `next`. Text appended at the
-    /// end is not a change; `next` may be longer.
-    fn record(&mut self, shown: &str, next: &str) {
-        self.events += 1;
-        let kept = common_prefix_chars(shown, next);
-        let reach = chars(shown) - kept;
-        if reach == 0 {
-            return;
-        }
-        self.changed += 1;
-        self.reach.push(reach as u64);
-        // Compare what replaced the changed part with that part itself: the
-        // same number of characters of `next`, or all of it if shorter.
-        let old: String = shown.chars().skip(kept).collect();
-        let new: String = next.chars().skip(kept).take(reach).collect();
-        self.edits += edit_distance(&old, &new) as u64;
-    }
-
-    fn print(&self, label: &str) {
-        let mut reach = self.reach.clone();
-        reach.sort_unstable();
-        let at = |p: f64| -> u64 {
-            if reach.is_empty() {
-                0
-            } else {
-                let rank = (p / 100.0 * reach.len() as f64).ceil() as usize;
-                reach[rank.clamp(1, reach.len()) - 1]
-            }
-        };
-        let share = if self.events == 0 {
-            0.0
-        } else {
-            100.0 * self.changed as f64 / self.events as f64
-        };
-        let mean = |sum: u64| {
-            if self.changed == 0 {
-                0.0
-            } else {
-                sum as f64 / self.changed as f64
-            }
-        };
-        println!(
-            "  {label:<34} {:>6} {:>7.1}% {:>8.1} {:>5} {:>5} {:>5} {:>8.1}",
-            self.events,
-            share,
-            mean(reach.iter().sum()),
-            at(50.0),
-            at(95.0),
-            at(100.0),
-            mean(self.edits),
-        );
-    }
-}
-
-fn print_churn_header() {
-    println!(
-        "  {:<34} {:>6} {:>8} {:>8} {:>5} {:>5} {:>5} {:>8}",
-        "", "events", "changed", "reach", "p50", "p95", "max", "edits"
-    );
-}
-
 /// Totals of one typed pass over the sentences.
 #[derive(Debug, Default)]
 struct Pass {
@@ -143,15 +63,6 @@ struct Pass {
     unresolved: usize,
     other: usize,
     result_differs: usize,
-    /// A verified result replaces the dictionary lane's own draft.
-    landing_raw: Churn,
-    /// A verified result replaces the draft constrained to the carried prefix.
-    landing_carried: Churn,
-    /// The next key's draft replaces the previous verified result.
-    key_raw: Churn,
-    key_carried: Churn,
-    /// The dictionary lane alone: the next key's draft replaces the last.
-    key_dictionary: Churn,
     correct_dictionary: usize,
     correct_verified: usize,
 }
@@ -167,27 +78,17 @@ impl Typist {
 }
 
 /// Types `items` with the verifier called on every new kana.
-fn type_unhurried<S: Scorer>(
-    dict: &Arc<Dictionary>,
-    verifier: &mut Verifier<S>,
-    typist: &Typist,
-    items: &[Item],
-) -> Pass {
+fn type_unhurried<S: Scorer>(verifier: &mut Verifier<S>, typist: &Typist, items: &[Item]) -> Pass {
     let mut pass = Pass {
         time: vec![Samples::default(); BUCKETS.len()],
         ..Pass::default()
     };
-    // The session a frontend would display from.
-    let mut display = Session::new(Arc::clone(dict));
     let mut revision = 0;
     for item in items {
         pass.sentences += 1;
         verifier.reset();
-        display.clear();
         let mut composer = Composer::with_table(Arc::clone(&typist.table));
         let mut previous_kana = String::new();
-        let mut previous_result = String::new();
-        let mut previous_draft = String::new();
         let mut last: Option<Verified> = None;
         for key in typist.keys(item).chars() {
             pass.keys += 1;
@@ -199,25 +100,12 @@ fn type_unhurried<S: Scorer>(
             revision += 1;
             pass.verifications += 1;
 
-            // What the frontend can show at once: the plain draft, or the
-            // draft held to what earlier results established.
-            display.set_reading(&kana);
-            if let Some(result) = &last {
-                for word in &result.admitted {
-                    display.add_word(word.start, word.end, &word.surface, word.class);
-                }
-            }
-            let carried = verifier.carried_prefix(&item.context, &kana);
-            let carried_draft = display
-                .candidates_with_prefix(&carried, 1)
-                .pop()
-                .map(|c| c.text);
-
             let started = Instant::now();
             let verified = verifier.verify(&VerifyRequest {
                 revision,
                 left_context: item.context.clone(),
                 reading: kana.clone(),
+                ..VerifyRequest::default()
             });
             let elapsed = started.elapsed();
             pass.time[bucket_of(chars(&kana))].add(elapsed);
@@ -233,19 +121,7 @@ fn type_unhurried<S: Scorer>(
             }
             pass.result_differs += usize::from(verified.changed());
 
-            let draft = verified.draft.clone();
-            let carried_draft = carried_draft.unwrap_or_else(|| draft.clone());
-            let result = verified.text().to_string();
-            pass.landing_raw.record(&draft, &result);
-            pass.landing_carried.record(&carried_draft, &result);
-            if !previous_kana.is_empty() {
-                pass.key_raw.record(&previous_result, &draft);
-                pass.key_carried.record(&previous_result, &carried_draft);
-                pass.key_dictionary.record(&previous_draft, &draft);
-            }
             previous_kana = kana;
-            previous_result = result;
-            previous_draft = draft;
             last = Some(verified);
         }
         if let Some(result) = &last {
@@ -372,6 +248,7 @@ fn type_paced(
                         revision,
                         left_context: item.context.clone(),
                         reading: kana.to_string(),
+                        ..VerifyRequest::default()
                     });
                     out.submitted += 1;
                     submitted_at = started;
@@ -404,10 +281,11 @@ fn type_paced(
     out
 }
 
-/// Runs the simulation and prints the report.
-pub fn run<S: Scorer + Send + 'static>(
-    dict: &Arc<Dictionary>,
-    mut verifier: Verifier<S>,
+/// Types the sentences with every result arriving before the next key, and
+/// prints the time to the verified result and what the key-value cache
+/// saves.
+pub fn timings<S: Scorer>(
+    verifier: &mut Verifier<S>,
     items: &[Item],
     options: &Options,
     model: &str,
@@ -431,7 +309,7 @@ pub fn run<S: Scorer + Send + 'static>(
     println!("model       {model}");
     println!("backend     {backend}");
 
-    let mut pass = type_unhurried(dict, &mut verifier, &typist, items);
+    let mut pass = type_unhurried(verifier, &typist, items);
     println!(
         "typed       {} sentences, {} keys, {} of them produced new kana and were verified",
         pass.sentences, pass.keys, pass.verifications
@@ -462,9 +340,9 @@ pub fn run<S: Scorer + Send + 'static>(
     if options.cache_items > 0 {
         let subset = &items[..options.cache_items.min(items.len())];
         verifier.scorer_mut().set_cache_reuse(true);
-        let mut with = type_unhurried(dict, &mut verifier, &typist, subset);
+        let mut with = type_unhurried(verifier, &typist, subset);
         verifier.scorer_mut().set_cache_reuse(false);
-        let mut without = type_unhurried(dict, &mut verifier, &typist, subset);
+        let mut without = type_unhurried(verifier, &typist, subset);
         verifier.scorer_mut().set_cache_reuse(true);
         println!(
             "\nkey-value cache reuse, on the first {} sentences ({} verified keys)",
@@ -499,30 +377,30 @@ pub fn run<S: Scorer + Send + 'static>(
         }
     }
 
-    println!("\nchurn: text already on screen that changes (reach = characters from the first");
-    println!("changed one to the cursor; edits = characters replaced, both per changed event)");
-    print_churn_header();
-    println!("  when a verified result lands, replacing");
-    pass.landing_raw.print("  the dictionary draft");
-    pass.landing_carried
-        .print("  the draft held to earlier results");
-    println!("  when the next key's draft replaces the previous result, the draft being");
-    pass.key_raw.print("  the dictionary draft");
-    pass.key_carried
-        .print("  the draft held to earlier results");
-    println!("  for comparison, with no verification at all");
-    pass.key_dictionary
-        .print("  next key's draft replaces the last");
     println!(
-        "  the verified result differed from the dictionary draft at {:.1}% of verified keys",
+        "\nthe verified result differed from the dictionary draft at {:.1}% of verified keys",
         100.0 * pass.result_differs as f64 / pass.verifications.max(1) as f64
     );
     println!(
         "\nafter the last key: {}/{} sentences correct (dictionary draft: {}/{})",
         pass.correct_verified, pass.sentences, pass.correct_dictionary, pass.sentences
     );
+    Ok(())
+}
 
-    if options.paced_items > 0 {
+/// Types against the real clock with the verifier on its own thread, and
+/// prints what that does to the keystroke path.
+pub fn paced<S: Scorer + Send + 'static>(
+    dict: &Arc<Dictionary>,
+    verifier: Verifier<S>,
+    items: &[Item],
+    options: &Options,
+) -> Result<(), String> {
+    let typist = Typist {
+        table: Arc::new(RomajiTable::default_table()),
+    };
+    let items = &items[..options.items.min(items.len())];
+    if options.paced_items > 0 && !items.is_empty() {
         let subset = &items[..options.paced_items.min(items.len())];
         let interval = options.key_interval;
         let mut idle = type_paced(dict, None, &typist, subset, interval);
@@ -568,36 +446,4 @@ pub fn run<S: Scorer + Send + 'static>(
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn churn_counts_only_text_that_was_shown() {
-        let mut churn = Churn::default();
-        // Appending is not a change.
-        churn.record("今日は", "今日はいい");
-        assert_eq!((churn.events, churn.changed), (1, 0));
-        // The last character is replaced.
-        churn.record("今日は胃", "今日はいい");
-        assert_eq!(churn.changed, 1);
-        assert_eq!(churn.reach, [1]);
-        assert_eq!(churn.edits, 1);
-        // A change at the start reaches back over everything shown.
-        churn.record("教派", "今日は");
-        assert_eq!(churn.reach, [1, 2]);
-        assert_eq!(churn.edits, 3);
-        // Identical text.
-        churn.record("今日は", "今日は");
-        assert_eq!((churn.events, churn.changed), (4, 2));
-    }
-
-    #[test]
-    fn prefixes_are_counted_in_characters() {
-        assert_eq!(common_prefix_chars("今日は", "今日も"), 2);
-        assert_eq!(common_prefix_chars("", "今日"), 0);
-        assert_eq!(common_prefix_chars("abc", "abc"), 3);
-    }
 }

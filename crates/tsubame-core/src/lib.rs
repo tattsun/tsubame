@@ -27,6 +27,7 @@
 pub mod convert;
 pub mod dict;
 pub mod kana;
+pub mod live;
 pub mod rewrite;
 pub mod romaji;
 #[cfg(test)]

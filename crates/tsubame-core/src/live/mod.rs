@@ -1,0 +1,1080 @@
+//! Live conversion: what to show while the user types.
+//!
+//! tsubame converts as the user types, without a conversion key, from two
+//! sources of different speed: the dictionary lane answers a key in
+//! microseconds with a *draft* that is wrong for nearly half of all
+//! sentences, and the neural lane answers tens of milliseconds later with a
+//! *verified* text that is much better. Whatever is shown first therefore
+//! tends to change under the user's eyes. [`Live`] owns the decision of what
+//! to show when: one state machine in the shared core, so that every
+//! frontend behaves the same.
+//!
+//! # What it is given, what it yields
+//!
+//! [`Live`] is fed events and nothing else. It never reads a clock, starts a
+//! thread or talks to a model:
+//!
+//! | Event | Call |
+//! | --- | --- |
+//! | A key changed the reading (or only the pending romaji) | [`Live::typed`] |
+//! | A verification arrived, for this reading or an older one | [`Live::verified`] |
+//! | Time passed (the caller woke up when [`Step::wake`] said) | [`Live::tick`] |
+//! | The user asked for the conversion now (Enter) | [`Live::flush`] |
+//! | The user chose a conversion by hand | [`Live::decide`] |
+//! | The user opened or closed the candidate list | [`Live::set_selecting`] |
+//! | The composition ended | [`Live::reset`] |
+//!
+//! Each call returns a [`Step`]: whether the display changed, whether a
+//! verification should be requested (an [`Order`]), and when to call
+//! [`Live::tick`] if nothing else happens first. The display itself is
+//! [`Live::pieces`]: the composition as a list of words, each shown either
+//! converted or still in kana.
+//!
+//! Drafts come from the [`Session`] the caller passes in, which must hold
+//! the reading being composed. The policy asks it for the best conversion
+//! *that starts with the text it has decided to keep*
+//! ([`Session::candidates_with_prefix`]); that is all it needs from the
+//! dictionary lane, and it costs tens of microseconds.
+//!
+//! # The rules
+//!
+//! The display is a prefix that is kept, followed by a tail that is free:
+//!
+//! 1. **Decided by hand** ([`Live::decide`]). Never changed by anything
+//!    automatic, and neither is anything before it.
+//! 2. **Frozen**: converted text that is far enough behind the cursor
+//!    ([`Config::freeze_window`]) or has stood long enough
+//!    ([`Config::freeze_after`]). Nothing automatic changes it again.
+//! 3. **Verified**: the words a verification agreed with. Drafts keep to
+//!    them; a later verification may still change them while they are not
+//!    frozen. The last word of a verification may grow into another word
+//!    with the next key: it is kept only if the draft then still ends a word
+//!    where it ended ([`Config::keep_last_word`]).
+//! 4. **The tail**: the best conversion of the rest under all of the above.
+//!    Each of its words is shown converted or kept in kana according to
+//!    [`Config::tail`], [`Config::hold`], [`Config::settle`],
+//!    [`Config::patience`] and [`Config::min_chars`].
+//!
+//! Two things hold whatever the configuration:
+//!
+//! * **Text never goes back to kana.** A word that was shown converted stays
+//!   converted (possibly as another word) for as long as its reading stands.
+//! * **A key never waits.** Every call does a bounded amount of dictionary
+//!   work and returns; the model is only ever *asked* through an [`Order`].
+//!
+//! With no model at all ([`Live::set_verification`]) nothing waits for a
+//! verification, and the same rules give a dictionary-only live conversion.
+//!
+//! `docs/live-conversion.md` has the reasoning, the measurements behind the
+//! defaults and the presets.
+
+mod config;
+#[cfg(test)]
+mod tests;
+
+pub use config::{Config, PRESETS, Stale, Tail};
+
+use std::time::Duration;
+
+use crate::convert::{Candidate, Request, Segment, Session, convert};
+
+/// How many of the dictionary lane's best conversions [`Tail::Confident`]
+/// compares. A word counts as sure if none of these that costs less than the
+/// margin more than the best writes it differently; conversions beyond the
+/// first eight are not looked at.
+pub const CONFIDENCE_CANDIDATES: usize = 8;
+
+/// How a stretch of the composition is displayed, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Not converted (yet): the kana as typed.
+    Kana,
+    /// The dictionary lane's conversion; no verification has covered it.
+    Draft,
+    /// A verification agreed with it.
+    Verified,
+    /// The user decided it.
+    Manual,
+}
+
+/// One word of the display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// The word covers characters `start..end` of the reading.
+    pub start: usize,
+    /// See `start`.
+    pub end: usize,
+    /// Those characters.
+    pub reading: String,
+    /// What is displayed for them: the reading itself for [`State::Kana`].
+    pub text: String,
+    /// See [`State`].
+    pub state: State,
+    /// True if nothing automatic will change this word any more: it was
+    /// decided by hand or is frozen.
+    pub settled: bool,
+}
+
+/// A result of the neural lane, as the policy needs it. Plain borrowed data:
+/// the core does not depend on the crate that produces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verification<'a> {
+    /// The revision of the [`Order`] this answers.
+    pub revision: u64,
+    /// The reading that was verified.
+    pub reading: &'a str,
+    /// The verified conversion of that reading, word by word.
+    pub words: &'a [Segment],
+    /// Bytes at the start of the conversion's text that the model read and
+    /// agreed with. Words beyond are not treated as verified.
+    pub confirmed: usize,
+    /// False if the request ran out of time or passes before the model had
+    /// agreed with everything.
+    pub complete: bool,
+}
+
+/// A request for a verification of the current reading.
+///
+/// The caller adds the reading and the left context, which it has, and hands
+/// the request to the neural lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order {
+    /// Echo this in the [`Verification`].
+    pub revision: u64,
+    /// Text the result must start with: what is decided by hand or frozen.
+    /// The model should not spend time objecting to it.
+    pub locked: String,
+    /// Whether to interrupt a verification that is still running
+    /// ([`Config::interrupt`]). If not, this request waits for it and
+    /// replaces any other request that is waiting.
+    pub interrupt: bool,
+    /// How long the request may run ([`Config::budget`]).
+    pub budget: Option<Duration>,
+}
+
+/// What an event led to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Step {
+    /// The display ([`Live::pieces`], [`Live::pending`]) is not what it was
+    /// before the call.
+    pub changed: bool,
+    /// Ask the neural lane for this.
+    pub verify: Option<Order>,
+    /// Call [`Live::tick`] at this time if no other event comes first.
+    /// Times are on the clock of the `now` arguments.
+    pub wake: Option<Duration>,
+}
+
+/// A phrase the user decided, for [`Live::decide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decided<'a> {
+    /// Its length in characters of the reading.
+    pub chars: usize,
+    /// How it is written.
+    pub text: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Draft,
+    Verified,
+    Manual,
+}
+
+/// A word of the plan: a stretch of the reading and its conversion.
+#[derive(Clone, PartialEq, Eq)]
+struct Word {
+    start: usize,
+    end: usize,
+    /// The conversion, whether or not it is displayed yet.
+    text: String,
+    source: Source,
+    /// Displayed converted (as `text`) rather than as kana.
+    shown: bool,
+    /// When it began to be displayed the way it is.
+    since: Duration,
+    /// How long the reading was when a word first had these boundaries.
+    born: usize,
+    /// Since when the word could have been shown as a draft: nothing but
+    /// the wait for a verification keeps it in kana.
+    ready: Option<Duration>,
+}
+
+fn end_of(words: &[Word]) -> usize {
+    words.last().map_or(0, |word| word.end)
+}
+
+fn text_of(words: &[Word]) -> String {
+    words.iter().map(|word| word.text.as_str()).collect()
+}
+
+/// The display policy of one composition. See the [module](self).
+pub struct Live {
+    config: Config,
+    /// Whether there is a neural lane to wait for.
+    verification: bool,
+    reading: Vec<char>,
+    /// Which characters of the reading are displayed as something other
+    /// than the kana typed.
+    converted: Vec<bool>,
+    pending: String,
+    revision: u64,
+    last_key: Duration,
+    /// Decided by hand: covers the reading from its start.
+    manual: Vec<Word>,
+    /// Frozen: continues `manual`.
+    frozen: Vec<Word>,
+    /// Verified and not frozen: continues `frozen`. May stop short of the
+    /// end of the reading.
+    verified: Vec<Word>,
+    /// The word a verification ended with, set aside when the reading grew
+    /// past it ([`Config::keep_last_word`]).
+    tentative: Option<Word>,
+    /// The display: covers the whole reading.
+    shown: Vec<Word>,
+    selecting: bool,
+    /// The user asked to see everything converted ([`Live::flush`]); lasts
+    /// until the next key.
+    flushed: bool,
+    /// The newest revision a verification was applied for.
+    applied: u64,
+    /// The last incomplete verification of the current reading: its
+    /// revision and how far it got.
+    partial: Option<(u64, usize)>,
+}
+
+/// The reading and the text are what the user types: sizes only.
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live")
+            .field("reading_chars", &self.reading.len())
+            .field("revision", &self.revision)
+            .field("manual_chars", &end_of(&self.manual))
+            .field("frozen_chars", &end_of(&self.frozen))
+            .field("verified_chars", &end_of(&self.verified))
+            .field("selecting", &self.selecting)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Live {
+    /// A policy for an empty composition. `verification` says whether a
+    /// neural lane will answer [`Order`]s; see [`Live::set_verification`].
+    pub fn new(config: Config, verification: bool) -> Live {
+        Live {
+            config,
+            verification,
+            reading: Vec::new(),
+            converted: Vec::new(),
+            pending: String::new(),
+            revision: 0,
+            last_key: Duration::ZERO,
+            manual: Vec::new(),
+            frozen: Vec::new(),
+            verified: Vec::new(),
+            tentative: None,
+            shown: Vec::new(),
+            selecting: false,
+            flushed: false,
+            applied: 0,
+            partial: None,
+        }
+    }
+
+    /// The configuration in use.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Replaces the configuration. Takes effect with the next event; what
+    /// is already frozen stays frozen.
+    pub fn set_config(&mut self, config: Config) {
+        self.config = config;
+    }
+
+    /// Says whether a neural lane is there to answer. Without one, no
+    /// [`Order`] is issued and nothing waits in kana for a verification:
+    /// [`Tail::Kana`] and [`Tail::Confident`] show the draft as soon as the
+    /// other rules allow. Switch it off when the model is missing or failed.
+    pub fn set_verification(&mut self, available: bool) {
+        self.verification = available;
+    }
+
+    /// Whether [`Live::set_verification`] is on.
+    pub fn verification(&self) -> bool {
+        self.verification
+    }
+
+    /// Starts a new composition: forgets the reading and everything decided
+    /// about it.
+    pub fn reset(&mut self) {
+        let config = self.config.clone();
+        *self = Live::new(config, self.verification);
+    }
+
+    /// The display, word by word. Empty for an empty reading.
+    pub fn pieces(&self) -> Vec<Piece> {
+        let settled = self.manual.len() + self.frozen.len();
+        self.shown
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let reading: String = self.reading[word.start..word.end].iter().collect();
+                Piece {
+                    start: word.start,
+                    end: word.end,
+                    text: if word.shown {
+                        word.text.clone()
+                    } else {
+                        reading.clone()
+                    },
+                    reading,
+                    state: match (word.shown, word.source) {
+                        (false, _) => State::Kana,
+                        (true, Source::Draft) => State::Draft,
+                        (true, Source::Verified) => State::Verified,
+                        (true, Source::Manual) => State::Manual,
+                    },
+                    settled: index < settled,
+                }
+            })
+            .collect()
+    }
+
+    /// The displayed text of the reading, without the pending keys.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for word in &self.shown {
+            if word.shown {
+                text.push_str(&word.text);
+            } else {
+                text.extend(&self.reading[word.start..word.end]);
+            }
+        }
+        text
+    }
+
+    /// Typed keys that are not kana yet; displayed after [`Live::text`].
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+
+    /// The revision given with the latest change of the reading.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The text nothing automatic may change: decided by hand or frozen.
+    pub fn locked_text(&self) -> String {
+        let mut text = text_of(&self.manual);
+        text.push_str(&text_of(&self.frozen));
+        text
+    }
+
+    /// Whether the candidate list is open ([`Live::set_selecting`]).
+    pub fn is_selecting(&self) -> bool {
+        self.selecting
+    }
+
+    /// A key was typed. `session` holds the reading as it is now (kana
+    /// only), `pending` the keys that are not kana yet, and `revision` is
+    /// the caller's number for this state of the reading: it comes back in
+    /// the [`Order`] and identifies the [`Verification`] that answers it.
+    /// Revisions must not decrease.
+    ///
+    /// Call it for every key, also when only `pending` changed: the policy
+    /// needs to know that the user is still typing.
+    pub fn typed(
+        &mut self,
+        now: Duration,
+        session: &mut Session,
+        revision: u64,
+        pending: &str,
+    ) -> Step {
+        let before = self.snapshot();
+        let reading: Vec<char> = session.reading().chars().collect();
+        let changed_reading = reading != self.reading;
+        self.last_key = now;
+        self.flushed = false;
+        self.pending.clear();
+        self.pending.push_str(pending);
+        if changed_reading {
+            let common = self
+                .reading
+                .iter()
+                .zip(&reading)
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.cut(common);
+            self.reading = reading;
+            self.converted.resize(self.reading.len(), false);
+            self.revision = revision;
+            self.partial = None;
+        }
+        self.compose(now, session);
+        let verify = (changed_reading && self.wants_verification()).then(|| self.order());
+        self.step(now, before, verify)
+    }
+
+    /// A verification arrived. It may answer an older reading than the
+    /// current one ([`Config::stale`] says what happens then). `session`
+    /// holds the current reading; if the result admitted words the
+    /// dictionary lacks, add them to the session first.
+    pub fn verified(
+        &mut self,
+        now: Duration,
+        session: &mut Session,
+        result: &Verification<'_>,
+    ) -> Step {
+        let before = self.snapshot();
+        // While the user is choosing, nothing moves; and a result older than
+        // one already applied knows less than what is shown.
+        if self.selecting || !self.verification || result.revision < self.applied {
+            return self.step(now, before, None);
+        }
+        let current = result.revision == self.revision;
+        if !current && self.config.stale == Stale::Drop {
+            return self.step(now, before, None);
+        }
+        // Time has passed since the display was composed: text that has
+        // stood long enough is frozen before the result can touch it.
+        self.freeze(now);
+
+        let reading: Vec<char> = result.reading.chars().collect();
+        let common = reading
+            .iter()
+            .zip(&self.reading)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let unchanged = common == reading.len() && common == self.reading.len();
+        let mut words = Vec::new();
+        let mut last = None;
+        let (mut at, mut bytes) = (0, 0);
+        for segment in result.words {
+            let end = at + segment.reading.chars().count();
+            bytes += segment.surface.len();
+            // The model has not read past `confirmed`, and the reading has
+            // changed from `common` on.
+            if bytes > result.confirmed || end > common {
+                break;
+            }
+            let word = Word {
+                start: at,
+                end,
+                text: segment.surface.clone(),
+                source: Source::Verified,
+                shown: true,
+                since: now,
+                born: 0,
+                ready: None,
+            };
+            // The word that touches the point of change may be another
+            // word by now.
+            if !unchanged && end == common {
+                last = Some(word);
+                break;
+            }
+            words.push(word);
+            at = end;
+        }
+        let lock_end = end_of(&self.frozen).max(end_of(&self.manual));
+        if let Some(words) = after(words, lock_end, &self.locked_text()) {
+            let old = text_of(&self.verified);
+            let new = text_of(&words);
+            // An older reading's result covers less; if it says the same as
+            // far as it goes, what is there already knows more.
+            if !(end_of(&words) < end_of(&self.verified) && old.starts_with(&new)) {
+                self.tentative = last.filter(|word| {
+                    self.config.keep_last_word && word.start == end_of(&words).max(lock_end)
+                });
+                self.verified = words;
+            }
+            self.applied = result.revision;
+            self.compose(now, session);
+        }
+
+        let mut verify = None;
+        if current && !result.complete {
+            // Out of time: ask again, as long as each request gets further.
+            let progress = (result.revision, result.confirmed);
+            if self
+                .partial
+                .is_none_or(|last| last.0 != progress.0 || last.1 < progress.1)
+                && self.wants_verification()
+            {
+                verify = Some(self.order());
+            }
+            self.partial = Some(progress);
+        }
+        self.step(now, before, verify)
+    }
+
+    /// Time passed. Call it when [`Step::wake`] comes due; calling it more
+    /// often is harmless.
+    pub fn tick(&mut self, now: Duration, session: &mut Session) -> Step {
+        let before = self.snapshot();
+        if !self.selecting {
+            self.compose(now, session);
+        }
+        self.step(now, before, None)
+    }
+
+    /// The user decided how the start of the composition is written:
+    /// `phrases` cover the reading from its first character, in order, as
+    /// the user left them (typically the phrases up to and including the
+    /// last one they changed). From here on nothing automatic changes that
+    /// text: not a draft, not a verification that was already on its way,
+    /// not a timer. Only another call, or the user deleting into it, does.
+    ///
+    /// Phrases that would run past the end of the reading are ignored.
+    pub fn decide(
+        &mut self,
+        now: Duration,
+        session: &mut Session,
+        phrases: &[Decided<'_>],
+    ) -> Step {
+        let before = self.snapshot();
+        let mut manual: Vec<Word> = Vec::new();
+        let mut at = 0;
+        for phrase in phrases {
+            if phrase.chars == 0 || at + phrase.chars > self.reading.len() {
+                break;
+            }
+            manual.push(Word {
+                start: at,
+                end: at + phrase.chars,
+                text: phrase.text.to_string(),
+                source: Source::Manual,
+                shown: true,
+                since: now,
+                born: 0,
+                ready: None,
+            });
+            at += phrase.chars;
+        }
+        // What was kept before stays kept where it continues the new
+        // decision exactly; an earlier decision is never dropped for being
+        // left out of this call.
+        let continues = |words: &[Word], at: usize| -> Vec<Word> {
+            let rest: Vec<Word> = words.iter().filter(|w| w.start >= at).cloned().collect();
+            match rest.first() {
+                Some(first) if first.start == at => rest,
+                _ => Vec::new(),
+            }
+        };
+        manual.extend(continues(&self.manual, at));
+        let frozen = continues(&self.frozen, end_of(&manual));
+        let lock_end = end_of(&manual).max(end_of(&frozen));
+        let verified = continues(&self.verified, lock_end);
+        self.manual = manual;
+        self.frozen = frozen;
+        self.verified = verified;
+        self.tentative = None;
+        for flag in &mut self.converted[..end_of(&self.manual)] {
+            *flag = true;
+        }
+        self.shown.clear();
+        self.partial = None;
+        self.compose(now, session);
+        let verify = self.wants_verification().then(|| self.order());
+        self.step(now, before, verify)
+    }
+
+    /// The user wants the conversion now (Enter, or whatever key the
+    /// frontend gives this meaning): everything that was being held back or
+    /// was waiting for the model is shown converted at once, as it would be
+    /// after a pause with no model to wait for. It stays that way until the
+    /// next key. A reading shorter than [`Config::min_chars`] still stays
+    /// kana.
+    ///
+    /// [`Step::changed`] tells the frontend whether the user has now been
+    /// shown something new. Whether Enter then commits at once, or only on
+    /// a second press when something changed, is the frontend's decision
+    /// (`docs/live-conversion.md` discusses it); [`Live::planned_text`]
+    /// gives the same text without changing the display.
+    pub fn flush(&mut self, now: Duration, session: &mut Session) -> Step {
+        let before = self.snapshot();
+        if !self.selecting {
+            self.flushed = true;
+            self.compose(now, session);
+        }
+        self.step(now, before, None)
+    }
+
+    /// The text [`Live::flush`] would display: every word converted as the
+    /// policy currently plans it, including the words still shown in kana.
+    pub fn planned_text(&self) -> String {
+        if self.reading.len() < self.config.min_chars {
+            return self.text();
+        }
+        text_of(&self.shown)
+    }
+
+    /// The user opened (`true`) or closed (`false`) the candidate list.
+    /// While it is open the display belongs to the user: verifications that
+    /// arrive are discarded, timers do nothing and no verification is
+    /// ordered. On closing, the tail is composed again and, if part of it is
+    /// unverified, a verification is ordered.
+    pub fn set_selecting(&mut self, now: Duration, session: &mut Session, on: bool) -> Step {
+        let before = self.snapshot();
+        let was = std::mem::replace(&mut self.selecting, on);
+        let mut verify = None;
+        if was && !on {
+            self.compose(now, session);
+            if self.wants_verification() && end_of(&self.verified) < self.reading.len() {
+                verify = Some(self.order());
+            }
+        }
+        self.step(now, before, verify)
+    }
+
+    /// What the user sees.
+    fn snapshot(&self) -> (Vec<Piece>, String) {
+        (self.pieces(), self.pending.clone())
+    }
+
+    fn step(&self, now: Duration, before: (Vec<Piece>, String), verify: Option<Order>) -> Step {
+        Step {
+            changed: before != self.snapshot(),
+            verify,
+            wake: self.wake(now),
+        }
+    }
+
+    fn wants_verification(&self) -> bool {
+        self.verification
+            && !self.selecting
+            && end_of(&self.manual).max(end_of(&self.frozen)) < self.reading.len()
+    }
+
+    fn order(&self) -> Order {
+        Order {
+            revision: self.revision,
+            locked: self.locked_text(),
+            interrupt: self.config.interrupt,
+            budget: self.config.budget,
+        }
+    }
+
+    fn typing(&self, now: Duration) -> bool {
+        !self.flushed && now.saturating_sub(self.last_key) < self.config.pause
+    }
+
+    /// The next time the display would change with no event.
+    fn wake(&self, now: Duration) -> Option<Duration> {
+        if self.selecting || self.reading.len() < self.config.min_chars {
+            return None;
+        }
+        let mut next: Option<Duration> = None;
+        let mut consider = |at: Duration| {
+            if at > now {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        };
+        for word in self.shown.iter().filter(|word| !word.shown) {
+            if self.config.settle > 0 || self.config.hold > 0 {
+                consider(self.last_key + self.config.pause);
+            }
+            if self.verification
+                && let (Some(patience), Some(ready)) = (self.config.patience, word.ready)
+            {
+                consider(ready + patience);
+            }
+        }
+        next
+    }
+
+    /// The reading is about to change from character `common` on: drops
+    /// what was decided about the part that goes away.
+    fn cut(&mut self, common: usize) {
+        let manual = self.manual.len();
+        self.manual.retain(|word| word.end <= common);
+        let frozen = self.frozen.len();
+        if self.manual.len() < manual {
+            self.frozen.clear();
+        } else {
+            self.frozen.retain(|word| word.end <= common);
+        }
+        if self
+            .tentative
+            .as_ref()
+            .is_some_and(|word| word.end > common)
+        {
+            self.tentative = None;
+        }
+        if self.manual.len() < manual || self.frozen.len() < frozen || !self.config.keep_verified {
+            self.verified.clear();
+            self.tentative = None;
+        } else {
+            // The word touching the point of change may still re-form. It
+            // is set aside: if the draft goes on to end a word where it
+            // ended, it is that word.
+            let grew = common == self.reading.len();
+            self.verified.retain(|word| word.end <= common);
+            if self.verified.last().is_some_and(|word| word.end == common) {
+                let last = self.verified.pop();
+                self.tentative = last.filter(|_| grew && self.config.keep_last_word);
+            }
+        }
+        // A word that is cut in two is no longer displayed as anything.
+        if let Some(word) = self
+            .shown
+            .iter()
+            .find(|word| word.start < common && word.end > common)
+        {
+            for flag in &mut self.converted[word.start..common] {
+                *flag = false;
+            }
+        }
+        self.shown.retain(|word| word.end <= common);
+        self.converted.truncate(common);
+    }
+
+    /// Freezes the words after the frozen prefix that the rules say are
+    /// done. Relies on `shown` being composed from the current layers.
+    fn freeze(&mut self, now: Duration) {
+        let n = self.reading.len();
+        let mut index = self.manual.len() + self.frozen.len();
+        while let Some(word) = self.shown.get(index) {
+            let verified = word.source == Source::Verified;
+            if !word.shown || !(verified || self.config.freeze_unverified) {
+                break;
+            }
+            let far = self.config.freeze_window.is_some_and(|m| word.end + m <= n);
+            let old = self
+                .config
+                .freeze_after
+                .is_some_and(|t| now.saturating_sub(word.since) >= t);
+            let read = self.config.freeze_verified && verified && word.end < n;
+            if !(far || old || read) {
+                break;
+            }
+            if self
+                .verified
+                .first()
+                .is_some_and(|first| first.start == word.start)
+            {
+                self.verified.remove(0);
+            } else {
+                // A frozen draft cuts the verified words loose from the
+                // prefix they continued; they are found again by the next
+                // verification, which is told what is locked.
+                self.verified.clear();
+            }
+            self.frozen.push(word.clone());
+            index += 1;
+        }
+    }
+
+    /// Works out the display for the current reading and layers.
+    fn compose(&mut self, now: Duration, session: &mut Session) {
+        let n = self.reading.len();
+        if n == 0 {
+            self.shown.clear();
+            return;
+        }
+        let typing = self.typing(now);
+        let too_short = n < self.config.min_chars;
+
+        // What is kept, strongest first.
+        let mut plan: Vec<Word> = Vec::new();
+        plan.extend(self.manual.iter().cloned());
+        plan.extend(self.frozen.iter().cloned());
+        if end_of(&self.verified) > end_of(&plan)
+            && self
+                .verified
+                .first()
+                .is_some_and(|w| w.start == end_of(&plan))
+        {
+            plan.extend(self.verified.iter().cloned());
+        }
+        let mut kept = plan.len();
+
+        // The rest: the dictionary lane's best under what is kept.
+        let prefix_end = end_of(&plan);
+        let mut sure: Vec<bool> = Vec::new();
+        if prefix_end < n {
+            let prefix = text_of(&plan);
+            let wanted = match self.config.tail {
+                Tail::Confident { .. } => CONFIDENCE_CANDIDATES,
+                _ => 1,
+            };
+            let mut candidates = session.candidates_with_prefix(&prefix, wanted);
+            let mut tail = candidates
+                .first()
+                .and_then(|best| tail_of(best, prefix_end, prefix.len()))
+                .filter(|tail| tail.last().is_some_and(|last| last.1 == n));
+            // The word the last verification ended with: if the draft still
+            // ends a word there and starts another, it is written as the
+            // model read it, and the rest follows from that.
+            let agreed = self.tentative.as_ref().filter(|word| {
+                word.start == prefix_end
+                    && word.end < n
+                    && tail.as_ref().is_some_and(|tail| {
+                        tail.first()
+                            .is_some_and(|first| (first.0, first.1) == (word.start, word.end))
+                    })
+            });
+            if let Some(word) = agreed.cloned() {
+                let mut longer = prefix.clone();
+                longer.push_str(&word.text);
+                let again = session.candidates_with_prefix(&longer, wanted);
+                let rest = again
+                    .first()
+                    .and_then(|best| tail_of(best, word.end, longer.len()))
+                    .filter(|rest| {
+                        rest.first().is_some_and(|first| first.0 == word.end)
+                            && rest.last().is_some_and(|last| last.1 == n)
+                    });
+                if let Some(rest) = rest {
+                    if kept == self.manual.len() + self.frozen.len() {
+                        // Nothing verified led up to it.
+                        self.verified.clear();
+                    }
+                    self.verified.push(word.clone());
+                    self.tentative = None;
+                    plan.push(word);
+                    kept += 1;
+                    candidates = again;
+                    tail = Some(rest);
+                }
+            }
+            match tail {
+                Some(tail) => {
+                    if let Tail::Confident { margin } = self.config.tail {
+                        sure = tail
+                            .iter()
+                            .map(|word| is_sure(&candidates, word, margin))
+                            .collect();
+                    }
+                    for (start, end, text) in tail {
+                        plan.push(Word {
+                            start,
+                            end,
+                            text,
+                            source: Source::Draft,
+                            shown: false,
+                            since: now,
+                            born: n,
+                            ready: None,
+                        });
+                    }
+                }
+                None => {
+                    // The kept text is not something the lattice can write
+                    // (a word typed by hand, an admitted word that is gone):
+                    // convert the rest on its own.
+                    let rest: String = self.reading[prefix_end..].iter().collect();
+                    let dict = session.dictionary().clone();
+                    let mut at = prefix_end;
+                    let segments = convert(&dict, &Request::new(&rest))
+                        .into_iter()
+                        .next()
+                        .map_or_else(Vec::new, |best| best.segments);
+                    for segment in segments {
+                        let end = at + segment.reading.chars().count();
+                        plan.push(Word {
+                            start: at,
+                            end,
+                            text: segment.surface,
+                            source: Source::Draft,
+                            shown: false,
+                            since: now,
+                            born: n,
+                            ready: None,
+                        });
+                        at = end;
+                    }
+                    if at != n {
+                        // Not even that: show the rest as typed.
+                        plan.truncate(kept);
+                        plan.push(Word {
+                            start: prefix_end,
+                            end: n,
+                            text: rest,
+                            source: Source::Draft,
+                            shown: false,
+                            since: now,
+                            born: n,
+                            ready: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        // A word whose boundaries were there before has been a word since
+        // then, whatever it is written as and whoever says so.
+        for word in &mut plan {
+            word.born = self
+                .shown
+                .iter()
+                .find(|old| old.start == word.start && old.end == word.end)
+                .map_or(n, |old| old.born);
+        }
+
+        // Which words are displayed converted.
+        let words = plan.len();
+        for (index, word) in plan.iter_mut().enumerate() {
+            let inherited = self.converted[word.start..word.end].iter().any(|c| *c);
+            // Among the words at the cursor that are held back, or too new
+            // to be trusted to stay a word.
+            let last = words - index <= self.config.hold;
+            let young = n.saturating_sub(word.born) < self.config.settle;
+            word.shown = if index < self.manual.len() + self.frozen.len() {
+                true
+            } else if index < kept {
+                inherited || !(too_short || (typing && (last || young)))
+            } else {
+                let held_back = typing && (last || young);
+                let offered = match self.config.tail {
+                    Tail::Draft => true,
+                    Tail::Kana => false,
+                    Tail::Confident { .. } => sure.get(index - kept).copied().unwrap_or(false),
+                };
+                // From here on only the wait for the model keeps it kana.
+                word.ready = (!too_short && !held_back).then(|| {
+                    self.shown
+                        .iter()
+                        .find(|old| old.start == word.start && old.end == word.end)
+                        .and_then(|old| old.ready)
+                        .unwrap_or(now)
+                });
+                let waited = !self.verification
+                    || self.flushed
+                    || self.config.patience.is_some_and(|patience| {
+                        word.ready
+                            .is_some_and(|ready| now.saturating_sub(ready) >= patience)
+                    });
+                inherited || (word.ready.is_some() && (offered || waited))
+            };
+        }
+
+        // A word displayed as before has been there since before.
+        for word in &mut plan {
+            if let Some(old) = self.shown.iter().find(|old| {
+                old.start == word.start
+                    && old.end == word.end
+                    && old.shown == word.shown
+                    && old.text == word.text
+            }) {
+                word.since = old.since;
+            } else {
+                word.since = now;
+            }
+        }
+        // Only what looks converted counts: a word written as its own kana
+        // (a particle, a fragment of a word still being typed) leaves
+        // whatever comes next free to stay kana. Once a character has looked
+        // converted it counts for as long as its reading stands, also when
+        // the draft now writes it in kana.
+        for word in &plan {
+            let differs = word.shown
+                && !word
+                    .text
+                    .chars()
+                    .eq(self.reading[word.start..word.end].iter().copied());
+            for flag in &mut self.converted[word.start..word.end] {
+                *flag |= differs;
+            }
+        }
+        self.shown = plan;
+        self.freeze(now);
+    }
+}
+
+/// The words of a verification after reading position `lock_end`, given the
+/// text that is locked up to there. `None` if the result cannot be laid
+/// over the locked text.
+fn after(words: Vec<Word>, lock_end: usize, locked: &str) -> Option<Vec<Word>> {
+    if lock_end == 0 {
+        return Some(words);
+    }
+    let mut text = String::new();
+    for (index, word) in words.iter().enumerate() {
+        if word.start == lock_end {
+            return Some(words[index..].to_vec());
+        }
+        text.push_str(&word.text);
+        if word.end > lock_end {
+            // A word across the end of the locked text: usable if it only
+            // continues that text.
+            let rest = text.strip_prefix(locked).filter(|rest| !rest.is_empty())?;
+            let mut out = vec![Word {
+                start: lock_end,
+                text: rest.to_string(),
+                ..word.clone()
+            }];
+            out.extend(words[index + 1..].iter().cloned());
+            return Some(out);
+        }
+    }
+    // Nothing beyond what is locked.
+    Some(Vec::new())
+}
+
+/// The words of `path` after reading position `from`, as (start, end, text),
+/// given that the path's text up to there is its first `text_before` bytes.
+/// A word that straddles `from` contributes its remainder. `None` if the
+/// path does not line up with that.
+fn tail_of(
+    path: &Candidate,
+    from: usize,
+    text_before: usize,
+) -> Option<Vec<(usize, usize, String)>> {
+    let mut out = Vec::new();
+    let (mut at, mut bytes) = (0, 0);
+    for segment in &path.segments {
+        let end = at + segment.reading.chars().count();
+        let next = bytes + segment.surface.len();
+        if end > from {
+            if at >= from {
+                if at == from && bytes != text_before {
+                    return None;
+                }
+                out.push((at, end, segment.surface.clone()));
+            } else {
+                let cut = text_before.checked_sub(bytes)?;
+                let rest = segment.surface.get(cut..).filter(|rest| !rest.is_empty())?;
+                out.push((from, end, rest.to_string()));
+            }
+        }
+        at = end;
+        bytes = next;
+    }
+    Some(out)
+}
+
+/// Whether the dictionary lane is sure of `word` (start, end, text of the
+/// best candidate): no other candidate within `margin` of the best writes
+/// that stretch of the reading differently.
+fn is_sure(candidates: &[Candidate], word: &(usize, usize, String), margin: i32) -> bool {
+    let Some(best) = candidates.first() else {
+        return false;
+    };
+    for other in &candidates[1..] {
+        if other.cost.saturating_sub(best.cost) >= margin {
+            break;
+        }
+        let (mut at, mut bytes) = (0, 0);
+        let (mut from, mut to) = (None, None);
+        for segment in &other.segments {
+            if at == word.0 {
+                from = Some(bytes);
+            }
+            at += segment.reading.chars().count();
+            bytes += segment.surface.len();
+            if at == word.1 {
+                to = Some(bytes);
+            }
+        }
+        let same = match (from, to) {
+            (Some(from), Some(to)) if from <= to => other.text.get(from..to) == Some(&word.2),
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}

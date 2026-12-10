@@ -85,6 +85,22 @@ impl Lane {
         self.shared.wake.notify_one();
     }
 
+    /// Asks for `request` to be verified once the request that is running,
+    /// if any, has finished. Replaces a request that has not started, like
+    /// [`Lane::submit`], but interrupts nothing: the running request's
+    /// result still arrives, for a reading that is no longer the newest.
+    ///
+    /// This is for a typist who is faster than the model. With `submit`
+    /// every key throws away the work in progress and no result arrives
+    /// until they pause; with `queue` a result arrives every so often and
+    /// the display policy uses the part of it that still applies.
+    pub fn queue(&self, request: VerifyRequest) {
+        let mut state = self.shared.lock();
+        state.pending = Some(request);
+        drop(state);
+        self.shared.wake.notify_one();
+    }
+
     /// Starts a new composition: drops whatever is queued or running and
     /// forgets what earlier results established.
     pub fn reset(&self) {

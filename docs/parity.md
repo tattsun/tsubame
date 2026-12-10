@@ -144,7 +144,7 @@ convenience.
 | Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M3, M4 |
 | Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M2, M20; G4; A18, A20 |
 | Input by Unicode code point | ❓ | ✅ `U+xxxx` | ❓ | ❌ | P3 | Z `rewriter/unicode_rewriter.cc` |
-| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ engine: converts on every key, and the neural lane is measured that way; Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2 |
+| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ engine core: a display policy decides which words are shown converted and when (by default a word converts when the next one is begun, as the neural lane read it; what the user chose by hand is kept); measured by simulated typing only, **typed with by nobody**, and not yet in the engine host or the protocol. Win shows kana until Space | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
 | Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ❌ only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2 |
 
 Why the top tier: phrase resizing and in-place editing are how a wrong
@@ -273,7 +273,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the engine converts per key already | A5; R1 |
+| Live conversion | ✅ | ❌ | the core has the display policy for it (which words are shown converted, and when), measured by simulated typing; the engine host and the protocol do not carry it yet | A5; R1, R10 |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ | | A18 |
@@ -435,9 +435,11 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    phrases and their candidates from the engine instead of the frontend's
    guesses; Ctrl+Backspace; the secure-input flag. *Depends on:* the
    thread-free client learning version 2.
-5. **The neural lane in the engine host**, with a rule for when a corrected
-   conversion is shown. Until then the installed product does not have the
-   accuracy this project reports. *Depends on:* the host work listed under
+5. **The neural lane in the engine host**, driving the display policy that
+   decides when converted and corrected text is shown (the policy is in the
+   core and measured by simulation; [live-conversion.md](live-conversion.md)
+   lists what the host and the protocol need). Until then the installed
+   product does not have the accuracy this project reports. *Depends on:* the host work listed under
    "Later" in the roadmap; how the 74 MB model is delivered (*decision*).
 6. **Suggestions while typing**, from the user's history and the
    dictionary, picked with Tab, forgotten with Ctrl+Delete. *Depends on:* a
@@ -677,6 +679,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R7 | [learning.md](learning.md) |
 | R8 | Source files under `crates/` and `packaging/`, named in the cell |
 | R9 | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
+| R10 | [live-conversion.md](live-conversion.md) |
 
 ## Keeping this document true
 

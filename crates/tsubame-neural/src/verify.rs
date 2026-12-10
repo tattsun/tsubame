@@ -20,9 +20,11 @@
 //! state with it and never waits for it.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tsubame_core::live::Verification;
 use tsubame_core::{Candidate, Dictionary, Entry, Rewriter, Session};
 
 use crate::admit::{self, Admission};
@@ -56,6 +58,17 @@ pub struct VerifyOptions {
     /// Start from the confirmed part of the previous result when the new
     /// reading continues the previous one.
     pub carry: bool,
+    /// When no path spells what the model wants directly after constraints
+    /// it was just granted, take those constraints back as well (see
+    /// "Dead ends" in the README). Off, only the constraint that failed is
+    /// refused and the half-followed draft stands.
+    pub rollback: bool,
+    /// A dead end is remembered for later keystrokes only if the word it is
+    /// in ends at least this many kana before the end of the reading. Nearer
+    /// the end, the lattice is still growing and the same wish may be
+    /// satisfiable after the next key. 0 remembers every dead end;
+    /// `usize::MAX` none.
+    pub settled_kana: usize,
     /// What to do when the model wants a word the lattice cannot produce.
     pub admission: Admission,
 }
@@ -67,6 +80,8 @@ impl Default for VerifyOptions {
             time_budget: None,
             min_margin: 1.0,
             carry: true,
+            rollback: true,
+            settled_kana: 12,
             admission: Admission::default(),
         }
     }
@@ -84,6 +99,16 @@ pub struct VerifyRequest {
     pub left_context: String,
     /// The reading, in hiragana.
     pub reading: String,
+    /// Text the result must start with: what the display policy will not
+    /// change any more (frozen, or decided by the user). The model's
+    /// objections inside it are passed over, so no forward pass is spent on
+    /// text that cannot move. Empty: nothing is locked. If no conversion of
+    /// the reading starts this way the request is verified as if nothing
+    /// were locked.
+    pub locked: String,
+    /// The time this request may take, overriding
+    /// [`VerifyOptions::time_budget`] when set.
+    pub time_budget: Option<Duration>,
 }
 
 /// How a verification ended.
@@ -158,6 +183,74 @@ impl Verified {
     pub fn changed(&self) -> bool {
         self.candidate.is_some() && self.text() != self.draft
     }
+
+    /// The result as the display policy takes it
+    /// ([`tsubame_core::live::Live::verified`]). `None` if there is nothing
+    /// to show for it: it was cancelled, skipped or failed.
+    pub fn verification(&self) -> Option<Verification<'_>> {
+        let candidate = self.candidate.as_ref()?;
+        let complete = match self.status {
+            Status::Agreed | Status::Unresolved => true,
+            Status::LimitReached => false,
+            Status::Skipped | Status::Cancelled | Status::Failed(_) => return None,
+        };
+        Some(Verification {
+            revision: self.revision,
+            reading: &self.reading,
+            words: &candidate.segments,
+            confirmed: self.confirmed,
+            complete,
+        })
+    }
+
+    /// Adds the words this result admitted to `session`, so that the
+    /// keystroke path's own session can write the result. Only words that
+    /// still lie over the same characters of the session's reading are
+    /// added; returns how many were.
+    pub fn admit_into(&self, session: &mut Session) -> usize {
+        let reading: Vec<char> = session.reading().chars().collect();
+        let mut added = 0;
+        for word in &self.admitted {
+            let same = reading
+                .get(word.start..word.end)
+                .is_some_and(|chars| chars.iter().copied().eq(word.reading.chars()));
+            if same && session.add_word(word.start, word.end, &word.surface, word.class) {
+                added += 1;
+            }
+        }
+        added
+    }
+}
+
+/// Where a [`Verifier`] reads the time from: by default the system's
+/// monotonic clock. Simulations and tests put their own in, so that a time
+/// budget behaves the same on every machine.
+#[derive(Clone)]
+pub struct Clock(Arc<dyn Fn() -> Duration + Send + Sync>);
+
+impl Clock {
+    /// A clock that reports whatever `now` returns: the time since any
+    /// fixed moment.
+    pub fn new(now: impl Fn() -> Duration + Send + Sync + 'static) -> Clock {
+        Clock(Arc::new(now))
+    }
+
+    fn now(&self) -> Duration {
+        (self.0)()
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        let origin = Instant::now();
+        Clock::new(move || origin.elapsed())
+    }
+}
+
+impl fmt::Debug for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Clock")
+    }
 }
 
 /// What the previous request established, to start the next one from.
@@ -171,12 +264,6 @@ struct Carry {
     /// [`Verifier::verify`].
     rejected: HashSet<String>,
 }
-
-/// A dead end is remembered for later keystrokes only if the word it is in
-/// ends at least this many kana before the end of the reading. Nearer the
-/// end, the lattice is still growing and the same wish may be satisfiable
-/// after the next key.
-const SETTLED_KANA: usize = 12;
 
 /// Characters of reading covered by the draft's words up to and including
 /// the one that contains byte `at` of its text.
@@ -212,6 +299,7 @@ pub struct Verifier<S> {
     scorer: S,
     options: VerifyOptions,
     carry: Option<Carry>,
+    clock: Clock,
 }
 
 impl<S: Scorer> Verifier<S> {
@@ -221,7 +309,14 @@ impl<S: Scorer> Verifier<S> {
             scorer,
             options,
             carry: None,
+            clock: Clock::default(),
         }
+    }
+
+    /// Makes time budgets run on `clock` instead of the system's.
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn options(&self) -> &VerifyOptions {
@@ -291,7 +386,8 @@ impl<S: Scorer> Verifier<S> {
 
     /// Verifies the conversion of `request.reading`.
     pub fn verify(&mut self, request: &VerifyRequest) -> Verified {
-        let started = Instant::now();
+        let started = self.clock.now();
+        let time_budget = request.time_budget.or(self.options.time_budget);
         // A search for a text with digits in it is offered the numbers the
         // reading spells (`45` for `よんじゅうご`), unless the options say
         // that every result is to be made of dictionary words.
@@ -324,15 +420,33 @@ impl<S: Scorer> Verifier<S> {
             return result;
         };
 
+        // Start from what the previous request established, unless that
+        // contradicts what is locked: then from the locked text alone.
         let carried = self.carried_prefix(&request.left_context, &request.reading);
-        let mut draft = if carried.is_empty() {
-            sync_draft
+        let start = if carried.starts_with(&request.locked) {
+            carried
         } else {
-            self.session
-                .candidates_with_prefix(&carried, 1)
-                .pop()
-                .unwrap_or(sync_draft)
+            request.locked.clone()
         };
+        let mut locked = request.locked.len();
+        let mut draft = None;
+        if !start.is_empty() {
+            draft = self.session.candidates_with_prefix(&start, 1).pop();
+        }
+        if draft.is_none() && locked > 0 && start != request.locked {
+            draft = self
+                .session
+                .candidates_with_prefix(&request.locked, 1)
+                .pop();
+        }
+        let mut draft = draft.unwrap_or_else(|| {
+            // Nothing starts with what was carried or locked.
+            locked = 0;
+            sync_draft
+        });
+        if !draft.text.starts_with(&request.locked) {
+            locked = 0;
+        }
 
         // Constraints that are not to be tried (again): the lattice cannot
         // satisfy them, or following them led to a dead end. They are kept
@@ -372,10 +486,9 @@ impl<S: Scorer> Verifier<S> {
             let disagreements = match pending.take() {
                 Some(remaining) => remaining,
                 None => {
-                    let out_of_time = self
-                        .options
-                        .time_budget
-                        .is_some_and(|budget| result.passes > 0 && started.elapsed() >= budget);
+                    let out_of_time = time_budget.is_some_and(|budget| {
+                        result.passes > 0 && self.clock.now().saturating_sub(started) >= budget
+                    });
                     if result.passes as usize >= limit || out_of_time {
                         break;
                     }
@@ -398,7 +511,8 @@ impl<S: Scorer> Verifier<S> {
             };
 
             for (index, disagreement) in disagreements.iter().enumerate() {
-                if disagreement.margin < self.options.min_margin {
+                // Locked text cannot move, whatever the model thinks of it.
+                if disagreement.margin < self.options.min_margin || disagreement.at < locked {
                     continue;
                 }
                 let mut constraint = draft.text[..disagreement.at].to_string();
@@ -429,13 +543,19 @@ impl<S: Scorer> Verifier<S> {
                 let mut origin = disagreement.at;
                 let mut chain = 0;
                 for step in steps.iter().rev() {
-                    if step.constraint.len() != origin {
+                    if !self.options.rollback || step.constraint.len() != origin {
                         break;
                     }
                     origin = step.at;
                     chain += 1;
                 }
-                if reading_through(&draft, disagreement.at) + SETTLED_KANA <= reading_len {
+                let settled_kana = self.options.settled_kana;
+                let is_settled = |draft: &Candidate, at: usize| {
+                    reading_through(draft, at)
+                        .checked_add(settled_kana)
+                        .is_some_and(|end| end <= reading_len)
+                };
+                if is_settled(&draft, disagreement.at) {
                     settled.insert(constraint.clone());
                 }
                 let mut target = (draft.clone(), disagreement.at);
@@ -446,7 +566,7 @@ impl<S: Scorer> Verifier<S> {
                     let step = steps.drain(first..).next().expect("chain is not empty");
                     draft = step.before;
                     confirmed = step.confirmed_before;
-                    if reading_through(&draft, step.at) + SETTLED_KANA <= reading_len {
+                    if is_settled(&draft, step.at) {
                         settled.insert(step.constraint.clone());
                     }
                     target = (draft.clone(), step.at);
