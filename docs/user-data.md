@@ -175,7 +175,7 @@ settings the same way.
 | Name | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
-| `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. Kept in `keys.tsv`. |
+| `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes

@@ -498,8 +498,14 @@ Everything else, the mode keys included, is in the key table
 templates; it was read by the AI model that wrote this, and nobody has
 pressed these keys on Microsoft IME to compare. Not told apart: Shift or Ctrl
 held with the ImeOn and ImeOff keys of newer keyboards (they arrive as the
-same key). Whether Windows still toggles Caps Lock when Ctrl+Caps Lock is
-consumed is up to the keyboard driver; the CI probe notes what it sees.
+same key). Ctrl+Caps Lock is two things depending on the keyboard layout:
+on the CI runner, whose layout is the Japanese one (`0x04110411`), it
+reached the text service not as Caps Lock but as a mode key with Ctrl still
+held (the ひらがな key, by elimination: until such keys were looked up
+without their modifiers, [below](#key-tables), the press went to the
+application and the mode stayed where it was), and Caps Lock was not
+toggled. With a layout that delivers Caps Lock itself, the table's `Ctrl
+CapsLock` line does it; nobody has tried such a layout.
 
 **The starting mode: what the thread's compartments say; direct input if
 they say nothing.** The first milestone switched to Japanese input every
@@ -553,6 +559,17 @@ binding of that key at that stage, or adds one. `tsubame keys import FILE`
 reads a file (a Google Japanese Input export, or a few lines written by
 hand), lists the lines it leaves out and why, and stores it in the host;
 `--complete` lays it over no preset, for an export that says everything.
+
+**The mode keys have no modifiers.** A Japanese keyboard layout makes some
+key combinations into the mode keys themselves, and the modifier is still
+held when the key arrives: Shift with the カタカナ/ひらがな key arrives as
+`VK_DBE_KATAKANA` with Shift down, and on the CI runner Ctrl+Caps Lock
+arrived as a mode key with Ctrl down. So `Hiragana`, `Katakana` and `Eisu` are
+looked up without Shift, Ctrl or Alt, whatever is held, and a table line
+that names a modifier with one of them (`Ctrl Hiragana`) means the key
+alone. Google Japanese Input does the same: its Windows key handling clears
+the modifiers of these keys (`ClearModifyerKeyIfNeeded` in Mozc's
+`win32/base/keyevent_handler.cc`, read by the AI model that wrote this).
 
 **How the text service gets it.** The engine host keeps the setting; the
 DLL reads no file. It asks the host (`GET_SETTING`, protocol version 4) when
@@ -1002,8 +1019,9 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   compartment then holds Microsoft IME's value for it (0x1B, 0x18, 0x19),
   and typing in it commits ネコ, ｏｋ, ねこ; 英数 from hiragana is direct
   input; an application writing 0x13 into the compartment gets half-width
-  katakana (ﾈｺ); Ctrl+Caps Lock gives hiragana. Whether Windows toggled
-  Caps Lock under that key is written down, not checked. The keys are sent
+  katakana (ﾈｺ); Ctrl+Caps Lock gives hiragana, and of the keys pressed
+  only Ctrl reaches the window. Whether Windows toggled Caps Lock under
+  that key is written down, not checked (on the runner it did not). The keys are sent
   as the virtual-key codes in Windows' headers (`VK_DBE_KATAKANA`,
   `VK_DBE_HIRAGANA`, `VK_DBE_ALPHANUMERIC`, `VK_NONCONVERT`); which code a
   real Japanese keyboard sends for which key and Shift state was not
