@@ -14,13 +14,13 @@ Contents
   4. Rust crates compiled into tsubame binaries
   5. llama.cpp and ggml (compiled into binaries built with the neural lane)
   6. zenz-v3.2-small (the neural lane's default model)
-  7. Japan Post postal code data (optional: postal code to address)
+  7. Japan Post postal code data (in the default dictionary: postal code to
+     address)
 
 Nothing in sections 1 to 3 and 5 to 7 is stored in this repository. Sections 1
-to 3 are downloaded by scripts/fetch-data.sh, at pinned upstream commits or as
-a pinned release archive, with SHA-256 checks; section 7 by the same script
-when it is asked to (`--postal`); sections 5 and 6 likewise by
-scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
+to 3 and 7 are downloaded by scripts/fetch-data.sh, at pinned upstream commits
+or as a pinned release archive, with SHA-256 checks; sections 5 and 6 likewise
+by scripts/fetch-llama.sh and scripts/fetch-model.sh. The small dictionaries and corpus
 fragments used by the test suite (crates/tsubame-core/src/testutil.rs,
 crates/tsubame-core/tests/fixtures, and the tests of crates/tsubame-cli) were
 written for tsubame and are not derived from any of the data below.
@@ -506,11 +506,19 @@ Fetched:  from https://github.com/hiroyuki-komatsu/japanpost_zipcode at commit
           pinned. The archive at that commit was compared with the one on
           Japan Post's site on 2026-12-10 and was byte for byte the same. The
           mirror has no license file of its own; it adds nothing to the data.
-Used for: Optional. `scripts/fetch-data.sh --postal` downloads it, and
-          `tsubame dict build --postal` compiles the code, the prefecture,
-          the municipality and the town of each row into the dictionary, so
-          that a typed postal code offers its address. A dictionary built
-          without `--postal`, which is the default, contains none of it.
+Used for: Part of the default dictionary. `scripts/fetch-data.sh` downloads
+          it with the other data, and `tsubame dict build` compiles the code,
+          the prefecture, the municipality and the town of each row into the
+          dictionary, so that a typed postal code offers its address. The
+          dictionary in the Windows package contains it. The edition is
+          recorded in the dictionary (`postal_edition` in `tsubame dict
+          info`). `scripts/fetch-data.sh --no-postal` and `tsubame dict build
+          --no-postal` leave the data out, and a dictionary built that way
+          contains none of it.
+Changes:  What the town column holds that is not a town's name is dropped
+          (`以下に掲載がない場合`, `…一円`, descriptions in parentheses,
+          ranges of 地割), rows that become equal by that are kept once, and
+          the columns of kana and of flags are not used.
 
 Japan Post does not publish this data under a named license. What it says is
 one paragraph in the file's description
@@ -531,7 +539,12 @@ retrieved 2026-12-10) reserve the rights in everything on the site and do not
 allow copying, altering or distributing its content beyond private use without
 the company's consent; they also say that where a site of the company has
 terms of its own, those take precedence (「個別規約が優先します」). tsubame
-relies on the paragraph above as the specific statement for this data. No page
-says in so many words which of the two applies to it, which is one reason the
-data is optional and not part of the default dictionary. This was a reading of
-the pages by an AI model, not legal advice.
+relies on the paragraph above as the specific statement for this data, as
+Mozc does, which builds its dictionary from the same file. No page says in so
+many words which of the two applies to it; the project's owner decided to
+include the data in the default dictionary knowing that. This was a reading
+of the pages by an AI model, not legal advice.
+
+The data is one monthly edition and nothing in tsubame updates it: an
+address that Japan Post has changed since stays as it was in the dictionary
+until a newer one is built.

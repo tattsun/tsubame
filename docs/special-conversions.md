@@ -132,14 +132,34 @@ digits; a result that is not a finite number is not offered.
 
 ### Postal codes
 
-Triggered by seven digits, with or without a hyphen (`100-0001`, `1000001`,
-`100ー0001`), **in a dictionary built with postal codes** (see
-[Data](#data)). The default dictionary has none.
+Triggered by a postal code typed with its hyphen: three digits, a hyphen,
+four digits (`100-0001`). The hyphen may be any of `-`, `ー`, `－`, `−` and
+`‐`, because a keyboard in kana input gives `ー` for that key. The default
+dictionary contains the codes (see [Data](#data)); in one built with
+`--no-postal` nothing is offered.
 
 ```text
 100-0001    100-0001  東京都千代田区千代田  〒100-0001 東京都千代田区千代田
-4520961     4520961  愛知県清須市春日明河原  愛知県清須市春日一番割  …
+452-0961    452-0961  愛知県清須市春日明河原  愛知県清須市春日一番割  …
+1000001     1000001  １０００００１  1,000,001  …
 ```
+
+**Seven digits without a hyphen are a number**, and get a number's forms and
+no address. That is what Google Japanese Input does: Mozc's dictionary build
+writes each code's reading as `XXX-XXXX`
+(`src/dictionary/gen_zip_code_seed.py`), so only the hyphenated code
+converts. For Microsoft IME no statement by Microsoft was found. Two PC
+makers' support pages only say "type the postal code"
+([HP](https://jp.ext.hp.com/v-ivr/common/os-howto/faq/116/),
+[Fujitsu](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4003-8683));
+a 2026 [article](https://digital-dive.com/column/4351/) says to type the
+hyphen and that `1000001` "may not be converted to an address"; another
+[2026 article](https://way2se.ringtrees.com/20260114-01/) says to try both.
+An AI model read these pages; nobody on this project has typed a postal code
+into Microsoft IME. So the rule matches Google Japanese Input for certain and
+Microsoft IME as far as those pages go, and it means that a price or a count
+of seven digits is not followed by an address that happens to have that
+code, which mattered more once the codes were in everybody's dictionary.
 
 A code that covers several towns offers each. Japan Post's notes in the town
 column (`以下に掲載がない場合`, `（次のビルを除く）`, ranges of 地割) are left
@@ -283,14 +303,22 @@ is not something the model gets to correct.
 | --- | --- | --- | --- |
 | Number forms, dates, eras, calculator, 192 symbol readings | written for tsubame, part of the program | always | — |
 | Symbols, 顔文字, emoji by reading | Mozc's `symbol.tsv`, `emoticon.tsv`, `emoji_data.tsv` at the pinned commit | yes | 267 KiB (6,261 readings) |
-| Postal codes | Japan Post's `utf_ken_all.csv`, edition of 2026-11-30 | **no**: `scripts/fetch-data.sh --postal`, then `tsubame dict build --postal` | 2.5 MiB (124,190 rows) |
+| Postal codes | Japan Post's `utf_ken_all.csv`, edition of 2026-11-30 | yes | 2.5 MiB (124,190 rows) |
 
-Both tables are optional sections of the dictionary file; a dictionary without
-them works, and `tsubame dict build --no-special` leaves the first one out.
+Both tables are optional sections of the dictionary file, and a dictionary
+without them works: `tsubame dict build --no-special` leaves the first one
+out and `--no-postal` the second. `scripts/fetch-data.sh` downloads the
+postal file with everything else (`--no-postal` skips it), `dict build` finds
+it next to Mozc's data (`--postal <FILE>` names another), and the CI
+benchmarks and the Windows package are built with it. With both tables the
+default dictionary is 59.2 MiB; it was 56.4 MiB before this stage existed.
 `tsubame dict info` shows what a file contains. Licences and notices are in
 [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (sections 1 and 7).
 
-**Why postal codes are not in the default dictionary.**
+**Postal codes are in the default dictionary by the owner's decision**
+(Mozc ships the same data, 2.5 MiB does not matter, and a postal code that
+converts without a special build is worth more than either concern below).
+What a user or a packager should know about this data:
 
 * *Terms.* Japan Post does not publish the file under a named licence. Its
   description of the file says, under 「使用・再配布・移植・改良について」:
@@ -299,18 +327,23 @@ them works, and `tsubame dict build --no-special` leaves the first one out.
   not assert copyright; you are free to distribute it). The site's general
   terms reserve all rights and forbid redistribution without consent, and say
   that a site's own terms take precedence where it has them; no page says in
-  so many words which applies to this file. Mozc and many others rely on the
-  statement, and so does this option, but that is a judgement and it is the
-  owner's to make. `THIRD_PARTY_NOTICES` quotes both.
-* *Staleness.* Japan Post replaces the file every month. tsubame has no
-  update mechanism and the engine never uses the network, so a dictionary
-  holds the edition it was built from until somebody builds another. The
-  fetch script pins one edition (through a mirror that keeps each edition
+  so many words which applies to this file. tsubame relies on the statement,
+  as Mozc and many others do. `THIRD_PARTY_NOTICES` quotes both, and a
+  dictionary that contains the data should be distributed with that file.
+* *Staleness.* Japan Post replaces the file every month: municipalities
+  merge, towns are renamed, codes are added and withdrawn. **tsubame has no
+  way to update a dictionary**, and the engine never uses the network, so a
+  dictionary holds the edition it was built from until somebody builds
+  another, and an installed one gets older every month without saying so.
+  The fetch script pins one edition (through a mirror that keeps each edition
   under version control, because Japan Post's own address always serves the
   latest); moving to a newer one is a change of a commit and two checksums in
-  the script. The build command that the script prints records the edition in
-  the dictionary (`postal_edition` in `tsubame dict info`).
-* *Size.* 2.5 MiB on a 56.6 MiB dictionary.
+  the script. The build records the edition in the dictionary's notes
+  (`postal_edition=2026-11-30` in `tsubame dict info`), which is the only
+  place a user can see how old the addresses are. How a newer dictionary
+  reaches an installed tsubame is not designed; it is the same question as
+  for the main dictionary and the neural model.
+* *Size.* 2.5 MiB of 59.2 MiB.
 
 ## What was measured
 
@@ -352,6 +385,30 @@ stage. A list of ten candidates costs about 5 µs more at the median when the
 stage has nothing to add, and about 17 µs more when it does; the tables are
 in the [README](../README.md#latency-of-a-candidate-list-with-special-conversions).
 
+## Weak points of this design
+
+Written by the AI model that built the stage, so that the next person to
+change it knows where it is thin.
+
+* **The placement constants are not measured.** Three listed words before a
+  date, six before emoji and eight candidates per kind were chosen by reading
+  lists. There is no data on which special candidate a person wanted, and no
+  person has used these lists in an application.
+* **Rule 4 is blunt.** `きょうは100えん` gets no number forms in its own list
+  and depends on the phrase's list, which needs phrase editing that no person
+  has used either.
+* **Digits are handled in two places.** The core offers them and the neural
+  lane's verifier guards them. The two guards came from two regressions on
+  the KNB dev set; a reading that needs a third would not show on that set.
+* **Special words are a second kind of word in the lattice.** The
+  unconstrained search must never see them and learning has to step around
+  them; both are held by tests, not by the types.
+* **Postal codes age.** The dictionary carries one month's edition and
+  nothing replaces it (see [Data](#data)).
+* **The name.** "Rewriting" here means adding candidates to a list, after
+  Mozc's word for it, while [live-conversion.md](live-conversion.md) uses
+  "rewrite" for a change of what is displayed while typing.
+
 ## What is left out
 
 | Not done | Why |
@@ -364,7 +421,10 @@ in the [README](../README.md#latency-of-a-candidate-list-with-special-conversion
 | Dates anywhere but as a whole reading or phrase (`きょうのよてい` in one list) | Rule 5, for the same reason as rule 4. |
 | Superscript and subscript digits, Roman numerals above 12, circled numbers above 50 | Rare; the characters for some do not exist. |
 | The codes of large offices (大口事業所個別番号) | Japan Post publishes that file in Shift_JIS only; reading it needs a decoder the project does not have. |
+| Seven digits without a hyphen as a postal code (`1000001`) | Deliberate: see [Postal codes](#postal-codes). Google Japanese Input does not convert them either. |
+| The first three or five digits of a code giving the municipality | A [2008 article](https://atmarkit.itmedia.co.jp/fwin2k/win2ktips/1043imezipdic/imezipdic.html) says Microsoft IME's postal dictionary converts three, five and seven digits, and a [2016 question](https://learn.microsoft.com/ja-jp/answers/questions/4928991/ime) on Microsoft's forum describes three digits giving the city. Not checked on a current version, and not written: Japan Post's file has no rows for shorter codes, so they would have to be derived. |
 | Address → postal code | Not written. |
+| Bringing a newer edition of the postal codes to an installed tsubame | No update mechanism exists for any of tsubame's data. See [Data](#data). |
 | Emoji newer than Emoji 16.0; skin tones; an `えもじ` list of all emoji | See [Emoji](#emoji). A list of two thousand candidates is not a usable picker. |
 | Notes beside candidates (`大字`, `令和`, the name of a symbol) | A candidate has no field for a note; the candidate window would need one too. |
 | Katakana word → English spelling, single-kanji lists, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |

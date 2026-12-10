@@ -74,8 +74,9 @@ in the tables):
 6. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
    number does not offer digits, and there are no emoji.~~ The engine now
    offers these ([special-conversions.md](special-conversions.md)); nobody
-   has used them in an application yet. Postal codes need a dictionary built
-   with them, and candidates carry no notes.
+   has used them in an application yet. A postal code needs its hyphen, the
+   addresses are one month's edition that nothing updates, and candidates
+   carry no notes.
 7. The conversion itself is the dictionary lane's: the neural lane, which is
    where tsubame's measured accuracy comes from, is not in the engine host.
 8. There is no settings screen and no window for adding a word.
@@ -197,7 +198,7 @@ frontend shows as they are. No person has looked at them there.
 | Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ✅ engine: a built-in table of 192 readings, and Mozc's table when the dictionary is built with it (the default). No symbol tab or picker | — | m5; Z `data/symbol/symbol.tsv`; A12; R9, R10, R8 `romaji_default.tsv` |
 | Emoji by reading | ✅ sec.; and the Windows emoji panel (Windows key + .) | ✅ off by default in the source's configuration; `えもじ` lists them | ✅ | ◐ engine: by reading from Mozc's table, up to Emoji 16.0, after six ordinary candidates; no skin tones, no `えもじ` list. Whether the candidate window draws them has not been looked at. The Windows panel belongs to Windows; whether it works while tsubame is selected has not been tried | P3 | m5, M1; Z `rewriter/emoji_rewriter.cc`; A17; R9, R10 |
 | 顔文字 by reading (`かお`) | ✅ sec. | ✅ | ❓ a 2018 article only | ✅ engine: `かお`, `かおもじ`, and the readings of Mozc's table | — | m5; Z `rewriter/emoticon_rewriter.cc`; a2; R9, R10 |
-| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ◐ engine, **only in a dictionary built with `--postal`**, which the default one is not (Japan Post's terms and monthly changes: see R10). No codes of large offices; nothing updates the data | P2 | m6, m7; Z `rewriter/zipcode_rewriter.cc`; a2; R9, R10 |
+| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ◐ engine, in the default dictionary: a code typed with its hyphen (`100-0001`) offers its address directly after the first candidate; seven digits without a hyphen are a number, as in Google Japanese Input (for Microsoft IME, ❓: see R10). The data is Japan Post's edition of 2026-11-30 and **nothing updates it**. No codes of large offices; no conversion of three or five digits; no address → code | P2 | m6, m7; Z `rewriter/zipcode_rewriter.cc`; a2; R9, R10 |
 | Katakana word → English spelling (`ぐーぐる` → `Google`) | ❓ | ✅ | ❓ | ❌ | P3 | G1 (166765); R9 |
 | Calculator (`1+1=` → `2`) | ❌ sec.: described as Google's alone | ✅ | ❓ nothing found | ✅ engine: `+ - * / ^`, parentheses, decimals | — | m5; Z `rewriter/calculator_rewriter.cc`; R9, R10 |
 | Names of people and places | ❓ | ◐ name and place word classes; a place list | ◐ uses the user's Contacts | ◐ what the Mozc open-source dictionary has | P3 | Z `data/dictionary_manual/places.tsv`; A10; R9 |
@@ -458,10 +459,12 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    the TSF reconversion function; item 4.
 8. **Candidate rewriting: numbers, dates, symbols, emoji, postal codes.**
    Built in the engine ([special-conversions.md](special-conversions.md)).
-   What remains: a person looking at these lists in an application; a
-   *decision* on whether the default dictionary should carry postal codes
-   (Japan Post's terms, and data that goes stale without an updater); notes
-   beside candidates; the rows of §4 that are still ❌.
+   What remains: a person looking at these lists in an application; a way
+   for a newer edition of the postal codes to reach an installed tsubame
+   (the default dictionary carries them since the owner decided so, and
+   Japan Post changes them every month; this is one case of the question of
+   how any dictionary or model update reaches users); notes beside
+   candidates; the rows of §4 that are still ❌.
 9. **Settings screen and dictionary windows**, opened from the indicator's
    menu: options, adding a word, the dictionary tool, learning on/off/clear,
    private mode; and import of a Microsoft IME export (Shift-JIS, its

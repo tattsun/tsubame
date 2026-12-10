@@ -89,7 +89,7 @@ presets and the measurements. It is not wired into the engine host yet.
 | `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
 | `docs/user-data.md`, `docs/learning.md` | The user dictionary and the learning data: where they live, who can read them, how to delete them; what is learned from commits and how that was measured. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
-| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums; with `--postal`, Japan Post's postal code file too. |
+| `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, and Japan Post's postal code file at a pinned edition, with checksums. |
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `docs/live-conversion.md` | Live conversion: what is shown while the user types and when it may change. The rules, the settings and presets, how they were measured, what is open. |
@@ -128,10 +128,12 @@ installed automatically by rustup; the minimum supported version is 1.88),
 plus `bash` and `curl` for the data script.
 
 ```sh
-# 1. Download Mozc's dictionary data and AJIMEE-Bench (about 100 MB, checksummed).
+# 1. Download Mozc's dictionary data, Japan Post's postal codes and AJIMEE-Bench
+#    (about 115 MB, checksummed).
 scripts/fetch-data.sh
 
-# 2. Compile the dictionary (a few seconds; writes data/tsubame.dic, about 56 MB).
+# 2. Compile the dictionary (a few seconds; writes data/tsubame.dic, about 59 MB).
+#    Postal codes are found in data/postal and included; --no-postal leaves them out.
 cargo run --release -p tsubame-cli -- dict build --mozc data/mozc --output data/tsubame.dic
 
 # 3. Convert something.
@@ -835,8 +837,10 @@ The full layout is documented in
 [`dict/mod.rs`](crates/tsubame-core/src/dict/mod.rs).
 
 For the Mozc dictionary (1.22M entries after dropping exact duplicates, 744k
-readings, 2672 context classes) the file is 56 MiB: 17.5 MiB trie, 11.6 MiB
-entries, 13.7 MiB surface strings, 13.6 MiB connection matrix. The format
+readings, 2672 context classes) the file is 59 MiB: 17.5 MiB trie, 11.6 MiB
+entries, 13.7 MiB surface strings, 13.6 MiB connection matrix, and 2.8 MiB of
+tables for special conversions (0.3 MiB of symbols, 顔文字 and emoji, 2.5 MiB
+of postal codes). The format
 favours simplicity and lookup speed over size; a succinct trie and a
 compressed matrix could roughly halve it.
 
@@ -890,8 +894,8 @@ stage runs after the search and adds what a dictionary cannot hold: the other
 ways to write a number (`100円`, `１００円`, `百円`, `壱百円`), today's date and
 the time (`きょう`, `あした`, `いま`, `げつようび`; the core is handed a clock
 and never asks the operating system itself), era years, the answer to a
-calculation, symbols, 顔文字 and emoji by reading, and, in a dictionary built
-with them, addresses for postal codes. The stage never changes the first
+calculation, symbols, 顔文字 and emoji by reading, and the address for a
+postal code typed with its hyphen (`100-0001`). The stage never changes the first
 candidate and never reorders or drops what the search found; it only decides
 between which two ordinary candidates each addition goes. So that such a
 candidate can be committed and learned like any other, the stage can also
@@ -1103,13 +1107,15 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
 * **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
   from which `tsubame bench derive` builds the larger evaluation set.
 
-Only when asked (`scripts/fetch-data.sh --postal`), it also fetches **Japan
-Post's postal code file**, which `tsubame dict build --postal` compiles into
-the dictionary (2.5 MiB more) so that a postal code offers its address. It is
-not in the default dictionary: Japan Post says of this data that it does not
-assert copyright and that it may be distributed freely, but publishes it
-under no named license, and the file changes every month while tsubame has
-no way to update a dictionary. Both points are set out in
+It also fetches **Japan Post's postal code file** (`utf_ken_all.csv`, the
+edition of 2026-11-30), which `tsubame dict build` compiles into the
+dictionary (2.5 MiB) so that a postal code offers its address;
+`--no-postal` on either command leaves it out. Japan Post publishes this
+data under no named license; it says that it does not assert copyright in it
+and that it may be distributed freely, and tsubame relies on that statement
+as Mozc does. The file changes every month and **tsubame has no way to
+update a dictionary**, so the addresses are those of the edition that was
+built in, which `tsubame dict info` shows. Both points are set out in
 [`docs/special-conversions.md`](docs/special-conversions.md#data).
 
 For the neural lane, two more scripts fetch:
