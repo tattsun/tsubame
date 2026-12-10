@@ -397,6 +397,43 @@ An earlier version, which drew the list again at every key, was 0.5 to
 0.8 ms slower per key on the same runner. No person has typed with it to
 say whether any of this can be felt.
 
+**Where the time goes.** The probe's timers split the second repetition
+of the latest pair: 582 keys, 273 of them showing the list. Each row is
+that repetition's total, this change minus main:
+
+| Part | Extra per repetition | Per key, on average |
+|---|---|---|
+| All key handling (`key_down`) | 134 ms | 0.23 ms |
+| Moving and showing the list window (`SetWindowPos`), 211 times at 279 µs | 51 ms | 0.09 ms |
+| Measuring the entries for the window's size, 211 times at 83 µs | 13 ms | 0.02 ms |
+| Edit sessions apart from the window: the composition's rectangle (`GetTextExt`) at every key with the list, and about 160 read-only sessions that place the list again after the application lays the text out | 51 ms | 0.09 ms |
+| The state machine | 10 ms | 0.02 ms |
+
+90 of the 301 showings found the list unchanged and skipped. A key that
+shows the list pays about 0.4 ms, which is the window and the rectangle;
+a key that does not show it pays only the state machine's part. The edit sessions' time is
+counted wherever they ran. The rows add up to nearly all of `key_down`'s
+difference, so most of them ran inside the key's handling.
+
+Most of it could move off the key's path, without a thread:
+
+* **The window** (the first two rows): the key's edit session would only
+  note what to show. A timer message on the list's own window would then
+  measure and move it. Windows delivers timer messages after pending keys
+  and after the application has painted, so the composition appears first
+  and a burst of keys is drawn once. The list would appear a moment after
+  the composition, and under fast typing after the burst.
+* **The rectangle** (the third row): it can only be read inside an edit
+  session. The key's session could skip it while only suggestions are
+  shown, and the timer could ask for an asynchronous read-only session that
+  also replaces the one after each layout change. The candidate window of a
+  conversion would stay as it is.
+* **Smaller steps:** no `SetWindowPos` when the window is already visible,
+  at the same place and size (only a repaint), and a window that does not
+  narrow while the same composition grows.
+
+None of this is built or measured. See [Not built](#not-built).
+
 ### Quality: is what the user wants in the list?
 
 `tsubame bench suggest` uses the dev half of the KNB corpus
@@ -484,6 +521,10 @@ What this measure cannot tell:
 * **Presentation mode**, which hides suggestions for a while without
   changing the setting.
 * **An × button** on an entry. Only Ctrl+Delete removes one.
+* **Drawing the list after the key.** The list window is measured and
+  moved inside the key's handling, which costs a key that shows the list
+  about 0.4 ms on the Windows CI runner. How to move it off the key's
+  path is under [Where the time goes](#speed-does-it-slow-a-key-press).
 * **The settings window.** It is planned separately. Until then the
   settings are changed from the command line.
 
