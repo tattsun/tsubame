@@ -1,0 +1,25 @@
+[package]
+name = "tsubame-neural"
+description = "Neural verification lane of the tsubame Japanese input method: a small local model checks the dictionary lane's draft and corrects it through prefix constraints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Compiles the pinned llama.cpp (C/C++, needs CMake and a C++17 compiler; see
+# README.md in this crate) and enables `LlamaScorer`. Without this feature
+# the crate is pure Rust: the verification loop, the prompt formats, the
+# model manifest and the scripted scorer used in tests.
+llama = []
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+
+[lints]
+workspace = true

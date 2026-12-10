@@ -445,6 +445,85 @@ fn readings_beyond_the_limit_pass_through() {
 }
 
 #[test]
+fn added_words_join_the_lattice() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    session.set_reading("きょうはいいてんきですね");
+    assert_eq!(session.best().unwrap().text, "今日はいい天気ですね");
+    assert!(
+        session
+            .candidates_with_prefix("今日は良い転帰", 1)
+            .is_empty()
+    );
+
+    // Borrow the class of an existing noun reading.
+    let noun = dict.entry(dict.lookup("てんき").start);
+    let cheap = crate::Entry { cost: 100, ..noun };
+    assert!(session.add_word(6, 9, "転帰", cheap));
+    // Cheap enough to win, and reachable through a constraint.
+    let best = session.best().unwrap();
+    assert_eq!(best.text, "今日はいい転帰ですね");
+    let word = best.segments.iter().find(|s| s.surface == "転帰").unwrap();
+    assert_eq!((word.reading.as_str(), word.known), ("てんき", false));
+    assert_eq!(
+        session.candidates_with_prefix("今日は良い転帰", 1)[0].text,
+        "今日は良い転帰ですね"
+    );
+    assert!(
+        session
+            .candidates(10)
+            .iter()
+            .any(|c| c.text == "今日はいい天気ですね")
+    );
+    // The result is still an exact search over the enlarged lattice.
+    let expensive = crate::Entry {
+        cost: 30000,
+        ..noun
+    };
+    assert!(session.add_word(0, 3, "卿", expensive));
+    assert_eq!(session.best().unwrap().text, "今日はいい転帰ですね");
+    assert_eq!(
+        session.candidates_with_prefix("卿", 1)[0].text,
+        "卿はいい転帰ですね"
+    );
+
+    // Typing on keeps the word; changing the reading under it drops it.
+    session.set_reading("きょうはいいてんきですねえ");
+    assert!(session.best().unwrap().text.starts_with("今日はいい転帰"));
+    session.set_reading("きょうはいいてんきですね");
+    assert_eq!(session.best().unwrap().text, "今日はいい転帰ですね");
+    session.set_reading("きょうはいいてん");
+    session.set_reading("きょうはいいてんきですね");
+    assert_eq!(session.best().unwrap().text, "今日はいい天気ですね");
+    session.clear();
+    session.set_reading("きょうは");
+    assert!(session.candidates_with_prefix("卿", 1).is_empty());
+}
+
+#[test]
+fn added_words_are_validated() {
+    let dict = mini_dict();
+    let mut session = Session::new(Arc::clone(&dict));
+    session.set_reading("きょうは");
+    let noun = dict.entry(dict.lookup("きょう").start);
+    assert!(!session.add_word(2, 2, "x", noun));
+    assert!(!session.add_word(3, 2, "x", noun));
+    assert!(!session.add_word(0, 5, "x", noun));
+    assert!(!session.add_word(0, 3, "", noun));
+    let bad = crate::Entry {
+        left_id: 999,
+        ..noun
+    };
+    assert!(!session.add_word(0, 3, "x", bad));
+    assert_eq!(session.best().unwrap().text, "今日は");
+    // Adding the same word twice is one word.
+    assert!(session.add_word(0, 3, "x", noun));
+    assert!(session.add_word(0, 3, "x", noun));
+    let texts: Vec<String> = session.candidates(50).into_iter().map(|c| c.text).collect();
+    assert_eq!(texts.iter().filter(|t| *t == "xは").count(), 1);
+}
+
+#[test]
 fn sessions_are_send() {
     fn assert_send<T: Send>() {}
     assert_send::<Session>();

@@ -23,7 +23,8 @@
 //! per-keystroke call incremental.
 
 use super::lattice::{
-    BOS_WORD, Lattice, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST, UNKNOWN_KATAKANA, UNKNOWN_KATAKANA_COST,
+    BOS_WORD, EXTRA_BASE, Lattice, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST, UNKNOWN_KATAKANA,
+    UNKNOWN_KATAKANA_COST,
 };
 use crate::dict::{Dictionary, decode_entry, row_cost};
 
@@ -232,6 +233,32 @@ impl Tableau {
                         word: span.first,
                         left_id: unknown_id,
                         right_id: unknown_id,
+                    };
+                    add(&mut new, scratch, generation, end as u32, matched, incoming);
+                    continue;
+                }
+
+                if span.first >= EXTRA_BASE {
+                    // A word added to this lattice only.
+                    let extra = &lattice.extra[(span.first - EXTRA_BASE) as usize];
+                    let Some(matched) = advance_constraint(
+                        &self.constraint,
+                        source.matched,
+                        extra.surface.as_bytes(),
+                    ) else {
+                        continue;
+                    };
+                    let Some((connect, _)) =
+                        source.best_predecessor(dict.connection_row(extra.left_id))
+                    else {
+                        continue;
+                    };
+                    let incoming = Incoming {
+                        forward: connect + extra.cost,
+                        from: source_index as u32,
+                        word: span.first,
+                        left_id: extra.left_id,
+                        right_id: extra.right_id,
                     };
                     add(&mut new, scratch, generation, end as u32, matched, incoming);
                     continue;

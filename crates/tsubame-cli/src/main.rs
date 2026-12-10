@@ -7,6 +7,7 @@
 mod args;
 mod bench;
 mod json;
+mod neural;
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
@@ -29,6 +30,7 @@ USAGE:
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
+    tsubame bench typing --data <FILE> --neural [OPTIONS]
 
 COMMON OPTIONS:
     -d, --dict <FILE>     Compiled dictionary [default: $TSUBAME_DICT or data/tsubame.dic]
@@ -39,6 +41,7 @@ convert: convert readings given as arguments, or one per line on standard input
     -p, --prefix <TEXT>   Only candidates that start with TEXT
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
+        --neural          Put the model-verified conversion first (see below)
 
 dict build: compile dictionary sources into one binary file
         --mozc <DIR>      Directory with Mozc's dictionary_oss files
@@ -58,6 +61,10 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --dump <FILE>     Write one tab-separated line per item to FILE
         --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
+        --neural          Verify every draft with the model and report what is left
+        --model-alone     With --neural: the model's own conversion, no dictionary
+        --oracle          Verify with a stand-in model that prefers the accepted
+                          outputs: what the lattice allows at best (needs no model)
 
 bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
@@ -76,6 +83,14 @@ bench derive: build the dev and held-out evaluation sets from the KNB corpus
         --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
     -o, --output <DIR>    Where to write knbc-dev.json and knbc-heldout.json
         --allow-mismatch  Write the files even if they are not the reference set
+
+bench typing: type the sentences key by key with the neural lane on; time to the
+              verified result, cache reuse, churn, keystroke latency under load
+        --data <FILE>     Evaluation items, as for `bench accuracy`
+        --items <N>       Sentences to type [default: all]
+        --cache-items <N> Sentences typed again without cache reuse [default: 20]
+        --paced-items <N> Sentences typed against the clock [default: 8]
+        --key-interval <MS>  Time between keys in that run [default: 120]
 ";
 
 fn main() -> ExitCode {
@@ -100,8 +115,9 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
         (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
         (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
+        (Some("bench"), Some("typing")) => bench_typing(&raw[2..]),
         (Some("help" | "--help" | "-h"), _) | (None, _) => {
-            print!("{USAGE}");
+            print!("{USAGE}\n{}", neural::USAGE);
             Ok(())
         }
         (Some("--version" | "-V"), _) => {
@@ -146,9 +162,19 @@ fn convert(raw: &[String]) -> Result<(), String> {
             value("prefix", Some('p')),
             value("context", Some('c')),
             flag("segments"),
-        ],
+        ]
+        .into_iter()
+        .chain(neural::OPTIONS)
+        .collect::<Vec<_>>(),
     )?;
     let (_, dict) = open_dict(&args)?;
+    let mut verifier = match neural::Config::from_args(&args)? {
+        Some(config) => Some(neural::open(&config, &dict)?),
+        None => None,
+    };
+    if verifier.is_some() && args.get("prefix").is_some() {
+        return Err("`--prefix` and `--neural` cannot be combined".to_string());
+    }
     let count = args.number("count", 5)?;
     let prefix = args.get("prefix").unwrap_or("");
     let context = args.get("context").unwrap_or("");
@@ -168,10 +194,57 @@ fn convert(raw: &[String]) -> Result<(), String> {
             .n_best(count)
             .prefix(prefix)
             .left_context(context);
-        let candidates = session.convert(&request);
+        let mut candidates = session.convert(&request);
         let io = |e: std::io::Error| e.to_string();
         if args.flag("romaji") {
             writeln!(out, "# {reading}").map_err(io)?;
+        }
+        if let Some(verifier) = &mut verifier {
+            // Each line is its own composition.
+            verifier.reset();
+            let started = Instant::now();
+            let verified = verifier.verify(&tsubame_neural::VerifyRequest {
+                revision: 0,
+                left_context: context.to_string(),
+                reading: reading.clone(),
+            });
+            let elapsed = started.elapsed();
+            let outcome = match &verified.status {
+                tsubame_neural::Status::Agreed => "the model agrees".to_string(),
+                tsubame_neural::Status::Unresolved => {
+                    "the model wanted a word the dictionary cannot write".to_string()
+                }
+                tsubame_neural::Status::LimitReached => "out of forward passes".to_string(),
+                tsubame_neural::Status::Skipped => "not verified (too long)".to_string(),
+                tsubame_neural::Status::Cancelled => "cancelled".to_string(),
+                tsubame_neural::Status::Failed(message) => format!("failed: {message}"),
+            };
+            writeln!(
+                out,
+                "# neural: {outcome}; {} forward pass{}, {:.0} ms; {}",
+                verified.passes,
+                if verified.passes == 1 { "" } else { "es" },
+                elapsed.as_secs_f64() * 1000.0,
+                if verified.changed() {
+                    format!("draft was {}", verified.draft)
+                } else {
+                    "draft kept".to_string()
+                }
+            )
+            .map_err(io)?;
+            for word in &verified.admitted {
+                writeln!(
+                    out,
+                    "# neural: admitted {} for {} (not a dictionary word)",
+                    word.surface, word.reading
+                )
+                .map_err(io)?;
+            }
+            if let Some(best) = verified.candidate {
+                candidates.retain(|c| c.text != best.text);
+                candidates.insert(0, best);
+                candidates.truncate(count.max(1));
+            }
         }
         if candidates.is_empty() {
             writeln!(out, "(no candidates)").map_err(io)?;
@@ -301,20 +374,21 @@ fn dict_info(raw: &[String]) -> Result<(), String> {
 }
 
 fn bench_accuracy(raw: &[String]) -> Result<(), String> {
-    let args = Args::parse(
-        raw,
-        &[
-            DICT,
-            value("data", None),
-            value("count", Some('n')),
-            flag("summary"),
-            flag("no-context"),
-            flag("failures"),
-            value("dump", None),
-            value("baseline", None),
-            value("fail-under", None),
-        ],
-    )?;
+    let mut spec = vec![
+        DICT,
+        value("data", None),
+        value("count", Some('n')),
+        flag("summary"),
+        flag("no-context"),
+        flag("failures"),
+        value("dump", None),
+        value("baseline", None),
+        value("fail-under", None),
+        flag("oracle"),
+        flag("model-alone"),
+    ];
+    spec.extend(neural::OPTIONS);
+    let args = Args::parse(raw, &spec)?;
     let Some(data) = args.get("data") else {
         return Err("`bench accuracy` needs --data <evaluation_items.json>".to_string());
     };
@@ -344,15 +418,67 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         // Needed by everything except the bare totals.
         classify: !summary || args.flag("failures") || args.get("dump").is_some(),
     };
-    let report = bench::accuracy::evaluate(&dict, &items, options);
-    println!("tsubame accuracy benchmark: {data}, dictionary lane only");
-    print!("{}", report.render(&items, !summary));
+    let config = neural::Config::from_args(&args)?;
+    let mut failures = String::new();
+    let report = if args.flag("oracle") {
+        // A stand-in model that prefers the accepted outputs: what the loop
+        // reaches if the model is never wrong.
+        let mut oracle = tsubame_neural::OracleScorer::new();
+        for item in &items {
+            oracle.prefer(&item.reading, item.expected.iter().cloned());
+        }
+        let mut verify = config.map(|c| c.verify).unwrap_or_default();
+        verify.inference_limit = args.number("inference-limit", usize::MAX)?.max(1);
+        let mut verifier = tsubame_neural::Verifier::new(Arc::clone(&dict), oracle, verify);
+        let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+        println!("tsubame accuracy benchmark: {data}, verification by an oracle");
+        println!(
+            "(the \"model\" always prefers an accepted output: what the lattice allows at best)"
+        );
+        print!("{}", run.verified.render(&items, !summary));
+        print!("{}", run.render(false));
+        if args.flag("failures") {
+            failures = run.render_failures(&items);
+        }
+        run.verified
+    } else if let Some(config) = config {
+        let mut verifier = neural::open(&config, &dict)?;
+        if args.flag("model-alone") {
+            println!("tsubame accuracy benchmark: {data}, the model alone (greedy, no dictionary)");
+            println!("model                 {}", config.describe());
+            let report =
+                bench::neural::evaluate_model_alone(&dict, verifier.scorer_mut(), &items, options);
+            if args.flag("failures") {
+                failures = report.render_failures(&items);
+            }
+            report
+        } else {
+            let mut run = bench::neural::evaluate(&dict, &mut verifier, &items, options);
+            println!("tsubame accuracy benchmark: {data}, dictionary lane + neural verification");
+            println!("model                 {}", config.describe());
+            println!("backend               {}", neural::describe_backend());
+            print!("{}", run.verified.render(&items, !summary));
+            print!("{}", run.render(true));
+            if args.flag("failures") {
+                failures = run.render_failures(&items);
+            }
+            run.verified
+        }
+    } else {
+        let report = bench::accuracy::evaluate(&dict, &items, options);
+        println!("tsubame accuracy benchmark: {data}, dictionary lane only");
+        print!("{}", report.render(&items, !summary));
+        if args.flag("failures") {
+            failures = report.render_failures(&items);
+        }
+        report
+    };
     if let Some(baseline) = baseline {
         print!("{}", bench::accuracy::compare(&report, &items, &baseline)?);
     }
     if args.flag("failures") {
         println!();
-        print!("{}", report.render_failures(&items));
+        print!("{failures}");
     }
     if let Some(path) = args.get("dump") {
         std::fs::write(path, report.render_dump(&items))
@@ -442,4 +568,40 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
     let dict = dict_path(&args);
     bench::ipc::print_preamble(&dict, &readings, rounds)?;
     bench::ipc::run(&dict, &readings, rounds, &host)
+}
+
+fn bench_typing(raw: &[String]) -> Result<(), String> {
+    let mut spec = vec![
+        DICT,
+        value("data", None),
+        value("items", None),
+        value("cache-items", None),
+        value("paced-items", None),
+        value("key-interval", None),
+    ];
+    spec.extend(neural::OPTIONS);
+    let args = Args::parse(raw, &spec)?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench typing` needs --data <evaluation_items.json>".to_string());
+    };
+    let Some(config) = neural::Config::from_args(&args)? else {
+        return Err("`bench typing` measures the neural lane: add `--neural`".to_string());
+    };
+    let items = bench::load_items(data)?;
+    let (_, dict) = open_dict(&args)?;
+    let options = bench::typing::Options {
+        items: args.number("items", usize::MAX)?,
+        cache_items: args.number("cache-items", 20)?,
+        paced_items: args.number("paced-items", 8)?,
+        key_interval: std::time::Duration::from_millis(args.number("key-interval", 120)? as u64),
+    };
+    let verifier = neural::open(&config, &dict)?;
+    bench::typing::run(
+        &dict,
+        verifier,
+        &items,
+        &options,
+        &config.describe(),
+        &neural::describe_backend(),
+    )
 }

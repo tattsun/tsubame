@@ -1,0 +1,496 @@
+//! Accuracy with the neural lane on: the same report as the dictionary
+//! lane's (so that `--dump` and `--baseline` compare the two item by item),
+//! and what verification changed, what it cost, and what is left to fix.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::accuracy::{ErrorKind, Options, Outcome, Report, classify, min_cer};
+use super::latency::{Samples, format_ns};
+use super::stats::sign_test;
+use super::{Item, machine};
+use tsubame_core::{Dictionary, Request, Session};
+use tsubame_neural::{CompleteRequest, ScoreRequest, Scorer, Status, Verifier, VerifyRequest};
+
+/// Why an item is still wrong after verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// No accepted output is a path through the lattice: the dictionary
+    /// cannot write it, whatever the model wants.
+    Coverage,
+    /// An accepted output is in the lattice, but reading it the model itself
+    /// would write something else.
+    Model,
+    /// An accepted output is in the lattice and the model agrees with it,
+    /// yet the loop ended somewhere else.
+    Search,
+}
+
+impl Cause {
+    fn describe(self) -> &'static str {
+        match self {
+            Cause::Coverage => "not in the lattice",
+            Cause::Model => "model prefers other",
+            Cause::Search => "loop did not reach",
+        }
+    }
+}
+
+/// The accuracy benchmark run through the verification loop.
+#[derive(Debug, Clone)]
+pub struct Run {
+    /// The verified results, as an ordinary accuracy report. Beyond the
+    /// first candidate, the ranking is the dictionary's.
+    pub verified: Report,
+    /// The dictionary lane's drafts for the same requests.
+    pub draft: Report,
+    /// Per item: why it is still wrong.
+    causes: Vec<Option<Cause>>,
+    statuses: Vec<Status>,
+    with_admitted_words: usize,
+    passes: u64,
+    tokens_evaluated: u64,
+    tokens_reused: u64,
+    times: Samples,
+}
+
+/// True if some path through the lattice of the session's reading spells
+/// exactly `text`.
+///
+/// Asks for the best paths that start with `text`; one that spells more than
+/// `text` can rank above the exact one, so several are examined.
+pub fn lattice_has(session: &mut Session, text: &str) -> bool {
+    session
+        .candidates_with_prefix(text, 10)
+        .iter()
+        .any(|c| c.text == text)
+}
+
+/// Runs every item through a fresh verification of the whole reading.
+pub fn evaluate<S: Scorer>(
+    dict: &Arc<Dictionary>,
+    verifier: &mut Verifier<S>,
+    items: &[Item],
+    options: Options,
+) -> Run {
+    let mut session = Session::new(Arc::clone(dict));
+    let n_best = options.n_best.max(1);
+    let mut run = Run {
+        verified: Report {
+            n_best,
+            outcomes: Vec::with_capacity(items.len()),
+        },
+        draft: Report {
+            n_best,
+            outcomes: Vec::with_capacity(items.len()),
+        },
+        causes: Vec::with_capacity(items.len()),
+        statuses: Vec::with_capacity(items.len()),
+        with_admitted_words: 0,
+        passes: 0,
+        tokens_evaluated: 0,
+        tokens_reused: 0,
+        times: Samples::default(),
+    };
+    for (number, item) in items.iter().enumerate() {
+        let context = if options.use_context {
+            item.context.as_str()
+        } else {
+            ""
+        };
+        verifier.reset();
+        let request = VerifyRequest {
+            revision: number as u64,
+            left_context: context.to_string(),
+            reading: item.reading.clone(),
+        };
+        let started = Instant::now();
+        let verified = verifier.verify(&request);
+        run.times.add(started.elapsed());
+        run.with_admitted_words += usize::from(!verified.admitted.is_empty());
+        run.passes += u64::from(verified.passes);
+        run.tokens_evaluated += u64::from(verified.usage.evaluated);
+        run.tokens_reused += u64::from(verified.usage.reused);
+
+        // The dictionary lane's candidates for the same request.
+        session.clear();
+        let candidates = session.convert(
+            &Request::new(&item.reading)
+                .left_context(context)
+                .n_best(n_best),
+        );
+        let accepted = |text: &String| item.expected.contains(text);
+        let draft_rank = candidates
+            .iter()
+            .position(|c| accepted(&c.text))
+            .map(|at| at + 1);
+        let output = verified.text().to_string();
+        // The verified result first, then the dictionary's other candidates.
+        let mut ranked = vec![&output];
+        ranked.extend(candidates.iter().map(|c| &c.text).filter(|t| **t != output));
+        ranked.truncate(n_best);
+        let rank = ranked.iter().position(|t| accepted(t)).map(|at| at + 1);
+
+        let mut kind_of = |best: Option<&tsubame_core::Candidate>, rank: Option<usize>| match best {
+            Some(best) if options.classify && rank != Some(1) => {
+                let (kind, detail) = classify(&mut session, item, best);
+                (Some(kind), detail)
+            }
+            None if options.classify => (Some(ErrorKind::Other), "no candidate".to_string()),
+            _ => (None, String::new()),
+        };
+        let (draft_kind, draft_detail) = kind_of(candidates.first(), draft_rank);
+        let (kind, detail) = if output == verified.draft {
+            (draft_kind, draft_detail.clone())
+        } else {
+            kind_of(verified.candidate.as_ref(), rank)
+        };
+
+        let cause = if rank == Some(1) {
+            None
+        } else {
+            let reachable: Vec<&String> = item
+                .expected
+                .iter()
+                .filter(|e| lattice_has(&mut session, e))
+                .collect();
+            Some(if reachable.is_empty() {
+                Cause::Coverage
+            } else if reachable.iter().any(|expected| {
+                verifier
+                    .scorer_mut()
+                    .score(&ScoreRequest {
+                        left_context: context.to_string(),
+                        reading: item.reading.clone(),
+                        draft: (*expected).clone(),
+                    })
+                    .is_ok_and(|score| score.disagreements.is_empty())
+            }) {
+                Cause::Search
+            } else {
+                Cause::Model
+            })
+        };
+
+        run.draft.outcomes.push(Outcome {
+            rank: draft_rank,
+            cer: min_cer(&item.expected, &verified.draft),
+            output: verified.draft.clone(),
+            kind: draft_kind,
+            detail: draft_detail,
+        });
+        run.verified.outcomes.push(Outcome {
+            rank,
+            cer: min_cer(&item.expected, &output),
+            output,
+            kind,
+            detail,
+        });
+        run.causes.push(cause);
+        run.statuses.push(verified.status);
+    }
+    run
+}
+
+/// How a failure relates to the reference, in three groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// The dictionary cannot write the reference.
+    Dictionary,
+    /// Another word, or other word boundaries.
+    Word,
+    /// The same words written differently.
+    Spelling,
+}
+
+impl Group {
+    const ALL: [Group; 3] = [Group::Word, Group::Spelling, Group::Dictionary];
+
+    fn of(kind: ErrorKind) -> Group {
+        match kind {
+            ErrorKind::Unreachable | ErrorKind::MissingWord => Group::Dictionary,
+            ErrorKind::Segmentation | ErrorKind::Homophone => Group::Word,
+            ErrorKind::KanjiExpected
+            | ErrorKind::KanaExpected
+            | ErrorKind::Numeral
+            | ErrorKind::KanaScript
+            | ErrorKind::Okurigana
+            | ErrorKind::Other => Group::Spelling,
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Group::Dictionary => "word not in the dictionary",
+            Group::Word => "another word or segmentation",
+            Group::Spelling => "same words, other spelling",
+        }
+    }
+}
+
+fn percent(part: usize, whole: usize) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        100.0 * part as f64 / whole as f64
+    }
+}
+
+impl Run {
+    fn causes(&self, cause: Cause) -> usize {
+        self.causes.iter().filter(|c| **c == Some(cause)).count()
+    }
+
+    /// What verification changed and cost; printed after the verified
+    /// results' own accuracy report.
+    pub fn render(&mut self, timed: bool) -> String {
+        let mut out = String::new();
+        let n = self.verified.items();
+        let _ = writeln!(out, "\nwhat verification changed");
+        let _ = writeln!(
+            out,
+            "  top-1               {:.1}% -> {:.1}%  ({} -> {} of {n})",
+            self.draft.top1_percent(),
+            self.verified.top1_percent(),
+            self.draft.top1(),
+            self.verified.top1()
+        );
+        let _ = writeln!(
+            out,
+            "  mean CER            {:.2}% -> {:.2}%",
+            self.draft.mean_cer_percent(),
+            self.verified.mean_cer_percent()
+        );
+        let (mut fixed, mut broken, mut moved) = (0usize, 0usize, 0usize);
+        for (before, after) in self.draft.outcomes.iter().zip(&self.verified.outcomes) {
+            match (before.correct(), after.correct()) {
+                (false, true) => fixed += 1,
+                (true, false) => broken += 1,
+                (false, false) if before.output != after.output => moved += 1,
+                _ => {}
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  item by item        {fixed} fixed, {broken} broken ({:+.2} points; exact sign test \
+             p = {:.4}); {moved} wrong before and after, differently",
+            percent(fixed, n) - percent(broken, n),
+            sign_test(fixed, broken)
+        );
+
+        // Where the failures are, before and after: does the model move the
+        // output towards the reference's words, and towards its spelling?
+        let kinds = |report: &Report| -> Vec<ErrorKind> {
+            report.outcomes.iter().filter_map(|o| o.kind).collect()
+        };
+        let (before, after) = (kinds(&self.draft), kinds(&self.verified));
+        if !before.is_empty() || !after.is_empty() {
+            let _ = writeln!(
+                out,
+                "  failures by kind    {:>28} {:>9}",
+                "dictionary", "verified"
+            );
+            for group in Group::ALL {
+                let count =
+                    |kinds: &[ErrorKind]| kinds.iter().filter(|k| Group::of(**k) == group).count();
+                let _ = writeln!(
+                    out,
+                    "    {:<38}{:>6} {:>9}",
+                    group.describe(),
+                    count(&before),
+                    count(&after)
+                );
+                for kind in ErrorKind::ALL {
+                    let count = |kinds: &[ErrorKind]| kinds.iter().filter(|k| **k == kind).count();
+                    if Group::of(kind) == group && count(&before) + count(&after) > 0 {
+                        let _ = writeln!(
+                            out,
+                            "      {:<36}{:>6} {:>9}",
+                            kind.describe(),
+                            count(&before),
+                            count(&after)
+                        );
+                    }
+                }
+            }
+
+            // The kinds above are "the first that applies", so an item whose
+            // wrong word was fixed can reappear under spelling. Item by item:
+            let mut fixed_by = [0usize; 3];
+            let mut broken_by = [0usize; 3];
+            for (before, after) in self.draft.outcomes.iter().zip(&self.verified.outcomes) {
+                let slot = |kind: Option<ErrorKind>| {
+                    kind.and_then(|k| Group::ALL.iter().position(|g| *g == Group::of(k)))
+                };
+                match (before.correct(), after.correct()) {
+                    (false, true) => {
+                        if let Some(n) = slot(before.kind) {
+                            fixed_by[n] += 1;
+                        }
+                    }
+                    (true, false) => {
+                        if let Some(n) = slot(after.kind) {
+                            broken_by[n] += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  fixed, by what was wrong: {} word, {} spelling, {} dictionary; \
+                 broken, by what is wrong now: {} word, {} spelling, {} dictionary",
+                fixed_by[0], fixed_by[1], fixed_by[2], broken_by[0], broken_by[1], broken_by[2]
+            );
+        }
+
+        let status =
+            |wanted: fn(&Status) -> bool| self.statuses.iter().filter(|s| wanted(s)).count();
+        let _ = writeln!(
+            out,
+            "how the loop ended    {} model agrees, {} model wanted what the lattice lacks, \
+             {} out of passes, {} not verified",
+            status(|s| *s == Status::Agreed),
+            status(|s| *s == Status::Unresolved),
+            status(|s| *s == Status::LimitReached),
+            status(|s| matches!(s, Status::Skipped | Status::Cancelled | Status::Failed(_))),
+        );
+        if self.with_admitted_words > 0 {
+            let _ = writeln!(
+                out,
+                "admitted words        in {} results",
+                self.with_admitted_words
+            );
+        }
+        let wrong = n - self.verified.top1();
+        let _ = writeln!(out, "still wrong           {wrong}");
+        let _ = writeln!(
+            out,
+            "  not in the lattice  {}  (no accepted output is a path)",
+            self.causes(Cause::Coverage)
+        );
+        let _ = writeln!(
+            out,
+            "  model prefers other {}  (an accepted output is a path; the model would not write it)",
+            self.causes(Cause::Model)
+        );
+        let _ = writeln!(
+            out,
+            "  loop did not reach  {}  (an accepted output is a path and the model agrees with it; the loop kept a draft the model objects to by less than the margin, or ran out of passes)",
+            self.causes(Cause::Search)
+        );
+        if n > 0 {
+            let _ = writeln!(
+                out,
+                "forward passes        {:.2} per item; tokens evaluated {:.1}, reused {:.1} per item",
+                self.passes as f64 / n as f64,
+                self.tokens_evaluated as f64 / n as f64,
+                self.tokens_reused as f64 / n as f64
+            );
+        }
+        if timed {
+            let (p50, p95, max) = self.times.summary();
+            let _ = writeln!(
+                out,
+                "time to the verified result, whole sentence at once\n  machine             {}\n  \
+                 p50 {}   p95 {}   max {}",
+                machine::describe(),
+                format_ns(p50),
+                format_ns(p95),
+                format_ns(max)
+            );
+        }
+        out
+    }
+
+    /// The failures, one block each, for reading.
+    pub fn render_failures(&self, items: &[Item]) -> String {
+        let mut out = String::new();
+        for (n, item) in items.iter().enumerate() {
+            let (outcome, draft) = (&self.verified.outcomes[n], &self.draft.outcomes[n]);
+            let Some(cause) = self.causes[n] else {
+                continue;
+            };
+            let _ = writeln!(
+                out,
+                "[{}] {}  ({}; {:?})",
+                item.index,
+                item.reading,
+                cause.describe(),
+                self.statuses[n]
+            );
+            let _ = writeln!(out, "  draft    {}", draft.output);
+            let _ = writeln!(out, "  got      {}", outcome.output);
+            let _ = writeln!(out, "  expected {}", item.expected[0]);
+            if let Some(kind) = outcome.kind {
+                let _ = writeln!(out, "  kind     {}: {}", kind.name(), outcome.detail);
+            }
+        }
+        out
+    }
+}
+
+/// The model writing each conversion by itself, with no dictionary: greedy
+/// decoding from an empty start. Shows what the lattice adds and prevents.
+/// Prints its summary and returns the outcomes (unclassified).
+pub fn evaluate_model_alone<S: Scorer>(
+    dict: &Arc<Dictionary>,
+    scorer: &mut S,
+    items: &[Item],
+    options: Options,
+) -> Report {
+    let mut session = Session::new(Arc::clone(dict));
+    let mut off_lattice = 0;
+    let mut off_lattice_correct = 0;
+    let mut times = Samples::default();
+    let mut report = Report {
+        n_best: 1,
+        outcomes: Vec::with_capacity(items.len()),
+    };
+    for item in items {
+        let context = if options.use_context {
+            item.context.as_str()
+        } else {
+            ""
+        };
+        let started = Instant::now();
+        let output = scorer
+            .complete(&CompleteRequest {
+                left_context: context.to_string(),
+                reading: item.reading.clone(),
+                prefix: String::new(),
+                max_chars: item.reading.chars().count() + 8,
+            })
+            .map(|c| c.text)
+            .unwrap_or_default();
+        times.add(started.elapsed());
+        let ok = item.expected.contains(&output);
+        session.clear();
+        session.set_reading(&item.reading);
+        if !lattice_has(&mut session, &output) {
+            off_lattice += 1;
+            off_lattice_correct += usize::from(ok);
+        }
+        report.outcomes.push(Outcome {
+            rank: ok.then_some(1),
+            cer: min_cer(&item.expected, &output),
+            output,
+            kind: None,
+            detail: String::new(),
+        });
+    }
+    print!("{}", report.render(items, false));
+    println!(
+        "not a lattice path    {off_lattice} outputs ({off_lattice_correct} of them accepted): \
+         text the dictionary cannot derive from the reading"
+    );
+    let (p50, p95, max) = times.summary();
+    println!(
+        "time per sentence     p50 {}   p95 {}   max {}",
+        format_ns(p50),
+        format_ns(p95),
+        format_ns(max)
+    );
+    report
+}

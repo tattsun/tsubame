@@ -1,0 +1,306 @@
+//! Tests that run the real runtime. Those that need the model look for it
+//! at `$TSUBAME_MODEL` or `data/models/` in the workspace, and are skipped
+//! when it is not there — unless `TSUBAME_REQUIRE_MODEL` is set, as it is in
+//! CI, where a missing model is a failure.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use crate::llama::{self, Model};
+use crate::scorer::{CompleteRequest, ScoreError, ScoreRequest, Scorer};
+use crate::testutil::dictionary;
+use crate::{
+    DEFAULT_MODEL, LlamaOptions, LlamaScorer, ModelError, ModelSpec, Status, Verifier,
+    VerifyOptions, VerifyRequest,
+};
+
+fn spec() -> ModelSpec {
+    ModelSpec::named(DEFAULT_MODEL).expect("the default model is in the lock file")
+}
+
+fn model_path() -> Option<PathBuf> {
+    let path = match std::env::var_os("TSUBAME_MODEL") {
+        Some(path) => PathBuf::from(path),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/models")
+            .join(spec().file_name()),
+    };
+    if path.is_file() {
+        return Some(path);
+    }
+    assert!(
+        std::env::var_os("TSUBAME_REQUIRE_MODEL").is_none(),
+        "TSUBAME_REQUIRE_MODEL is set but there is no model at {}",
+        path.display()
+    );
+    eprintln!("skipped: no model at {}", path.display());
+    None
+}
+
+/// The model, loaded once for all tests.
+fn model() -> Option<Arc<Model>> {
+    static MODEL: OnceLock<Option<Arc<Model>>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let path = model_path()?;
+            Some(Arc::new(
+                Model::load(&path, &spec(), 0).expect("the pinned model loads"),
+            ))
+        })
+        .clone()
+}
+
+fn scorer(reuse_cache: bool) -> Option<LlamaScorer> {
+    let options = LlamaOptions {
+        threads: 2,
+        reuse_cache,
+        ..LlamaOptions::default()
+    };
+    Some(LlamaScorer::with_model(model()?, spec().format, options).expect("a context is created"))
+}
+
+fn request(reading: &str, draft: &str) -> ScoreRequest {
+    ScoreRequest {
+        left_context: String::new(),
+        reading: reading.to_string(),
+        draft: draft.to_string(),
+    }
+}
+
+fn temp_file(name: &str, contents: &[u8]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("tsubame-neural-{}-{name}", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+#[test]
+fn the_runtime_is_the_pinned_one() {
+    let lock = include_str!("../llama.cpp.lock");
+    assert!(lock.contains(&llama::llama_commit()), "{lock}");
+    assert!(!llama::system_info().is_empty());
+}
+
+#[test]
+fn a_file_that_is_not_the_pinned_model_is_refused() {
+    // Refused on its hash, before the runtime's parser sees a byte of it.
+    let path = temp_file("garbage.gguf", b"GGUF, or so it says");
+    let error = Model::load(&path, &spec(), 0).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    match error {
+        ModelError::HashMismatch {
+            model,
+            expected,
+            actual,
+        } => {
+            assert_eq!(model, DEFAULT_MODEL);
+            assert_eq!(expected.len(), 64);
+            assert_ne!(expected, actual);
+        }
+        other => panic!("expected a hash mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_missing_file_is_reported() {
+    let path = std::env::temp_dir().join("tsubame-neural-no-such-model.gguf");
+    assert!(matches!(
+        Model::load(&path, &spec(), 0),
+        Err(ModelError::Open(_))
+    ));
+}
+
+#[test]
+fn the_right_file_under_the_wrong_hash_is_refused() {
+    let Some(path) = model_path() else { return };
+    let wrong = ModelSpec::custom("other", spec().format, &"00".repeat(32)).unwrap();
+    assert!(matches!(
+        Model::load(&path, &wrong, 0),
+        Err(ModelError::HashMismatch { .. })
+    ));
+    // A matching hash with the wrong size is refused as well.
+    let mut resized = spec();
+    resized.size = Some(1);
+    assert!(matches!(
+        Model::load(&path, &resized, 0),
+        Err(ModelError::HashMismatch { .. })
+    ));
+}
+
+#[test]
+fn text_survives_the_tokenizer() {
+    let Some(model) = model() else { return };
+    for text in [
+        "今日はいい天気ですね",
+        "カタカナとひらがな、漢字。",
+        "ABC\u{3000}abc-123\u{3000}１２３",
+        "\u{ee02}文脈\u{ee00}ヨミ\u{ee01}",
+    ] {
+        let tokens = model.tokenize(text);
+        assert!(!tokens.is_empty());
+        let bytes: Vec<u8> = tokens
+            .iter()
+            .flat_map(|&token| model.token_bytes(token))
+            .collect();
+        assert_eq!(String::from_utf8_lossy(&bytes), text);
+    }
+    // The verification loop relies on a token never spanning characters.
+    let text = "今日はいい天気ですね";
+    assert_eq!(model.tokenize(text).len(), text.chars().count());
+    // The vocabulary has no ASCII space; the scorer shows the model a
+    // full-width one instead (see `PromptFormat::model_char`).
+    assert!(model.tokenize(" ").is_empty());
+    assert_eq!(model.tokenize(&spec().format.model_text("a b")).len(), 3);
+}
+
+#[test]
+fn offsets_stay_right_after_a_space() {
+    let Some(mut scorer) = scorer(true) else {
+        return;
+    };
+    let score = scorer
+        .score(&request(
+            "あい きょうはいいてんきですね",
+            "愛 今日はいい転機ですね",
+        ))
+        .unwrap();
+    let at = "愛 今日はいい".len();
+    let found = score.disagreements.iter().find(|d| d.at == at);
+    assert_eq!(found.map(|d| d.proposal.as_str()), Some("天"), "{score:?}");
+}
+
+#[test]
+fn the_model_reads_a_draft_and_objects_where_it_differs() {
+    let Some(mut scorer) = scorer(true) else {
+        return;
+    };
+    let reading = "きょうはいいてんきですね";
+    let good = scorer
+        .score(&request(reading, "今日はいい天気ですね"))
+        .unwrap();
+    assert!(good.disagreements.is_empty(), "{good:?}");
+    assert_eq!(good.usage.passes, 1);
+
+    let bad = scorer
+        .score(&request(reading, "今日はいい転機ですね"))
+        .unwrap();
+    let first = bad.disagreements.first().expect("the model objects");
+    assert_eq!(first.at, "今日はいい".len());
+    assert_eq!(first.proposal, "天");
+    assert!(first.margin > 0.0);
+    assert!(bad.log_prob < good.log_prob);
+}
+
+#[test]
+fn cached_state_is_reused_and_changes_nothing() {
+    let (Some(mut reusing), Some(mut fresh)) = (scorer(true), scorer(false)) else {
+        return;
+    };
+    let reading = "きょうはいいてんきですね";
+    let first = request(reading, "今日はいい転機ですね");
+    let a = reusing.score(&first).unwrap();
+    assert_eq!(a.usage.reused, 0);
+    let evaluated = a.usage.evaluated;
+    assert!(evaluated > 20);
+
+    // The same request again costs nothing.
+    let again = reusing.score(&first).unwrap();
+    assert_eq!(again.usage.evaluated, 0);
+    assert_eq!(again.disagreements, a.disagreements);
+
+    // A draft that differs late re-evaluates only from the difference.
+    let second = request(reading, "今日はいい天気ですね");
+    let b = reusing.score(&second).unwrap();
+    assert!(b.usage.reused > 0);
+    assert!(b.usage.evaluated <= "天気ですね".chars().count() as u32 + 1);
+
+    // One more character of reading keeps the prompt up to that point.
+    let longer = request("きょうはいいてんきですねえ", "今日はいい天気ですねえ");
+    let c = reusing.score(&longer).unwrap();
+    assert!(c.usage.reused >= "きょうはいいてんきですね".chars().count() as u32);
+    assert!(c.usage.evaluated < evaluated);
+
+    // Without reuse every call evaluates everything, and says the same.
+    for (request, with_cache) in [(&first, &a), (&second, &b), (&longer, &c)] {
+        let plain = fresh.score(request).unwrap();
+        assert_eq!(plain.usage.reused, 0);
+        assert!(plain.usage.evaluated >= evaluated);
+        assert_eq!(plain.disagreements.len(), with_cache.disagreements.len());
+        for (x, y) in plain.disagreements.iter().zip(&with_cache.disagreements) {
+            assert_eq!((x.at, &x.proposal), (y.at, &y.proposal));
+            assert!((x.margin - y.margin).abs() < 0.05);
+        }
+        assert!((plain.log_prob - with_cache.log_prob).abs() < 0.05);
+    }
+}
+
+#[test]
+fn a_cancelled_pass_stops_and_the_scorer_stays_usable() {
+    let Some(mut scorer) = scorer(true) else {
+        return;
+    };
+    let request = request("きょうはいいてんきですね", "今日はいい天気ですね");
+    scorer.canceller().cancel();
+    assert_eq!(scorer.score(&request), Err(ScoreError::Cancelled));
+    scorer.canceller().reset();
+    let score = scorer.score(&request).unwrap();
+    assert!(score.disagreements.is_empty());
+    assert_eq!(score.usage.reused, 0);
+}
+
+#[test]
+fn the_model_completes_a_conversion() {
+    let Some(mut scorer) = scorer(true) else {
+        return;
+    };
+    let completion = scorer
+        .complete(&CompleteRequest {
+            left_context: String::new(),
+            reading: "きょうはいいてんきですね".to_string(),
+            prefix: "今日は".to_string(),
+            max_chars: 32,
+        })
+        .unwrap();
+    assert_eq!(completion.text, "いい天気ですね");
+    assert!(completion.finished);
+
+    let cut = scorer
+        .complete(&CompleteRequest {
+            left_context: String::new(),
+            reading: "きょうはいいてんきですね".to_string(),
+            prefix: String::new(),
+            max_chars: 3,
+        })
+        .unwrap();
+    assert_eq!(cut.text, "今日は");
+    assert!(!cut.finished);
+}
+
+#[test]
+fn a_request_too_long_for_the_context_is_an_error() {
+    let Some(model) = model() else { return };
+    let options = LlamaOptions {
+        threads: 2,
+        context_tokens: 16,
+        ..LlamaOptions::default()
+    };
+    let mut scorer = LlamaScorer::with_model(model, spec().format, options).unwrap();
+    let request = request("きょうはいいてんきですね", "今日はいい天気ですね");
+    assert_eq!(scorer.score(&request), Err(ScoreError::TooLong));
+    // ... and a short one still works afterwards.
+    assert!(scorer.score(&self::request("てんき", "天気")).is_ok());
+}
+
+#[test]
+fn the_loop_runs_on_the_real_model() {
+    let Some(scorer) = scorer(true) else { return };
+    let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
+    let result = verifier.verify(&VerifyRequest {
+        revision: 3,
+        left_context: String::new(),
+        reading: "きょうはいいてんき".to_string(),
+    });
+    assert_eq!(result.revision, 3);
+    assert_eq!(result.text(), "今日はいい天気");
+    assert_eq!(result.status, Status::Agreed);
+    assert!(result.usage.evaluated > 0);
+}

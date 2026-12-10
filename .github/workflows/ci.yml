@@ -179,6 +179,152 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The neural lane: the only job that compiles C++ (llama.cpp, from pinned
+  # source) and downloads a model. Everything above builds and passes without
+  # either. Nothing here uses a secret.
+  neural:
+    name: neural lane (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # Not "native": a cached build must run on whichever machine the next
+      # job lands on. Every hosted x86-64 runner has AVX2; ignored on ARM.
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      # A missing model fails the tests here instead of skipping them.
+      TSUBAME_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      # The caches below hold only what the lock files pin, and the scripts
+      # check a restored copy against its SHA-256 before anything uses it.
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      # Compiled objects are reused only for the same source, build files and
+      # runner image (a new image can bring a new compiler).
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Build
+        run: cargo build --release --locked -p tsubame-cli --features neural
+      - name: Tests
+        run: |
+          cargo test --release --locked -p tsubame-neural --features llama
+          cargo test --release --locked -p tsubame-cli --features neural
+      # A look at the lane on each system, on the hand-written test
+      # dictionary (no data to download): which backend was built, and how
+      # long a keystroke's verification takes for a short sentence.
+      - name: Smoke run (typing two short sentences)
+        run: |
+          target/release/tsubame dict build \
+            --mozc crates/tsubame-core/tests/fixtures/mozc-mini --output mini.dic
+          cat > mini.json <<'ITEMS'
+          [{"index": "1", "context_text": "", "input": "ネコガサカナヲタベル",
+            "expected_output": ["猫が魚を食べる"]},
+           {"index": "2", "context_text": "", "input": "ニホンゴヲベンキョウスル",
+            "expected_output": ["日本語を勉強する"]}]
+          ITEMS
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --neural --cache-items 2 --paced-items 2 | tee neural-smoke.txt
+      - name: Clippy (with the runtime)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --release --locked -p tsubame-neural --features llama --all-targets -- -D warnings
+          cargo clippy --release --locked -p tsubame-cli --features neural --all-targets -- -D warnings
+      # Benchmarks, on Linux only. Model inference on a shared 4-core runner
+      # without a GPU: the times say how the lane behaves on a slow machine.
+      - name: Cache benchmark and dictionary data
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Fetch pinned data and build the dictionary
+        if: runner.os == 'Linux'
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+      - name: Accuracy with verification (AJIMEE-Bench)
+        if: runner.os == 'Linux'
+        run: |
+          target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
+            --summary --dump ajimee-dictionary.tsv > /dev/null
+          target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
+            --neural --baseline ajimee-dictionary.tsv --fail-under 78 | tee neural-ajimee.txt
+      - name: Accuracy with verification (KNB corpus, dev)
+        if: runner.os == 'Linux'
+        run: |
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --summary --dump dev-dictionary.tsv > /dev/null
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --neural --baseline dev-dictionary.tsv --fail-under 53 | tee neural-knbc-dev.txt
+      # The same loop with a stand-in for the model that always prefers a
+      # reference answer: how many sentences the lattice can write at all.
+      - name: What the lattice allows at best (no model)
+        if: runner.os == 'Linux'
+        run: |
+          target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
+            --oracle --summary | tee neural-oracle-ajimee.txt
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --oracle --summary | tee neural-oracle-knbc-dev.txt
+      # Held-out: totals only, and only on main (see the benchmarks job).
+      - name: Accuracy with verification (KNB corpus, held-out, totals only, main only)
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          target/release/tsubame bench accuracy --data data/eval/knbc-heldout.json \
+            --neural --summary | tee neural-knbc-heldout.txt
+      - name: Typing simulation (time to the verified result, cache reuse, churn)
+        if: runner.os == 'Linux'
+        run: |
+          target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+            --neural --items 60 --cache-items 15 --paced-items 10 | tee neural-typing.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            for part in smoke:'two short sentences on the test dictionary' \
+                        ajimee:'AJIMEE-Bench' knbc-dev:'KNB corpus dev set' \
+                        knbc-heldout:'KNB corpus held-out set (main only)' \
+                        oracle-ajimee:'AJIMEE-Bench with an oracle for a model' \
+                        oracle-knbc-dev:'KNB corpus dev set with an oracle for a model' \
+                        typing:'typing simulation'; do
+              [ -f "neural-${part%%:*}.txt" ] || continue
+              echo "### Neural lane, ${part#*:} (shared CI runner, CPU only)"
+              echo '```'
+              cat "neural-${part%%:*}.txt"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
   dependencies:
     name: licenses + advisories (cargo-deny)
     runs-on: ubuntu-latest

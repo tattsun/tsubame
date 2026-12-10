@@ -2,14 +2,16 @@
 
 A Japanese input method (IME) for macOS and Windows with a Rust core.
 
-**Status: milestone 1.** The platform-independent core engine exists and is
-benchmarked: romaji composition, a memory-mapped dictionary, and a
-lattice/Viterbi kana-kanji converter with N-best, prefix-constrained search
-and an incremental per-keystroke API. So does the engine host, the process
-that frontends will talk to, with its IPC protocol, on Linux, macOS and
-Windows. There are no OS frontends yet, so tsubame cannot be installed as an
-input method today; what you can run is the command-line tool, the engine
-host and the benchmarks.
+**Status: milestone 2.** The platform-independent engine exists and is
+benchmarked. Milestone 1 built the dictionary lane: romaji composition, a
+memory-mapped dictionary, and a lattice/Viterbi kana-kanji converter with
+N-best, prefix-constrained search and an incremental per-keystroke API; and
+the engine host, the process that frontends will talk to, with its IPC
+protocol, on Linux, macOS and Windows. Milestone 2 adds the neural lane: a
+small local language model, run through llama.cpp, verifies each draft and
+corrects it through constraints on the lattice. There are no OS frontends
+yet, so tsubame cannot be installed as an input method today; what you can
+run is the command-line tool, the engine host and the benchmarks.
 
 ## Goals
 
@@ -32,12 +34,12 @@ never blocked by the model:
  keystroke
      │
      ▼
- ┌──────────────────────────── sync lane (this milestone) ───────────────────┐
+ ┌──────────────────────────── sync lane (tsubame-core) ─────────────────────┐
  │ romaji → kana → dictionary lattice → Viterbi → draft shown immediately    │
  └───────────────┬───────────────────────────────────────────▲───────────────┘
                  │ draft                                      │ "the result must
                  ▼                                            │  start with …"
- ┌──────────────────────────── async lane (milestone 2) ─────┴───────────────┐
+ ┌──────────────────────────── async lane (tsubame-neural) ──┴───────────────┐
  │ small local language model reads the draft in one forward pass;           │
  │ where it disagrees, it sends back a prefix constraint; the lattice is     │
  │ searched again under that constraint and the display is patched           │
@@ -48,24 +50,31 @@ The async lane follows the *Zenzai* approach described by the azooKey project
 ([article, in Japanese](https://zenn.dev/azookey/articles/ea15bacf81521e)): the
 model does not generate text freely, it *verifies* the dictionary lane's draft
 and corrects it through constraints, so every result is still a path through
-the dictionary lattice. The model is planned to be a small GPT-2-class network
-(zenz-v3.2 class, about 95M parameters) run locally through llama.cpp.
+the dictionary lattice. The model is a small GPT-2-class network
+([zenz-v3.2-small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf),
+about 95M parameters, a 74 MB file) run locally through llama.cpp. It is
+swappable, and it is optional: the engine builds and works without it.
 
-Milestone 1 builds the sync lane and the hook the async lane needs:
-[`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs)
-searches only the paths whose text starts with a given string.
+The two lanes meet in one call of the core,
+[`Session::candidates_with_prefix`](crates/tsubame-core/src/convert/mod.rs),
+which searches only the paths whose text starts with a given string. Every
+result of the async lane is tagged with the revision of the reading it was
+computed for, so a result that arrives after the next keystroke is dropped by
+comparing two numbers.
 
 ## What is in the repository
 
 | Path | Contents |
 | --- | --- |
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
+| `crates/tsubame-neural` | The neural lane: the verification loop, its worker thread, model pinning, and (behind the `llama` feature) inference through llama.cpp. [Its README](crates/tsubame-neural/README.md) covers the build. |
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
 | `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
+| `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
 
@@ -104,6 +113,28 @@ cargo run --release -p tsubame-cli -- convert --prefix 今日は良 きょうは
 `tsubame help` lists every command and option. Neither the downloaded data nor
 the compiled dictionary is stored in this repository; see
 [Third-party data](#third-party-data).
+
+### With the neural lane
+
+The steps above need only Rust. The neural lane also needs CMake (3.16 or
+newer), a C++17 compiler and `git`, because llama.cpp is compiled from source:
+
+```sh
+# 4. Fetch the pinned llama.cpp source (42 MB) and the pinned model (74 MB), both checksummed.
+scripts/fetch-llama.sh
+scripts/fetch-model.sh
+
+# 5. Build with the lane compiled in (compiles llama.cpp: a few minutes the first time).
+cargo build --release -p tsubame-cli --features neural
+
+# 6. The model reads the draft and corrects it.
+target/release/tsubame convert --neural かれはしょうじょうをうったえた
+target/release/tsubame convert --neural --context 入賞して、 かれはしょうじょうをうけとった
+```
+
+By default llama.cpp is compiled for the CPU of the machine that builds it.
+Set `TSUBAME_LLAMA_CPU=baseline` for a build that runs on any x86-64 machine;
+[the crate's README](crates/tsubame-neural/README.md) has the details.
 
 ### As a library
 
@@ -177,6 +208,9 @@ target/release/tsubame-host status                          # in another
 Both benchmarks run from the CLI and in CI on every pull request. The latency
 benchmark also times keystrokes through the engine host if `tsubame-host` has
 been built (`cargo build --release` builds both).
+The neural lane's benchmarks need the build and the model from
+[With the neural lane](#with-the-neural-lane); they run in CI on every pull
+request too.
 
 ```sh
 cargo build --release
@@ -207,8 +241,9 @@ Things to keep in mind when reading this number:
   made the context half of the benchmark slightly worse, so none was kept.
   Accuracy is 51% on the items with context and 57% on those without.
 * The top-10 figure is the share of items whose accepted output appears among
-  the first ten candidates: the room a verifier has to work with before it
-  needs words the dictionary does not have.
+  the first ten candidates: the room a reranker of that list would have. The
+  neural lane is not limited to the list (see
+  [Accuracy with the neural lane](#accuracy-with-the-neural-lane)).
 * CI fails if top-1 accuracy drops below 53%.
 
 ### Accuracy on the larger evaluation set
@@ -238,6 +273,67 @@ spelling (`色々` for `いろいろ`), which no engine can fully match.
 [`docs/evaluation.md`](docs/evaluation.md) has the sources that were
 considered, the derivation rules, the error analysis and the limits of the
 measure. CI fails if dev accuracy drops below 46%.
+
+### Accuracy with the neural lane
+
+The same two sets with `zenz-v3.2-small` verifying every draft, at the default
+settings, each sentence converted at once. Numbers are from the
+`neural lane (ubuntu-latest)` job of the pull request that introduced the
+lane (CPU only; llama.cpp built for `x86-64-v3`).
+
+| Set | Dictionary lane | With verification (95% interval) | Fixed / broken | Mean CER |
+| --- | --- | --- | --- | --- |
+| AJIMEE-Bench (200) | 54.0% | **86.5%** (81.1–90.6) | 67 / 2 | 6.41% → 1.67% |
+| KNB dev (2,167) | 46.5% | **57.4%** (55.3–59.4; 52.1–61.0 resampling the authors) | 282 / 46 | 6.27% → 4.57% |
+
+"Fixed / broken" counts sentences that were wrong and became right, and the
+reverse, against the dictionary lane on the same items (`--dump`, then
+`--baseline`); both differences are far outside chance (exact sign test).
+
+```sh
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
+target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --neural --baseline before.tsv
+```
+
+How to read this:
+
+* **The two sets disagree about the size of the gain, and the smaller one is
+  the safer estimate.** AJIMEE-Bench has 200 items (about ±7 points) and its
+  sentences come from Wikipedia, which is in the training data of the zenz
+  models; a model does better on text like what it has seen. The KNB set is
+  blog text written for a corpus. The held-out half of the KNB set was not
+  run or looked at during development; CI runs it on `main` only.
+* **Most of what is left on the KNB set is spelling, not word choice.** By the
+  benchmark's mechanical classification, failures where the output is another
+  word or another segmentation fell from 449 to 197. Failures that differ
+  from what the author wrote only in spelling (kana or kanji for the same
+  word, digits, katakana) went from 672 to 695: verification fixed 125
+  sentences of this kind and broke 32 into it, and the count still rose
+  because a sentence whose wrong word was fixed often still differs in
+  spelling. The model has spelling habits of its own (it
+  tends towards `時`, `綺麗`, `全て` where these authors wrote kana), so it
+  moves the output towards a consistent style rather than towards each
+  author's. Exact match against one reference cannot go much higher than
+  this without knowing the writer.
+* **The dictionary is not the limit.** Replacing the model by a stand-in that
+  always prefers a reference answer (`--oracle`) reaches 99.0% on AJIMEE-Bench
+  and 98.9% on KNB dev: for all but 2 and 23 sentences, the reference is a
+  path through the lattice. Milestone 1 guessed from its top-10 accuracy
+  (85.5%) that dictionary coverage would cap the result; that was a limit of
+  ranking, not of coverage. Of the 924 KNB sentences still wrong, 25 have no
+  path, and 825 are ones where the model itself would not write the
+  reference, and 74 are ones where it would but the loop kept a draft it
+  objected to by less than the margin.
+* **Near-ties are left alone** (see [The neural lane](#the-neural-lane)). With
+  every disagreement acted on, as in Zenzai, KNB dev was 56.0% with 328 fixed
+  and 121 broken in an earlier CI run of the same pull request: the same
+  accuracy within noise, but two and a half times as many drafts that were
+  right and became wrong.
+* Admitting words the dictionary lacks is used in 16 of the 2,167 KNB results
+  and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). It does not move the
+  KNB number measurably.
+* CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
+  53% on KNB dev.
 
 ### Latency
 
@@ -337,6 +433,105 @@ The host listens before it is ready because it verifies the whole dictionary
 before it converts anything. A frontend that connects in between is told that
 the engine is warming up, and passes keys through.
 
+### Time to a verified result
+
+What the user feels is the time from a key to the moment the verified
+conversion for that key is available. `tsubame bench typing --neural` types
+sentences key by key in romaji, as a frontend would, and verifies after every
+key that produces new kana.
+
+From the same CI job (the benchmark reported `AMD EPYC 9V45 96-Core Processor
+| 4 logical cores | linux x86_64 | avx512`; a shared virtual machine, no GPU,
+four threads). 60 AJIMEE-Bench sentences, 2,968 keys, 1,682 verifications:
+
+| Kana typed so far | Keys | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 1–10 | 556 | 13.8 ms | 22.3 ms | 35.5 ms |
+| 11–20 | 432 | 19.3 ms | 28.3 ms | 60.1 ms |
+| 21–30 | 283 | 23.1 ms | 33.8 ms | 57.9 ms |
+| 31–60 | 362 | 36.4 ms | 48.2 ms | 94.9 ms |
+| 61+ | 49 | 44.9 ms | 59.8 ms | 64.2 ms |
+| all | 1,682 | **21.6 ms** | **43.7 ms** | 94.9 ms |
+
+98.3% of the verified results were ready within 50 ms. A key needed 1.38
+forward passes on average.
+
+Runners differ, and by more than the table suggests. The next run of the same
+job, on the same code, landed on another processor (`AMD EPYC 9V74 80-Core
+Processor`) and measured p50 30.1 ms, p95 60.0 ms, max 129.2 ms, with 85.4%
+of results within 50 ms. Accuracy, passes and tokens were identical; every
+model time in this section was 35–40% higher in that run, and the keystroke
+path was the same. Read the tables as "twenty to thirty milliseconds at the
+median on four cores of a server CPU", not more precisely.
+
+| Key-value cache (first 15 sentences) | p50 | p95 | Tokens evaluated per key |
+| --- | --- | --- | --- |
+| Reused | 23.7 ms | 46.0 ms | 24.8 |
+| Not reused | 54.7 ms | 165.3 ms | 97.5 |
+
+Reuse cuts the tokens evaluated per key by 75% and the median time by 57%.
+It does not get a keystroke down to "a few tokens": in the prompt of the zenz
+models the reading comes before the conversion, so a new key changes the
+reading and the conversion after it has to be read again. What survives is
+the left context, the reading typed so far, and everything within one
+verification.
+
+| Keystroke path, one key every 120 ms | p50 | p95 | p99 |
+| --- | --- | --- | --- |
+| Lane idle | 31.4 µs | 53.3 µs | 65.7 µs |
+| Lane verifying on its own thread | 34.1 µs | 59.7 µs | 90.3 µs |
+
+The keystroke path here is the composer, the dictionary conversion and
+handing the request to the lane. It never waits for the model: with the lane
+busy on all four cores it stays in the tens of microseconds. At that typing
+speed all 373 verified results arrived while they were still current.
+
+Converting a whole sentence at once instead of key by key took a median of
+45.7 ms (p95 148.9 ms) on AJIMEE-Bench and 66.5 ms (p95 165.5 ms) on KNB dev.
+The slowest KNB sentence took 2.8 s: time grows with the length of the text
+times the number of passes, and the limit is on passes. A frontend that
+converts long text at once should set the time budget.
+
+The other systems get only a smoke run in CI: two short sentences (21 verified keys) on the tiny
+test dictionary. Median time per key was 11.8 ms on the macOS runner
+(`Apple M1 (Virtual) | 3 logical cores`, CPU with NEON and Accelerate),
+26.7 ms on the Windows runner (4 cores, AVX2) and 12.8 ms on the Linux
+runner above. No GPU backend was measured anywhere.
+
+These are shared runners without a GPU: orders of magnitude, not promises.
+The benchmark prints the machine, the CPU features and the llama.cpp backend
+it ran on, so that results from elsewhere can be compared:
+
+```sh
+target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+    --neural --items 60 --cache-items 15 --paced-items 10
+```
+
+### Churn
+
+A second lane means text on screen can change after it was shown. The typing
+benchmark counts how often, and how far back from the cursor the change
+reaches. Two display policies are compared: show the dictionary lane's draft
+for each new key, or show that draft *held to* the words earlier
+verifications settled (`Verifier::carried_prefix`). From the same run:
+
+| Event | Draft shown | Keys where shown text changed | Mean reach (characters) | p95 reach |
+| --- | --- | --- | --- | --- |
+| A verified result replaces the draft | dictionary draft | 51.7% | 11.6 | 37 |
+| | draft held to earlier results | 30.9% | 2.0 | 4 |
+| The next key's draft replaces the last result | dictionary draft | 64.9% | 9.3 | 34 |
+| | draft held to earlier results | 42.2% | 1.3 | 2 |
+| For comparison, no verification: next draft replaces the last | | 46.0% | 1.6 | 3 |
+
+Shown naively, the two lanes fight: every key brings back the dictionary's
+wrong homophone and the verification corrects it again, eleven characters
+behind the cursor on average. Holding the draft to what was already verified
+removes that; what remains is close to the churn a dictionary-only input
+method has anyway (text near the cursor re-forming as a word is completed).
+After the last key 49 of the 60 sentences were correct, against 30 for the
+dictionary lane. The benchmark measures the mechanics; when a change should
+be shown at all is a decision for the frontends.
+
 ## How it works
 
 **Dictionary.** One little-endian file, mapped read-only. Opening it reads a
@@ -383,10 +578,97 @@ caller decides what to do. Every position also offers the typed kana and its
 katakana form as expensive fallback words, so a constraint can always ask for
 plain kana.
 
-**Limits of this milestone.** No number, date or symbol rewriting (`さんびゃく`
-becomes `三百`, not `300`); unknown words fall back to single kana rather than
-katakana runs; no learning from user choices; no segment-by-segment candidate
-editing API yet; left context is carried but not scored.
+**Limits of the dictionary lane.** No number, date or symbol rewriting
+(`さんびゃく` becomes `三百`, not `300`); unknown words fall back to single kana
+rather than katakana runs; no learning from user choices; no
+segment-by-segment candidate editing API yet; left context is carried but not
+scored (the neural lane is what uses it).
+
+### The neural lane
+
+**Verification.** The model is given the left context, the reading and the
+draft as one sequence, and one forward pass yields, for every character of
+the draft, how likely the model found it and what it would have written
+instead. At the first character where the model prefers something else, the
+draft up to there plus the model's character becomes a prefix constraint, the
+lattice is searched again, and the new draft is read again. The loop ends when
+the model agrees with a whole draft, or after a fixed number of forward passes
+(8 by default; the benchmark reports how many are used), or optionally after
+a time budget. Because a new draft shares its beginning with the one before,
+the second pass onwards evaluates only the part that changed.
+
+**Near-ties are left alone.** A disagreement is acted on only if the model
+finds its own character at least about 2.7 times as likely as the draft's (a
+margin of 1 in log-probability; `--min-margin`). Zenzai acts on every
+disagreement, which is a margin of 0. Most near-ties turned out to be two
+spellings of one word (`時` or `とき`), where following the model changes the
+display for no gain on average. On the KNB dev set, margins of 0, 1 and 2 gave
+the same accuracy within noise, but with each step fewer drafts that were
+right became wrong, and fewer forward passes were needed. The margin was
+chosen on the dev set only.
+
+**Dead ends.** Sometimes no path through the lattice starts the way the model
+wants: the model drifted from the reading, or wants a word the dictionary
+lacks. Then the constraint is refused and the loop goes on to the model's next
+objection. One case needs care: if the model wants `45` for `よんじゅうご`, the
+lattice can grant the `4` (`よん`) and then has nothing for `5`, which would
+leave `4十五`: worse than not listening at all. So when a dead end directly
+follows constraints that were just granted, those are taken back too.
+
+**Words the lattice lacks.** Measured with a stand-in model that always
+prefers an accepted output, the lattice could produce an accepted output for
+almost every benchmark sentence, so missing words are a small part of the
+errors ([the numbers](#accuracy-with-the-neural-lane)). The lane therefore admits a word from the
+model only when its reading can be *derived* rather than trusted: an Arabic
+numeral whose value the reading spells (`よんじゅうご` → `45`, never `54`), and a
+dictionary word whose first sound is voiced in a compound (`かけ` 駆け read
+`がけ` after 夜). An admitted word is added to the lattice of that one
+composition and competes like any other word. Everything else the model
+proposes without a path, such as `織田信長` for `おだのぶなり`, is refused. This
+can be switched off (`--no-admit`).
+
+**Left context.** The text before the cursor goes to the model as it is (the
+last 40 characters) and nowhere else. Milestone 1 tried to use it in the
+dictionary lane by guessing word classes and all three ways made results
+worse; those were not tried again.
+
+**Key-value cache.** The scorer remembers the token sequence whose state is
+in llama.cpp's cache and re-evaluates only from the first token that differs.
+In the prompt of the zenz models the reading comes before the conversion, so
+when a key is typed the reading changes and the conversion after it has to be
+read again; what survives a keystroke is the left context and the reading
+typed so far. Within one verification, and when the same text is asked about
+twice, much more survives. The typing benchmark measures what this is worth.
+
+**Across keystrokes.** A verification that has agreed on `教派良い` should not
+be forgotten when the next key arrives. The words of the previous result that
+lie wholly before the point where the reading changed are carried over as the
+starting constraint of the next verification (the word touching that point is
+not: it may still grow into another word). A frontend can ask for this prefix
+(`Verifier::carried_prefix`) and show the dictionary lane's draft constrained
+to it immediately, instead of the unconstrained draft, so that already
+corrected text does not flip back and forth; the [churn numbers](#churn)
+compare the two.
+
+**Off the keystroke path.** `Lane` runs a verifier on its own thread.
+Submitting a request never blocks: it replaces any request still waiting and
+sets a flag that llama.cpp polls between computation steps, so a pass that is
+no longer wanted stops early. Results are tagged with the request's revision.
+
+**Not in the caller's address space, later.** The loop talks to the model
+through a trait with two calls whose arguments and results are plain owned
+data naming everything the model needs (left context, reading, draft). No
+model handle, token or cache state crosses that line, so the model can move
+into a separate low-privilege process without changing the loop, and so can
+the whole lane: `VerifyRequest` and `Verified` are plain data too.
+
+**Limits of this milestone.** One CPU instruction level per build, chosen at
+compile time (no run-time dispatch); GPU backends are compiled on macOS only
+and are unmeasured; worker threads are not lowered in priority; words are
+admitted only for numerals and voiced compounds; when the loop runs out of
+passes the tail of the result has not been read by the model; the policy for
+*when* to show a verified result (immediately, at a pause, at a clause
+boundary) is left to the frontends.
 
 ## Dependencies and supply chain
 
@@ -399,18 +681,45 @@ editing API yet; left context is carried but not scored.
   Microsoft's own bindings (with its companion `windows-link`), on Windows.
   There is no async runtime and no serialization framework; the codec is a
   few hundred lines in this repository. `Cargo.lock` has four third-party
-  packages: `memmap2`, `libc`, `windows-sys`, `windows-link`.
-* `unsafe` is confined to two places: the call that maps the dictionary file
-  (all reads from the map are bounds-checked), and the transport's calls
+  packages: `memmap2`, `libc`, `windows-sys`, `windows-link`. The neural
+  lane did not add any.
+* **llama.cpp** is the one large dependency, and it is not a crate. It is
+  compiled from source at one pinned commit, only when the `neural` feature
+  is asked for; no prebuilt binary is downloaded or linked. The source is
+  fetched by `scripts/fetch-llama.sh`, limited to the paths that are compiled,
+  and checked against a SHA-256 in
+  [`llama.cpp.lock`](crates/tsubame-neural/llama.cpp.lock); the build refuses
+  a tree that was not verified, and never downloads. Of llama.cpp only the
+  `llama` and `ggml` libraries are built: not its server, tools, HTTP client
+  or `common` library.
+* The binding is hand-written and small on purpose: a C++ shim of about 350
+  lines with a C interface of 17 functions is the only code that calls
+  llama.cpp, and Rust declares those functions by hand. The alternative, a
+  binding crate, would have added `bindgen`, `cmake`, `cc` and their trees to
+  `Cargo.lock`, tied the llama.cpp revision to the crate's releases, and
+  exposed all of llama.cpp's API where a handful of calls are needed. The
+  cost is that moving to a newer llama.cpp means reading its header diff and
+  adjusting the shim by hand.
+* `tsubame-core` contains no C or C++ and does not depend on the neural
+  crate. Without the feature the whole workspace is Rust.
+* Model files are pinned by SHA-256 in
+  [`models.lock`](crates/tsubame-neural/models.lock). The engine hashes a
+  model through the same file handle the runtime then reads from, and refuses
+  to load a file whose hash is not the pinned one. The SHA-256 is a small
+  module in this repository, tested against the standard vectors.
+* `unsafe` is confined to three places: the call that maps the dictionary
+  file (all reads from the map are bounds-checked); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
-  comment saying why it is sound. The protocol, the client and the host
-  contain none. (The Windows access-control tests also call the system
-  directly, to start processes at a lower integrity level.)
+  comment saying why it is sound; and the module that calls the llama.cpp
+  shim (`tsubame-neural/src/llama.rs`; the rest of that crate denies
+  `unsafe`). The protocol, the client and the host contain none. (The
+  Windows access-control tests also call the system directly, to start
+  processes at a lower integrity level.)
 * The fuzzing runtime is a development tool with its own lockfile under
   `fuzz/`; it is not a dependency of any tsubame crate.
-* Nothing in tsubame performs network access. Data is fetched by a separate
-  shell script, from pinned commits, and verified against SHA-256 checksums
-  recorded in the script.
+* Nothing in tsubame performs network access, with or without the neural
+  lane. Data, llama.cpp and models are fetched by separate shell scripts,
+  from pinned revisions, and verified against recorded SHA-256 checksums.
 * CI runs `cargo-deny` (licenses, advisories, duplicate versions, crate
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
@@ -429,18 +738,26 @@ tsubame does not redistribute dictionary or benchmark data. The script fetches:
 * **The KNB corpus** (Kyoto University and NTT Blog Corpus 1.0), BSD-3-Clause,
   from which `tsubame bench derive` builds the larger evaluation set.
 
+For the neural lane, two more scripts fetch:
+
+* **llama.cpp** ([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)),
+  MIT, as source. It is linked into binaries built with the neural lane:
+  distribute its notices with such a binary.
+* **zenz-v3.2-small** by Miwa-Keita, CC BY-SA 4.0: the model weights, read as
+  data at run time. Never committed here and not part of any binary.
+
 The dictionaries used by the tests are tiny and hand-written for this project.
-Model weights for later milestones (CC BY-SA 4.0) will likewise be downloaded,
-never committed.
 
 No code was taken from other input methods.
 
 ## Roadmap
 
-* **M1 (this milestone):** core engine, dictionary, benchmarks, CI; the
-  engine host process and its IPC protocol.
-* **M2:** neural verification lane: local inference through llama.cpp, the
-  verify → constrain → re-search loop, patching the displayed draft.
+* **M1:** core engine, dictionary, benchmarks, CI; the engine host process
+  and its IPC protocol.
+* **M2 (this milestone):** neural verification lane: local inference through
+  llama.cpp, the verify → constrain → re-search loop, reuse of the model's
+  cache between keystrokes, results tagged for the frontends to patch the
+  displayed draft.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host),
   including a decision on input in sandboxed (AppContainer) applications.
