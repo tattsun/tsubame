@@ -1644,8 +1644,9 @@ mod probe {
         /// on a page. The DLL is loaded into the browser, where the probe
         /// cannot ask it anything; what arrives in the text box is all
         /// there is to see (the page puts it into the window's title).
-        /// Whether a runner can do this at all is not certain, so what
-        /// happens is noted and nothing here fails the run.
+        /// A machine without the browser, or one where its window does
+        /// not come up, is noted; once the page takes plain letters, the
+        /// conversion must arrive.
         fn browser(&mut self) {
             const NAME: &str = "browser/edge";
             let Some(edge) = edge() else {
@@ -1689,8 +1690,8 @@ mod probe {
                 window = find_window("Chrome_WidgetWin_1", "ready");
                 window.is_some()
             });
-            let outcome = match window {
-                None => "its window did not appear within 30 s".to_string(),
+            match window {
+                None => self.note(NAME, "its window did not appear within 30 s".into()),
                 Some(window) => {
                     let foreground = take_foreground(window);
                     pump(Duration::from_millis(500));
@@ -1719,16 +1720,22 @@ mod probe {
                     unsafe {
                         PostMessageW(window, WM_CLOSE, 0, 0);
                     }
-                    format!(
+                    let outcome = format!(
                         "in the foreground: {foreground}; plain letters arrived: {direct} (title \
                          starts {}); after 半角/全角, `nihongo`, Space, Enter the page has \
                          日本語: {converted} (title starts {})",
                         shown(&first),
                         shown(&second)
-                    )
+                    );
+                    if direct {
+                        self.check(NAME, converted, outcome);
+                    } else {
+                        // The page never had the keyboard: nothing was
+                        // learned about the text service.
+                        self.note(NAME, outcome);
+                    }
                 }
-            };
-            self.note(NAME, outcome);
+            }
             pump(Duration::from_millis(500));
             let _ = std::process::Command::new("taskkill")
                 .args(["/F", "/T", "/PID", &child.id().to_string()])

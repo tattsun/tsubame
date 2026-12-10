@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::TextServices::{
     TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
+    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
 };
 
 use crate::com::{
@@ -524,6 +524,23 @@ impl Drop for ModeButton {
         // SAFETY: `self` owns one reference and gives it up here.
         unsafe {
             Button::release(self.button.as_ptr());
+        }
+    }
+}
+
+/// Draws the icons of both modes once and throws them away, while nothing
+/// waits for them: the first drawing of a glyph is slow on a system that
+/// has not drawn it yet (see `CandidateWindow::warm`), and the icon of
+/// the other mode is otherwise first drawn by the key that switches to it.
+pub fn warm() {
+    for open in [false, true] {
+        let icon = mode_icon(open);
+        if !icon.is_null() {
+            // SAFETY: the icon was just created here and nobody else has
+            // it.
+            unsafe {
+                DestroyIcon(icon);
+            }
         }
     }
 }

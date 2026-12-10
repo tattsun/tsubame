@@ -759,6 +759,14 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   layer of the plain edit control lets the text service in under the
   probe's write lock; the text arrives there too.) A read-only control:
   nothing is composed, no key is taken.
+* *A program from somebody else*: in the first of the three runs the
+  probe selects tsubame for the whole session, starts Microsoft Edge on a
+  page with one text box, types two plain letters, presses 半角/全角, types
+  `nihongo`, Space, Enter, and reads the result from the window's title:
+  `ab日本語`. The DLL is then running inside the browser, where the probe
+  cannot ask it anything, so this shows that composition and conversion
+  work there and nothing more (no look at the candidate window, the
+  indicator or the timings).
 * *Learning*: choosing the second candidate teaches the host; Ctrl+Z
   right after takes it back (`UNDO_COMMIT`). The probe switches learning
   off for the rest of its run and restores the setting, so that a person
@@ -793,27 +801,32 @@ that run's numbers.
 
 **The slow first key** (90 to 113 ms in the first milestone, once per
 freshly started system) was looked for with timers inside the DLL. It is
-not the host and not the state machine (0.7 ms at most in the same run).
-It is Windows loading glyphs of a Japanese font the first time anything in
-the session uses them: in tsubame's part, measuring the text of the
-candidate list (58 ms in the slowest case of the last run; putting the
-window on screen took under 1 ms), and in the application's part, drawing
-the composition. Three things follow. tsubame now creates the candidate
-window and uses its font from a timer 200 ms after it is activated, when
-no key is waiting; that took 38 to 114 ms in the first program of a run
-and 2 to 4 ms in the later ones, which is the cost that used to land on a
-key. What remains is per glyph: candidates the warm-up did not draw are
-still loaded when they are first measured. In the last run the slowest key
-of the first program was 93 ms and of the later ones 6 and 20 ms. And it
-is a cost of a system on which nothing Japanese has been drawn yet, which
-is what a CI runner is and a Japanese user's desktop is not. It is not
-bounded further: measuring text on another thread is not available to a
-DLL that has none, and a candidate window sized without measuring would
-only move the same work to the paint that follows.
+not the host and not the state machine (0.7 ms at most in the same runs).
+It is Windows drawing or measuring Japanese glyphs for the first time in
+the session, which loads them from the font file. Three places were seen,
+in the first program of four runs: measuring the text of the candidate
+list (58 ms twice; putting the window on screen took under 1 ms), drawing
+the あ icon when a key first switches to Japanese input (70 to 248 ms),
+and, in the application's own code, drawing the composition. The slowest
+key of the first program was between 93 and 343 ms in those runs, and
+between 5 and 23 ms in the second and third program of the same runs,
+which start when the glyphs are loaded.
+
+What was done about it: tsubame creates the candidate window, uses its
+font and draws both mode icons from a timer 200 ms after it is activated,
+when no key is waiting (38 to 128 ms there in the first program of a run,
+2 to 4 ms in the later ones). What remains is per glyph: candidates the
+warm-up did not draw are still loaded when they are first measured, and
+what the application draws is the application's. It is not bounded
+further. Measuring text on another thread is not available to a DLL that
+has none, and a candidate window sized without measuring would only move
+the same work to the paint that follows. This is a cost of a system on
+which nothing Japanese has been drawn yet, which is what a CI runner is
+and a Japanese user's desktop is not; nobody has measured the latter.
 
 Limits of that test: the runner is Windows Server 2025, not Windows 11; one
 display at 100% scaling; whatever keyboard the runner emulates; two controls
-in a program written for the purpose; the medium-integrity run still uses an
+in a program written for the purpose and one text box in one browser; the medium-integrity run still uses an
 administrator's token with a lowered integrity level, not a standard user's;
 nobody looks at the taskbar, so that the mode item is registered and paints
 two different icons is known, and that Windows shows it next to the clock
@@ -834,13 +847,16 @@ switch to direct input; no control in the probe refuses), re-entrancy, the
 poisoned state, the cursor in an application that will not have it inside
 a composition.
 
-**What could not be automated.** Console windows and Store applications
-need tsubame to be the session's input method in a process the probe
-cannot look into; the first attempt at that is the browser step of the
-probe, which is recorded in the run's notes and never fails a run (see
-the pull request for what it showed). The taskbar. A Japanese keyboard's
-keys as a real keyboard sends them. Anything that takes more than a few
-minutes, such as the host's back-off over a minute.
+**What could not be automated, or was not.** The taskbar: nothing on the
+runner looks at it. A Japanese keyboard's keys as a real keyboard sends
+them. Anything that takes more than a few minutes, such as the host's
+back-off over a minute. Programs the probe cannot read text back from:
+the browser step works because a page can put its text into the window's
+title; a console window could be driven the same way (a child that
+echoes what it reads) and was not; Store applications do not load
+tsubame at all yet. A control that refuses or delays edit sessions *by
+its own choice*: the probe gets delay by holding the lock itself, which
+is the framework's queue and not an application's.
 
 **Nobody has tried.** Any real application by hand: Notepad, browsers,
 Office, terminals, games, Electron applications, elevated windows, password
@@ -897,9 +913,9 @@ Stated plainly, for whoever reviews this:
   full-width alphanumeric mode.
 * **The mode indicator has no menu and tsubame has no icon of its own**,
   and that the indicator shows up on a real taskbar, in all the places
-  Windows has one, is unverified. Its icon is drawn at run time; the first
-  drawing took up to 132 ms on a cold runner (at activation, not on a
-  key).
+  Windows has one, is unverified. Its icon is drawn at run time, which on
+  a system that has drawn no Japanese yet is slow the first time (up to a
+  quarter of a second on a runner).
 * **No left context from the document.** The host's left context is only
   what tsubame itself committed; it is reset when the focus moves.
 * **One connection per typing thread, kept open.** The host serves 256
@@ -921,5 +937,6 @@ Stated plainly, for whoever reviews this:
 * **The elevated host** is started by whichever elevated program types first
   and runs from then on; it is never stopped.
 * **The probe is the only witness.** It is a program written by the same
-  AI model as the DLL, with two controls. What it shows is that the DLL
-  does what its author expected in the cases its author thought of.
+  AI model as the DLL, with two controls and one page in a browser. What
+  it shows is that the DLL does what its author expected in the cases its
+  author thought of.

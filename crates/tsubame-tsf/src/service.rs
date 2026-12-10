@@ -88,7 +88,7 @@ use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
     DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE, PRESERVED_KANJI,
 };
-use crate::modebar::ModeButton;
+use crate::modebar::{self, ModeButton};
 use crate::ticker::Ticker;
 use crate::trace::{self, Counter, Gauges, Timer};
 use crate::window::CandidateWindow;
@@ -1426,6 +1426,7 @@ impl Core {
         if let Some(window) = &window {
             window.warm();
         }
+        modebar::warm();
         trace::time(Timer::Warm, started.elapsed());
         if let Some(mut state) = self.borrow()
             && state.window.is_none()
