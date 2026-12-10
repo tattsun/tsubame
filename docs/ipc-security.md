@@ -6,6 +6,9 @@ that those applications insert. This document says who is allowed to talk
 to it, how that is enforced on each operating system, what is tested, and
 where the gaps are. The wire format is in [ipc-protocol.md](ipc-protocol.md);
 the code is in `crates/tsubame-ipc/src/transport` and `crates/tsubame-host`.
+Since the host verifies conversions with a language model, there is a
+second process to describe: [the inference process](#the-inference-process),
+which the host starts and trusts with as little as it can.
 
 **Review status.** This design and its implementation were written by an AI
 model, and the checking described here (the tests, the fuzzing, a second
@@ -45,6 +48,9 @@ privilege level, which is what integrity classes on Windows are about.
 There is no network code anywhere in tsubame. The transports are local by
 construction: a Unix domain socket has no address another machine can
 reach, and the Windows pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`.
+(llama.cpp, which the inference process is built from, is compiled without
+its download and server code; and that process is the one that is forbidden
+to create sockets at all, where the system lets it be.)
 
 ## Unix: macOS and Linux
 
@@ -323,6 +329,145 @@ the same crate (`tsubame-ipc/src/store`):
   nothing of its commits. This is a statement the frontend makes, and the
   host cannot check it: a frontend that does not say so is believed.
 
+## The inference process
+
+The host verifies conversions with a small language model
+([the lane's README](../crates/tsubame-neural/README.md)). The model's
+runtime is llama.cpp: some hundred thousand lines of C and C++ that parse a
+74 MB file and are then fed the text in front of the cursor, reading after
+reading. The host is the process that sees every keystroke and owns the
+user's data. The two are kept apart: the runtime lives in a process of its
+own, `tsubame-infer`, started by the host
+(`crates/tsubame-ipc/src/worker`, `crates/tsubame-infer`,
+`crates/tsubame-host/src/neural.rs`).
+
+**What is being defended, and against what.** The threat is that the
+inference process comes under someone else's control: through a model file
+that was replaced, or through a flaw in the runtime reached by one. (What
+is typed reaches the runtime only as token numbers of a fixed vocabulary;
+that is a far narrower way in than the file, and it is not relied on.) A
+process under such control should not be able to keep what it is shown,
+send it anywhere, read the user's files, or get the host to do anything.
+The opposite direction matters as well: a process that crashes, hangs or
+answers nonsense must cost the user the model's opinion and nothing more.
+
+**What it is given.**
+
+* *A pipe to the host, inherited.* One end of a socket pair (macOS, Linux)
+  or of a named pipe made for this one process, with the same security
+  descriptor as the host's public pipe, of which the host itself has
+  opened the only other end before the process exists (Windows). It is the
+  process's standard input. Never TCP, and nothing with a name another
+  process could usefully connect to.
+* *The model file, already open, read-only.* The host opens it; the
+  process gets the open file as its standard output and is told no path.
+  It checks the SHA-256 of what it was handed against the value compiled
+  into it (from `models.lock`) before the runtime sees a byte, and refuses
+  anything else. So the host cannot be made to hand over another file by
+  a setting, and a file that is not the pinned model is never parsed.
+* *Nothing else.* No other handle or descriptor, an almost empty
+  environment (Unix: empty), a working directory that is not the user's,
+  standard error discarded. It gets no dictionary, no user dictionary, no
+  learning data, and is not told which application is being typed into.
+
+**What it is told.** Two questions, over and over: "where do you disagree
+with this conversion of this reading, given this text before it", and "how
+would you continue this". So it does see what is being typed, while it is
+being typed: that is its job, and the reason for everything else in this
+section. In secure input it is told nothing: the host does not send the
+reading, the context or anything derived from them, and a test checks the
+pipe for it.
+
+**What its answers can do.** They choose among conversions the dictionary
+could have produced. The loop that turns answers into a result runs in the
+host, over the host's own lattice; an answer names a position and a
+preferred continuation, and a continuation that is not a path through the
+lattice is at most *admitted* as a single word after the host has derived
+its reading itself and found it equal to the kana the user typed. So a
+process under hostile control can make the first candidate a worse one, or
+propose a word of the attacker's choosing that reads exactly as what the
+user typed (the user sees it as the conversion and can commit it, which
+would teach it). It cannot make the host return text for other kana, write
+a file, start anything or talk to another connection. Its messages are
+decoded as hostile, like a frontend's: bounded frames, strict and total
+decoding, fuzzed (below).
+
+**What is taken away.** As much as each system lets a program take away
+without being installed specially, and the process refuses to load the
+model if it could not be done (state "no sandbox" in `NEURAL_STATUS`;
+Linux is the exception, below). The right-hand column is what the probe in
+`crates/tsubame-ipc/tests/worker.rs` observed on the CI runners: it runs
+inside a worker and tries each thing.
+
+| | How | Observed on CI |
+|---|---|---|
+| **Windows** | The host starts the process with a *restricted token* (all privileges removed; restricting SIDs Users, Everyone and RESTRICTED, so that an access check must also pass without the user's own SID), at *low integrity*, inside a *job object* (one process, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority. The process checks that its token is restricted, low and in a job before doing anything. | The user's own files cannot be read or listed, nothing can be written, no process can be started. **A file every user may read can be read. Sockets can be created.** |
+| **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything; lowers its priority; forbids core dumps. | No file can be opened, read, listed or even examined; no socket of any kind; no process. |
+| **Linux** | The process sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace` and the like); lowers its priority. | No file, no socket, no process. |
+
+The two gaps on Windows are real, and they are the reason the table has
+that column.
+
+* *Sockets.* Nothing in a restricted token or a job object stops a process
+  from creating a socket. What would is an AppContainer (without the
+  network capabilities) or a firewall rule. The installer adds two firewall
+  rules that block the installed `tsubame-infer.exe` in both directions,
+  and `diagnose.ps1` reports whether they are there. That the rules are
+  present is checked on CI; **that they stop a connection is not tested**,
+  and a host run from a build directory has no such rule at all. A
+  compromised inference process on Windows must therefore be assumed able
+  to send what it is shown, until this is an AppContainer.
+* *Files every user may read.* The restricted token keeps out what belongs
+  to the user (the profile, tsubame's data directory, the host's pipes and
+  process). Windows itself, installed programs and anything else readable
+  by the Users group stay readable. They are not the user's data, but "no
+  access to anything but the model file" is not what Windows gives here.
+
+On Linux each mechanism is used if the kernel has it, and
+`NEURAL_STATUS` reports which are in force, instead of refusing to run:
+Linux is a development platform, and containers without Landlock or
+seccomp are common there. The seccomp filter is a list of calls that are
+refused, not a list of the few that are allowed: a new system call that
+does what a listed one did is not covered until it is added. Landlock
+closes the file system independently of that list.
+
+**Only designed, not built.**
+
+* Windows: an AppContainer for the inference process (closes both gaps
+  above; needs the model file and the program to carry an entry for the
+  container, which is an installer matter), and
+  `PROCESS_MITIGATION` policies (no dynamic code, no Win32k calls).
+* macOS: a hardened-runtime signature without entitlements, so that the
+  process cannot be handed a library or be debugged; the sandbox call that
+  is used is one Apple marks as deprecated, though it is what the system's
+  own tools still use.
+* Linux: an allow-list filter.
+* All: the model computes on the CPU only. A GPU backend would need device
+  access that the pure-computation profile and the restricted token do
+  not give, and was switched off for that reason.
+
+**When it fails.** The host talks to the process with a deadline on every
+message. No answer in time: the process is killed and another started,
+after a pause that doubles with each failure in a row, and from the second
+failure on only once somebody types. A process that ended is noticed at the
+next message. After a few starts in a row that never did any work the lane
+stays off and says so. Throughout, requests are answered by the dictionary
+at the usual speed: the request path never waits for the lane, which takes
+a connection's lock only to hand over a finished result. Starting the
+process, hashing and loading the model happen off that path too; the host
+is ready to convert before any of it.
+
+**The model file** is fetched only by a script the user runs
+(`scripts/fetch-model.sh`, `fetch-model.ps1` in the Windows package), from
+a pinned URL, and checked against a pinned SHA-256. The host never
+downloads anything. On Windows the script puts the file next to the
+programs, under `Program Files`, where only an administrator can write: so
+the file that an elevated host hands to its inference process cannot be
+replaced by unelevated code. A file there that is not the pinned model
+costs one read of it by the inference process and is refused. The hash is
+computed on every start of the inference process, off the request path
+(the times are in the README); nothing is cached that could be made stale.
+
 ## Logging
 
 The requirement is that nothing typed is ever logged in release builds.
@@ -341,6 +486,16 @@ does not distinguish build profiles:
   searches everything the process wrote.
 
 The client library logs nothing at all.
+
+The inference process logs nothing either: it has no log, its standard
+error is the null device (so whatever the runtime prints goes nowhere),
+and the runtime's own log lines are dropped (the first lines of an
+error while loading are kept in memory, to tell "no runtime" from "wrong
+file"; they are about the file, and are not sent or written anywhere). What the host logs about it
+are process ids, state names and counts. The messages between the two
+print their text fields as `<N bytes>` under `Debug`, like the protocol's.
+The test that searches the host's output for what was typed does so with
+the lane running.
 
 What this does not cover: crash dumps taken by the operating system contain
 process memory, and the composition is in it.
@@ -361,6 +516,26 @@ outlives it:
   that dies at once is not restarted in a tight loop.
 
 ## Known gaps
+
+* **The inference process on Windows can create sockets and read files
+  that every user may read.** See [The inference
+  process](#the-inference-process). The firewall rules the installer adds
+  have not been tested to stop anything.
+* **The inference process sees what is typed**, outside secure input.
+  The restrictions above are what stands between a flaw in the model's
+  runtime and that text leaving the machine; on Windows that is, today,
+  the firewall rule.
+* **A hostile inference process can degrade conversion and propose words**
+  that read as what was typed. It cannot be told apart from a model with
+  bad taste.
+* **The model file is trusted once its hash matches.** The hash pins the
+  file that was evaluated; it says nothing about whether that file is
+  benign. It was published by its authors on a model hub, and has not been
+  examined beyond running it.
+* **The Linux seccomp filter is a deny-list** (above).
+* **Crash dumps of the inference process** are forbidden on macOS and
+  Linux by the process itself; on Windows nothing forbids them, and they
+  would contain the text the model was reading.
 
 * **Unix descriptors without close-on-exec.** A host started by a frontend
   inherits descriptors the application opened without `O_CLOEXEC`. On
@@ -434,6 +609,13 @@ tests run it again with a copy of the process token at a lowered level.
 | Host and frontend both at medium integrity (the everyday case; the test process itself is elevated on the runners) | n/a | n/a | run |
 | A client that hides its identity (anonymous impersonation level) is refused | n/a | n/a | run |
 
+| A worker process: what it was given works; files, sockets and new processes are refused from inside it; the same probes succeed without the restrictions (Unix) | run | run | run (sockets and world-readable files: asserted to be *possible*, as documented) |
+| A worker that is killed is noticed; dropping the handle ends it; stopping the host ends the inference process | run | run | run |
+| The lane through a real host, with a stand-in for the inference program: updates pushed and leading the candidates; a frontend that does not ask is served as before; a moved-on reading abandoned; process killed, crashing, hanging, never starting; no model, wrong file, no program, old processor, too slow, out of time; secure input sends nothing; learning with the lane | run | run | run |
+| The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
+| The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package) |
+| The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
+
 Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real AppContainer
 process (the low-integrity tests cover the label, not the package entry);
@@ -444,12 +626,23 @@ are checked, the attempt itself is not made); a crash in the middle of
 replacing a file (the sequence is write, flush, rename, and each step is
 tested, but no test kills the process between them); an elevated Windows
 host declining user data (the runners' test processes are elevated, so the
-ordinary case is what cannot be told apart there).
+ordinary case is what cannot be told apart there); whether the Windows
+firewall rules stop the inference program from connecting anywhere; the
+inference process on a kernel without Landlock or seccomp; a model file
+built to attack the runtime (the hash check is tested, with a file that is
+merely different); a host that is not elevated starting the inference
+process on Windows (the runners' shells are elevated; the restricted token
+is made from whatever token the host has, and the Administrators group in
+it is turned into a deny-only group, but the ordinary case is, again, the
+one the runners cannot show).
 
 ## Fuzzing
 
 `fuzz/` holds libFuzzer targets for the request decoder, the reply decoder
-and the frame splitter. They run on a schedule and on demand in CI (the
+and the frame splitter of the protocol, and for the same three of the
+messages between the host and the inference process (`wire_request`, which
+is what the inference process parses, `wire_reply`, which is what the host
+parses, and `wire_frames`). They run on a schedule and on demand in CI (the
 `Fuzz` workflow) and by hand:
 
 ```

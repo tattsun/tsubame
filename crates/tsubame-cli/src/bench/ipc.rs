@@ -132,6 +132,9 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         .arg("--dict")
         .arg(dict_path)
         .args(endpoint.host_args())
+        // The dictionary lane alone; `bench typing --through-host` measures
+        // the host with its neural lane.
+        .arg("--no-neural")
         .arg("-q")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

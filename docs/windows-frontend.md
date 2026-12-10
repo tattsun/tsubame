@@ -549,25 +549,19 @@ again. The only native code
 today is llama.cpp and tsubame's C++ shim over it, built by CMake from a
 build script:
 
-* The build script reads `crt-static` from `CARGO_CFG_TARGET_FEATURE` and
-  passes `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` (or
-  `MultiThreadedDLL`) to CMake, and `CMakeLists.txt` keeps policy CMP0091
-  on for llama.cpp's directory so that the variable is honoured there. On
-  `main` this is `crates/tsubame-neural/build.rs`; the lines are the ones
-  the branch that moves inference into its own program
-  (`crates/tsubame-infer`) already has, so that the two merge without a
-  decision to make.
-* What that branch must do when it meets this change: keep that
-  pass-through in whichever build script compiles the C++; build the
-  C++ with the static runtime for every program that goes into the
-  package; add the `compile_error!` guard to the crate of any new program
-  in the package; and drop its own `RUSTFLAGS` for the inference program
-  (redundant now, and a `RUSTFLAGS` that lacked `crt-static` would switch
-  the static runtime off for that build). Its `grep` for runtime DLL names
-  can go: the import check below covers every file in the package,
-  `tsubame-infer.exe` included, once it is staged. The list of allowed DLLs
-  may need an entry for what llama.cpp uses of Windows; that is a
-  decision to make there, name by name.
+* The build script (`crates/tsubame-infer/build.rs`; llama.cpp is linked
+  into the inference program and into nothing else) reads `crt-static`
+  from `CARGO_CFG_TARGET_FEATURE` and passes
+  `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` (or `MultiThreadedDLL`) to
+  CMake, and `CMakeLists.txt` keeps policy CMP0091 on for llama.cpp's
+  directory so that the variable is honoured there.
+* `tsubame-infer.exe` is in the package, so its crate has the
+  `compile_error!` guard too, it is built without a `RUSTFLAGS` of its own
+  (one that lacked `crt-static` would switch the static runtime off for
+  that build), and the import check below covers it like every other file.
+  The list of allowed DLLs needed no entry for it: with llama.cpp inside,
+  it imports `advapi32.dll`, `kernel32.dll`, `ntdll.dll` and the
+  synchronisation API set, and nothing else.
 * A different C++ dependency later (anything built with the `cc` crate
   follows `crt-static` by itself; anything with its own build system does
   not) has to do the same.
@@ -591,7 +585,9 @@ package, so on the files a tester gets):
   state `regsvr32` on the control DLL exits with code 3, as on the
   tester's machine, and the package installs, registers, is typed through
   by the probe (64-bit at medium integrity, 64-bit and 32-bit elevated),
-  is diagnosed and uninstalled.
+  is diagnosed, fetches the language model with its own script, starts
+  the inference program and verifies conversions with it, and is
+  uninstalled.
 * *The install script's failures* (`scripts/ci-installer-failures.ps1`):
   a package whose DLL needs the Visual C++ runtime is refused before
   anything is copied, naming `VCRUNTIME140.dll`; a DLL for the wrong

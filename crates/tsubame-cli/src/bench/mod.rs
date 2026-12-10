@@ -2,6 +2,7 @@
 //! evaluation set from the KNB corpus.
 
 pub mod accuracy;
+pub mod hosted;
 pub mod ipc;
 pub mod knbc;
 pub mod latency;

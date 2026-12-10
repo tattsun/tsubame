@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Every
+# other run (a push to main, a scheduled or manual run) gets a group of its
+# own and is never cancelled: with a shared group, GitHub would still drop a
+# run that is waiting when a third one arrives, and the run on main is the
+# only one that evaluates the held-out set.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -47,6 +52,16 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The model's runtime (llama.cpp, in tsubame-infer) belongs in the
+      # process without rights. The engine host, which sees every keystroke,
+      # must never link it, whatever features are on.
+      - name: The host does not link the model runtime
+        run: |
+          cargo tree --locked -p tsubame-host -e normal,build --all-features > host-tree.txt
+          if grep -E 'tsubame-infer|tsubame-cli' host-tree.txt; then
+            echo "tsubame-host depends on the inference runtime" >&2
+            exit 1
+          fi
       - name: Minimum supported Rust version
         run: |
           rustup toolchain install "$MSRV" --profile minimal --no-self-update
@@ -69,7 +84,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
         env:
           # Enables the access-control tests that need a second user (macOS;
           # the Windows ones need no switch).
@@ -235,7 +250,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
-          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
       - name: Fetch pinned llama.cpp
         run: scripts/fetch-llama.sh
       # Compiled objects are reused only for the same source, build files and
@@ -247,7 +262,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tsubame-llama
-          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
       - name: Cache the model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -257,17 +272,28 @@ jobs:
       - name: Fetch the pinned model
         run: scripts/fetch-model.sh
       - name: Build
-        run: cargo build --release --locked -p tsubame-cli --features neural
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
       # The Rust side is linked with the static C runtime on Windows
-      # (.cargo/config.toml) and build.rs tells CMake to compile llama.cpp
-      # the same way. If the two ever disagree, the program imports the
-      # Visual C++ runtime DLLs again; this is where that shows.
+      # (.cargo/config.toml) and tsubame-infer's build.rs tells CMake to
+      # compile llama.cpp the same way. If the two ever disagree, the
+      # inference program imports the Visual C++ runtime DLLs again; this is
+      # where that shows.
       - name: The C and C++ runtime is linked statically (Windows)
         if: runner.os == 'Windows'
-        run: python -I scripts/check-pe-imports.py --forbid-only target/release/tsubame.exe
+        run: >
+          python -I scripts/check-pe-imports.py --forbid-only
+          target/release/tsubame-infer.exe target/release/tsubame-host.exe target/release/tsubame.exe
+      # tsubame-infer's tests start the inference process the way the engine
+      # host does: with reduced rights, the model as an open file, and a
+      # private pipe. They fail if the restrictions of that operating system
+      # are not in force.
       - name: Tests
         run: |
-          cargo test --release --locked -p tsubame-neural --features llama
+          cargo test --release --locked -p tsubame-neural
+          cargo test --release --locked -p tsubame-infer --features llama -- --nocapture
           cargo test --release --locked -p tsubame-cli --features neural
       # A look at the lane on each system, on the hand-written test
       # dictionary (no data to download): which backend was built, and how
@@ -284,10 +310,22 @@ jobs:
           ITEMS
           target/release/tsubame bench typing --dict mini.dic --data mini.json \
             --neural --cache-items 2 --paced-items 2 | tee neural-smoke.txt
+      # The same two sentences typed into the real engine host, which starts
+      # the real inference process with whatever this system lets it take
+      # away, and pushes what the model verified. On every system: this is
+      # the only place where the whole chain runs on macOS and Windows.
+      - name: Smoke run through the engine host
+        run: |
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --through-host --paced-items 2 --starts 2 --loads 0,4 | tee neural-host-smoke.txt
+          target/release/tsubame bench accuracy --dict mini.dic --data mini.json \
+            --through-host | tee -a neural-host-smoke.txt
+          # Both readings were verified, and the verified text was pushed.
+          grep -q '  updates  *2 arrived' neural-host-smoke.txt
       - name: Clippy (with the runtime)
         if: runner.os == 'Linux'
         run: |
-          cargo clippy --release --locked -p tsubame-neural --features llama --all-targets -- -D warnings
+          cargo clippy --release --locked -p tsubame-infer --features llama --all-targets -- -D warnings
           cargo clippy --release --locked -p tsubame-cli --features neural --all-targets -- -D warnings
       # Benchmarks, on Linux only. Model inference on a shared 4-core runner
       # without a GPU: the times say how the lane behaves on a slow machine.
@@ -348,6 +386,7 @@ jobs:
         run: |
           {
             for part in smoke:'two short sentences on the test dictionary' \
+                        host-smoke:'the same through the engine host and its inference process' \
                         ajimee:'AJIMEE-Bench' knbc-dev:'KNB corpus dev set' \
                         knbc-heldout:'KNB corpus held-out set (main only)' \
                         oracle-ajimee:'AJIMEE-Bench with an oracle for a model' \
@@ -357,6 +396,130 @@ jobs:
               echo "### Neural lane, ${part#*:} (shared CI runner, CPU only)"
               echo '```'
               cat "neural-${part%%:*}.txt"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The neural lane where a frontend meets it: through the engine host and
+  # the inference process it starts. The measurements of the job above are
+  # taken in one process; these are taken across two process boundaries.
+  neural-host:
+    name: neural lane through the engine host
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      TSUBAME_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
+      - name: Fetch pinned data and build the dictionary
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+          rm -f data/eval/knbc-heldout.json
+      # Timings first, with nothing else running on the runner. Typing with
+      # the host's own settings (half the processors, 500 ms per
+      # verification), then with one and with four inference threads.
+      - name: Typing through the host (start-up, memory, key to verified result, CPU contention)
+        run: |
+          target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+            --through-host --items 60 --paced-items 8 --starts 3 --loads 0,2,3,4 | tee host-typing.txt
+          for threads in 1 4; do
+            target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+              --through-host --threads "$threads" --items 20 --paced-items 5 --starts 1 \
+              --loads 0,4 | tee "host-typing-$threads.txt"
+          done
+      # Accuracy through the host against accuracy in one process, item by
+      # item: the same model, the same loop, the same thread count, no time
+      # limit. The pairs run side by side (accuracy does not depend on
+      # speed); the times they print are not to be read.
+      - name: Accuracy through the host (AJIMEE-Bench, KNB corpus dev)
+        run: |
+          set -euo pipefail
+          tsubame=target/release/tsubame
+          for set in ajimee:data/ajimee/evaluation_items.json:78 dev:data/eval/knbc-dev.json:53; do
+            name="${set%%:*}"; rest="${set#*:}"; data="${rest%%:*}"; floor="${rest#*:}"
+            "$tsubame" bench accuracy --data "$data" --neural --threads 2 --summary \
+              --dump "$name-in-process.tsv" > "$name-in-process.txt" &
+            in_process=$!
+            "$tsubame" bench accuracy --data "$data" --through-host --threads 2 \
+              --dump "$name-through-host.tsv" --fail-under "$floor" > "host-accuracy-$name.txt"
+            wait "$in_process"
+            # The same text for every item?
+            {
+              echo
+              echo "in one process: $(grep '^top-1 accuracy' "$name-in-process.txt")"
+              differing="$(paste <(cut -f1,8 "$name-in-process.tsv") <(cut -f1,8 "$name-through-host.tsv") \
+                | awk -F'\t' 'NR > 1 && $2 != $4' | wc -l)"
+              echo "items whose first candidate differs between the two: $differing"
+            } >> "host-accuracy-$name.txt"
+            cat "host-accuracy-$name.txt"
+            if [ "$differing" != 0 ]; then
+              echo "error: the host's results differ from the in-process ones" >&2
+              exit 1
+            fi
+          done
+      # Learning and verification together. Three hosts at a time, one
+      # inference thread each.
+      - name: Learning with verification, through the host (KNB corpus dev)
+        run: |
+          target/release/tsubame bench learning --data data/eval/knbc-dev.json \
+            --through-host --jobs 3 --threads 1 | tee host-learning.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            for part in typing:'typing, host defaults' typing-1:'typing, 1 inference thread' \
+                        typing-4:'typing, 4 inference threads' \
+                        accuracy-ajimee:'accuracy, AJIMEE-Bench' \
+                        accuracy-dev:'accuracy, KNB corpus dev set' \
+                        learning:'learning with verification, KNB corpus dev set'; do
+              [ -f "host-${part%%:*}.txt" ] || continue
+              echo "### Through the engine host: ${part#*:} (shared CI runner, CPU only)"
+              echo '```'
+              cat "host-${part%%:*}.txt"
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"

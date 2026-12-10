@@ -2,7 +2,7 @@
 #
 # Driven by ../build.rs (feature `llama`); can also be run by hand:
 #
-#   cmake -S crates/tsubame-neural/native -B build/llama \
+#   cmake -S crates/tsubame-infer/native -B build/llama \
 #         -DTSUBAME_LLAMA_SRC=$PWD/third_party/llama.cpp -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build/llama --config Release --target tsubame_llama
 #
@@ -60,6 +60,12 @@ tsubame_force(GGML_OPENMP_FETCH OFF)
 # Apple's Accelerate is still used by the CPU backend; the separate BLAS
 # backend adds nothing for a model this small.
 tsubame_force(GGML_BLAS OFF)
+# No GPU backend, on any system. The model runs in a process that may do
+# nothing but compute (see `tsubame_ipc::worker`): on macOS that process
+# cannot reach the GPU at all, and a Metal backend that is compiled in is
+# initialised whether it is used or not, and fails there. The model is small
+# enough for the CPU.
+tsubame_force(GGML_METAL OFF)
 
 # Which instructions the CPU backend may use. See the README of this crate.
 set(TSUBAME_LLAMA_CPU "native" CACHE STRING "native, x86-64-v3 or baseline")
@@ -110,7 +116,7 @@ target_link_libraries(tsubame_llama PRIVATE llama)
 # Tell build.rs what to link, in link order: the static libraries that exist
 # in this configuration, then system libraries and frameworks.
 set(tsubame_link "static=tsubame_llama\nstatic=llama\nstatic=ggml\n")
-foreach (backend ggml-cpu ggml-metal)
+foreach (backend ggml-cpu)
     if (TARGET ${backend})
         string(APPEND tsubame_link "static=${backend}\n")
         add_dependencies(tsubame_llama ${backend})
@@ -119,7 +125,7 @@ endforeach()
 string(APPEND tsubame_link "static=ggml-base\n")
 if (APPLE)
     string(APPEND tsubame_link "dylib=c++\n")
-    foreach (framework Accelerate Foundation Metal MetalKit)
+    foreach (framework Accelerate Foundation)
         string(APPEND tsubame_link "framework=${framework}\n")
     endforeach()
 elseif (UNIX)

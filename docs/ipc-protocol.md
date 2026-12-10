@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 and 2
+# The tsubame IPC protocol, versions 1 to 3
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 and 2. A later version may add message
+This document describes versions 1 to 3. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -83,6 +83,14 @@ older one: a version 1 host does not know their types, and a version 2 host
 refuses them on a version 1 connection. Nothing of version 1 was changed or
 removed; the one difference a version 1 frontend can observe is that the
 host now learns from its `COMMIT`s (below), if the user has learning on.
+
+**Version 3** adds one request, `NEURAL_STATUS`, marked (3) below: what the
+host's neural lane is doing, and why not if it is doing nothing. Nothing
+else is new in the messages. What is new is behind an existing switch: a
+frontend that has switched late updates on (possible since version 1) now
+gets them from a language model, and gets the model's result first in the
+candidate lists that follow ([Updates](#updates)). A frontend that leaves
+the switch alone is served exactly as before, whatever version it speaks.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -135,6 +143,7 @@ just typing.
 | 0x23 | `ADD_ENTRY` (2) | `entry` | `COUNT` |
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
+| 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
 
 What they do:
 
@@ -218,6 +227,10 @@ What they do:
   as fit in a frame (at most 1024). A frontend pages through with `start`
   set to the previous `start` plus the number it received, until that
   reaches `total`.
+* **`NEURAL_STATUS`** (3) asks what the neural lane is doing: for a
+  settings page, a diagnostics tool, a benchmark. A frontend does not need
+  it to type. Asking also makes the host look again for a model file that
+  was missing or wrong, so that whoever installs one sees it picked up.
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -254,6 +267,12 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
+NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
+                       starts:u32 faults:u32 timeouts:u32 verified:u32
+                       changed:u32 abandoned:u32 budget_millis:u32
+                       start_millis:u32 hash_millis:u32 load_millis:u32
+                       warm_micros:u32 last_micros:u32 longest_micros:u32
+                       cancel_micros:u32 model:string(64) runtime:string(255)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -287,6 +306,50 @@ segment    = reading:string surface:string known:u8
   connection has it on); `entries` is the size of the user dictionary and
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
+
+* `STATUS`: `late_updates_available` is 1 if switching late updates on
+  will produce updates: the neural lane is working, or is expected back
+  (it is starting, restarting its process, or resting). It is 0 if the host
+  converts with the dictionary alone, for whatever reason.
+* `NEURAL_STATUS`: numbers and names of things the host was started with;
+  nothing about what was typed.
+
+  | `state` | | Means |
+  |---|---|---|
+  | 0 | off | the host was started without the lane |
+  | 1 | starting | the inference process is being started or is loading the model |
+  | 2 | ready | conversions are verified |
+  | 3 | no model | no model file where the host looks for one |
+  | 4 | wrong model | the file there is not the pinned model (its SHA-256 differs) |
+  | 5 | no runtime | the inference program is missing or was built without a runtime |
+  | 6 | no sandbox | the inference process could not give up its rights, and was given nothing to do |
+  | 7 | too slow | the model runs, but too slowly on this machine to be of use |
+  | 8 | restarting | the inference process ended or hung; another is being started |
+  | 9 | paused | verifications kept running out of time; the lane rests for a while |
+  | 10 | failed | the inference process could not be started, several times in a row |
+  | 11 | old processor | the inference program needs instructions this processor lacks |
+
+  In states 0, 3 to 7, 10 and 11 the host converts with the dictionary
+  alone. That is a state, not an error: no request fails because of it. A
+  value a frontend does not know is to be read as "not working".
+
+  `restrictions` says what was taken away from the running inference
+  process, as bits: 1 it cannot open files, 2 no sockets, 4 no new
+  processes, 8 it runs at lowered priority, 16 it leaves no core dump
+  ([ipc-security.md](ipc-security.md) says what each means per system);
+  0 while no process is running. `threads` is the number of threads the
+  model computes with, `worker_pid` the process (0 if none). `starts` and
+  `faults` count inference processes started and lost; `verified`,
+  `changed` (of those, the ones whose result was not the dictionary's
+  first candidate), `abandoned` (the reading moved on) and `timeouts`
+  count verifications. `budget_millis` is the time one verification may
+  take (0: unlimited). The rest are times: of the latest start (in all,
+  hashing the model file, loading it), of one pass over a long sentence
+  measured at that start (`warm_micros`), of the latest verification, of
+  the longest one, and the longest a verification took to stop after its
+  reading had moved on. `model` and `runtime` are printable ASCII: the
+  name of the model in the list the host pins, and what the inference
+  process says it runs on.
 
 ### Revisions
 
@@ -332,9 +395,80 @@ The host gives a frontend a short time (250 ms by default) to accept an
 update. A frontend that does not read loses the update, not the host's
 attention.
 
-The host has no neural lane yet. The seam is there
-(`LateSource` in `tsubame-host`), with a stub source that the tests and
-`tsubame-host --stub-late-updates <ms>` use.
+### What the neural lane sends
+
+The updates come from the host's neural lane: a small language model, run
+in a process of its own, that reads the dictionary's first candidate and
+says where it would have written something else; the host then looks for
+the best conversion the model does not object to
+([the lane's README](../crates/tsubame-neural/README.md)). For a frontend
+this comes to four things.
+
+* **One update per reading, when the model is done.** The update is `last`.
+  Its first candidate is the *verified* conversion; the dictionary's own
+  candidates follow, without the verified one a second time. Very often the
+  verified conversion is the candidate the frontend already has first: the
+  update then says "confirmed". A reading the model had no time for gets no
+  update. There is no "nothing changed" message and no promise that an
+  update comes at all.
+* **The best there is at the moment, in every reply.** Once a reading has
+  been verified, replies about that reading have the verified conversion
+  first as well: `CANDIDATE_LIST` (if it starts with the `prefix` asked
+  for), and the `COMPOSITION` of a request that left the kana as they were.
+  Before that they have the dictionary's draft, as always. A frontend that
+  asks for candidates therefore never gets less than what it was pushed.
+  `PHRASE_LIST` is the dictionary's split and does not know about the
+  verified conversion; a frontend that edits phrases starts from the
+  dictionary's.
+* **Keys that are not a kana yet are not the model's business.** What is
+  verified is the kana of the composition. A key that only adds to
+  `pending` (the `k` of a `か` to come) starts a new revision, as it always
+  did, but neither starts a verification nor ends one that is running. Its
+  `COMPOSITION` has, if the kana before it are verified already, their
+  verified conversion with the pending keys appended; if they are verified
+  a moment later, the update is sent for the revision current by then. A
+  trailing `n`, which the reading counts as `ん`, is verified as `ん`.
+* **What the frontend does with it is the frontend's decision.** The host
+  delivers results and revisions. Whether text that is on screen is
+  replaced, when, and how visibly, is not decided here and nothing in the
+  protocol assumes an answer.
+
+When updates stop, nothing else changes: the lane has no model, the
+machine is too slow or too busy, the inference process is being
+restarted. Requests are answered by the dictionary at the same speed
+either way, and `NEURAL_STATUS` says which it is.
+
+**What is this host's behaviour and not the protocol's.** Today the host
+gives the model a fixed time per reading (500 ms by default), abandons a
+verification as soon as the kana change, and sends nothing for a reading
+that is no longer current. None of that is promised. What the protocol
+fixes is that an update names the revision it is for, and that the
+consumer decides by it. A result for a reading that has been overtaken is
+not worthless: the text before the point of change may still stand, and
+the display policy ([live-conversion.md](live-conversion.md), not yet used
+by the host) can use it. A later host may keep such results and hand them
+to the policy, or send them under a message of their own; a frontend
+that follows the rule above is unaffected either way, because it drops
+what is not for its current revision. The inference process knows nothing
+of revisions at all: it answers questions about text, and the host
+decides what an answer is still good for.
+
+Learning sees the lane too. If a frontend has had a verified conversion
+for a moment (250 ms by default: long enough to have been displayed) and
+then commits something else for that reading, the commit counts as a
+correction of the verified conversion as well as of the dictionary's, and
+the model will not bring it back for that reading
+([learning.md](learning.md)). The protocol has no way for a frontend to say
+what was actually on screen when the user committed; the time is a guess
+in its place.
+
+In secure input nothing is verified: the reading never leaves the host
+process, and no update is sent.
+
+`tsubame-host --stub-late-updates <ms>` replaces the lane with a stub that
+pushes the dictionary's second candidate after a fixed delay: a frontend
+under development can see an update change the first candidate on every
+reading, without a model.
 
 ## Errors
 
@@ -399,11 +533,15 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-Both speak versions 1 and 2. `InlineClient` has the requests the Windows
+`Client` speaks versions 1 to 3, `InlineClient` versions 1 and 2 (a
+version 3 host serves it as a version 2 frontend; nothing it needs is
+missing there, since pushed updates are older than version 3).
+`InlineClient` has the requests the Windows
 text service needs: the version 1 requests, and of version 2 `PHRASES`,
 `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the user data status and
 pushed updates (the user dictionary and the learning switches are the
-command-line tool's business and stay with `Client`). A version 1 host
+command-line tool's business and stay with `Client`, and so does
+`NEURAL_STATUS` of version 3). A version 1 host
 refuses the version 2 requests as unsupported; the connection stays usable,
 and the frontend falls back to what version 1 can do.
 
@@ -438,8 +576,8 @@ The user types `ne`, `ko`, then the host finds something better, then the
 user types on. Bodies only; integers written in decimal.
 
 ```
--> HELLO      seq=1  "TSBM" 1 2
-<- HELLO_ACK  seq=1  version=2 state=Ready
+-> HELLO      seq=1  "TSBM" 1 3
+<- HELLO_ACK  seq=1  version=3 state=Ready
 -> CONFIGURE  seq=2  setting=1 want={candidates=3}
 <- ACK        seq=2  revision=0
 -> INPUT      seq=3  want={1} keys="n"
@@ -448,34 +586,44 @@ user types on. Bodies only; integers written in decimal.
 <- COMPOSITION seq=4 revision=2 kana="ね" pending="" reading="ね" [根]
 -> INPUT      seq=5  want={1} keys="ko"
 <- COMPOSITION seq=5 revision=3 kana="ねこ" pending="" reading="ねこ" [猫]
-<- UPDATE     seq=0  revision=3 last [猫, ネコ, 根子]      applied: 3 is current
+<- UPDATE     seq=0  revision=3 last [ネコ, 猫, 根子]      applied: 3 is current
 -> INPUT      seq=6  want={1} keys="g"
-<- UPDATE     seq=0  revision=3 ...                        dropped: a request is outstanding
-<- COMPOSITION seq=6 revision=4 kana="ねこ" pending="g" ...
+<- COMPOSITION seq=6 revision=4 kana="ねこ" pending="g" reading="ねこg" [ネコg]
+-> INPUT      seq=7  want={1} keys="a"
+<- UPDATE     seq=0  revision=4 ...                        dropped: a request is outstanding
+<- COMPOSITION seq=7 revision=5 kana="ねこが" pending="" reading="ねこが" [猫が]
 ```
+
+(The model preferred `ネコ` here; had it agreed with `猫`, the update would
+have been `[猫, ネコ, 根子]`. The `g` is not a kana yet, so the reply to it
+keeps the verified `ネコ`. `が` makes a new reading, which starts from the
+dictionary's draft again.)
 
 The user then moves a phrase boundary, picks another spelling, commits,
 and thinks better of it (version 2):
 
 ```
--> SET_READING seq=7  want={1} reading="ねこがさかなをたべる"
-<- COMPOSITION seq=7  revision=5 ... [猫が魚を食べる]
--> PHRASES    seq=8  fixed=[]
-<- PHRASE_LIST seq=8  revision=5 found [ねこが/猫が, さかなを/魚を, たべる/食べる]
--> PHRASES    seq=9  fixed=[{chars=2}]
-<- PHRASE_LIST seq=9  revision=5 found [ねこ/猫, が/が, さかなを/魚を, たべる/食べる]
--> PHRASE_CANDIDATES seq=10 count=5 fixed=[{chars=2}]
-<- TEXT_LIST  seq=10 revision=5 [猫, ネコ, ねこ]
--> PHRASES    seq=11 fixed=[{chars=2 text="ネコ"}]
-<- PHRASE_LIST seq=11 revision=5 found [ねこ/ネコ, が/が, さかなを/魚を, たべる/食べる]
--> COMMIT     seq=12 text="ネコが魚を食べる"          learned: ねこ is ネコ for this user
-<- ACK        seq=12 revision=6
--> UNDO_COMMIT seq=13                                 the user deleted it: unlearned
-<- ACK        seq=13 revision=6
+-> SET_READING seq=8  want={1} reading="ねこがさかなをたべる"
+<- COMPOSITION seq=8  revision=6 ... [猫が魚を食べる]
+-> PHRASES    seq=9  fixed=[]
+<- PHRASE_LIST seq=9  revision=6 found [ねこが/猫が, さかなを/魚を, たべる/食べる]
+-> PHRASES    seq=10 fixed=[{chars=2}]
+<- PHRASE_LIST seq=10 revision=6 found [ねこ/猫, が/が, さかなを/魚を, たべる/食べる]
+-> PHRASE_CANDIDATES seq=11 count=5 fixed=[{chars=2}]
+<- TEXT_LIST  seq=11 revision=6 [猫, ネコ, ねこ]
+-> PHRASES    seq=12 fixed=[{chars=2 text="ネコ"}]
+<- PHRASE_LIST seq=12 revision=6 found [ねこ/ネコ, が/が, さかなを/魚を, たべる/食べる]
+-> COMMIT     seq=13 text="ネコが魚を食べる"          learned: ねこ is ネコ for this user
+<- ACK        seq=13 revision=7
+-> UNDO_COMMIT seq=14                                 the user deleted it: unlearned
+<- ACK        seq=14 revision=7
 ```
 
 ## What is not in the protocol
 
+* A rule for what to display when an update arrives. See
+  [Updates](#updates): the host delivers, the frontend decides.
+* A way for a commit to say which candidate the user was looking at.
 * A state machine for the candidate window. The host answers questions
   about the current reading (`CANDIDATES`, `PHRASES`,
   `PHRASE_CANDIDATES`); which phrase has the focus and what is highlighted
