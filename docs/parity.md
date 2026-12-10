@@ -216,8 +216,8 @@ after the search) and should be built as one.
 | Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A9; R4 |
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A7; R4 |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R4 |
-| Import from Microsoft IME | ✅ its own text format (sec.: Shift-JIS or UTF-16) | ✅ the text format, and directly from the installed IME at first run | ❌ not mentioned | ◐ UTF-8 and UTF-16 files are read and `!` comments skipped; Shift-JIS is not read; Microsoft's part-of-speech names become nouns. Never tried with a real export | **P1** | m4, m6; Z `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
-| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
+| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ command line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code page 932, checked against Windows in CI) and UTF-8; the header recognised; Microsoft's part-of-speech names given Google's as Mozc maps them, the rest reported and treated as nouns. No window yet. **Never tried with a real export** | **P1** | m4, m9; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
+| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
 | Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m6; Z `gui/dictionary_tool/dictionary_tool.cc`; A7; R4 |
 | Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A1 |
 | Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M1; G1 (166765); A1 |
@@ -464,10 +464,12 @@ item 11 the owner has decided that sandboxed applications must be supported.)
    dictionary (*decision* on sources).
 9. **Settings screen and dictionary windows**, opened from the indicator's
    menu: options, adding a word, the dictionary tool, learning on/off/clear,
-   private mode; and import of a Microsoft IME export (Shift-JIS, its
-   part-of-speech names), offered at first run. *Depends on:* items 2 and 4;
-   which UI toolkit a project with four dependencies will accept
-   (*decision*).
+   private mode; and import of a Microsoft IME export, offered at first run.
+   Reading Microsoft IME's export (Shift-JIS, UTF-16, its part-of-speech
+   names) is done, on the command line, and so is a model of the windows
+   with no user interface in it; the windows are next. *Depends on:* items
+   2 and 4; which UI toolkit a project with four dependencies will accept
+   (*decision*; plain Win32 for now).
 10. **Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
     an update mechanism as a separate program. *Depends on:* a signing
@@ -596,6 +598,7 @@ on 2026-12-10. Secondary sources are in lower case.
 | m6 | HP Japan support FAQ, items 93, 94, 95, 115, 116, 123, 163, 177, 178 (`https://jp.ext.hp.com/v-ivr/common/os-howto/faq/<n>/`) | undated |
 | m7 | Fujitsu support FAQ ([postal codes](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=9507-8134), [prediction](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=6811-3704)) | 2024 |
 | m8 | PC Watch: [Microsoft IME keys](https://pc.watch.impress.co.jp/docs/column/tukaikonashijuku/1009039.html) (the IME before 2020) | 2016-07-09 |
+| m9 | maywork.net, a personal blog: [registering words in the Windows 10 IME](https://maywork.net/computer/windows10-ime-add-word/) (the export dialog's "Unicode" box: UTF-16LE when ticked, Shift-JIS when not) | 2023-09-12 |
 
 ### Google Japanese Input and Mozc
 

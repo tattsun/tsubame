@@ -176,12 +176,23 @@ Lines starting with `#` (and with `!`, as Microsoft's exports use) and
 empty lines are skipped. The part of speech and the comment may be missing.
 Readings in katakana are folded to hiragana. A file in UTF-16 with a byte
 order mark is read too. Limits: 300 bytes for a reading, a word or a
-comment (Mozc's limit), 100,000 entries.
+comment (Mozc's limit), 100,000 entries. A reading may not start with `#`
+or `!` (half-width): the line would read back as a comment and the entry
+would be lost, so the host refuses such an entry (`InvalidSetting`).
+Typing never produces such a reading; Japanese input gives `＃` and `！`.
 
 ### Bringing a dictionary over
 
-In Google Japanese Input: Dictionary Tool → Tools → Export, which writes a
-text file. Then, with the host running:
+First write the old input method's dictionary to a text file:
+
+* **Microsoft IME**: in its user dictionary tool (IME settings → 学習と辞書
+  → ユーザー辞書ツールを開く), ツール → 一覧の出力. It writes UTF-16 when
+  the dialog's "Unicode" box is ticked and Shift_JIS otherwise; both are
+  read.
+* **Google Japanese Input**: in its Dictionary Tool, 管理 → 選択した辞書を
+  エクスポート.
+
+Then, with the host running:
 
 ```sh
 tsubame userdict import exported.txt --dry-run   # what is in the file, nothing changed
@@ -191,10 +202,37 @@ tsubame userdict add つばめ 燕 --pos 名詞
 tsubame userdict remove つばめ 燕
 ```
 
-`import` reports how many entries were added and how many were already
-there, the numbers of the lines it could not read, and what it did with
-parts of speech that need saying (below). Importing the same file twice
-changes nothing.
+`import` reports the encoding and the program the file came from, how
+many entries were added and how many were already there, the numbers of
+the lines it could not read, and what it did with parts of speech that
+need saying (below). Importing the same file twice changes nothing.
+
+How a file is read (`tsubame_core::user::import`, shared by the
+command-line tool and the dictionary tool):
+
+* **Encoding**: a byte order mark decides between UTF-8, UTF-16LE and
+  UTF-16BE; a file with zero bytes and no mark is UTF-16 in the byte order
+  the zeros point to; a file that starts with Microsoft IME's header
+  (`!Microsoft IME`) is tried as Shift_JIS first; anything else as UTF-8,
+  then Shift_JIS. Shift_JIS means Windows' code page 932, decoded from a
+  table (`scripts/gen-cp932-table.py`) that a test on the Windows runner
+  compares with Windows' own conversion for every two-byte sequence. Each
+  decoder is strict: a file that is none of these is refused as "not
+  text", never read as garbage.
+* **Format**: Microsoft IME's export is recognised by its first line, and
+  its `!` lines are skipped. ATOK's and Kotoeri's formats are recognised
+  and refused with their names; reading them is not built.
+* **Bounds**: at most 64 MB is read; at most 100,000 entries are kept
+  (the rest are counted, as no user dictionary can hold them), and the
+  numbers of the first 1,000 bad lines. Nothing in a file can make the
+  tool panic or allocate beyond that; a fuzz target (`fuzz/`,
+  `import_file`) checks it.
+
+**What is not known.** That Microsoft IME writes what is described above
+comes from secondary sources (a technical press article and a personal
+blog, cited in [parity.md](parity.md)) and from the importer in Mozc's
+source. Nobody working on tsubame has seen a real export: the tests use
+files made to match that description.
 
 Words are used from the next keystroke on, in every application, without a
 restart.
@@ -207,6 +245,30 @@ classes are found by name when the dictionary is compiled
 (`MOZC_POS_CLASSES` in `crates/tsubame-core/src/dict/source.rs`) and
 recorded in it, so they follow the data and are not numbers written into
 the code.
+
+Microsoft IME names some parts of speech differently. Those names are
+given Google Japanese Input's name at import (the import lists each
+renaming and how many entries it concerns), and the entry is stored under
+the new name; the list is Microsoft IME's section of Mozc's
+`third_party_pos_map.def` (`msime_pos` in
+`crates/tsubame-core/src/user/import.rs`). The common ones:
+
+| Microsoft IME | Stored as |
+| --- | --- |
+| `さ変名詞`, `ざ変名詞` | `名詞サ変` |
+| `形容動詞`, `形動名詞`, `さ変形動名詞` | `名詞形動` |
+| `地名その他` and the place classes (`国`, `県`, `市`, `駅`, …) | `地名` |
+| `か行五段` … `ら行五段`, `あわ行五段` | `動詞カ行五段` … `動詞ラ行五段`, `動詞ワ行五段` |
+| `一段動詞` | `動詞一段` |
+| `接尾語`; `姓名接尾語`, `地名接尾語` | `接尾一般`; `接尾人名`, `接尾地名` |
+| `姓名接頭語`, `地名接頭語` | `接頭語` |
+| `慣用句` | `独立語` |
+| `副詞的名詞`, `その他自立語`, `代名詞` | `名詞` |
+
+Names that are the same in both (`名詞`, `人名`, `姓`, `名`, `地名`,
+`固有名詞`, `顔文字`, `短縮よみ`, `記号`, `形容詞`, `副詞`, …) are kept.
+Microsoft IME's `短縮よみ` converts only when its reading is typed on its
+own; in tsubame it is an ordinary noun, as in Google Japanese Input.
 
 | Name in the export | What tsubame does |
 | --- | --- |

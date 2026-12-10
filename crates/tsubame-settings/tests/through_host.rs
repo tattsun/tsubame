@@ -121,6 +121,16 @@ fn the_settings_show_and_change_what_the_host_has() {
     settings.set(&host, Toggle::Learning, true).unwrap();
     assert_eq!(settings.toggle(Toggle::Learning), Some(true));
 
+    // This host was started without the neural lane, and says so.
+    assert_eq!(
+        settings.neural().map(|n| n.state),
+        Some(tsubame_ipc::proto::NeuralState::Off)
+    );
+    assert_eq!(
+        settings.lane(),
+        tsubame_settings::settings::LaneSummary::Off
+    );
+
     assert!(Settings::confirmation(Action::ClearLearning).is_some());
     settings.run(&host, Action::ClearLearning).unwrap();
     assert_eq!(settings.count(Count::Lessons), Some(0));
@@ -246,7 +256,10 @@ fn the_dictionary_tool_lists_searches_sorts_edits_and_deletes() {
     assert_eq!(tool.total(), 3, "the list was taken again");
 
     // Deleting one of the two 山田 keeps the other.
-    assert_eq!(tool.delete(&host, &[person.clone()]).unwrap(), 1);
+    assert_eq!(
+        tool.delete(&host, std::slice::from_ref(&person)).unwrap(),
+        1
+    );
     let all = words(&host);
     assert_eq!(all.len(), 2);
     assert!(all.iter().any(|w| w.2 == "地名" && w.3 == "町の名前"));

@@ -10,7 +10,7 @@
 //!
 //! * **Google Japanese Input / Mozc**: tab-separated `reading, word, part of
 //!   speech, comment`, UTF-8, `#` comments; the part-of-speech names are
-//!   the ones [`pos_kind`] knows. tsubame writes the same.
+//!   the ones [`pos_kind`](super::dictionary::pos_kind) knows. tsubame writes the same.
 //! * **Microsoft IME** (its dictionary tool, Tools → 一覧の出力): the same
 //!   columns, header lines starting with `!` (the first is
 //!   `!Microsoft IME Dictionary Tool`), its own part-of-speech names, and

@@ -19,7 +19,8 @@
 //! small neural model that checks the draft and sends back prefix constraints,
 //! is built on top of [`Session::candidates_with_prefix`].
 
-// The single exception is mapping the dictionary file, in `dict`.
+// The single exception is mapping the dictionary file, in `dict`. (A test
+// in `user::cp932` also calls Windows' own decoder, to compare with it.)
 #![deny(unsafe_code)]
 
 pub mod convert;

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use tsubame_core::UserEntry;
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{self, ErrorCode};
+use tsubame_ipc::proto::{self, ErrorCode, NeuralState};
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 /// What the host keeps for the user, in counts.
@@ -29,6 +29,15 @@ pub struct Status {
     pub entries: u32,
     /// Reading-spelling pairs learned.
     pub lessons: u32,
+}
+
+/// What the neural lane is doing, as far as a settings page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neural {
+    pub state: NeuralState,
+    /// The model's name in the list the host pins (printable ASCII), if
+    /// the host reports one.
+    pub model: String,
 }
 
 /// Why a request to the host failed, in the terms a window explains to the
@@ -97,6 +106,9 @@ pub trait UserDataHost {
     fn remove(&self, reading: &str, word: &str) -> Result<u32, HostError>;
     /// Every entry, in the order they were added.
     fn entries(&self) -> Result<Vec<UserEntry>, HostError>;
+    /// What the neural lane is doing. [`HostError::TooOld`] from a host
+    /// before protocol version 3, which has no lane.
+    fn neural(&self) -> Result<Neural, HostError>;
 }
 
 /// Connects to the user's engine host (or the one of `endpoint`), with
@@ -163,5 +175,16 @@ impl UserDataHost for Client {
                 comment: e.comment,
             })
             .collect())
+    }
+
+    fn neural(&self) -> Result<Neural, HostError> {
+        if self.protocol_version() < 3 {
+            return Err(HostError::TooOld);
+        }
+        let status = self.neural_status()?;
+        Ok(Neural {
+            state: status.state,
+            model: status.model,
+        })
     }
 }

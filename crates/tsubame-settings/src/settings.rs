@@ -12,7 +12,9 @@
 //! romaji table, which another change is adding for the command line) get
 //! their own kind of [`Item`] and their own store when they arrive.
 
-use crate::host::{HostError, Status, UserDataHost};
+use tsubame_ipc::proto::NeuralState;
+
+use crate::host::{HostError, Neural, Status, UserDataHost};
 use crate::text::T;
 
 /// A switch.
@@ -48,6 +50,9 @@ pub enum Item {
     Toggle(Toggle),
     Action(Action),
     Count(Count),
+    /// The state of the neural lane, with how to get the model when it has
+    /// none. Read only: the host decides, and nothing here downloads.
+    NeuralLane,
 }
 
 /// A titled box of items.
@@ -85,13 +90,48 @@ pub const PAGES: &[Page] = &[Page {
                 Item::Action(Action::ClearLearning),
             ],
         },
+        Group {
+            title: T::GroupNeural,
+            items: &[Item::NeuralLane],
+        },
     ],
 }];
+
+/// How the neural lane is doing, in the terms the settings page uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneSummary {
+    /// Verifying conversions.
+    Active,
+    /// Starting, restarting, or resting after time-outs: it will be back
+    /// by itself.
+    Resting,
+    /// No model is installed; the page says how to get one.
+    NoModel,
+    /// Off for another reason, which the state names.
+    Off,
+    /// The host does not say (it is older than the lane, or unreachable).
+    Unknown,
+}
+
+impl LaneSummary {
+    pub fn of(state: Option<NeuralState>) -> LaneSummary {
+        match state {
+            None => LaneSummary::Unknown,
+            Some(NeuralState::Ready) => LaneSummary::Active,
+            Some(NeuralState::Starting | NeuralState::Restarting | NeuralState::Paused) => {
+                LaneSummary::Resting
+            }
+            Some(NeuralState::NoModel) => LaneSummary::NoModel,
+            Some(_) => LaneSummary::Off,
+        }
+    }
+}
 
 /// The values the window shows, as the host last reported them.
 #[derive(Debug, Default)]
 pub struct Settings {
     status: Option<Status>,
+    neural: Option<Neural>,
     error: Option<HostError>,
 }
 
@@ -102,6 +142,9 @@ impl Settings {
 
     /// Asks the host again.
     pub fn refresh(&mut self, host: &dyn UserDataHost) {
+        // The lane is the host's, not the user's: it is shown even by a
+        // host that keeps no user data.
+        self.neural = host.neural().ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -128,7 +171,17 @@ impl Settings {
     pub fn enabled(&self, item: Item) -> bool {
         match item {
             Item::Count(_) | Item::Toggle(_) | Item::Action(_) => self.status.is_some(),
+            Item::NeuralLane => true,
         }
+    }
+
+    /// The neural lane's state, if the host reported one.
+    pub fn neural(&self) -> Option<&Neural> {
+        self.neural.as_ref()
+    }
+
+    pub fn lane(&self) -> LaneSummary {
+        LaneSummary::of(self.neural.as_ref().map(|n| n.state))
     }
 
     /// The state of a switch; `None` while it is not known.

@@ -13,9 +13,11 @@ use tsubame_core::user::import::{ImportFile, OtherFormat, ReadError, Source};
 
 use crate::dictionary::{Column, EditError};
 use crate::host::HostError;
+use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
-use crate::settings::{Action, Count, Item, Toggle};
+use crate::settings::{Action, Count, Item, LaneSummary, Toggle};
 use crate::word::FormError;
+use tsubame_ipc::proto::NeuralState;
 
 /// The language of the interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,6 +38,9 @@ pub enum T {
     PageGeneral,
     GroupDictionary,
     GroupLearning,
+    GroupNeural,
+    NeuralHelp,
+    NeuralHowToGet,
     LearningToggle,
     LearningHelp,
     ClearLearning,
@@ -102,6 +107,18 @@ impl T {
             T::PageGeneral => "全般",
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
+            T::GroupNeural => "言語モデルによる確認",
+            T::NeuralHelp => {
+                "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
+                 動き、入力した内容が外に出ることはありません。モデルがないときや遅すぎるときは、辞書だけで\
+                 変換します。"
+            }
+            T::NeuralHowToGet => {
+                "言語モデルはこのパッケージに入っていません。入れるには、管理者として開いた Windows PowerShell で\
+                 次のコマンドを実行します。インターネットからモデルのファイルを 1 つダウンロードし、\
+                 models.lock に書かれた SHA-256 と照合します。tsubame のプログラムが自分でダウンロードする\
+                 ことはありません。"
+            }
             T::LearningToggle => "入力を学習する(&L)",
             T::LearningHelp => {
                 "変換で選んだ候補を覚えて、次から先に出します。オフにすると、新しく覚えることも、\
@@ -198,7 +215,7 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
         Item::Action(Action::ImportDictionary) => T::ImportDictionary,
-        Item::Count(Count::Entries) | Item::Count(Count::Lessons) => return "",
+        Item::Count(Count::Entries) | Item::Count(Count::Lessons) | Item::NeuralLane => return "",
     };
     t.get(lang)
 }
@@ -207,6 +224,7 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
 pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
     match item {
         Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
+        Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
 }
@@ -218,6 +236,46 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
         (Lang::Ja, Count::Entries) => format!("登録されている単語: {value} 語"),
         (Lang::Ja, Count::Lessons) => format!("学習した読みと表記の組: {value} 組"),
     }
+}
+
+/// The neural lane's state in one line (`None`: the host did not say).
+pub fn neural_state(lang: Lang, neural: Option<&Neural>) -> String {
+    let Lang::Ja = lang;
+    let Some(neural) = neural else {
+        return "状態: 不明(動いているエンジンが状態を報告しません)".to_string();
+    };
+    let state = match neural.state {
+        NeuralState::Ready => "動作中: 変換を確かめています",
+        NeuralState::Starting => "起動中: モデルを読み込んでいます",
+        NeuralState::Restarting => "休止中: 推論プロセスを起動し直しています",
+        NeuralState::Paused => "休止中: 時間切れが続いたため、しばらく休んでいます",
+        NeuralState::NoModel => "停止中: 言語モデルが入っていません",
+        NeuralState::Off => "停止中: エンジンが言語モデルなしで起動されています",
+        NeuralState::WrongModel => {
+            "停止中: モデルのファイルが指定のものと違います(SHA-256 が一致しません)"
+        }
+        NeuralState::NoRuntime => "停止中: 推論プログラム(tsubame-infer.exe)がありません",
+        NeuralState::NoSandbox => "停止中: 推論プロセスの権限を制限できませんでした",
+        NeuralState::TooSlow => "停止中: このコンピューターでは遅すぎます",
+        NeuralState::Failed => "停止中: 推論プロセスを起動できません",
+        NeuralState::OldProcessor => "停止中: このプロセッサーでは推論プログラムが動きません",
+    };
+    let model =
+        if neural.model.is_empty() || LaneSummary::of(Some(neural.state)) != LaneSummary::Active {
+            String::new()
+        } else {
+            format!("(モデル: {})", neural.model)
+        };
+    format!("状態: {state}{model}")
+}
+
+/// The command that fetches the model, for a package installed in
+/// `install_dir`. Shown for the user to run; never run by the program.
+pub fn fetch_model_command(install_dir: &str) -> String {
+    format!(
+        "powershell -ExecutionPolicy Bypass -File \"{}\\fetch-model.ps1\"",
+        install_dir.trim_end_matches('\\')
+    )
 }
 
 pub fn column(lang: Lang, column: Column) -> &'static str {
@@ -455,6 +513,26 @@ pub fn export_failed(lang: Lang) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lane_is_described_without_downloading_anything() {
+        let neural = |state| Neural {
+            state,
+            model: "zenz-v3.2-small".to_string(),
+        };
+        assert_eq!(
+            neural_state(Lang::Ja, Some(&neural(NeuralState::Ready))),
+            "状態: 動作中: 変換を確かめています(モデル: zenz-v3.2-small)"
+        );
+        assert!(
+            neural_state(Lang::Ja, Some(&neural(NeuralState::NoModel))).contains("入っていません")
+        );
+        assert!(neural_state(Lang::Ja, None).contains("不明"));
+        assert_eq!(
+            fetch_model_command("C:\\Program Files\\tsubame\\"),
+            "powershell -ExecutionPolicy Bypass -File \"C:\\Program Files\\tsubame\\fetch-model.ps1\""
+        );
+    }
 
     #[test]
     fn numbers_are_grouped() {

@@ -135,6 +135,8 @@ mod tests {
     /// Every two-byte sequence decodes as Windows decodes it.
     #[cfg(windows)]
     #[test]
+    // A test only: it calls Windows' own decoder to compare with.
+    #[allow(unsafe_code)]
     fn agrees_with_windows_on_every_sequence() {
         #[link(name = "kernel32")]
         unsafe extern "system" {

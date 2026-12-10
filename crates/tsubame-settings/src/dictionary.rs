@@ -379,6 +379,9 @@ pub(crate) mod tests {
         fn entries(&self) -> Result<Vec<UserEntry>, HostError> {
             Ok(self.entries.borrow().clone())
         }
+        fn neural(&self) -> Result<crate::host::Neural, HostError> {
+            Err(HostError::TooOld)
+        }
     }
 
     fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {
