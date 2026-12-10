@@ -7,6 +7,12 @@ to it, how that is enforced on each operating system, what is tested, and
 where the gaps are. The wire format is in [ipc-protocol.md](ipc-protocol.md);
 the code is in `crates/tsubame-ipc/src/transport` and `crates/tsubame-host`.
 
+**Review status.** This design and its implementation were written by an AI
+model, and the checking described here (the tests, the fuzzing, a second
+reading of the code) was also done by AI models. No human security reviewer
+has examined it yet. Treat it as a careful first version awaiting that
+review, not as an audited one.
+
 ## The rule
 
 **A frontend and a host talk to each other only if they are the same user

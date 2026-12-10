@@ -174,7 +174,9 @@ target/release/tsubame-host status                          # in another
 
 ## Benchmarks
 
-Both benchmarks run from the CLI and in CI on every pull request.
+Both benchmarks run from the CLI and in CI on every pull request. The latency
+benchmark also times keystrokes through the engine host if `tsubame-host` has
+been built (`cargo build --release` builds both).
 
 ```sh
 cargo build --release
@@ -283,6 +285,57 @@ Cold start is measured with the dictionary file already in the operating
 system's page cache. The first launch after a reboot also pays for reading the
 touched pages from disk, which this benchmark cannot measure without
 privileges.
+
+### Latency through the engine host
+
+`bench latency` ends by starting a real `tsubame-host` process, connecting to
+it the way a frontend does, and typing the same readings through it. One
+keystroke is then a request and a reply across the process boundary, with the
+composer and the incremental conversion running in the host.
+`tsubame bench ipc` runs only this part.
+
+From a CI run of the pull request that introduced the host, on a standard
+GitHub-hosted Linux runner with the full Mozc dictionary (the benchmark
+reported `AMD EPYC 9V45 96-Core Processor | 4 logical cores | linux x86_64 |
+avx512`; the caveats about shared runners above apply, and the processor
+differs from run to run):
+
+| Call (Unix domain socket) | Reading | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Empty round trip (a request answered without converting) | | 23.8 µs | 25.6 µs | 34.4 µs |
+| One keystroke through the host | 1–10 kana so far | 24.8 µs | 35.3 µs | 40.2 µs |
+| | 11–20 kana so far | 28.3 µs | 36.1 µs | 41.0 µs |
+| | 21–30 kana so far | 30.3 µs | 37.2 µs | 42.4 µs |
+| | 31–60 kana so far | 32.9 µs | 38.9 µs | 45.4 µs |
+| | 61+ kana so far | 35.6 µs | 41.4 µs | 47.9 µs |
+| | all lengths | 29.2 µs | 37.8 µs | 43.1 µs |
+| The same keystrokes in-process, same run | all lengths | 2.0 µs | 5.1 µs | 18.3 µs |
+| 10 candidates through the host, reading already typed | all lengths | 57.7 µs | 124.0 µs | 194.2 µs |
+
+| Host start | |
+| --- | --- |
+| Launch until the host accepts connections | 1.71 ms |
+| Launch until ready (56 MiB dictionary opened and fully verified) | 75.6 ms |
+| Connect and handshake (p50 of 50) | 65.2 µs |
+
+For readings of up to 30 kana the p95 of a keystroke through the host was
+36.1 µs. The process boundary costs about 27 µs per keystroke here, nearly
+all of it the round trip itself (compare the empty round trip). That is more
+than ten times the conversion it carries, and about fifty times below the
+2 ms goal.
+
+The transport differs by operating system, so CI also measures it on macOS
+and Windows runners. Those jobs use the 13-entry fixture dictionary, which
+makes the conversion negligible: the numbers are the cost of the IPC.
+
+| Runner (same CI run) | Transport | Empty round trip, p50 / p95 / p99 | One keystroke through the host, p50 / p95 / p99 | Connect and handshake, p50 |
+| --- | --- | --- | --- | --- |
+| macOS (`Apple M1 (Virtual)`, 3 logical cores) | Unix domain socket | 17.4 / 37.0 / 60.0 µs | 20.5 / 44.4 / 69.0 µs | 77.1 µs |
+| Windows (`AMD64 Family 25 Model 17`, 4 logical cores) | named pipe | 28.1 / 35.9 / 48.6 µs | 34.6 / 43.0 / 53.1 µs | 209.0 µs |
+
+The host listens before it is ready because it verifies the whole dictionary
+before it converts anything. A frontend that connects in between is told that
+the engine is warming up, and passes keys through.
 
 ## How it works
 
