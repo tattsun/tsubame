@@ -2356,6 +2356,32 @@ mod probe {
                     ),
                 );
             }
+            // A change that makes the text longer (F7 writes the second
+            // phrase in katakana): whether the control records that as an
+            // undo step. Reported.
+            let before = self.formatted(control, layouts[0].1);
+            press(VK_CONVERT);
+            press(VK_RIGHT);
+            press(VK_F7);
+            press(VK_RETURN);
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                self.phase() == "idle" && text_of(control) != "日本語を話すx"
+            });
+            let got = text_of(control);
+            let after = effects_of(control);
+            let (once, text_once, effects_once) = undo_once(control);
+            let (twice, text_twice, effects_twice) = undo_once(control);
+            self.note(
+                "richedit/reconvert-changed-longer-undo",
+                format!(
+                    "settled: {settled}; the control has {} formatted {after} (before: {before}); \
+                     could undo: {once}, which left {} formatted {effects_once}; could undo \
+                     again: {twice}, which left {} formatted {effects_twice}",
+                    code_points(&got),
+                    code_points(&text_once),
+                    code_points(&text_twice)
+                ),
+            );
             self.formatting_experiments(control);
             // Plain again, nothing to undo, for the checks that follow.
             set_effects(control, 0, -1, 0);
