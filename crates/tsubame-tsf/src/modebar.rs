@@ -240,7 +240,7 @@ impl Button {
 ///
 /// # Safety
 /// `out` must be null or valid for writing a pointer.
-unsafe fn give_string(text: &str, out: *mut BSTR) -> HRESULT {
+pub(crate) unsafe fn give_string(text: &str, out: *mut BSTR) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }

@@ -471,16 +471,22 @@ fn a_version_2_connection_is_served_as_before_version_3() {
         other => panic!("{other:?}"),
     }
 
-    // Version 4 added private mode: refused on an older connection, which
-    // it nevertheless covers once a newer one has switched it on.
-    old.request(202, &Request::PrivateMode { set: Some(true) });
-    assert_eq!(
-        old.reply(),
-        Some((202, Reply::Error(ErrorCode::Unsupported)))
-    );
+    // Version 5 added private mode: refused on an older connection (one of
+    // version 2, one of version 4), which it nevertheless covers once a
+    // newer one has switched it on.
+    assert_eq!(Request::PrivateMode { set: None }.min_version(), 5);
+    let mut four = Raw::connect(&fixture);
+    assert_eq!(hello(&mut four, 4), 4);
+    for raw in [&mut old, &mut four] {
+        raw.request(202, &Request::PrivateMode { set: Some(true) });
+        assert_eq!(
+            raw.reply(),
+            Some((202, Reply::Error(ErrorCode::Unsupported)))
+        );
+    }
     new.request(202, &Request::PrivateMode { set: None });
     assert_eq!(new.reply(), Some((202, Reply::PrivateMode { on: false })));
-    drop((old, new));
+    drop((old, four, new));
     assert_host_is_healthy(&fixture, &host);
 }
 

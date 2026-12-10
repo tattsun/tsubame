@@ -113,10 +113,29 @@ Conversion still works, with the user dictionary and what was learned
 before. The setting belongs to one connection: the user's other
 applications are not affected.
 
-The Windows text service sends it in password and PIN fields and when
-Windows starts it in secure mode (the sign-in screen, the elevation
-prompt); [windows-frontend.md](windows-frontend.md#password-and-private-fields)
-says how it tells. There is no macOS frontend yet.
+The Windows frontend switches it on in fields that declare the private
+input scope (a private browser window); in password fields it composes
+nothing at all and sends the host nothing
+([windows-frontend.md](windows-frontend.md#password-and-private-fields)).
+
+**Reconversion** (version 4) works in secure input too: the selected text
+is read back and converted, nothing is learned from it whatever the user
+does, and the text before the selection is not used as context.
+
+## Reconversion
+
+Reconverting text ([reconversion.md](reconversion.md)) sends the host text
+that is already in the user's document: the selection and up to 64
+characters around it, within the line. That text is treated like typed
+text, and more strictly:
+
+* it is not logged, and not written to disk by itself;
+* the host holds the original text only while the reconversion lasts, to
+  tell what the user changed;
+* committing it unchanged teaches nothing, and cancelling it teaches
+  nothing;
+* where the user changed it, only the changed stretches teach, as a
+  correction would ([learning.md](learning.md#the-model)).
 
 ## Private mode
 
@@ -125,7 +144,7 @@ When the user, rather than the field, decides that nothing should be kept
 computer), they switch *private mode* on: in the settings window
 (「プライベート モード」), or with `tsubame private on` (`off`, `status`).
 It is one switch for the whole host (`PRIVATE_MODE` in
-[the protocol](ipc-protocol.md), version 4). While it is on, every
+[the protocol](ipc-protocol.md), version 5). While it is on, every
 connection is served as if it had secure input on: nothing is learned,
 no context is kept, nothing typed reaches the disk, and the neural lane
 is not asked. Conversions still use the user dictionary and what was

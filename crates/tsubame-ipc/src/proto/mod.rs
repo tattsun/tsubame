@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 4: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 5: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -65,6 +65,11 @@ pub const MAX_ENTRY_FIELD_BYTES: usize = 300;
 pub const MAX_ENTRY_POS_BYTES: usize = 64;
 /// Most user-dictionary entries in one message.
 pub const MAX_ENTRIES_PER_MESSAGE: usize = 1024;
+/// Maximum length of the text of a [`Request::Reconvert`], in bytes.
+pub const MAX_RECONVERT_BYTES: usize = 4096;
+/// Maximum length of the text of a [`Request::Reconvert`], in characters:
+/// the offsets in it are 16-bit.
+pub const MAX_RECONVERT_CHARS: usize = 2048;
 
 /// Sequence number of messages the host sends without being asked.
 pub const PUSH_SEQ: u32 = 0;
@@ -243,7 +248,24 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
-    /// Protocol 4. Asks whether private mode is on, and switches it on or
+    /// Protocol 4. Makes text that is already in the document the
+    /// composition again (再変換), in place of whatever composition there
+    /// was. Replied to with [`Reply::Reconversion`].
+    ///
+    /// `text` is a stretch of one line of the document, no control
+    /// characters, and `start..end` a range of its characters: the
+    /// selection, or, if empty, the caret. A selection is reconverted as it
+    /// is; at a caret the host chooses the phrase there. The text before
+    /// the range is the left context.
+    Reconvert {
+        /// The selection with what surrounds it on its line.
+        text: String,
+        /// Where the selection starts, in characters of `text`.
+        start: u16,
+        /// Where it ends; `start` for a caret.
+        end: u16,
+    },
+    /// Protocol 5. Asks whether private mode is on, and switches it on or
     /// off first if `set` says so. Private mode is the user's switch for
     /// the whole host: while it is on, every connection is served as if it
     /// were in secure input ([`Setting::SecureInput`]). It is kept in the
@@ -267,6 +289,7 @@ impl Request {
                 | Request::Commit { .. }
                 | Request::Cancel
                 | Request::Configure(Setting::RomajiTable(_))
+                | Request::Reconvert { .. }
         )
     }
 
@@ -294,7 +317,8 @@ impl Request {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. } => 2,
             Request::NeuralStatus => 3,
-            Request::PrivateMode { .. } => 4,
+            Request::Reconvert { .. } => 4,
+            Request::PrivateMode { .. } => 5,
         }
     }
 }
@@ -359,6 +383,12 @@ impl fmt::Debug for Request {
             Request::ListEntries { start } => {
                 f.debug_struct("ListEntries").field("start", start).finish()
             }
+            Request::Reconvert { text, start, end } => f
+                .debug_struct("Reconvert")
+                .field("text", &Size(text))
+                .field("start", start)
+                .field("end", end)
+                .finish(),
         }
     }
 }
@@ -418,6 +448,40 @@ impl fmt::Debug for PhraseList {
         f.debug_struct("PhraseList")
             .field("revision", &self.revision)
             .field("found", &self.found)
+            .field("phrases", &self.phrases.len())
+            .finish()
+    }
+}
+
+/// The reply to [`Request::Reconvert`] (protocol 4).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Reconversion {
+    /// The revision of the reading the host now has.
+    pub revision: u32,
+    /// False if nothing in the range could be read back (too long, or
+    /// nothing at the caret). The host's composition is then empty, and the
+    /// rest of the reply is zero.
+    pub found: bool,
+    /// The characters of the request's text that were made the
+    /// composition: the selection, or the phrase the host chose at the
+    /// caret.
+    pub start: u16,
+    /// Where they end.
+    pub end: u16,
+    /// Those characters in phrases, each written as in the text; their
+    /// readings in order are the composition's reading. From here on the
+    /// composition is like any other: [`Request::Phrases`] and
+    /// [`Request::PhraseCandidates`] work on it.
+    pub phrases: Vec<Phrase>,
+}
+
+impl fmt::Debug for Reconversion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reconversion")
+            .field("revision", &self.revision)
+            .field("found", &self.found)
+            .field("start", &self.start)
+            .field("end", &self.end)
             .field("phrases", &self.phrases.len())
             .finish()
     }
@@ -975,7 +1039,9 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
-    /// Protocol 4. Reply to [`Request::PrivateMode`]: whether private mode
+    /// Protocol 4. Reply to [`Request::Reconvert`].
+    Reconversion(Reconversion),
+    /// Protocol 5. Reply to [`Request::PrivateMode`]: whether private mode
     /// is on, after the request.
     PrivateMode {
         /// On or off.
@@ -1004,6 +1070,7 @@ impl fmt::Debug for Reply {
             Reply::Entries(list) => list.fmt(f),
             Reply::UserData(status) => status.fmt(f),
             Reply::NeuralStatus(status) => status.fmt(f),
+            Reply::Reconversion(reconversion) => reconversion.fmt(f),
             Reply::PrivateMode { on } => f.debug_struct("PrivateMode").field("on", on).finish(),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
@@ -1088,6 +1155,11 @@ mod tests {
                 reading: SECRET.to_string(),
                 word: SECRET.to_string(),
             },
+            Request::Reconvert {
+                text: SECRET.to_string(),
+                start: 0,
+                end: 3,
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1127,6 +1199,16 @@ mod tests {
                 total: 1,
                 start: 0,
                 entries: vec![entry()],
+            }),
+            Reply::Reconversion(Reconversion {
+                revision: 7,
+                found: true,
+                start: 0,
+                end: 3,
+                phrases: vec![Phrase {
+                    reading: SECRET.to_string(),
+                    text: SECRET.to_string(),
+                }],
             }),
         ];
         let mut printed = String::new();

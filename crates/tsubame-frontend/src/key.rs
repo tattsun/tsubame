@@ -62,6 +62,11 @@ pub enum Key {
     ModeOn,
     /// Switch to direct input.
     ModeOff,
+    /// Reconversion (再変換) as an action of its own, for key bindings
+    /// that put it somewhere else than 変換 (ATOK's Shift+変換, Kotoeri's
+    /// Ctrl+Shift+R). No key produces it in the bindings of this crate:
+    /// there 変換 with nothing composed reconverts.
+    Reconvert,
     /// Shift, Ctrl, Alt, the Windows keys and the lock keys on their own.
     Modifier,
     /// Any other key: function keys, media keys, keys the input method has

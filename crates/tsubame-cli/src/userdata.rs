@@ -339,7 +339,7 @@ pub fn private(raw: &[String]) -> Result<(), String> {
         _ => return Err(USAGE.to_string()),
     };
     let client = connect(&args)?;
-    if client.protocol_version() < 4 {
+    if client.protocol_version() < 5 {
         return Err("the running tsubame-host is too old to have a private mode".to_string());
     }
     let on = client.private_mode(set).map_err(explain)?;

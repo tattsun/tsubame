@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::TextServices::{
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_PROP_ATTRIBUTE,
     GUID_PROP_INPUTSCOPE, IS_PASSWORD, IS_PRIVATE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
     TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE, TS_SD_READONLY,
-    TS_STATUS,
+    TS_SS_TRANSITORY, TS_STATUS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
 
@@ -183,17 +183,7 @@ pub unsafe fn start_composition_over(
     if len == 0 {
         return Err(E_FAIL);
     }
-    let mut selection = TF_SELECTION::default();
-    let mut fetched = 0;
-    // SAFETY: there is room for the one selection asked for; `fetched` is
-    // valid for writes. A returned range comes with a reference for us.
-    let range = unsafe {
-        check(context.GetSelection(ec, TF_DEFAULT_SELECTION, 1, &mut selection, &mut fetched))?;
-        ITfRange::from_raw(selection.range).ok_or(E_FAIL)?
-    };
-    if fetched == 0 {
-        return Err(E_FAIL);
-    }
+    let range = selection(ec, context)?;
     let mut empty = 0;
     let mut moved = 0;
     // One unit more than the text: if the application has more to give
@@ -221,6 +211,151 @@ pub unsafe fn start_composition_over(
         }
         let mut composition = ptr::null_mut();
         check(compositions.StartComposition(ec, range.as_raw(), sink, &mut composition))?;
+        ITfComposition::from_raw(composition).ok_or(E_FAIL)
+    }
+}
+
+/// The selection of `context` (a caret is an empty one).
+pub fn selection(ec: u32, context: &ITfContext) -> Result<ITfRange, HRESULT> {
+    let mut selection = TF_SELECTION::default();
+    let mut fetched = 0;
+    // SAFETY: there is room for the one selection asked for; `fetched` is
+    // valid for writes. A returned range comes with a reference for us.
+    unsafe {
+        check(context.GetSelection(ec, TF_DEFAULT_SELECTION, 1, &mut selection, &mut fetched))?;
+        let range = ITfRange::from_raw(selection.range).ok_or(E_FAIL)?;
+        if fetched == 0 {
+            return Err(E_FAIL);
+        }
+        Ok(range)
+    }
+}
+
+/// The context `range` belongs to.
+pub fn context_of(range: &ITfRange) -> Result<ITfContext, HRESULT> {
+    let mut raw = ptr::null_mut();
+    // SAFETY: the out-pointer is valid; on success it holds a context with
+    // a reference for us.
+    unsafe {
+        check(range.GetContext(&mut raw))?;
+        ITfContext::from_raw(raw).ok_or(E_FAIL)
+    }
+}
+
+/// The text of a document around a range, for a reconversion.
+#[derive(Clone)]
+pub struct Around {
+    /// The range that was read: `range` and what was read on each side.
+    pub whole: ITfRange,
+    /// Its text, UTF-16.
+    pub text: Vec<u16>,
+    /// Where `range` starts in it, in UTF-16 units.
+    pub start: usize,
+    /// Where it ends.
+    pub end: usize,
+}
+
+impl core::fmt::Debug for Around {
+    // The text of a document is as private as what is typed: only its
+    // length.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Around")
+            .field("text_units", &self.text.len())
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads `range` (at most `most` UTF-16 units) and up to `around` units
+/// on each side of it. Nothing is changed. An error if `range` is longer,
+/// or the application would not say.
+pub fn read_around(
+    ec: u32,
+    range: &ITfRange,
+    around: usize,
+    most: usize,
+) -> Result<Around, HRESULT> {
+    let around = i32::try_from(around).map_err(|_| E_FAIL)?;
+    let mut inner = vec![0u16; most + 1];
+    let mut got = 0u32;
+    let whole = clone_range(range)?;
+    let mut before = 0;
+    let mut after = 0;
+    // SAFETY: `ec` is the running session's cookie; the buffer is valid
+    // for the length passed; the out-pointers are valid; no halt
+    // condition is given.
+    unsafe {
+        check(range.GetText(ec, 0, inner.as_mut_ptr(), inner.len() as u32, &mut got))?;
+        if got as usize > most {
+            return Err(E_FAIL);
+        }
+        check(whole.ShiftStart(ec, -around, &mut before, ptr::null()))?;
+        check(whole.ShiftEnd(ec, around, &mut after, ptr::null()))?;
+    }
+    // What the application says it moved, which is never more than asked.
+    let before = usize::try_from(before.checked_neg().ok_or(E_FAIL)?).map_err(|_| E_FAIL)?;
+    let after = usize::try_from(after).map_err(|_| E_FAIL)?;
+    let wide = around as usize;
+    if before > wide || after > wide {
+        return Err(E_FAIL);
+    }
+    let len = before + got as usize + after;
+    // One unit more: an application that gives more than it said it
+    // would is not understood.
+    let mut text = vec![0u16; len + 1];
+    let mut read = 0u32;
+    // SAFETY: as above.
+    unsafe {
+        check(whole.GetText(ec, 0, text.as_mut_ptr(), text.len() as u32, &mut read))?;
+    }
+    text.truncate(read as usize);
+    if text.len() != len || text[before..before + got as usize] != inner[..got as usize] {
+        return Err(E_FAIL);
+    }
+    Ok(Around {
+        whole,
+        text,
+        start: before,
+        end: before + got as usize,
+    })
+}
+
+/// Starts a composition over the part `start..end` (UTF-16 units) of
+/// `whole`, a range read before ([`read_around`]), if it still holds
+/// `text`. Nothing in the document is changed; what the composition shows
+/// is set afterwards ([`render`]). An error means the text is not there
+/// (any more), or the application would not start a composition; the
+/// document is as it was.
+///
+/// # Safety
+/// `sink` must be a live `ITfCompositionSink`.
+pub unsafe fn start_composition_on(
+    ec: u32,
+    context: &ITfContext,
+    whole: &ITfRange,
+    start: usize,
+    end: usize,
+    text: &[u16],
+    sink: *mut c_void,
+) -> Result<ITfComposition, HRESULT> {
+    let compositions: ITfContextComposition = context.cast()?;
+    if text.is_empty() || end.checked_sub(start) != Some(text.len()) {
+        return Err(E_FAIL);
+    }
+    let part = sub_range(ec, whole, start, end)?;
+    let mut found = vec![0u16; text.len() + 1];
+    let mut got = 0u32;
+    // SAFETY: `ec` is the running session's cookie; the buffer is valid
+    // for the length passed; the out-pointers are valid. `sink` is a live
+    // sink object, of which the framework takes its own reference.
+    unsafe {
+        check(part.GetText(ec, 0, found.as_mut_ptr(), found.len() as u32, &mut got))?;
+        if found.get(..got as usize) != Some(text) {
+            return Err(E_FAIL);
+        }
+        let mut composition = ptr::null_mut();
+        check(compositions.StartComposition(ec, part.as_raw(), sink, &mut composition))?;
         ITfComposition::from_raw(composition).ok_or(E_FAIL)
     }
 }
@@ -416,6 +551,16 @@ pub fn is_closed_to_input(context: &ITfContext) -> bool {
     window_of(context).is_some_and(is_password_edit_control)
 }
 
+/// Whether `context` is a *transitory* document: the framework's stand-in
+/// for a program that uses the older input method interface (IMM32), which
+/// holds what is being composed and not the program's text. Text read from
+/// it is not what the program shows, so nothing is reconverted there.
+pub fn is_transitory(context: &ITfContext) -> bool {
+    let mut status = TS_STATUS::default();
+    // SAFETY: the out-pointer is valid.
+    unsafe { context.GetStatus(&mut status) >= 0 && status.dwStaticFlags & TS_SS_TRANSITORY != 0 }
+}
+
 /// Whether `window` is a standard edit control in password mode. Such a
 /// control normally has no input method at all; this is a second line of
 /// defence that does not depend on the framework saying so.
@@ -510,18 +655,7 @@ pub fn policy(ec: u32, context: &ITfContext) -> Policy {
 /// The selected text, for word registration: `None` if nothing is
 /// selected, or more than `max` UTF-16 units are (that is no word).
 pub fn selected_text(ec: u32, context: &ITfContext, max: usize) -> Option<String> {
-    let mut selection = TF_SELECTION::default();
-    let mut fetched = 0;
-    // SAFETY: there is room for the one selection asked for; `fetched` is
-    // valid for writes. A returned range comes with a reference for us.
-    let range = unsafe {
-        if context.GetSelection(ec, TF_DEFAULT_SELECTION, 1, &mut selection, &mut fetched) < 0
-            || fetched == 0
-        {
-            return None;
-        }
-        ITfRange::from_raw(selection.range)?
-    };
+    let range = selection(ec, context).ok()?;
     let mut empty = 0;
     // One unit more than may be taken, to see whether there is more.
     let mut text = vec![0u16; max + 1];

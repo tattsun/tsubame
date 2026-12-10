@@ -110,7 +110,7 @@ pub trait UserDataHost {
     /// before protocol version 3, which has no lane.
     fn neural(&self) -> Result<Neural, HostError>;
     /// Whether private mode is on, after switching it if `set` says so.
-    /// [`HostError::TooOld`] from a host before protocol version 4.
+    /// [`HostError::TooOld`] from a host before protocol version 5.
     fn private_mode(&self, set: Option<bool>) -> Result<bool, HostError>;
 }
 
@@ -192,7 +192,7 @@ impl UserDataHost for Client {
     }
 
     fn private_mode(&self, set: Option<bool>) -> Result<bool, HostError> {
-        if self.protocol_version() < 4 {
+        if self.protocol_version() < 5 {
             return Err(HostError::TooOld);
         }
         Ok(Client::private_mode(self, set)?)
