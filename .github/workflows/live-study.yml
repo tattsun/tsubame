@@ -1,0 +1,187 @@
+name: Live conversion study
+
+# Prints the tables behind docs/live-conversion.md: every display policy
+# setting against model speed and typing pace, and the neural lane's
+# heuristics switched off one at a time. Slow (a model on a CPU), so it runs
+# only when what it measures changes, and on demand. The everyday checks of
+# the display policy are in ci.yml.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/tsubame-core/src/live/**
+      - crates/tsubame-neural/src/verify.rs
+      - crates/tsubame-cli/src/bench/live.rs
+      - crates/tsubame-cli/src/bench/simmodel.rs
+      - .github/workflows/live-study.yml
+
+# Read-only token, no secrets: safe to run on pull requests from forks.
+permissions:
+  contents: read
+
+concurrency:
+  group: live-study-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  study:
+    name: display policies and heuristics, measured
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # As in ci.yml: a cached build must run on whichever runner comes next.
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      TSUBAME_REQUIRE_MODEL: "1"
+      # The model's answers are kept between the runs below: a policy only
+      # changes which questions are asked, and most are asked again.
+      AJIMEE: --data data/ajimee/evaluation_items.json --items 60 --score-cache ajimee-answers.tsv
+      # Every 36th sentence of the dev half: 60 sentences from all authors.
+      # The held-out half is never read here.
+      KNB: --data data/eval/knbc-dev.json --every 36 --items 60 --score-cache knb-answers.tsv
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-neural/llama.cpp.lock', 'crates/tsubame-neural/native/**', 'crates/tsubame-neural/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Build
+        run: cargo build --release --locked -p tsubame-cli --features neural
+      - name: Fetch pinned data and build the dictionary
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+          target/release/tsubame bench derive \
+            --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
+
+      # The first run also times the model on this runner ("this machine,
+      # for comparison"): the simulation's model cost x1 is meant to be this
+      # kind of machine.
+      - name: Presets by model speed (AJIMEE-Bench, 60 sentences)
+        run: |
+          target/release/tsubame bench typing $AJIMEE --neural \
+            --cache-items 1 --paced-items 1 \
+            --model-speed 1,2,4,10,20,none | tee study-presets.txt
+      - name: Presets by typing pace
+        run: |
+          target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+            --policy steady --policy eager --policy calm \
+            --pace 60,250,bursty --model-speed 1,10 | tee study-pace.txt
+      - name: Presets on the KNB corpus (dev, 60 sentences)
+        run: |
+          target/release/tsubame bench typing $KNB --neural --no-timings \
+            --model-speed 1,10,none | tee study-knb.txt
+      - name: One setting at a time, around the default
+        run: |
+          study() {
+            local title=$1; shift
+            local policies=()
+            for spec in "$@"; do policies+=(--policy "$spec"); done
+            echo "## $title"
+            target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+              "${policies[@]}" --model-speed 1,4,10,20
+          }
+          {
+            study 'how long a word waits for the model' steady steady,patience=0 \
+              steady,patience=60 steady,patience=400 steady,patience=off
+            study 'how many words are held back at the cursor' steady,hold=0 steady \
+              steady,hold=2 steady,hold=3
+            study 'what unverified text shows' steady steady,tail=draft \
+              steady,tail=draft,keep-last=on steady,keep-last=on \
+              steady,tail=confident:500 steady,tail=confident:1500 steady,tail=confident:6000
+            study 'what is frozen' steady steady,window=off steady,window=20 steady,window=8 \
+              steady,window=5 steady,window=3 steady,freeze-after=1000 steady,freeze-after=500 \
+              steady,freeze-verified=on steady,window=8,freeze-unverified=on
+            study 'late results and the lane' steady steady,interrupt=on steady,stale=drop \
+              steady,interrupt=on,stale=drop
+            study 'the time budget of a request' steady,budget=off steady,budget=50 steady \
+              steady,budget=300 steady,budget=1000
+            study 'the smaller settings' steady steady,settle=1 steady,settle=2 steady,min=1 \
+              steady,min=3 steady,pause=200 steady,pause=1000
+          } | tee study-settings.txt
+      - name: Without a model
+        run: |
+          target/release/tsubame bench typing $AJIMEE \
+            --policy steady --policy eager --policy calm --policy steady,settle=1 \
+            --policy steady,settle=2 --policy steady,window=8,freeze-unverified=on \
+            --pace 120,bursty | tee study-no-model.txt
+      - name: A whole sentence at once (1 ms per key)
+        run: |
+          target/release/tsubame bench typing $AJIMEE --neural --no-timings \
+            --policy steady,budget=off --policy steady,budget=50 --policy steady \
+            --policy steady,budget=300 --policy steady,budget=off,interrupt=on \
+            --pace 1 --model-speed 1,4,10 | tee study-paste.txt
+      # The neural lane's heuristics, each switched off in turn: while
+      # typing, and (the dead-end rule, which also acts on a whole sentence)
+      # on the whole dev set, item by item against the default.
+      - name: The neural lane's heuristics while typing
+        run: |
+          for set in AJIMEE KNB; do
+            for change in '' '--no-rollback' '--settled-kana never' '--settled-kana 0' '--no-carry'; do
+              echo "## $set, ${change:-as shipped}"
+              target/release/tsubame bench typing ${!set} --neural --no-timings $change \
+                --policy steady --policy eager --policy raw --model-speed 1,10
+            done
+          done | tee study-heuristics.txt
+      - name: The dead-end rule on whole sentences (KNB corpus, dev)
+        run: |
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --neural --summary --dump dev-neural.tsv | tee study-rollback-default.txt
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --neural --no-rollback --baseline dev-neural.tsv | tee study-rollback-off.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Live conversion study (shared CI runner; simulated typing on a virtual clock)'
+            for part in presets:'Presets by model speed' pace:'Presets by typing pace' \
+                        knb:'Presets on the KNB corpus dev sample' \
+                        settings:'One setting at a time' no-model:'Without a model' \
+                        paste:'A whole sentence at once' \
+                        heuristics:"The neural lane's heuristics while typing" \
+                        rollback-default:'Whole sentences, as shipped' \
+                        rollback-off:'Whole sentences, without the dead-end rule'; do
+              echo "### ${part#*:}"
+              echo '```'
+              cat "study-${part%%:*}.txt" 2>/dev/null || echo 'not run'
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
