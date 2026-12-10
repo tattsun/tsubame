@@ -397,6 +397,10 @@ milestone; nobody has seen any of it on a real machine.
       candidate in the search box, then convert the same word in Notepad.
       Notepad should *not* have learned it. A word you taught in Notepad
       should come first in the search box.
+    * **Reconversion there**: in the search box, select a word you typed and
+      press 変換 (or Windows key + /). The candidates should open as in
+      Notepad; pick another one and Enter. Notepad should not have learned
+      that either.
     * **Without a host running**: end `tsubame-host.exe` in Task Manager and
       type in the search box. Keys should go through as plain letters, with
       no delay, and no host should start; type in Notepad (which starts

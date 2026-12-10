@@ -37,7 +37,16 @@ use tsubame_ipc::proto::{Request, Setting};
 /// Whether a sandboxed connection may make `request`.
 ///
 /// An allow-list: a request this function does not name, including every
-/// request added to the protocol after it was written, is refused.
+/// request added to the protocol after it was written, is refused. (The
+/// tests below do not compile until a new request is classified there.)
+///
+/// `Reconvert` (protocol 4) is allowed: reconversion is part of typing,
+/// the text it sends is the application's own document, which it has
+/// anyway, and what the reply tells about the user's data (the reading the
+/// user dictionary and the lessons give a written text) is the inverse of
+/// what a conversion tells, one guessed text at a time, under the same
+/// budget. A commit after it teaches nothing, like any commit here, and its
+/// reading is held to [`MAX_READING_BYTES`].
 pub(crate) fn may(request: &Request) -> bool {
     matches!(
         request,
@@ -53,6 +62,7 @@ pub(crate) fn may(request: &Request) -> bool {
             | Request::Cancel
             | Request::SetLeftContext { .. }
             | Request::UndoCommit
+            | Request::Reconvert { .. }
             | Request::Configure(Setting::LateUpdates(_) | Setting::SecureInput(_))
     )
 }
@@ -267,14 +277,61 @@ mod tests {
             ),
             (Request::ListEntries { start: 0 }, false),
             (Request::NeuralStatus, false),
+            (
+                Request::Reconvert {
+                    text: "今日は晴れ".into(),
+                    start: 0,
+                    end: 2,
+                },
+                true,
+            ),
         ]
     }
 
+    /// A number for each kind of request and setting. No wildcard: a kind
+    /// added to the protocol does not compile here until it has a number,
+    /// and then the test below fails until `every_request` lists it with
+    /// the answer `may` must give.
+    fn kind(request: &Request) -> usize {
+        match request {
+            Request::Hello { .. } => 0,
+            Request::Status => 1,
+            Request::Input { .. } => 2,
+            Request::Backspace { .. } => 3,
+            Request::SetReading { .. } => 4,
+            Request::Candidates { .. } => 5,
+            Request::Commit { .. } => 6,
+            Request::Cancel => 7,
+            Request::SetLeftContext { .. } => 8,
+            Request::Configure(setting) => match setting {
+                Setting::LateUpdates(_) => 9,
+                Setting::RomajiTable(_) => 10,
+                Setting::SecureInput(_) => 11,
+            },
+            Request::UndoCommit => 12,
+            Request::Phrases { .. } => 13,
+            Request::PhraseCandidates { .. } => 14,
+            Request::UserData => 15,
+            Request::SetLearning { .. } => 16,
+            Request::ClearLearning => 17,
+            Request::AddEntry(_) => 18,
+            Request::RemoveEntry { .. } => 19,
+            Request::ListEntries { .. } => 20,
+            Request::NeuralStatus => 21,
+            Request::Reconvert { .. } => 22,
+        }
+    }
+    const KINDS: usize = 23;
+
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
+        let mut listed = [false; KINDS];
         for (request, allowed) in every_request() {
             assert_eq!(may(&request), allowed, "{request:?}");
+            listed[kind(&request)] = true;
         }
+        let missing: Vec<usize> = (0..KINDS).filter(|&k| !listed[k]).collect();
+        assert!(missing.is_empty(), "kinds not classified: {missing:?}");
     }
 
     #[test]

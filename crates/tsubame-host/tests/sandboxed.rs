@@ -225,6 +225,75 @@ fn everything_but_typing_is_refused_and_the_connection_stays_usable() {
     )));
 }
 
+/// Reconversion (protocol 4) is allowed: the text is the application's own,
+/// and the answer is the inverse of a conversion. A commit after it teaches
+/// nothing here, and its reading is held to the sandboxed limit.
+#[test]
+fn a_sandboxed_client_may_reconvert_and_teaches_nothing_by_it() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    assert!(ordinary.add_entry(&entry("つばめ", "燕")).unwrap());
+    let before = ordinary.user_data().unwrap();
+    let client = sandboxed(&fixture);
+    assert_eq!(client.protocol_version(), 4);
+    let readings = |found: &tsubame_ipc::proto::Reconversion| -> Vec<(String, String)> {
+        found
+            .phrases
+            .iter()
+            .map(|p| (p.reading.clone(), p.text.clone()))
+            .collect()
+    };
+
+    // The same answers as anywhere, the user's word included.
+    let line = "猫が肴を食べる";
+    let found = client.reconvert(line, 0, 7).unwrap();
+    assert!(found.found);
+    assert_eq!(
+        readings(&found),
+        readings(&ordinary.reconvert(line, 0, 7).unwrap())
+    );
+    ordinary.cancel().unwrap();
+    let at_caret = client.reconvert(line, 5, 5).unwrap();
+    assert_eq!((at_caret.start, at_caret.end), (4, 7));
+    let word = client.reconvert("燕", 0, 1).unwrap();
+    assert_eq!(readings(&word), [("つばめ".to_string(), "燕".to_string())]);
+    client.cancel().unwrap();
+
+    // Changing a phrase and committing teaches nothing here ...
+    client.reconvert(line, 0, 7).unwrap();
+    client.commit("ネコが肴を食べる").unwrap();
+    client.undo_commit().unwrap();
+    client.reconvert(line, 0, 7).unwrap();
+    client.commit("ネコが肴を食べる").unwrap();
+    client.reconvert(line, 0, 7).unwrap();
+    client.cancel().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ordinary.user_data().unwrap().lessons, before.lessons);
+    assert_eq!(best(&ordinary, "ねこ"), "猫");
+    ordinary.cancel().unwrap();
+    // ... where the same steps on an ordinary connection do.
+    ordinary.reconvert(line, 0, 7).unwrap();
+    ordinary.commit("ネコが肴を食べる").unwrap();
+    assert!(ordinary.user_data().unwrap().lessons > before.lessons);
+
+    // A reading longer than a sandboxed one may be, made by reconverting:
+    // 200 of 魚 (reverse lookup reads at most 256 characters) read back as
+    // 600 kana, 1,800 bytes.
+    let long = "魚".repeat(200);
+    assert!(matches!(
+        client.reconvert(&long, 0, 200),
+        Err(ClientError::Host(ErrorCode::LimitExceeded))
+    ));
+    let found = ordinary.reconvert(&long, 0, 200).unwrap();
+    assert!(found.found);
+    let reading: usize = found.phrases.iter().map(|p| p.reading.len()).sum();
+    assert!(reading > 1536, "{reading}");
+    ordinary.cancel().unwrap();
+    // The connection still converts.
+    assert_eq!(client.input("neko", Want::BEST).unwrap().reading, "ねこ");
+}
+
 #[test]
 fn what_a_sandboxed_client_may_set_is_its_own() {
     let fixture = Fixture::new();

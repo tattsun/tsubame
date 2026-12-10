@@ -3860,6 +3860,30 @@ mod probe {
                     "taking the commit back is allowed".into(),
                 );
 
+                // Reconversion of text in the application's own document
+                // is allowed; a changed commit after it teaches nothing
+                // either (the orchestrator checks the host's data).
+                let length = taught.chars().count() as u16;
+                let reconverted = client.reconvert(&taught, 0, length);
+                let read_back: String = reconverted
+                    .as_ref()
+                    .map(|found| found.phrases.iter().map(|p| p.reading.as_str()).collect())
+                    .unwrap_or_default();
+                let other = found.iter().find(|text| **text != taught).cloned();
+                let recommitted = reconverted.as_ref().is_ok_and(|found| found.found)
+                    && other.is_some_and(|other| client.commit(&other).is_ok());
+                let still = conversions(&client, &lesson, 1);
+                probe.check(
+                    &format!("{prefix}/reconvert"),
+                    recommitted && read_back == lesson && still.first() == Some(&taught),
+                    format!(
+                        "the taught text reconverts to the lesson's reading: {}; a changed \
+                         commit after it is accepted and teaches nothing: {}",
+                        read_back == lesson,
+                        recommitted && still.first() == Some(&taught)
+                    ),
+                );
+
                 let entry = UserEntry {
                     reading: reading.clone(),
                     word: "X".to_string(),

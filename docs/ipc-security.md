@@ -382,6 +382,7 @@ others:
 * typing and converting: `INPUT`, `BACKSPACE`, `SET_READING`, `CANDIDATES`,
   `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
   `UNDO_COMMIT`;
+* reconverting: `RECONVERT` (protocol version 4);
 * its own settings: `CONFIGURE` late updates and secure input.
 
 Everything else is answered with error 12, `NotPermitted`, and the
@@ -390,7 +391,27 @@ connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
 `CONFIGURE` romaji table (a user's own table is meant to be applied by the
 host, for every application, not sent from inside a sandbox). **A request
 added to the protocol later is refused** until someone adds it to the list,
-with a test: the list names what is allowed, not what is forbidden.
+with a test: the list names what is allowed, not what is forbidden. The
+host's unit test classifies every request by a `match` without a catch-all,
+so a new request does not compile there until somebody has decided which
+side of the list it is on.
+
+**Reconversion is allowed.** `RECONVERT` hands the host text from the
+application's own document (the selection, or the text around the caret)
+and gets back the reading and the phrases to convert it again. It is part
+of typing: the user selects a word in a search box and presses the convert
+key, as anywhere else. What it gives a sandbox is no more than a conversion
+does, the other way round: a conversion turns a reading the application
+chose into text, a reconversion turns text the application chose into a
+reading, one guess at a time, under the same time budget, and nothing in it
+lists the user dictionary or what was learned (a word of the user's own
+comes back only if the application already has it). Two things had to be
+made true for this, and are tested: a commit after a reconversion teaches
+nothing on a sandboxed connection, like every other commit there (the
+core's reconversion commit did not ask whether its session may teach until
+this change); and the reading a reconversion finds is held to the
+sandboxed reading limit, so a long text cannot put a longer reading into
+the session than typing could. A reconversion reaches no other process.
 
 **Commits teach nothing.** What the user taught elsewhere decides the
 conversions, but a commit from a sandboxed connection changes nothing that
@@ -508,7 +529,10 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
   accept pacing and the application key (unit tests in the host);
 * through a real host (Unix socket in place of the pipe): conversions with
   the user's word and lessons and nothing taught (commit, a new word,
-  undo), every refused request refused with the connection still usable,
+  undo), reconversion answered as on an ordinary connection with nothing
+  taught by the commit after it, and a text whose reading is over the
+  sandboxed limit refused, every refused request refused with the
+  connection still usable,
   a reduced status and no late updates, the reading limit, four
   connections per application and the ordinary room kept separate, accept
   pacing (`tests/sandboxed.rs`);
@@ -533,7 +557,7 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 
 Not tested by anyone: a real Store application, the Start menu's search
 box, Settings, a browser's sandbox (the testing guide asks a person,
-[item 26](windows-testing.md)); LPAC processes; the candidate window over an
+[item 31](windows-testing.md)); LPAC processes; the candidate window over an
 immersive application; another sandbox adding instances to the pipe (the
 client-side check that refuses them is tested with a sandboxed pipe created
 by a low-integrity process); the limits under a real flood on Windows; the
@@ -548,9 +572,12 @@ timing signal.
 2. `may` in `crates/tsubame-host/src/sandbox.rs` and where `conn.rs` calls
    it: whether any request reaches the user's data, the learning or the
    inference process from a sandboxed connection by another route
-   (`SET_LEFT_CONTEXT`, `PHRASES` and `UNDO_COMMIT` are the subtle ones).
-3. `Session::set_teaching` in `crates/tsubame-core/src/convert/mod.rs`:
-   that nothing a non-teaching session commits is kept.
+   (`SET_LEFT_CONTEXT`, `PHRASES`, `UNDO_COMMIT` and `RECONVERT` are the
+   subtle ones).
+3. `Session::set_teaching` in `crates/tsubame-core/src/convert/mod.rs` and
+   its use in `Session::commit` and `Session::commit_reconversion`
+   (`convert/reconvert.rs`): that nothing a non-teaching session commits is
+   kept, and that a later way to commit asks too.
 4. The entries the host adds to its own process and token for
    AppContainers (`let_app_containers_identify_this_process`).
 5. Whether the reasoning for B over C holds for how the code will grow.

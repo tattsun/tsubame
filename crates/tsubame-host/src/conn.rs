@@ -1036,7 +1036,9 @@ impl State {
                     })
                     .collect();
                 let size: usize = phrases.iter().map(phrase_len).sum();
-                let fits = found.reading.len() <= MAX_READING_BYTES
+                // A sandboxed connection's reading is shorter, however it
+                // came about.
+                let fits = found.reading.len() <= conn.max_reading_bytes()
                     && phrases.len() <= MAX_PHRASES
                     && RECONVERSION_OVERHEAD + size <= MAX_FRAME_LEN
                     && phrases

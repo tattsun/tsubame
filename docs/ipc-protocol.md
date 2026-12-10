@@ -637,20 +637,26 @@ is the same, every version included; what differs is what the host does:
 
 * **Requests.** `HELLO`, `STATUS`, `INPUT`, `BACKSPACE`, `SET_READING`,
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
-  `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, and `CONFIGURE` with late updates or
-  secure input. Any other request, including any added in a later
-  version, is answered with `ERROR NotPermitted` and the connection stays
-  open. In particular nothing reads or changes the user dictionary or the
-  learning, and no romaji table can be set.
+  `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4), and
+  `CONFIGURE` with late updates or secure input. Any other request,
+  including any added in a later version, is answered with
+  `ERROR NotPermitted` and the connection stays open. In particular
+  nothing reads or changes the user dictionary or the learning, and no
+  romaji table can be set. `RECONVERT` is allowed because the text it
+  sends is the application's own document, which the user is editing: it
+  is part of typing, and its reply tells no more than a conversion of the
+  reading it finds would.
 * **Learning.** Conversions use the user dictionary and what was learned,
-  as on any connection. Commits teach nothing and renew nothing; the left
-  context they leave is the connection's own, as always. `UNDO_COMMIT`
-  answers `ACK` and has nothing to unlearn.
+  as on any connection. Commits teach nothing and renew nothing, a commit
+  after `RECONVERT` included; the left context they leave is the
+  connection's own, as always. `UNDO_COMMIT` answers `ACK` and has nothing
+  to unlearn.
 * **Updates.** Late updates can be switched on, and never come: nothing of
   a sandboxed connection is passed to the neural lane.
 * **`STATUS`** says 0 connections and no late updates.
 * **Limits**, in addition to those of every connection: a reading of at
-  most 1,536 bytes (`LimitExceeded` beyond); at most 4 sandboxed
+  most 1,536 bytes (`LimitExceeded` beyond, and for a `RECONVERT` whose
+  text reads longer); at most 4 sandboxed
   connections per application and 32 in all, in a room of their own that
   ordinary connections do not share (further ones are closed at once
   without a reply); new ones are accepted at 20 per second on average,

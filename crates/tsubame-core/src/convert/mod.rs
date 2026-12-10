@@ -362,7 +362,9 @@ impl Session {
 
     /// Whether this session's commits may teach the user's data. On by
     /// default. Off for a client that may convert with the user's data but
-    /// must not change it (the host's sandboxed clients). Unlike
+    /// must not change it (the host's sandboxed clients). It covers every
+    /// way a commit teaches: [`Session::commit`] and
+    /// [`Session::commit_reconversion`]. Unlike
     /// [`Session::set_private`] it keeps the left context and the commit to
     /// take back; taking that back then only restores the context.
     pub fn set_teaching(&mut self, on: bool) {

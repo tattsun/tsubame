@@ -459,7 +459,7 @@ fn random_request(random: &mut Random) -> Request {
             })
             .collect::<Vec<_>>()
     };
-    match random.below(22) {
+    match random.below(24) {
         0 => Request::Status,
         1..=4 => Request::Input {
             keys: random.pick(&KEYS).to_string(),
@@ -513,6 +513,20 @@ fn random_request(random: &mut Random) -> Request {
             reading: "つばめ".to_string(),
             word: "燕".to_string(),
         },
+        22 | 23 => {
+            // A stretch of a line, or a caret in it.
+            let text: String = (0..1 + random.below(3))
+                .map(|_| random.pick(&TEXTS))
+                .collect();
+            let chars = text.chars().count() as u64;
+            let start = random.below(chars + 1);
+            let end = start + random.below(chars - start + 1);
+            Request::Reconvert {
+                text,
+                start: start as u16,
+                end: end as u16,
+            }
+        }
         _ => {
             if random.below(2) == 0 {
                 Request::ListEntries {
