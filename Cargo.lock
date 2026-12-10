@@ -48,6 +48,7 @@ name = "tsubame-host"
 version = "0.1.0"
 dependencies = [
  "tsubame-core",
+ "tsubame-frontend",
  "tsubame-ipc",
  "tsubame-neural",
 ]

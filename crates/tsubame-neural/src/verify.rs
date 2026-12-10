@@ -76,13 +76,6 @@ pub struct VerifyOptions {
     pub carry: bool,
     /// What to do when the model wants a word the lattice cannot produce.
     pub admission: Admission,
-    /// A forward pass that is still running this long after the request
-    /// began is abandoned ([`Scorer::set_deadline`]). `time_budget` only
-    /// stops new passes from starting; this bounds the request whatever the
-    /// machine is doing. What earlier passes established is kept; if not
-    /// even the first one finished the request ends as
-    /// [`Status::TimedOut`]. `None`: no bound.
-    pub deadline: Option<Duration>,
     /// The margin an objection needs when it is against a word that the
     /// user has taught the dictionary lane to prefer (see the module
     /// documentation), instead of `min_margin`. Infinite, the default: such
@@ -102,7 +95,6 @@ impl Default for VerifyOptions {
             min_margin: 1.0,
             carry: true,
             admission: Admission::default(),
-            deadline: None,
             taught_margin: f32::INFINITY,
             refuse_corrected: true,
         }
@@ -139,8 +131,8 @@ pub enum Status {
     Skipped,
     /// A newer request arrived first.
     Cancelled,
-    /// Not even one forward pass finished within
-    /// [`VerifyOptions::deadline`]; the result is the unverified draft.
+    /// Not even one forward pass finished before the scorer's deadline
+    /// ([`Scorer::set_deadline`]); the result is the unverified draft.
     TimedOut,
     /// The model failed; the result is the unverified draft.
     Failed(String),
@@ -458,7 +450,6 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     request: &VerifyRequest,
 ) -> Verified {
     let started = Instant::now();
-    scorer.set_deadline(options.deadline.map(|limit| started + limit));
     let sync_draft = lattice.best();
     let mut result = Verified {
         revision: request.revision,
@@ -476,7 +467,6 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     };
     let Some(sync_draft) = sync_draft else {
         *carry_slot = None;
-        scorer.set_deadline(None);
         return result;
     };
 
@@ -692,7 +682,6 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
 
     // Admitted words stay only if they are still in the final text.
     admitted.retain(|word| draft.text.contains(&word.surface));
-    scorer.set_deadline(None);
     if lattice.is_stale() {
         status = Status::Cancelled;
     }

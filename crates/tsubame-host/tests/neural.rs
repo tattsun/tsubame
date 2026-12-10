@@ -23,10 +23,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use common::{Fixture, client_options, wait_for};
+use tsubame_frontend::{HostEngine, Key, KeyEvent, Machine, Policy};
 use tsubame_host::event::Event;
 use tsubame_host::neural::NeuralOptions;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
+use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Composition, EngineState, NeuralState, NeuralStatus, Setting, Update, UpdateSource, Want,
 };
@@ -113,6 +115,10 @@ fn main() {
         (
             "verification_does_not_undo_what_the_user_taught",
             verification_does_not_undo_what_the_user_taught,
+        ),
+        (
+            "a_frontend_takes_what_the_lane_pushes_by_its_own_rule",
+            a_frontend_takes_what_the_lane_pushes_by_its_own_rule,
         ),
         (
             "stopping_the_host_ends_the_inference_process",
@@ -1036,6 +1042,150 @@ fn verification_does_not_undo_what_the_user_taught() {
     wait_for_state(&client, NeuralState::Ready);
     let update = teach(&client);
     assert_eq!(texts(&update)[..2], ["魚", "肴"]);
+}
+
+/// The state machine of the frontends ("Space to convert"), typing through
+/// a host with the lane. Its rule: a pushed update replaces a conversion
+/// the user has not worked on, an update that arrived while they were
+/// still typing is used from the start, and nothing the user chose is
+/// replaced. The frontend's own tests pin that against the host's stub;
+/// this pins it against what the lane sends.
+struct Typist {
+    machine: Machine,
+    engine: HostEngine,
+    document: String,
+}
+
+impl Typist {
+    fn new(fixture: &Fixture) -> Typist {
+        let mut options = LinkOptions::new(fixture.endpoint.clone());
+        options.client = InlineOptions {
+            call_timeout: Duration::from_secs(20),
+            connect_timeout: Duration::from_secs(20),
+        };
+        options.probation_timeout = Duration::from_secs(20);
+        options.settings = vec![HostEngine::update_setting()];
+        let mut typist = Typist {
+            machine: Machine::new(true),
+            engine: HostEngine::new(options),
+            document: String::new(),
+        };
+        typist.machine.enter(Policy::Normal, &mut typist.engine);
+        assert!(typist.machine.engine_available());
+        typist
+    }
+
+    fn key(&mut self, key: Key) {
+        let out = self
+            .machine
+            .key_down(&KeyEvent::plain(key), &mut self.engine);
+        assert!(out.eaten, "{key:?} was not the frontend's");
+        if let Some(text) = &out.commit {
+            self.document.push_str(text);
+        }
+        self.machine.key_up(&mut self.engine);
+    }
+
+    fn type_keys(&mut self, keys: &str) {
+        for c in keys.chars() {
+            self.key(Key::Char(c));
+        }
+    }
+
+    /// Escape, until nothing is being composed.
+    fn discard(&mut self) {
+        for _ in 0..4 {
+            if self.machine.preedit().is_some() {
+                self.key(Key::Escape);
+            }
+        }
+        assert_eq!(self.shown(), "");
+    }
+
+    fn shown(&self) -> String {
+        self.machine
+            .preedit()
+            .map(|preedit| preedit.text())
+            .unwrap_or_default()
+    }
+
+    /// Polls as a frontend's timer does, until the display changes.
+    fn changes_within(&mut self, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        loop {
+            if self.machine.poll(&mut self.engine).changed {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+fn a_frontend_takes_what_the_lane_pushes_by_its_own_rule() {
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "slow:300"));
+    let observer = fixture.client();
+    wait_for_state(&observer, NeuralState::Ready);
+    let mut typist = Typist::new(&fixture);
+
+    // Space at once: the dictionary's conversion is shown, and the
+    // verified one replaces it when it arrives, without a request.
+    typist.type_keys("neko");
+    typist.key(Key::Space);
+    if typist.shown() == "猫" {
+        assert!(typist.machine.wants_poll());
+        assert!(typist.changes_within(WAIT), "no update was taken");
+    }
+    assert_eq!(typist.shown(), "ネコ");
+    assert_eq!(typist.machine.stats().updates_applied, 1);
+    assert!(
+        !typist.machine.wants_poll(),
+        "the lane's update is the last for its reading"
+    );
+    // What was shown before is the next candidate, as with any update.
+    typist.key(Key::Space);
+    assert_eq!(typist.shown(), "猫");
+    typist.discard();
+
+    // Verified while the user was still typing: there from the start.
+    let before = status(&observer).verified;
+    typist.type_keys("neko");
+    assert!(
+        wait_for(WAIT, || status(&observer).verified > before),
+        "the reading was not verified"
+    );
+    // The update is on its way to the frontend, which is not looking yet.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(typist.shown(), "ねこ", "nothing is replaced while typing");
+    typist.key(Key::Space);
+    assert_eq!(typist.shown(), "ネコ");
+    assert_eq!(typist.machine.stats().updates_applied, 2);
+    typist.discard();
+
+    // The user chose before the model was done: their choice stays.
+    typist.type_keys("neko");
+    typist.key(Key::Space);
+    if typist.shown() == "猫" {
+        typist.key(Key::Down);
+        typist.key(Key::Down);
+        let chosen = typist.shown();
+        assert!(!typist.changes_within(Duration::from_millis(900)));
+        assert_eq!(typist.shown(), chosen);
+        assert_eq!(typist.machine.stats().updates_applied, 2);
+        typist.key(Key::Enter);
+        assert_eq!(typist.document, chosen);
+    }
+
+    // A reading the model agrees with: the update says so, and the
+    // frontend has nothing to change.
+    typist.type_keys("taberu");
+    typist.key(Key::Space);
+    let shown = typist.shown();
+    assert!(!typist.changes_within(Duration::from_millis(900)));
+    assert_eq!(typist.shown(), shown);
 }
 
 fn stopping_the_host_ends_the_inference_process() {

@@ -71,8 +71,8 @@ use tsubame_ipc::transport::Connection;
 use tsubame_ipc::worker::Worker;
 use tsubame_neural::wire::StartFailure;
 use tsubame_neural::{
-    DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, RemoteOptions, RemoteScorer, StartError,
-    Status, Verifier, VerifyOptions, VerifyRequest,
+    DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, RemoteOptions, RemoteScorer, Scorer,
+    StartError, Status, Verifier, VerifyOptions, VerifyRequest,
 };
 
 use crate::conn::Conn;
@@ -102,13 +102,15 @@ pub struct NeuralOptions {
     pub model_name: String,
     /// Threads the model computes with.
     pub threads: usize,
-    /// The time one verification may take. A forward pass still running
-    /// when it is up is abandoned; no new pass is started after three
-    /// fifths of it. `None`: no limit (benchmarks, which must not depend
-    /// on the machine's speed).
+    /// The time one verification may take. Three fifths of it are the
+    /// verifier's time budget (`VerifyOptions::time_budget`: no new pass
+    /// is started after it); an answer of the inference process that is
+    /// still outstanding when all of it is used up is abandoned. `None`:
+    /// no limit (benchmarks, which must not depend on the machine's
+    /// speed).
     pub budget: Option<Duration>,
-    /// How the verification loop spends its effort. Its two time limits
-    /// are replaced by the ones derived from `budget`, if that is set.
+    /// How the verification loop spends its effort. Its time budget is
+    /// replaced by the one derived from `budget`, if that is set.
     pub verify: VerifyOptions,
     /// How long the inference process may take to load the model.
     pub start_timeout: Duration,
@@ -718,9 +720,16 @@ impl NeuralLane {
             };
         };
 
+        // A verification is given its time by the verifier's own time
+        // budget: no pass is started after it. That cannot end a pass
+        // that is running, and on a machine busy with something else one
+        // pass can take many times its usual time; so the answer that is
+        // in flight is abandoned when the whole allowance is used up (the
+        // scorer's deadline, set around each request below). The budget
+        // is the smaller part of the allowance so that a pass started
+        // just inside it has a chance to finish.
         let mut options = self.options.verify.clone();
         if let Some(budget) = self.options.budget {
-            options.deadline = Some(budget);
             options.time_budget = Some(budget * 3 / 5);
         }
         let interrupter = scorer.interrupter();
@@ -774,6 +783,9 @@ impl NeuralLane {
                 reading: job.request.reading,
             };
             let began = Instant::now();
+            verifier
+                .scorer_mut()
+                .set_deadline(self.options.budget.map(|budget| began + budget));
             let result = catch_unwind(AssertUnwindSafe(|| {
                 session.set_position(&job.request.position);
                 session.set_reading(&request.reading);
@@ -784,6 +796,7 @@ impl NeuralLane {
                 };
                 verifier.verify_on(&mut lattice, &request)
             }));
+            verifier.scorer_mut().set_deadline(None);
             let took = micros(began.elapsed());
             {
                 let mut inner = lock(&self.inner);

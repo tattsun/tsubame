@@ -436,9 +436,21 @@ this comes to four things.
 When updates stop, nothing else changes: the lane has no model, the
 machine is too slow or too busy, the inference process is being
 restarted. Requests are answered by the dictionary at the same speed
-either way, and `NEURAL_STATUS` says which it is. The model gets a fixed
-time per reading (500 ms by default) and a verification is abandoned as
-soon as the kana change.
+either way, and `NEURAL_STATUS` says which it is.
+
+**What is this host's behaviour and not the protocol's.** Today the host
+gives the model a fixed time per reading (500 ms by default), abandons a
+verification as soon as the kana change, and sends nothing for a reading
+that is no longer current. None of that is promised. What the protocol
+fixes is that an update names the revision it is for, and that the
+consumer decides by it. A result for a reading that has been overtaken is
+not worthless: the text before the point of change may still stand, and a
+display policy can use it. A later host may keep such results and hand
+them to a policy, or send them under a message of their own; a frontend
+that follows the rule above is unaffected either way, because it drops
+what is not for its current revision. The inference process knows nothing
+of revisions at all: it answers questions about text, and the host
+decides what an answer is still good for.
 
 Learning sees the lane too. If a frontend has had a verified conversion
 for a moment (250 ms by default: long enough to have been displayed) and

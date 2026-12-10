@@ -23,6 +23,12 @@ tsubame-neural = { path = "../tsubame-neural" }
 
 # Both the tests of the neural lane and the stand-in for the inference
 # process that they start; see the file.
+[dev-dependencies]
+# The state machine of the frontends, to check what the lane pushes against
+# the frontend's own rule for taking it. (A frontend tests against a host in
+# the same way; development dependencies may point both ways.)
+tsubame-frontend = { path = "../tsubame-frontend" }
+
 [[test]]
 name = "neural"
 harness = false

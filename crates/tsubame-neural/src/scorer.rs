@@ -176,9 +176,16 @@ pub trait Scorer {
 
     /// The moment after which a call gives up with
     /// [`ScoreError::TimedOut`] instead of running on; `None` lifts it.
-    /// The verification loop sets it for the length of one request
-    /// (`VerifyOptions::deadline`). Scorers that cannot interrupt
-    /// themselves ignore it.
+    ///
+    /// This is not how a verification is given its time: that is
+    /// `VerifyOptions::time_budget`, after which the loop starts no further
+    /// pass. A budget cannot end a pass that is already running, though,
+    /// and on a machine that is busy with something else one pass can take
+    /// many times its usual time. Whoever owns a scorer that can be
+    /// interrupted (the host, for the inference process) sets this around
+    /// a request, as the outer limit on an answer that is in flight. The
+    /// loop keeps what earlier passes established. Scorers that cannot
+    /// interrupt themselves ignore it.
     fn set_deadline(&mut self, _deadline: Option<Instant>) {}
 }
 

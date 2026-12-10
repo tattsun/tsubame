@@ -428,18 +428,16 @@ fn resetting_the_lane_forgets_the_composition() {
     assert_eq!(wait_for(&lane, 2).text(), "今日はいい");
 }
 
-/// A model that answers once and then runs out of time.
+/// A model that answers once and then runs out of time: what a scorer
+/// does whose owner has set a deadline ([`Scorer::set_deadline`]).
 struct OnceThenLate {
     inner: OracleScorer,
     calls: usize,
-    deadline: Option<Instant>,
 }
 
 impl Scorer for OnceThenLate {
     fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
         self.calls += 1;
-        // The loop tells the scorer when the request must be over.
-        assert!(self.deadline.is_some());
         if self.calls > 1 {
             return Err(ScoreError::TimedOut);
         }
@@ -453,10 +451,6 @@ impl Scorer for OnceThenLate {
     fn canceller(&self) -> Canceller {
         Canceller::new()
     }
-
-    fn set_deadline(&mut self, deadline: Option<Instant>) {
-        self.deadline = deadline;
-    }
 }
 
 #[test]
@@ -464,21 +458,14 @@ fn a_pass_that_runs_out_of_time_keeps_what_the_earlier_ones_found() {
     let scorer = OnceThenLate {
         inner: OracleScorer::new().with("きょうはいいてんき", "今日は良い転機"),
         calls: 0,
-        deadline: None,
     };
-    let options = VerifyOptions {
-        deadline: Some(Duration::from_secs(5)),
-        ..VerifyOptions::default()
-    };
-    let mut verifier = Verifier::new(dictionary(), scorer, options);
+    let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
     let result = verifier.verify(&request(1, "きょうはいいてんき"));
     // The first pass asked for 良; the second never came back.
     assert_eq!(result.status, Status::LimitReached);
     assert_eq!(result.passes, 1);
     assert_eq!(result.text(), "今日は良い天気");
     assert_eq!(result.confirmed, "今日は良".len());
-    // The deadline is lifted again when the request is over.
-    assert!(verifier.scorer().deadline.is_none());
 }
 
 mod taught {
