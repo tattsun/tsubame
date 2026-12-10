@@ -6,7 +6,9 @@ pub mod ipc;
 pub mod knbc;
 pub mod latency;
 pub mod machine;
+pub mod neural;
 pub mod stats;
+pub mod typing;
 
 use crate::json;
 use tsubame_core::kana::to_hiragana;

@@ -1,0 +1,395 @@
+//! The verification loop, admission and the lane, driven by the oracle.
+
+use std::time::{Duration, Instant};
+
+use crate::admit::Admission;
+use crate::oracle::OracleScorer;
+use crate::scorer::{
+    Canceller, CompleteRequest, Completion, Score, ScoreError, ScoreRequest, Scorer,
+};
+use crate::testutil::dictionary;
+use crate::{Lane, Status, Verified, Verifier, VerifyOptions, VerifyRequest};
+
+fn request(revision: u64, reading: &str) -> VerifyRequest {
+    VerifyRequest {
+        revision,
+        left_context: String::new(),
+        reading: reading.to_string(),
+    }
+}
+
+fn verifier(oracle: OracleScorer) -> Verifier<OracleScorer> {
+    Verifier::new(dictionary(), oracle, VerifyOptions::default())
+}
+
+fn verify(oracle: OracleScorer, reading: &str) -> Verified {
+    verifier(oracle).verify(&request(1, reading))
+}
+
+#[test]
+fn a_draft_the_model_agrees_with_is_kept() {
+    let result = verify(
+        OracleScorer::new().with("きょうはいいてんき", "今日はいい天気"),
+        "きょうはいいてんき",
+    );
+    assert_eq!(result.text(), "今日はいい天気");
+    assert_eq!(result.draft, "今日はいい天気");
+    assert_eq!(result.status, Status::Agreed);
+    assert_eq!(result.passes, 1);
+    assert_eq!(result.confirmed, result.text().len());
+    assert!(!result.changed());
+    assert!(result.is_current(1) && !result.is_current(2));
+}
+
+#[test]
+fn disagreements_become_constraints_until_the_model_agrees() {
+    let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+    let mut verifier = verifier(oracle);
+    let result = verifier.verify(&request(7, "きょうはいいてんき"));
+    assert_eq!(result.text(), "今日は良い転機");
+    assert_eq!(result.draft, "今日はいい天気");
+    assert_eq!(result.status, Status::Agreed);
+    assert!(result.changed());
+    assert_eq!(result.revision, 7);
+    // One pass per correction, and one to confirm.
+    assert_eq!(result.passes, 3);
+    let drafts: Vec<&str> = verifier
+        .scorer()
+        .seen
+        .iter()
+        .map(|r| r.draft.as_str())
+        .collect();
+    assert_eq!(
+        drafts,
+        ["今日はいい天気", "今日は良い天気", "今日は良い転機"]
+    );
+    // Every result is made of dictionary words.
+    let candidate = result.candidate.unwrap();
+    assert!(candidate.segments.iter().all(|s| s.known));
+    assert!(result.admitted.is_empty());
+}
+
+#[test]
+fn the_inference_limit_stops_the_loop_with_a_partly_confirmed_result() {
+    let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+    let mut verifier = Verifier::new(
+        dictionary(),
+        oracle,
+        VerifyOptions {
+            inference_limit: 1,
+            ..VerifyOptions::default()
+        },
+    );
+    let result = verifier.verify(&request(1, "きょうはいいてんき"));
+    assert_eq!(result.status, Status::LimitReached);
+    assert_eq!(result.passes, 1);
+    // The first correction was applied; the rest of the text is the
+    // lattice's best under it and has not been read by the model.
+    assert_eq!(result.text(), "今日は良い天気");
+    assert_eq!(result.confirmed, "今日は良".len());
+
+    // The next request for the same reading carries on from there.
+    let result = verifier.verify(&request(2, "きょうはいいてんき"));
+    assert_eq!(result.text(), "今日は良い転機");
+}
+
+#[test]
+fn weak_disagreements_can_be_left_alone() {
+    let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+    let mut verifier = Verifier::new(
+        dictionary(),
+        oracle,
+        VerifyOptions {
+            // The oracle reports a margin of 10.
+            min_margin: 20.0,
+            ..VerifyOptions::default()
+        },
+    );
+    let result = verifier.verify(&request(1, "きょうはいいてんき"));
+    assert_eq!(result.text(), "今日はいい天気");
+    assert_eq!(result.status, Status::Agreed);
+}
+
+#[test]
+fn a_word_that_does_not_fit_the_reading_is_refused() {
+    // The model drifts from what was typed to a more famous name. No path
+    // through the lattice spells it and nothing derives 長 from なり.
+    let result = verify(
+        OracleScorer::new().with("おだのぶなり", "織田信長"),
+        "おだのぶなり",
+    );
+    assert_eq!(result.text(), "織田信成");
+    assert_eq!(result.status, Status::Unresolved);
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.passes, 1);
+}
+
+#[test]
+fn a_dead_end_takes_back_the_constraints_that_led_to_it() {
+    // The model wants `45`. The lattice has `4` for よん, so the first
+    // character can be granted, but then nothing can follow as `5`.
+    let oracle = OracleScorer::new().with("よんじゅうごねん", "45年");
+    let mut verifier = Verifier::new(
+        dictionary(),
+        oracle,
+        VerifyOptions {
+            admission: Admission::OFF,
+            ..VerifyOptions::default()
+        },
+    );
+    let result = verifier.verify(&request(1, "よんじゅうごねん"));
+    // Not `4十五年`: following the model for one character and then being
+    // unable to continue is worse than not following it.
+    assert_eq!(result.text(), "四十五年");
+    assert_eq!(result.status, Status::Unresolved);
+    let drafts: Vec<&str> = verifier
+        .scorer()
+        .seen
+        .iter()
+        .map(|r| r.draft.as_str())
+        .collect();
+    assert_eq!(drafts, ["四十五年", "4十五年"]);
+}
+
+#[test]
+fn a_numeral_the_reading_spells_is_admitted() {
+    let result = verify(
+        OracleScorer::new().with("よんじゅうごねん", "45年"),
+        "よんじゅうごねん",
+    );
+    assert_eq!(result.text(), "45年");
+    assert_eq!(result.status, Status::Agreed);
+    assert_eq!(result.admitted.len(), 1);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end), (0, 6));
+    assert_eq!(
+        (word.reading.as_str(), word.surface.as_str()),
+        ("よんじゅうご", "45")
+    );
+    let candidate = result.candidate.unwrap();
+    let segment = &candidate.segments[0];
+    assert_eq!((segment.surface.as_str(), segment.known), ("45", false));
+
+    // Full-width digits are admitted as the model writes them.
+    let wide = verify(
+        OracleScorer::new().with("よんじゅうごねん", "４５年"),
+        "よんじゅうごねん",
+    );
+    assert_eq!(wide.text(), "４５年");
+}
+
+#[test]
+fn a_numeral_the_reading_does_not_spell_is_refused() {
+    // 54 is not what よんじゅうご says.
+    let result = verify(
+        OracleScorer::new().with("よんじゅうごねん", "54年"),
+        "よんじゅうごねん",
+    );
+    assert!(result.admitted.is_empty());
+    assert_eq!(result.status, Status::Unresolved);
+    assert_eq!(result.text(), "四十五年");
+}
+
+#[test]
+fn a_voiced_dictionary_word_is_admitted() {
+    // 駆け is かけ in the dictionary; after 夜 it is read がけ.
+    let result = verify(OracleScorer::new().with("よがけ", "夜駆け"), "よがけ");
+    assert_eq!(result.draft, "夜崖");
+    assert_eq!(result.text(), "夜駆け");
+    assert_eq!(result.status, Status::Agreed);
+    let word = &result.admitted[0];
+    assert_eq!((word.start, word.end), (1, 3));
+    assert_eq!(
+        (word.reading.as_str(), word.surface.as_str()),
+        ("がけ", "駆け")
+    );
+
+    // With admission off the result stays in the dictionary.
+    let mut strict = Verifier::new(
+        dictionary(),
+        OracleScorer::new().with("よがけ", "夜駆け"),
+        VerifyOptions {
+            admission: Admission::OFF,
+            ..VerifyOptions::default()
+        },
+    );
+    let result = strict.verify(&request(1, "よがけ"));
+    assert_eq!(result.text(), "夜崖");
+    assert_eq!(result.status, Status::Unresolved);
+}
+
+#[test]
+fn typing_on_starts_from_what_was_confirmed() {
+    let oracle = || {
+        let mut oracle = OracleScorer::new();
+        oracle.prefer("きょうはいい", ["教派良い"]);
+        oracle.prefer("きょうはいいてんき", ["教派良い転機"]);
+        oracle
+    };
+    let mut verifier = verifier(oracle());
+    assert_eq!(verifier.carried_prefix("", "きょうはいい"), "");
+    let first = verifier.verify(&request(1, "きょうはいい"));
+    assert_eq!(first.text(), "教派良い");
+    let passes = verifier.scorer().seen.len();
+
+    // The confirmed word before the point of change is kept as the start of
+    // the next draft, so the display does not fall back to 今日は and the
+    // model does not have to object to it again.
+    assert_eq!(verifier.carried_prefix("", "きょうはいいてんき"), "教派");
+    let second = verifier.verify(&request(2, "きょうはいいてんき"));
+    assert_eq!(second.draft, "今日はいい天気");
+    assert_eq!(verifier.scorer().seen[passes].draft, "教派いい天気");
+    assert_eq!(second.text(), "教派良い転機");
+
+    // A different context, or a new composition, starts afresh.
+    assert_eq!(verifier.carried_prefix("左", "きょうはいいてんきが"), "");
+    verifier.reset();
+    assert_eq!(verifier.carried_prefix("", "きょうはいいてんきが"), "");
+
+    // With carrying off, every request starts from the dictionary's draft.
+    let mut plain = Verifier::new(
+        dictionary(),
+        oracle(),
+        VerifyOptions {
+            carry: false,
+            ..VerifyOptions::default()
+        },
+    );
+    plain.verify(&request(1, "きょうはいい"));
+    let passes = plain.scorer().seen.len();
+    assert_eq!(plain.carried_prefix("", "きょうはいいてんき"), "");
+    let second = plain.verify(&request(2, "きょうはいいてんき"));
+    assert_eq!(plain.scorer().seen[passes].draft, "今日はいい天気");
+    assert_eq!(second.text(), "教派良い転機");
+}
+
+#[test]
+fn the_word_being_typed_is_not_carried() {
+    let mut verifier = verifier(OracleScorer::new());
+    verifier.verify(&request(1, "きょうはいい"));
+    // いい touches the end of the old reading and may still grow.
+    assert_eq!(verifier.carried_prefix("", "きょうはいいて"), "今日は");
+    // After a backspace into a word, that word is free again too.
+    assert_eq!(verifier.carried_prefix("", "きょうは"), "今日");
+    assert_eq!(verifier.carried_prefix("", "きょ"), "");
+}
+
+#[test]
+fn an_empty_reading_is_skipped() {
+    let result = verify(OracleScorer::new(), "");
+    assert_eq!(result.status, Status::Skipped);
+    assert!(result.candidate.is_none());
+    assert_eq!(result.text(), "");
+    assert!(!result.changed());
+}
+
+/// A scorer that always fails the same way.
+struct Broken(ScoreError);
+
+impl Scorer for Broken {
+    fn score(&mut self, _: &ScoreRequest) -> Result<Score, ScoreError> {
+        Err(self.0.clone())
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Err(self.0.clone())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::new()
+    }
+}
+
+#[test]
+fn a_failing_model_leaves_the_draft() {
+    for (error, status) in [
+        (ScoreError::TooLong, Status::Skipped),
+        (ScoreError::Cancelled, Status::Cancelled),
+        (
+            ScoreError::Backend("boom".to_string()),
+            Status::Failed("boom".to_string()),
+        ),
+    ] {
+        let mut verifier = Verifier::new(dictionary(), Broken(error), VerifyOptions::default());
+        let result = verifier.verify(&request(1, "きょうは"));
+        assert_eq!(result.status, status);
+        assert_eq!(result.text(), "今日は");
+        assert_eq!(result.confirmed, 0);
+        assert_eq!(result.passes, 0);
+    }
+}
+
+fn wait_for(lane: &Lane, revision: u64) -> Verified {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let result = lane.recv_timeout(left).expect("a result arrives in time");
+        if result.is_current(revision) {
+            return result;
+        }
+    }
+}
+
+#[test]
+fn the_lane_answers_with_the_revision_it_was_asked() {
+    let oracle = OracleScorer::new().with("きょうは", "教派");
+    let lane = Lane::spawn(verifier(oracle)).unwrap();
+    assert!(lane.try_recv().is_none());
+    lane.submit(request(41, "きょうは"));
+    let result = wait_for(&lane, 41);
+    assert_eq!(result.text(), "教派");
+    assert_eq!(result.reading, "きょうは");
+    lane.submit(request(42, "きょう"));
+    assert_eq!(wait_for(&lane, 42).text(), "今日");
+}
+
+#[test]
+fn a_newer_request_interrupts_the_lane() {
+    // Each forward pass "takes" a second unless it is cancelled. The first
+    // request needs three of them, the last one a single pass.
+    let oracle = OracleScorer::new()
+        .with("きょうはいいてんき", "今日は良い転機")
+        .with_delay(Duration::from_secs(1));
+    let lane = Lane::spawn(verifier(oracle)).unwrap();
+    let started = Instant::now();
+    lane.submit(request(1, "きょうはいいてんき"));
+    // Let the worker start on it, then supersede it twice.
+    std::thread::sleep(Duration::from_millis(100));
+    let submitting = Instant::now();
+    lane.submit(request(2, "きょうh"));
+    lane.submit(request(3, "きょう"));
+    // Handing a request over never waits for the model.
+    assert!(submitting.elapsed() < Duration::from_millis(500));
+
+    // Only the newest request is answered, and the first was cut short
+    // rather than finished: finishing it would take three seconds more.
+    let result = lane.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(result.revision, 3);
+    assert_eq!(result.text(), "今日");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(lane.try_recv().is_none());
+}
+
+#[test]
+fn dropping_the_lane_stops_a_running_request() {
+    let oracle = OracleScorer::new().with_delay(Duration::from_secs(30));
+    let lane = Lane::spawn(verifier(oracle)).unwrap();
+    lane.submit(request(1, "きょう"));
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    drop(lane);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn resetting_the_lane_forgets_the_composition() {
+    let mut oracle = OracleScorer::new();
+    oracle.prefer("きょうは", ["教派"]);
+    let lane = Lane::spawn(verifier(oracle)).unwrap();
+    lane.submit(request(1, "きょうは"));
+    assert_eq!(wait_for(&lane, 1).text(), "教派");
+    // Without a reset the next reading would start from 教派.
+    lane.reset();
+    lane.submit(request(2, "きょうはいい"));
+    assert_eq!(wait_for(&lane, 2).text(), "今日はいい");
+}

@@ -96,7 +96,7 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    const ALL: [ErrorKind; 10] = [
+    pub const ALL: [ErrorKind; 10] = [
         ErrorKind::Unreachable,
         ErrorKind::MissingWord,
         ErrorKind::Segmentation,
@@ -125,7 +125,7 @@ impl ErrorKind {
         }
     }
 
-    fn describe(self) -> &'static str {
+    pub fn describe(self) -> &'static str {
         match self {
             ErrorKind::Unreachable => "cannot be produced at all",
             ErrorKind::MissingWord => "needs a word not in the dictionary",
@@ -314,7 +314,7 @@ fn chunk_kind(output: &[Segment], expected: &[Segment]) -> ErrorKind {
 }
 
 /// Classifies a failure. The session must hold the item's reading.
-fn classify(session: &mut Session, item: &Item, best: &Candidate) -> (ErrorKind, String) {
+pub fn classify(session: &mut Session, item: &Item, best: &Candidate) -> (ErrorKind, String) {
     // The accepted output closest to what was produced, among those the
     // lattice can spell. (The search is for texts that start with the
     // expected one, so the cheapest hit can be a longer text.)

@@ -1,0 +1,202 @@
+//! Command-line options of the neural lane, and opening a verifier from them.
+
+use std::sync::Arc;
+
+use crate::args::{Args, Opt, flag, value};
+use tsubame_core::Dictionary;
+use tsubame_neural::{
+    DEFAULT_MODEL, ModelSpec, PromptFormat, Scorer, Verifier, VerifyOptions, admit::Admission,
+};
+
+/// Options shared by every command that can run the neural lane.
+pub const OPTIONS: [Opt; 11] = [
+    flag("neural"),
+    value("model", Some('m')),
+    value("model-name", None),
+    value("model-sha256", None),
+    value("model-format", None),
+    value("threads", None),
+    value("gpu-layers", None),
+    value("inference-limit", None),
+    value("min-margin", None),
+    flag("no-carry"),
+    flag("no-admit"),
+];
+
+pub const USAGE: &str = "\
+NEURAL LANE OPTIONS (convert, bench accuracy, bench typing):
+        --neural              Verify the dictionary lane's draft with the model
+    -m, --model <FILE>        Model file [default: $TSUBAME_MODEL or data/models/<name>.gguf]
+        --model-name <NAME>   A model from models.lock [default: zenz-v3.2-small]
+        --model-sha256 <HEX>  Load a model that is not in models.lock, if it has this digest
+        --model-format <F>    Prompt format of such a model: zenz-v1, zenz-v2, zenz-v3
+        --threads <N>         Inference threads [default: logical cores, at most 4]
+        --gpu-layers <N>      Layers to offload to a GPU backend, -1 for all [default: 0]
+        --inference-limit <N> Forward passes over a draft per request [default: 8]
+        --min-margin <X>      Ignore disagreements weaker than X nats [default: 0]
+        --no-carry            Do not start from the previous keystroke's result
+        --no-admit            Never accept a word the dictionary does not have
+";
+
+/// Any scorer, behind one type.
+pub type AnyScorer = Box<dyn Scorer + Send>;
+
+/// Parsed neural-lane options.
+#[derive(Debug, Clone)]
+// Without the runtime compiled in, the model is never opened.
+#[cfg_attr(not(feature = "neural"), allow(dead_code))]
+pub struct Config {
+    pub model_path: String,
+    pub spec: ModelSpec,
+    pub threads: Option<usize>,
+    pub gpu_layers: i32,
+    pub verify: VerifyOptions,
+}
+
+impl Config {
+    /// `None` unless `--neural` was given.
+    pub fn from_args(args: &Args) -> Result<Option<Config>, String> {
+        if !args.flag("neural") {
+            for name in ["model", "model-name", "model-sha256", "inference-limit"] {
+                if args.get(name).is_some() {
+                    return Err(format!("`--{name}` needs `--neural`"));
+                }
+            }
+            return Ok(None);
+        }
+        let spec = match args.get("model-sha256") {
+            Some(digest) => {
+                let format = args.get("model-format").unwrap_or("zenz-v3");
+                let format = PromptFormat::from_name(format)
+                    .ok_or_else(|| format!("unknown `--model-format` `{format}`"))?;
+                ModelSpec::custom(args.get("model-name").unwrap_or("custom"), format, digest)
+                    .map_err(|e| format!("`--model-sha256`: {e}"))?
+            }
+            None => {
+                let name = args.get("model-name").unwrap_or(DEFAULT_MODEL);
+                ModelSpec::named(name).ok_or_else(|| {
+                    format!(
+                        "`{name}` is not in models.lock; to use another model give its \
+                         `--model` file and `--model-sha256`"
+                    )
+                })?
+            }
+        };
+        let model_path = args
+            .get("model")
+            .map(str::to_string)
+            .or_else(|| std::env::var("TSUBAME_MODEL").ok())
+            .unwrap_or_else(|| format!("data/models/{}", spec.file_name()));
+        let threads = match args.get("threads") {
+            None => None,
+            Some(_) => Some(args.number("threads", 1)?.max(1)),
+        };
+        let gpu_layers = match args.get("gpu-layers") {
+            None => 0,
+            Some(text) => text
+                .parse::<i32>()
+                .map_err(|_| format!("`--gpu-layers` expects a number, got `{text}`"))?,
+        };
+        let mut verify = VerifyOptions::default();
+        verify.inference_limit = args
+            .number("inference-limit", verify.inference_limit)?
+            .max(1);
+        if let Some(text) = args.get("min-margin") {
+            verify.min_margin = text
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite() && *x >= 0.0)
+                .ok_or_else(|| format!("`--min-margin` expects a number >= 0, got `{text}`"))?;
+        }
+        verify.carry = !args.flag("no-carry");
+        if args.flag("no-admit") {
+            verify.admission = Admission::OFF;
+        }
+        Ok(Some(Config {
+            model_path,
+            spec,
+            threads,
+            gpu_layers,
+            verify,
+        }))
+    }
+
+    /// One line for benchmark headers.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} ({}), inference limit {}, min margin {}",
+            self.spec.name,
+            self.spec.format.name(),
+            self.verify.inference_limit,
+            self.verify.min_margin
+        )
+    }
+}
+
+#[cfg(feature = "neural")]
+mod backend {
+    use super::*;
+    use tsubame_neural::{LlamaOptions, LlamaScorer};
+
+    pub fn options(config: &Config) -> LlamaOptions {
+        let mut options = LlamaOptions {
+            gpu_layers: config.gpu_layers,
+            ..LlamaOptions::default()
+        };
+        if let Some(threads) = config.threads {
+            options.threads = threads;
+        }
+        options
+    }
+
+    /// Loads the model. Fails if the file is not the one the spec names.
+    pub fn load(config: &Config) -> Result<LlamaScorer, String> {
+        LlamaScorer::load(
+            std::path::Path::new(&config.model_path),
+            &config.spec,
+            options(config),
+        )
+        .map_err(|e| {
+            format!(
+                "{}: {e}\n(download the model with scripts/fetch-model.sh, see the README)",
+                config.model_path
+            )
+        })
+    }
+
+    pub fn describe() -> String {
+        format!(
+            "llama.cpp {} | {}",
+            &tsubame_neural::llama::llama_commit()
+                [..12.min(tsubame_neural::llama::llama_commit().len())],
+            tsubame_neural::llama::system_info()
+        )
+    }
+}
+
+#[cfg(feature = "neural")]
+pub use backend::{describe as describe_backend, load as load_scorer};
+
+#[cfg(not(feature = "neural"))]
+pub fn load_scorer(_config: &Config) -> Result<tsubame_neural::OracleScorer, String> {
+    Err(
+        "this binary was built without the neural lane; rebuild with `--features neural` \
+         (see the README)"
+            .to_string(),
+    )
+}
+
+#[cfg(not(feature = "neural"))]
+pub fn describe_backend() -> String {
+    "not built".to_string()
+}
+
+/// A verifier over the model the options name.
+pub fn open(config: &Config, dict: &Arc<Dictionary>) -> Result<Verifier<AnyScorer>, String> {
+    let scorer: AnyScorer = Box::new(load_scorer(config)?);
+    Ok(Verifier::new(
+        Arc::clone(dict),
+        scorer,
+        config.verify.clone(),
+    ))
+}

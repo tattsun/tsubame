@@ -1,3 +1,5 @@
 /target
 /data
 *.dic
+# The llama.cpp source fetched by scripts/fetch-llama.sh
+/third_party/

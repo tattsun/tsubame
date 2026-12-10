@@ -22,7 +22,7 @@ use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 
 /// Upper bounds (inclusive, in kana) of the reading-length buckets.
-const BUCKETS: [(usize, &str); 5] = [
+pub const BUCKETS: [(usize, &str); 5] = [
     (10, "1-10"),
     (20, "11-20"),
     (30, "21-30"),
@@ -57,6 +57,22 @@ impl Samples {
 
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// Number of samples no longer than `limit`.
+    pub fn count_within(&self, limit: Duration) -> usize {
+        let limit = limit.as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.0.iter().filter(|&&ns| ns <= limit).count()
+    }
+
+    /// (p50, p95, max) in nanoseconds.
+    pub fn summary(&mut self) -> (u64, u64, u64) {
+        self.sort();
+        (
+            self.percentile(50.0),
+            self.percentile(95.0),
+            self.percentile(100.0),
+        )
     }
 
     pub fn sort(&mut self) {

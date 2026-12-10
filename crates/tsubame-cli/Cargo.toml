@@ -13,9 +13,16 @@ publish = false
 name = "tsubame"
 path = "src/main.rs"
 
+[features]
+default = []
+# The neural verification lane (`--neural`). Compiles llama.cpp; see
+# crates/tsubame-neural/README.md for what that needs.
+neural = ["tsubame-neural/llama"]
+
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+tsubame-neural = { path = "../tsubame-neural" }
 
 [lints]
 workspace = true
