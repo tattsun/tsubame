@@ -263,18 +263,70 @@ without a lookup of five suggestions. It does this twice:
 
 Before the host is timed, every reading is committed once, so that the
 history has something to offer at most keys. The table gives p50 and p95
-over all keystrokes. Numbers are from GitHub-hosted runners, which are
-shared machines, so expect noise.
+over all 48,985 keystrokes. Numbers are from GitHub-hosted runners, which
+are shared machines, so expect noise.
 
-| Keystroke | before (main) | with this change, no suggestions | with this change, 5 suggestions |
+| Keystroke, p50 / p95 | main | this change, no suggestions | this change, 5 suggestions |
 |---|---|---|---|
-| Linux, in-process | *to be filled from CI* | | |
-| Linux, through the host | | | |
-| Windows, through the host (fixture dictionary) | | | |
+| Linux, in-process, no user data | 1.9 / 4.5 µs | 2.5 / 5.9 µs | 3.5 / 7.7 µs |
+| Linux, in-process, with user data | 2.1 / 5.0 µs | 2.8 / 6.4 µs | 4.2 / 8.4 µs |
+| Linux, through the host | 31.4 / 41.1 µs | 37.4 / 47.5 µs | 40.1 / 50.3 µs |
+| Windows, through the host (fixture dictionary) | 59.7 / 79.7 µs | 36.6 / 46.7 µs | 39.8 / 51.0 µs |
+
+The runs: main at the merge of reconversion (CI run 48628281247, Linux on
+an AMD EPYC 9V45, Windows on an AMD family 25 model 1); this change at
+its merge of that main (CI run 48632655450, Linux on an AMD EPYC 9V74,
+Windows on an AMD family 25 model 17). **The "main" column ran on other
+processors** and cannot be compared with the other two: the Windows
+numbers are lower with this change only because its runner was faster.
+The two right-hand columns come from the same run, and through the host
+from two connections timed in the same rounds.
+
+What suggestions cost per keystroke, from those two columns:
+
+* in-process, 1.0 µs at p50 and 1.8 µs at p95 with no user data, 1.4 and
+  2.0 µs with a user dictionary and a history;
+* through the host, 2.8 µs at both on Linux and 3.2 and 4.3 µs on
+  Windows. Suggestions came with 74% of the Linux keystrokes and 97% of
+  the Windows ones.
 
 The sync lane's goal is a p95 under 2 ms for readings of up to 30 kana
-([README](../README.md#latency)). The difference has to be read against
-that goal.
+([README](../README.md#latency)): the cost is about 0.2% of it.
+
+Whether a keystroke *without* suggestions got slower cannot be read from
+CI, whose runs land on different processors. On one machine outside CI,
+builds of main and of this change were run alternately: keystrokes
+without suggestions took the same time in-process. Through the host that
+machine varied by 15% from run to run, which hides any difference smaller
+than that. These checks were run by the AI model that wrote this
+document.
+
+**Starting the host.** The host builds the index of the search by
+beginning of reading while it starts, before it says it is ready, so that
+no keystroke waits for it. That makes the host ready later; `tsubame
+bench latency` prints how long the index takes on the machine it runs on
+(in CI, in the run's summary). It happens once each time the host
+starts.
+
+**Inside the Windows text service.** The list is drawn at most keys,
+where main draws a window only for the candidate list. The probe measures
+inside the DLL while it types (CI runs 48628281496 for main and
+48632655046 for this change, the same kind of runner). Each run types
+three times:
+
+| Per consumed key, mean | first | second | third |
+|---|---|---|---|
+| main | 1,446 µs | 1,053 µs | 1,297 µs |
+| this change | 1,544 µs | 837 µs | 1,195 µs |
+
+The difference is within what the three repetitions vary by. The list
+window was drawn about 300 times per repetition, where main drew about
+30. A drawing whose contents and position have not changed is skipped:
+about 30% of them. There are also about 150 more edit sessions per
+repetition, which place the list under the composition. An earlier
+version, which drew the list again at every key, was 0.5 to 0.8 ms
+slower per key on the same runner. No person has typed with it to say
+whether this can be felt.
 
 ### Quality: is what the user wants in the list?
 
