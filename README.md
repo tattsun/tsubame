@@ -279,16 +279,19 @@ measure. CI fails if dev accuracy drops below 46%.
 The same two sets with `zenz-v3.2-small` verifying every draft, at the default
 settings, each sentence converted at once. Numbers are from the
 `neural lane (ubuntu-latest)` job of the pull request that introduced the
-lane (CPU only; llama.cpp built for `x86-64-v3`).
+lane (CPU only; llama.cpp built for `x86-64-v3`); the held-out row is from
+the run on `main` after that pull request was merged.
 
 | Set | Dictionary lane | With verification (95% interval) | Fixed / broken | Mean CER |
 | --- | --- | --- | --- | --- |
 | AJIMEE-Bench (200) | 54.0% | **86.5%** (81.1–90.6) | 67 / 2 | 6.41% → 1.67% |
 | KNB dev (2,167) | 46.5% | **57.4%** (55.3–59.4; 52.1–61.0 resampling the authors) | 282 / 46 | 6.27% → 4.57% |
+| KNB held-out (1,901) | 49.9% | **61.1%** (58.9–63.3; 58.6–63.8 resampling the authors) | 264 / 50 | 5.49% → 4.10% |
 
 "Fixed / broken" counts sentences that were wrong and became right, and the
 reverse, against the dictionary lane on the same items (`--dump`, then
-`--baseline`); both differences are far outside chance (exact sign test).
+`--baseline`); all three differences are far outside chance (exact sign
+test).
 
 ```sh
 target/release/tsubame bench accuracy --data data/eval/knbc-dev.json --dump before.tsv
@@ -301,8 +304,13 @@ How to read this:
   the safer estimate.** AJIMEE-Bench has 200 items (about ±7 points) and its
   sentences come from Wikipedia, which is in the training data of the zenz
   models; a model does better on text like what it has seen. The KNB set is
-  blog text written for a corpus. The held-out half of the KNB set was not
-  run or looked at during development; CI runs it on `main` only.
+  blog text written for a corpus.
+* **The gain holds on text that was not used for tuning.** The settings,
+  among them the margin below which the model's objections are ignored, were
+  chosen on the dev half of the KNB set. The held-out half was not run or
+  looked at during development; CI runs it on `main` only. Its first run with
+  verification gained 11.3 points (264 sentences fixed, 50 broken), against
+  10.9 points on dev (282 fixed, 46 broken).
 * **Most of what is left on the KNB set is spelling, not word choice.** By the
   benchmark's mechanical classification, failures where the output is another
   word or another segmentation fell from 449 to 197. Failures that differ
@@ -440,9 +448,25 @@ conversion for that key is available. `tsubame bench typing --neural` types
 sentences key by key in romaji, as a frontend would, and verifies after every
 key that produces new kana.
 
-From the same CI job (the benchmark reported `AMD EPYC 9V45 96-Core Processor
-| 4 logical cores | linux x86_64 | avx512`; a shared virtual machine, no GPU,
-four threads). 60 AJIMEE-Bench sentences, 2,968 keys, 1,682 verifications:
+The benchmark types 60 AJIMEE-Bench sentences: 2,968 keys, 1,682
+verifications. CI ran it three times on the same code: twice in the pull
+request that introduced the lane and once on `main` after the merge. Each run
+got a shared virtual machine with four logical cores and no GPU, but not the
+same processor, and the times differ accordingly:
+
+| CI run | Processor the benchmark reported | p50 | p95 | max | Within 50 ms |
+| --- | --- | --- | --- | --- | --- |
+| Pull request, first | `AMD EPYC 9V45 96-Core Processor` | **21.6 ms** | **43.7 ms** | 94.9 ms | 98.3% |
+| Pull request, second | `AMD EPYC 9V74 80-Core Processor` | **30.1 ms** | **60.0 ms** | 129.2 ms | 85.4% |
+| `main` after the merge | `INTEL(R) XEON(R) PLATINUM 8573C` | **35.1 ms** | **71.4 ms** | 155.5 ms | 80.6% |
+
+Accuracy, forward passes and tokens were identical in the three runs (1.38
+passes per key). So on four cores of a server CPU the median is somewhere
+between twenty and thirty-five milliseconds, and whether 50 ms is met for
+almost every key or for four in five depends on the machine.
+
+The remaining tables in this section are from the first run, the fastest of
+the three. By the length of the text typed so far:
 
 | Kana typed so far | Keys | p50 | p95 | max |
 | --- | --- | --- | --- | --- |
@@ -453,23 +477,14 @@ four threads). 60 AJIMEE-Bench sentences, 2,968 keys, 1,682 verifications:
 | 61+ | 49 | 44.9 ms | 59.8 ms | 64.2 ms |
 | all | 1,682 | **21.6 ms** | **43.7 ms** | 94.9 ms |
 
-98.3% of the verified results were ready within 50 ms. A key needed 1.38
-forward passes on average.
-
-Runners differ, and by more than the table suggests. The next run of the same
-job, on the same code, landed on another processor (`AMD EPYC 9V74 80-Core
-Processor`) and measured p50 30.1 ms, p95 60.0 ms, max 129.2 ms, with 85.4%
-of results within 50 ms. Accuracy, passes and tokens were identical; every
-model time in this section was 35–40% higher in that run, and the keystroke
-path was the same. Read the tables as "twenty to thirty milliseconds at the
-median on four cores of a server CPU", not more precisely.
-
 | Key-value cache (first 15 sentences) | p50 | p95 | Tokens evaluated per key |
 | --- | --- | --- | --- |
 | Reused | 23.7 ms | 46.0 ms | 24.8 |
 | Not reused | 54.7 ms | 165.3 ms | 97.5 |
 
 Reuse cuts the tokens evaluated per key by 75% and the median time by 57%.
+In the slowest run the same rows were 38.8 ms / 76.5 ms and 94.4 ms /
+285.3 ms: the saving is about the same share, the times are not.
 It does not get a keystroke down to "a few tokens": in the prompt of the zenz
 models the reading comes before the conversion, so a new key changes the
 reading and the conversion after it has to be read again. What survives is
@@ -484,19 +499,24 @@ verification.
 The keystroke path here is the composer, the dictionary conversion and
 handing the request to the lane. It never waits for the model: with the lane
 busy on all four cores it stays in the tens of microseconds. At that typing
-speed all 373 verified results arrived while they were still current.
+speed all 373 verified results arrived while they were still current. This
+part did not vary: the slowest run measured 31.1 µs and 35.6 µs at the
+median, and also delivered all 373 results in time.
 
 Converting a whole sentence at once instead of key by key took a median of
-45.7 ms (p95 148.9 ms) on AJIMEE-Bench and 66.5 ms (p95 165.5 ms) on KNB dev.
-The slowest KNB sentence took 2.8 s: time grows with the length of the text
+45.7 ms (p95 148.9 ms) on AJIMEE-Bench and 66.5 ms (p95 165.5 ms) on KNB dev;
+in the slowest run, 77.6 ms (p95 231.1 ms) and 114.6 ms (p95 283.9 ms).
+The slowest KNB dev sentence took 2.8 s in the first run and 4.4 s in the
+slowest: time grows with the length of the text
 times the number of passes, and the limit is on passes. A frontend that
 converts long text at once should set the time budget.
 
-The other systems get only a smoke run in CI: two short sentences (21 verified keys) on the tiny
-test dictionary. Median time per key was 11.8 ms on the macOS runner
-(`Apple M1 (Virtual) | 3 logical cores`, CPU with NEON and Accelerate),
-26.7 ms on the Windows runner (4 cores, AVX2) and 12.8 ms on the Linux
-runner above. No GPU backend was measured anywhere.
+The other systems get only a smoke run in CI: two short sentences (21
+verified keys) on the tiny test dictionary. In the first run the median time
+per key was 11.8 ms on the macOS runner (`Apple M1 (Virtual) | 3 logical
+cores`, CPU with NEON and Accelerate), 26.7 ms on the Windows runner (4
+cores, AVX2) and 12.8 ms on the Linux runner. No GPU backend was measured
+anywhere.
 
 These are shared runners without a GPU: orders of magnitude, not promises.
 The benchmark prints the machine, the CPU features and the llama.cpp backend
@@ -513,7 +533,8 @@ A second lane means text on screen can change after it was shown. The typing
 benchmark counts how often, and how far back from the cursor the change
 reaches. Two display policies are compared: show the dictionary lane's draft
 for each new key, or show that draft *held to* the words earlier
-verifications settled (`Verifier::carried_prefix`). From the same run:
+verifications settled (`Verifier::carried_prefix`). These counts do not depend
+on the machine and were the same in all three runs:
 
 | Event | Draft shown | Keys where shown text changed | Mean reach (characters) | p95 reach |
 | --- | --- | --- | --- | --- |
