@@ -26,7 +26,8 @@
 //!   timings and states.
 //!
 //! `docs/windows-frontend.md` describes the design and what has and has not
-//! been verified. On other platforms the crate is empty.
+//! been verified. On other platforms the crate has only [`diff`], plain
+//! computation that is tested everywhere.
 
 #![warn(missing_docs)]
 
@@ -50,6 +51,7 @@ compile_error!(
 pub mod attrs;
 #[cfg(windows)]
 pub mod com;
+pub mod diff;
 #[cfg(windows)]
 pub mod dll;
 #[cfg(windows)]

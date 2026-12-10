@@ -1843,6 +1843,7 @@ impl Core {
                 let doc = Doc {
                     context: context.clone(),
                     composition,
+                    in_place: false,
                 };
                 // Recorded at once: from here on the application can end
                 // the composition, and the sink must recognize it.
@@ -1869,6 +1870,7 @@ impl Core {
         let doc = Doc {
             context: context.clone(),
             composition: started.ok()?,
+            in_place: false,
         };
         trace::count(Counter::CompositionsStarted);
         self.borrow()?.doc = Some(doc.clone());
@@ -2005,9 +2007,12 @@ impl Core {
             }
         };
         trace::count(Counter::CompositionsStarted);
+        // Its text is the document's: written only where the user changes
+        // it, so that the rest keeps its formatting.
         let doc = Doc {
             context: context.clone(),
             composition,
+            in_place: true,
         };
         match self.borrow() {
             Some(mut state) => {

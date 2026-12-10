@@ -29,6 +29,7 @@ use crate::com::{
     ITfContextComposition, ITfContextView, ITfInputScope, ITfInsertAtSelection, ITfProperty,
     ITfRange, ITfReadOnlyProperty, Interface, RECT, check, variant_as_i32, variant_i32,
 };
+use crate::diff;
 
 /// Input scopes of fields that hold secrets. Not all of them are in the
 /// bindings: `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`, `IS_ALPHANUMERIC_PIN`.
@@ -57,6 +58,11 @@ pub struct Doc {
     pub context: ITfContext,
     /// The composition.
     pub composition: ITfComposition,
+    /// The composition was started over text that was already in the
+    /// document (a reconversion). Its text is then written only where it
+    /// changes, and not at all while it reads as the document does, so that
+    /// whatever is not changed keeps its formatting ([`diff::changed`]).
+    pub in_place: bool,
 }
 
 /// Whether two references are to the same context.
@@ -375,16 +381,110 @@ fn sub_range(ec: u32, whole: &ITfRange, start: usize, end: usize) -> Result<ITfR
     Ok(part)
 }
 
-/// Makes the composition show `preedit`: its text, the display attribute of
-/// each span, and the cursor where the preedit has it.
-pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(), HRESULT> {
+/// The longest composition text that is compared before it is written, in
+/// UTF-16 units. A reconversion takes at most 256 characters; even their
+/// reading is far shorter than this.
+const COMPARED_MOST: usize = 4096;
+
+/// Makes the composition's text `text`: written whole, or for a
+/// composition made over text of the document only where it changes
+/// ([`write_changes`]). Returns the range that covers the composition now.
+fn set_text(ec: u32, doc: &Doc, text: &[u16]) -> Result<ITfRange, HRESULT> {
     let range = range_of(&doc.composition)?;
-    let text = utf16(&preedit.text());
-    // SAFETY: `text` is valid for its length; `ec` is the running
-    // session's cookie.
+    if doc.in_place {
+        write_changes(ec, &range, text)?;
+        // What changed may have been written through a range of its own:
+        // the composition says what it covers now.
+        return range_of(&doc.composition);
+    }
+    // SAFETY: `text` is valid for its length (for an empty slice the
+    // pointer is dangling but aligned, and is not read); `ec` is the
+    // running session's cookie.
     unsafe {
         check(range.SetText(ec, 0, text.as_ptr(), text.len() as i32))?;
     }
+    Ok(range)
+}
+
+/// Makes `range` hold `text` by writing only the part that differs from
+/// what it holds now ([`diff::changed`]). Nothing is written if the two are
+/// the same.
+///
+/// Writing text over itself is not nothing: the application gives text
+/// that is written a format of its own choosing. In a rich edit control
+/// it is the format of the first character replaced, so a reconverted
+/// selection that was written whole lost its formatting even when the
+/// user changed nothing. What is not written keeps it.
+///
+/// Where the part cannot be found exactly (the text cannot be read or is
+/// too long to compare, or the application moves the range other than
+/// asked), the whole text is written, as for any other composition.
+fn write_changes(ec: u32, range: &ITfRange, text: &[u16]) -> Result<(), HRESULT> {
+    let mut old = vec![0u16; COMPARED_MOST + 1];
+    let mut got = 0u32;
+    // SAFETY: `ec` is the running session's cookie; the buffer is valid
+    // for the length passed; with flags 0 the range is not moved.
+    let read = unsafe { range.GetText(ec, 0, old.as_mut_ptr(), old.len() as u32, &mut got) };
+    if read >= 0 && got as usize <= COMPARED_MOST {
+        old.truncate(got as usize);
+        let Some(change) = diff::changed(&old, text) else {
+            return Ok(());
+        };
+        if let Ok(part) = exact_part(ec, range, &old, change.start, change.old_end) {
+            let new = &text[change.start..change.new_end];
+            // SAFETY: `new` is valid for its length; `ec` is the running
+            // session's cookie.
+            return unsafe { check(part.SetText(ec, 0, new.as_ptr(), new.len() as i32)) };
+        }
+    }
+    // SAFETY: `text` is valid for its length; `ec` is the running
+    // session's cookie.
+    unsafe { check(range.SetText(ec, 0, text.as_ptr(), text.len() as i32)) }
+}
+
+/// The part `start..end` (UTF-16 units) of `range`, whose text is `text`,
+/// if the application moves the range's ends exactly as asked and the part
+/// then holds what `text` says it does.
+fn exact_part(
+    ec: u32,
+    range: &ITfRange,
+    text: &[u16],
+    start: usize,
+    end: usize,
+) -> Result<ITfRange, HRESULT> {
+    let expected = text.get(start..end).ok_or(E_FAIL)?;
+    let (start, end) = (
+        i32::try_from(start).map_err(|_| E_FAIL)?,
+        i32::try_from(end).map_err(|_| E_FAIL)?,
+    );
+    let part = clone_range(range)?;
+    let mut moved_end = 0;
+    let mut moved_start = 0;
+    let mut found = vec![0u16; expected.len() + 1];
+    let mut got = 0u32;
+    // SAFETY: `ec` is the running session's cookie; the out-pointers are
+    // valid; the buffer is valid for the length passed; no halt condition
+    // is given.
+    unsafe {
+        check(part.Collapse(ec, TF_ANCHOR_START))?;
+        check(part.ShiftEnd(ec, end, &mut moved_end, ptr::null()))?;
+        check(part.ShiftStart(ec, start, &mut moved_start, ptr::null()))?;
+        if moved_end != end || moved_start != start {
+            return Err(E_FAIL);
+        }
+        check(part.GetText(ec, 0, found.as_mut_ptr(), found.len() as u32, &mut got))?;
+    }
+    if found.get(..got as usize) != Some(expected) {
+        return Err(E_FAIL);
+    }
+    Ok(part)
+}
+
+/// Makes the composition show `preedit`: its text, the display attribute of
+/// each span, and the cursor where the preedit has it.
+pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(), HRESULT> {
+    let text = utf16(&preedit.text());
+    let range = set_text(ec, doc, &text)?;
     // The attributes are decoration: a failure here leaves the text right
     // and merely undecorated, so it is not reported.
     if let Ok(property) = attribute_property(&doc.context) {
@@ -439,21 +539,20 @@ pub fn undecorate(ec: u32, doc: &Doc) {
 /// Ends the composition. With `Some(text)` its text is replaced by `text`
 /// first (final text; an empty one removes the composition's text, which
 /// is how a cancelled composition ends); with `None` the text stays as it
-/// is displayed.
+/// is displayed. A composition made over text of the document is written
+/// only where `text` differs from what it shows ([`diff::changed`]): a
+/// reconversion committed unchanged, or whose original is put back while
+/// it shows, writes nothing.
 ///
 /// Fails only if the text could not be put into the document, so that the
 /// caller can insert it another way without risking to insert it twice.
 /// The composition is ended in every case.
 pub fn finish(ec: u32, doc: &Doc, text: Option<&[u16]>) -> Result<(), HRESULT> {
     let placed = (|| {
-        let range = range_of(&doc.composition)?;
-        if let Some(text) = text {
-            // SAFETY: `text` is valid for its length (for an empty slice
-            // the pointer is dangling but aligned, and is not read).
-            unsafe {
-                check(range.SetText(ec, 0, text.as_ptr(), text.len() as i32))?;
-            }
-        }
+        let range = match text {
+            Some(text) => set_text(ec, doc, text)?,
+            None => range_of(&doc.composition)?,
+        };
         if let Ok(property) = attribute_property(&doc.context) {
             // SAFETY: as in `undecorate`.
             unsafe {
