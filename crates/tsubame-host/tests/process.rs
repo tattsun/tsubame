@@ -1,0 +1,317 @@
+//! The `tsubame-host` program as a separate process: starting it, asking it
+//! for its status, killing it under a connected frontend, and having the
+//! supervisor bring it back. Runs on every platform.
+
+mod common;
+
+use std::io::Read;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{Fixture, client_options, wait_for};
+use tsubame_ipc::client::{
+    Client, ClientError, ClientOptions, LinkState, Supervisor, SupervisorOptions,
+};
+use tsubame_ipc::proto::{EngineState, Want};
+
+const HOST: &str = env!("CARGO_BIN_EXE_tsubame-host");
+
+fn host_command(fixture: &Fixture, command: &str) -> Command {
+    let mut cmd = Command::new(HOST);
+    cmd.arg(command)
+        .args(fixture.endpoint.host_args())
+        .env_remove("TSUBAME_DICT")
+        .stdin(Stdio::null());
+    cmd
+}
+
+/// A host process that is killed when the test ends, however it ends.
+struct HostProcess(Option<Child>);
+
+impl HostProcess {
+    fn spawn(fixture: &Fixture, extra: &[&str]) -> HostProcess {
+        let child = host_command(fixture, "serve")
+            .arg("--dict")
+            .arg(&fixture.dictionary)
+            .args(extra)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the host binary starts");
+        HostProcess(Some(child))
+    }
+
+    /// Kills the process and returns everything it logged.
+    fn kill(&mut self) -> String {
+        let mut child = self.0.take().expect("the host was already killed");
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut log = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut log);
+        }
+        log
+    }
+}
+
+impl Drop for HostProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Connects as soon as the host process is listening and ready.
+fn connect_when_ready(fixture: &Fixture) -> Client {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(client) = Client::connect(&fixture.endpoint, client_options())
+            && matches!(client.status(), Ok(status) if status.state == EngineState::Ready)
+        {
+            return client;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the host process did not come up"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn run(mut command: Command) -> Output {
+    command.output().expect("the host binary runs")
+}
+
+fn kill_pid(pid: u32) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    } else {
+        Command::new("kill").args(["-9", &pid.to_string()]).status()
+    };
+    assert!(status.expect("the kill command runs").success());
+}
+
+#[test]
+fn serves_reports_status_and_refuses_a_second_instance() {
+    let fixture = Fixture::new();
+
+    // Nothing running yet.
+    let output = run(host_command(&fixture, "status"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("not running"));
+
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    let client = connect_when_ready(&fixture);
+
+    let output = run(host_command(&fixture, "status"));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("ready"), "{text}");
+    assert!(text.contains("dictionary entries  13"), "{text}");
+
+    // A second host for the same endpoint exits with its own status code
+    // and leaves the first one alone.
+    let mut second = host_command(&fixture, "serve");
+    second.arg("--dict").arg(&fixture.dictionary);
+    let output = run(second);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("already running"));
+
+    // Type something with secrets in it, then read the host's whole log.
+    client.set_left_context("himitsu-context").unwrap();
+    for key in "nekogasakanawotaberu".chars() {
+        client.input(&key.to_string(), Want::top(3)).unwrap();
+    }
+    client.commit("猫が魚を食べる").unwrap();
+    drop(client);
+    // Give the host a moment to log the disconnect.
+    std::thread::sleep(Duration::from_millis(200));
+    let log = host.kill();
+    assert!(log.contains("dictionary ready"), "{log}");
+    assert!(log.contains("opened"), "{log}");
+    for needle in ["neko", "sakana", "himitsu", "ねこ", "猫", "魚", "食べる"] {
+        assert!(
+            !log.contains(needle),
+            "`{needle}` leaked into the log:\n{log}"
+        );
+    }
+}
+
+#[test]
+fn usage_errors_and_a_bad_dictionary_are_reported() {
+    let output = Command::new(HOST).arg("--help").output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("USAGE"));
+
+    let output = Command::new(HOST).arg("--no-such-option").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let output = Command::new(HOST)
+        .args(["serve", "--instance", "not/a/valid/name"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    // With a dictionary that is not one, the host stays up and says so.
+    let fixture = Fixture::new();
+    std::fs::write(&fixture.dictionary, b"this is not a dictionary").unwrap();
+    let _host = HostProcess::spawn(&fixture, &[]);
+    assert!(wait_for(Duration::from_secs(30), || {
+        let output = run(host_command(&fixture, "status"));
+        String::from_utf8_lossy(&output.stdout).contains("no usable dictionary")
+    }));
+    let output = run(host_command(&fixture, "status"));
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_killed_host_is_noticed_at_once_and_reconnected_to() {
+    let fixture = Fixture::new();
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    drop(connect_when_ready(&fixture));
+
+    // Short timeouts would hide a hang behind a timeout; use a long one so
+    // that a prompt failure can only come from noticing the dead host.
+    let mut options = SupervisorOptions::new(fixture.endpoint.clone());
+    options.client = ClientOptions {
+        call_timeout: Duration::from_secs(30),
+        ..client_options()
+    };
+    let supervisor = Supervisor::start(options).unwrap();
+    assert!(supervisor.wait_connected(Duration::from_secs(30)));
+    assert_eq!(supervisor.state(), LinkState::Connected);
+    let generation = supervisor.generation();
+    let composition = supervisor
+        .with(|client| client.input("neko", Want::BEST))
+        .unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+
+    host.kill();
+
+    // The very next call fails, and quickly: no hang, no 30 second wait.
+    let started = Instant::now();
+    let error = supervisor
+        .with(|client| client.input("g", Want::BEST))
+        .unwrap_err();
+    assert!(matches!(error, ClientError::Disconnected), "{error:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    // While there is no host, calls fail immediately: the frontend passes
+    // keys through instead of waiting.
+    for _ in 0..20 {
+        let started = Instant::now();
+        let result = supervisor.with(|client| client.input("a", Want::BEST));
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_ne!(supervisor.state(), LinkState::Connected);
+    assert_eq!(supervisor.last_error(), Some("no engine host is running"));
+
+    // A new host appears (here started by the test; see the next test for
+    // the supervisor starting it). The supervisor finds it by itself.
+    let _host = HostProcess::spawn(&fixture, &[]);
+    assert!(supervisor.wait_connected(Duration::from_secs(30)));
+    assert!(
+        supervisor.generation() > generation,
+        "a new connection is a new generation"
+    );
+    // The new host knows nothing of the old composition.
+    let composition = wait_for_conversion(&supervisor, "sakana");
+    assert_eq!(composition, ("さかな".to_string(), "魚".to_string()));
+}
+
+/// Types `keys` as soon as the host behind `supervisor` converts, and returns
+/// the reading and the best candidate.
+fn wait_for_conversion(supervisor: &Supervisor, keys: &str) -> (String, String) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match supervisor.with(|client| client.input(keys, Want::BEST)) {
+            Ok(composition) => {
+                return (
+                    composition.reading.clone(),
+                    composition.candidates[0].text.clone(),
+                );
+            }
+            Err(error) => {
+                assert!(Instant::now() < deadline, "no conversion: {error:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_supervisor_starts_the_host_and_restarts_it_after_a_crash() {
+    let fixture = Fixture::new();
+    let mut options = SupervisorOptions::new(fixture.endpoint.clone());
+    options.client = client_options();
+    options.host_program = Some(HOST.into());
+    options.host_args = vec![
+        "--quiet".into(),
+        "--dict".into(),
+        fixture.dictionary.clone().into_os_string(),
+    ];
+    let supervisor = Supervisor::start(options).unwrap();
+
+    // No host is running; the supervisor starts one.
+    assert!(supervisor.wait_connected(Duration::from_secs(30)));
+    let (reading, best) = wait_for_conversion(&supervisor, "neko");
+    assert_eq!((reading.as_str(), best.as_str()), ("ねこ", "猫"));
+    let first_pid = supervisor
+        .with(|client| Ok(client.host_pid()))
+        .unwrap()
+        .expect("the platform reports the host's process id");
+    let generation = supervisor.generation();
+
+    // The host crashes.
+    kill_pid(first_pid);
+    assert!(wait_for(Duration::from_secs(10), || {
+        supervisor.state() != LinkState::Connected
+    }));
+
+    // The supervisor starts another one; the frontend only has to keep
+    // calling.
+    let (reading, best) = wait_for_conversion(&supervisor, "sakana");
+    assert_eq!((reading.as_str(), best.as_str()), ("さかな", "魚"));
+    let second_pid = supervisor
+        .with(|client| Ok(client.host_pid()))
+        .unwrap()
+        .unwrap();
+    assert_ne!(second_pid, first_pid);
+    assert!(supervisor.generation() > generation);
+
+    drop(supervisor);
+    // The host outlives the frontend that started it, by design; the test
+    // must not leave it behind.
+    kill_pid(second_pid);
+}
+
+/// Whoever started the host may stop reading its log, or exit. Writing to a
+/// log nobody reads fails; the host carries on without one.
+#[test]
+fn a_host_whose_log_nobody_reads_keeps_serving() {
+    let fixture = Fixture::new();
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    // Close the reading end of the host's log.
+    drop(host.0.as_mut().unwrap().stderr.take());
+
+    // Every connection is logged when it opens and when it closes.
+    for _ in 0..5 {
+        let client = connect_when_ready(&fixture);
+        assert_eq!(
+            client.input("neko", Want::BEST).unwrap().candidates[0].text,
+            "猫"
+        );
+    }
+    let exited = host.0.as_mut().unwrap().try_wait().unwrap();
+    assert!(exited.is_none(), "the host exited: {exited:?}");
+}

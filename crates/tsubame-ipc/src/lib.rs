@@ -1,0 +1,27 @@
+//! IPC between tsubame frontends and the engine host.
+//!
+//! An input method sees every keystroke, passwords included. On Windows its
+//! frontend is a DLL loaded into every application, so it must stay tiny and
+//! must not crash or hang its host; conversion therefore runs in a separate
+//! per-user process, the *engine host*, and this crate is what the two sides
+//! share:
+//!
+//! * [`proto`]: the wire protocol (messages, limits, encoder, strict
+//!   decoder). Pure, safe code; specified in `docs/ipc-protocol.md`.
+//! * [`transport`]: the local channel the protocol runs over (named pipes
+//!   on Windows, Unix domain sockets on macOS and Linux) and the rules about
+//!   who may connect to whom. This is the only part with `unsafe` code, all
+//!   of it calls into the operating system. There is no network code.
+//! * [`client`]: what a frontend uses: calls with timeouts, prompt
+//!   detection of a dead host, delivery of pushed updates, and
+//!   [`client::Supervisor`], which reconnects and restarts the host in the
+//!   background so that a keystroke never waits for either.
+//!
+//! The security model and its known gaps are in `docs/ipc-security.md`.
+
+// The exceptions are the operating-system calls in `transport`.
+#![deny(unsafe_code)]
+
+pub mod client;
+pub mod proto;
+pub mod transport;

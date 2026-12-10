@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
+tsubame-ipc = { path = "../tsubame-ipc" }
 
 [lints]
 workspace = true

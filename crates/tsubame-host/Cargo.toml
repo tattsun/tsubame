@@ -1,0 +1,21 @@
+[package]
+name = "tsubame-host"
+description = "The tsubame engine host: a per-user process that owns the dictionary and answers frontends over local IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+[[bin]]
+name = "tsubame-host"
+path = "src/main.rs"
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+tsubame-ipc = { path = "../tsubame-ipc" }
+
+[lints]
+workspace = true

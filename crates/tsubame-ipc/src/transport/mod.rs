@@ -1,0 +1,460 @@
+//! The local channel between a frontend and the engine host, and the rules
+//! about who may be on the other end of it.
+//!
+//! * **Unix (macOS, Linux):** a Unix domain socket inside a directory that
+//!   only the user can enter, plus a check of the peer's credentials on both
+//!   ends.
+//! * **Windows:** a named pipe with an explicit security descriptor, plus a
+//!   check of the peer's token on the host side and of the pipe's owner,
+//!   integrity label and session on the frontend side.
+//!
+//! There is no TCP and no other network code: the Windows pipe is created
+//! with `PIPE_REJECT_REMOTE_CLIENTS` and a Unix socket is not reachable from
+//! another machine.
+//!
+//! The rule on every platform is: **the two ends must be the same user in the
+//! same login session** (and, on Windows, of the same integrity class). Both
+//! ends enforce it, because either end can be the impostor: a frontend must
+//! not hand keystrokes to a fake host any more than the host may answer a
+//! stranger. An endpoint that already exists but fails the checks is
+//! reported as [`TransportError::Untrusted`]; it is never used and never
+//! silently replaced. `docs/ipc-security.md` has the reasoning and the gaps.
+//!
+//! The API is the same on every platform: [`Listener::bind`] and
+//! [`Listener::accept`] for the host, [`Connection::connect`] for a
+//! frontend, and blocking reads and writes with timeouts on a
+//! [`Connection`].
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod unix;
+#[cfg(unix)]
+use unix as sys;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(windows)]
+use windows as sys;
+
+#[cfg(windows)]
+pub use windows::{IntegrityClass, integrity_class};
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Longest instance name accepted by [`Endpoint::with_instance`].
+pub const MAX_INSTANCE_NAME_LEN: usize = 24;
+
+/// Names the place where a host listens.
+///
+/// The default endpoint is derived from who is asking: the user, the login
+/// session and, on Windows, the integrity class of the calling process. Two
+/// processes that are allowed to talk to each other therefore compute the
+/// same endpoint without sharing any configuration, and a frontend never
+/// computes the endpoint of a host it must not talk to.
+///
+/// An *instance name* selects a second, independent endpoint under the same
+/// rules. It exists so that tests, benchmarks and development builds do not
+/// collide with the host a user is actually typing into.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Endpoint {
+    instance: Option<String>,
+    base_dir: Option<PathBuf>,
+}
+
+impl Endpoint {
+    /// The endpoint of the calling user's host.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A separate endpoint for tests and development. `name` must be 1 to
+    /// [`MAX_INSTANCE_NAME_LEN`] ASCII letters, digits, `-` or `_`.
+    pub fn with_instance(mut self, name: &str) -> Result<Self, TransportError> {
+        let valid = !name.is_empty()
+            && name.len() <= MAX_INSTANCE_NAME_LEN
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid {
+            return Err(TransportError::InvalidEndpoint(
+                "instance names are 1 to 24 ASCII letters, digits, '-' or '_'",
+            ));
+        }
+        self.instance = Some(name.to_string());
+        Ok(self)
+    }
+
+    /// Puts the socket directory under `dir` instead of the per-user runtime
+    /// directory. The ownership and permission checks are unchanged. Only
+    /// meaningful on Unix; ignored on Windows, where pipe names are not
+    /// paths.
+    pub fn with_base_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.base_dir = Some(dir.into());
+        self
+    }
+
+    /// The instance name, if one was set.
+    pub fn instance(&self) -> Option<&str> {
+        self.instance.as_deref()
+    }
+
+    /// The base directory override, if one was set.
+    pub fn base_dir(&self) -> Option<&std::path::Path> {
+        self.base_dir.as_deref()
+    }
+
+    /// Command-line arguments that make `tsubame-host` serve this endpoint.
+    pub fn host_args(&self) -> Vec<OsString> {
+        let mut args = Vec::new();
+        if let Some(instance) = &self.instance {
+            args.push(OsString::from("--instance"));
+            args.push(OsString::from(instance));
+        }
+        if let Some(dir) = &self.base_dir {
+            args.push(OsString::from("--runtime-dir"));
+            args.push(dir.clone().into_os_string());
+        }
+        args
+    }
+}
+
+/// Why a transport operation failed.
+#[derive(Debug)]
+pub enum TransportError {
+    /// The endpoint description is not usable.
+    InvalidEndpoint(&'static str),
+    /// Nothing is listening at the endpoint.
+    NotRunning,
+    /// Another host already serves the endpoint ([`Listener::bind`] only).
+    AlreadyRunning,
+    /// The endpoint exists but fails the ownership or permission checks:
+    /// somebody else created it, or it was tampered with. It was not used.
+    Untrusted(&'static str),
+    /// The process on the other end is not allowed to be there. For a
+    /// listener this is one rejected client; accepting can continue.
+    PeerRejected(&'static str),
+    /// This process must not use the engine host at all (for example a
+    /// sandboxed or system process on Windows).
+    Forbidden(&'static str),
+    /// The operation did not finish in time.
+    TimedOut,
+    /// The listener was closed.
+    Closed,
+    /// The endpoint no longer leads to this listener: its socket was deleted
+    /// or replaced. No frontend can reach the host any more, and the host
+    /// should exit so that another can start.
+    EndpointLost,
+    /// The operating system reported an error.
+    Io(io::Error),
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TransportError::InvalidEndpoint(why) => write!(f, "invalid endpoint: {why}"),
+            TransportError::NotRunning => f.write_str("no engine host is running"),
+            TransportError::AlreadyRunning => f.write_str("an engine host is already running"),
+            TransportError::Untrusted(why) => {
+                write!(f, "the endpoint exists but cannot be trusted: {why}")
+            }
+            TransportError::PeerRejected(why) => write!(f, "peer rejected: {why}"),
+            TransportError::Forbidden(why) => {
+                write!(f, "this process may not use the engine host: {why}")
+            }
+            TransportError::TimedOut => f.write_str("timed out"),
+            TransportError::Closed => f.write_str("the listener is closed"),
+            TransportError::EndpointLost => {
+                f.write_str("the endpoint no longer leads to this listener")
+            }
+            TransportError::Io(e) => write!(f, "I/O error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TransportError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for TransportError {
+    fn from(e: io::Error) -> Self {
+        TransportError::Io(e)
+    }
+}
+
+/// What is known about the process on the other end of a connection, after
+/// it passed the checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerInfo {
+    /// Process id of the peer, where the platform reports one. For
+    /// diagnostics only: nothing is decided from it.
+    pub pid: Option<u32>,
+}
+
+/// The host's end of an endpoint: accepts connections from frontends.
+#[derive(Debug)]
+pub struct Listener {
+    inner: sys::Listener,
+}
+
+impl Listener {
+    /// Starts listening at `endpoint`.
+    ///
+    /// Fails with [`TransportError::AlreadyRunning`] if another host of this
+    /// user serves the endpoint, and with [`TransportError::Untrusted`] if
+    /// something that fails the ownership checks is in its place.
+    pub fn bind(endpoint: &Endpoint) -> Result<Listener, TransportError> {
+        Ok(Listener {
+            inner: sys::Listener::bind(endpoint)?,
+        })
+    }
+
+    /// Waits for the next frontend and checks who it is.
+    ///
+    /// Returns [`TransportError::PeerRejected`] for a client that failed the
+    /// check (it has been disconnected; call `accept` again),
+    /// [`TransportError::Closed`] after [`ListenerCloser::close`], and
+    /// [`TransportError::EndpointLost`] if the endpoint was taken away from
+    /// under the listener.
+    ///
+    /// On Windows the client's identity can only be read reliably once it
+    /// has sent something, so there the check runs inside the first
+    /// [`Connection::read`] instead, before any byte is handed to the
+    /// caller, and no write is possible before it has passed.
+    pub fn accept(&self) -> Result<Connection, TransportError> {
+        Ok(Connection {
+            inner: self.inner.accept()?,
+        })
+    }
+
+    /// How often [`Listener::accept`] looks after the endpoint while it
+    /// waits (see [`Listener::upkeep`]). The default is ten minutes.
+    pub fn set_upkeep_interval(&mut self, every: Duration) {
+        #[cfg(unix)]
+        self.inner.set_upkeep_interval(every);
+        #[cfg(windows)]
+        let _ = every;
+    }
+
+    /// Looks after the endpoint of a long-running host. [`Listener::accept`]
+    /// does this by itself from time to time.
+    ///
+    /// On macOS and Linux it marks the socket, its lock and their directory
+    /// as recently used, so that the cleaners of temporary directories leave
+    /// them alone, and it returns [`TransportError::EndpointLost`] if the
+    /// socket has been deleted or replaced all the same. A named pipe on
+    /// Windows has nothing to lose.
+    pub fn upkeep(&self) -> Result<(), TransportError> {
+        #[cfg(unix)]
+        self.inner.upkeep()?;
+        Ok(())
+    }
+
+    /// A handle that can unblock [`Listener::accept`] from another thread.
+    pub fn closer(&self) -> ListenerCloser {
+        ListenerCloser {
+            inner: self.inner.closer(),
+        }
+    }
+}
+
+/// Unblocks a [`Listener`] from another thread.
+#[derive(Debug, Clone)]
+pub struct ListenerCloser {
+    inner: sys::ListenerCloser,
+}
+
+impl ListenerCloser {
+    /// Makes the current and all future calls to [`Listener::accept`] return
+    /// [`TransportError::Closed`].
+    pub fn close(&self) {
+        self.inner.close();
+    }
+}
+
+/// One end of an established, checked connection.
+///
+/// Reads and writes take `&self`, so one thread can read while another
+/// writes. Use at most one reading thread and serialise writers.
+#[derive(Debug)]
+pub struct Connection {
+    inner: sys::Connection,
+}
+
+impl Connection {
+    /// Connects to the host at `endpoint` and checks that it is this user's
+    /// host. Never sends anything.
+    ///
+    /// Fails with [`TransportError::NotRunning`] if nothing listens there and
+    /// with [`TransportError::Untrusted`] if what listens there fails the
+    /// checks. `timeout` bounds how long a busy host is waited for.
+    pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Connection, TransportError> {
+        Ok(Connection {
+            inner: sys::Connection::connect(endpoint, timeout)?,
+        })
+    }
+
+    /// Reads at least one byte into `buf`. Returns `Ok(0)` when the peer has
+    /// closed the connection or [`Connection::shutdown`] was called.
+    ///
+    /// With a timeout, fails with [`io::ErrorKind::TimedOut`] if nothing
+    /// arrives in time; without one, waits until data, end of stream or
+    /// shutdown.
+    pub fn read(&self, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<usize> {
+        self.inner.read(buf, timeout)
+    }
+
+    /// Writes all of `bytes`, or fails with [`io::ErrorKind::TimedOut`] if
+    /// the peer does not take them in time. After a failed write the stream
+    /// is in an undefined state and must be shut down.
+    pub fn write_all(&self, bytes: &[u8], timeout: Duration) -> io::Result<()> {
+        self.inner.write_all(bytes, timeout)
+    }
+
+    /// Ends the connection and wakes any thread blocked in
+    /// [`Connection::read`] or [`Connection::write_all`]. Idempotent.
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
+    /// What is known about the peer. On a Windows host-side connection the
+    /// process id is filled in by the first successful read.
+    pub fn peer(&self) -> PeerInfo {
+        self.inner.peer()
+    }
+}
+
+/// The socket path `endpoint` resolves to for the calling process. For
+/// diagnostics and tests; the checks in [`Listener::bind`] and
+/// [`Connection::connect`] do not depend on anyone knowing it.
+#[cfg(unix)]
+pub fn socket_path(endpoint: &Endpoint) -> Result<PathBuf, TransportError> {
+    Ok(unix::socket_path(endpoint)?)
+}
+
+/// The pipe name `endpoint` resolves to for the calling process. For
+/// diagnostics and tests; the checks in [`Listener::bind`] and
+/// [`Connection::connect`] do not depend on anyone knowing it.
+#[cfg(windows)]
+pub fn pipe_name(endpoint: &Endpoint) -> Result<String, TransportError> {
+    windows::pipe_name_for_current_process(endpoint)
+}
+
+/// A host process started by [`spawn_host`].
+#[derive(Debug)]
+pub struct SpawnedHost {
+    /// Kept so that the process can be reaped when it exits.
+    #[cfg(unix)]
+    child: std::process::Child,
+}
+
+impl SpawnedHost {
+    /// Whether the process has exited (and, on Unix, has been reaped). On
+    /// Windows nothing is kept of the process, so this is always true.
+    pub fn has_exited(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            !matches!(self.child.try_wait(), Ok(None))
+        }
+        #[cfg(windows)]
+        {
+            true
+        }
+    }
+}
+
+/// Starts the engine host `program` as a process that shares as little as
+/// possible with the calling one: a frontend lives inside somebody else's
+/// application, and the host outlives it.
+///
+/// * No handles are inherited. On Windows the process is created with
+///   handle inheritance switched off altogether; on Unix the standard
+///   streams are the null device and descriptors marked close-on-exec are
+///   closed (descriptors the application opened without that mark are a
+///   known gap, see `docs/ipc-security.md`).
+/// * The working directory is the program's own directory, so that the
+///   host does not pin the directory the application happened to be in.
+/// * It gets its own process group (Unix) or no console window (Windows),
+///   so that a Ctrl-C aimed at the application does not reach it and no
+///   window flashes.
+///
+/// `program` must be an absolute path: nothing is searched for.
+pub fn spawn_host(program: &Path, args: &[OsString]) -> io::Result<SpawnedHost> {
+    if !program.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the host program must be given as an absolute path",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        if let Some(dir) = program.parent() {
+            command.current_dir(dir);
+        }
+        Ok(SpawnedHost {
+            child: command.spawn()?,
+        })
+    }
+    #[cfg(windows)]
+    {
+        windows::spawn_detached(program, args)?;
+        Ok(SpawnedHost {})
+    }
+}
+
+/// Clamps a timeout to what the platform calls can express, never zero.
+pub(crate) fn clamp_timeout(timeout: Duration) -> Duration {
+    timeout.clamp(Duration::from_millis(1), Duration::from_secs(3600))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_names_are_validated() {
+        assert!(Endpoint::new().with_instance("bench-123_a").is_ok());
+        for bad in ["", "a/b", "..", "a b", "a\\b", "ä", &"x".repeat(25)] {
+            assert!(
+                matches!(
+                    Endpoint::new().with_instance(bad),
+                    Err(TransportError::InvalidEndpoint(_))
+                ),
+                "{bad:?} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn host_args_describe_the_endpoint() {
+        assert!(Endpoint::new().host_args().is_empty());
+        let endpoint = Endpoint::new()
+            .with_instance("t1")
+            .unwrap()
+            .with_base_dir("/tmp/x");
+        let args: Vec<String> = endpoint
+            .host_args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["--instance", "t1", "--runtime-dir", "/tmp/x"]);
+    }
+}

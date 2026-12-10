@@ -1,0 +1,657 @@
+//! The tsubame IPC protocol, version 1: message types and limits.
+//!
+//! The normative description is `docs/ipc-protocol.md`; this module and
+//! [`codec`] are its implementation. Everything here is plain data and safe
+//! code with no I/O, so the decoder can be fuzzed in isolation.
+//!
+//! # Typed text never appears in `Debug` output
+//!
+//! Requests carry what the user types and replies carry what it converts to.
+//! The `Debug` implementations of every type in this module print the *size*
+//! of such text, never the text, in every build profile. A stray `{:?}` in a
+//! log line therefore cannot turn the host or a frontend into a keylogger.
+
+pub mod codec;
+pub mod frame;
+
+use std::fmt;
+
+/// Protocol version this build speaks by default.
+pub const PROTOCOL_VERSION: u16 = 1;
+/// Oldest protocol version this build still speaks.
+pub const MIN_PROTOCOL_VERSION: u16 = 1;
+/// First bytes of the `Hello` payload; lets either side reject a peer that is
+/// not speaking this protocol at all.
+pub const HELLO_MAGIC: [u8; 4] = *b"TSBM";
+
+/// Bytes of the length prefix in front of every frame.
+pub const FRAME_HEADER_LEN: usize = 4;
+/// Largest frame body, in bytes, in either direction.
+pub const MAX_FRAME_LEN: usize = 65_536;
+/// Smallest frame body: message type (1 byte) and sequence number (4 bytes).
+pub const MIN_FRAME_LEN: usize = 5;
+
+/// Longest `keys` of one [`Request::Input`], in bytes.
+pub const MAX_KEYS_BYTES: usize = 64;
+/// Longest reading of a composition, in bytes of UTF-8 (about 1300 kana).
+pub const MAX_READING_BYTES: usize = 4096;
+/// Longest left context, in bytes.
+pub const MAX_CONTEXT_BYTES: usize = 4096;
+/// Longest prefix constraint, in bytes.
+pub const MAX_PREFIX_BYTES: usize = 4096;
+/// Longest committed text, in bytes.
+pub const MAX_COMMIT_BYTES: usize = 16_384;
+/// Longest romaji table sent as a setting, in bytes.
+pub const MAX_ROMAJI_TABLE_BYTES: usize = 49_152;
+/// Most candidates in one message.
+pub const MAX_CANDIDATES: usize = 64;
+/// Most segments in one candidate.
+pub const MAX_SEGMENTS: usize = 1024;
+/// Longest single string in a message from the host, in bytes.
+pub const MAX_TEXT_BYTES: usize = 32_768;
+/// Longest version string in a status reply, in bytes.
+pub const MAX_VERSION_BYTES: usize = 32;
+
+/// Sequence number of messages the host sends without being asked.
+pub const PUSH_SEQ: u32 = 0;
+
+/// How many candidates a request wants back, and in how much detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Want {
+    /// Number of candidates, at most [`MAX_CANDIDATES`]. Zero means none.
+    pub candidates: u8,
+    /// Whether each candidate should list the words it is made of.
+    pub segments: bool,
+}
+
+impl Want {
+    /// No candidates at all.
+    pub const NONE: Want = Want {
+        candidates: 0,
+        segments: false,
+    };
+
+    /// The single best candidate, without segments.
+    pub const BEST: Want = Want {
+        candidates: 1,
+        segments: false,
+    };
+
+    /// `n` candidates without segments.
+    pub const fn top(n: u8) -> Want {
+        Want {
+            candidates: n,
+            segments: false,
+        }
+    }
+
+    /// The same number of candidates, with segments.
+    pub const fn with_segments(mut self) -> Want {
+        self.segments = true;
+        self
+    }
+}
+
+/// A per-connection setting. Settings never affect other connections.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Setting {
+    /// Whether, and with how many candidates, the host should push
+    /// [`Update`]s for this connection. Off (`Want::NONE`) by default.
+    LateUpdates(Want),
+    /// Replaces the romaji table of this connection (tab-separated
+    /// `input<TAB>output[<TAB>pending]` lines). An empty string restores the
+    /// built-in table. The current composition is cleared.
+    RomajiTable(String),
+}
+
+impl fmt::Debug for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Setting::LateUpdates(want) => f.debug_tuple("LateUpdates").field(want).finish(),
+            Setting::RomajiTable(table) => {
+                f.debug_tuple("RomajiTable").field(&Size(table)).finish()
+            }
+        }
+    }
+}
+
+/// A message from a frontend to the host. Every request gets exactly one
+/// reply with the same sequence number.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Must be the first message on a connection. Offers the range of
+    /// protocol versions the client speaks.
+    Hello {
+        /// Oldest version the client speaks.
+        min_version: u16,
+        /// Newest version the client speaks.
+        max_version: u16,
+    },
+    /// Asks for the host's state. Replied to with [`Reply::Status`].
+    Status,
+    /// Feeds typed keys through the romaji composer.
+    Input {
+        /// One or more typed characters; no control characters.
+        keys: String,
+        /// Candidates to return for the new reading.
+        want: Want,
+    },
+    /// Deletes the last pending key, or the last kana.
+    Backspace {
+        /// Candidates to return for the new reading.
+        want: Want,
+    },
+    /// Replaces the reading directly, bypassing the romaji composer (kana
+    /// keyboards, reconversion of existing text).
+    SetReading {
+        /// The new reading, in hiragana.
+        reading: String,
+        /// Candidates to return for the new reading.
+        want: Want,
+    },
+    /// Asks for candidates for the current reading without changing it.
+    Candidates {
+        /// How many, and whether with segments.
+        want: Want,
+        /// If non-empty, only candidates whose text starts with this.
+        prefix: String,
+    },
+    /// The frontend committed `text` for the current composition. Ends the
+    /// composition and appends `text` to the left context.
+    Commit {
+        /// What was inserted into the application.
+        text: String,
+    },
+    /// The composition was abandoned. Ends it; the left context is kept.
+    Cancel,
+    /// Sets the text before the cursor.
+    SetLeftContext {
+        /// The text; the host keeps at most the last [`MAX_CONTEXT_BYTES`].
+        text: String,
+    },
+    /// Changes a setting of this connection.
+    Configure(Setting),
+}
+
+impl Request {
+    /// Whether the request changes the reading of the composition, so that
+    /// the reply starts a new revision.
+    pub fn changes_reading(&self) -> bool {
+        matches!(
+            self,
+            Request::Input { .. }
+                | Request::Backspace { .. }
+                | Request::SetReading { .. }
+                | Request::Commit { .. }
+                | Request::Cancel
+                | Request::Configure(Setting::RomajiTable(_))
+        )
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Request::Hello {
+                min_version,
+                max_version,
+            } => f
+                .debug_struct("Hello")
+                .field("min_version", min_version)
+                .field("max_version", max_version)
+                .finish(),
+            Request::Status => f.write_str("Status"),
+            Request::Input { keys, want } => f
+                .debug_struct("Input")
+                .field("keys", &Size(keys))
+                .field("want", want)
+                .finish(),
+            Request::Backspace { want } => f.debug_struct("Backspace").field("want", want).finish(),
+            Request::SetReading { reading, want } => f
+                .debug_struct("SetReading")
+                .field("reading", &Size(reading))
+                .field("want", want)
+                .finish(),
+            Request::Candidates { want, prefix } => f
+                .debug_struct("Candidates")
+                .field("want", want)
+                .field("prefix", &Size(prefix))
+                .finish(),
+            Request::Commit { text } => {
+                f.debug_struct("Commit").field("text", &Size(text)).finish()
+            }
+            Request::Cancel => f.write_str("Cancel"),
+            Request::SetLeftContext { text } => f
+                .debug_struct("SetLeftContext")
+                .field("text", &Size(text))
+                .finish(),
+            Request::Configure(setting) => f.debug_tuple("Configure").field(setting).finish(),
+        }
+    }
+}
+
+/// One word of a candidate.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Segment {
+    /// The part of the reading this word covers.
+    pub reading: String,
+    /// How the word is written.
+    pub surface: String,
+    /// False if the word is not in the dictionary.
+    pub known: bool,
+}
+
+impl fmt::Debug for Segment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Segment")
+            .field("reading", &Size(&self.reading))
+            .field("surface", &Size(&self.surface))
+            .field("known", &self.known)
+            .finish()
+    }
+}
+
+/// One way to write the whole reading.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The converted text.
+    pub text: String,
+    /// Cost of the path; lower is better. Comparable only between candidates
+    /// of the same message.
+    pub cost: i32,
+    /// The words the text is made of; empty unless segments were asked for.
+    pub segments: Vec<Segment>,
+}
+
+impl fmt::Debug for Candidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Candidate")
+            .field("text", &Size(&self.text))
+            .field("segments", &self.segments.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The state of a composition after a request that changed it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Composition {
+    /// Identifies this state of the reading. Changes with every request that
+    /// changes the reading; compare for equality only.
+    pub revision: u32,
+    /// Kana produced so far.
+    pub kana: String,
+    /// Typed keys that do not form a kana yet (shown after the kana).
+    pub pending: String,
+    /// The reading that was converted: the kana plus the pending keys
+    /// resolved as far as they can be (a trailing `n` counts as `ん`).
+    pub reading: String,
+    /// Candidates for `reading`, best first.
+    pub candidates: Vec<Candidate>,
+    /// True if fewer candidates than available were sent because the frame
+    /// would have been too large.
+    pub truncated: bool,
+}
+
+impl fmt::Debug for Composition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Composition")
+            .field("revision", &self.revision)
+            .field("kana", &Size(&self.kana))
+            .field("pending", &Size(&self.pending))
+            .field("reading", &Size(&self.reading))
+            .field("candidates", &self.candidates.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// Candidates for the current reading.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct CandidateList {
+    /// The revision of the reading the candidates are for.
+    pub revision: u32,
+    /// Best first.
+    pub candidates: Vec<Candidate>,
+    /// True if the list was cut short to fit a frame.
+    pub truncated: bool,
+}
+
+impl fmt::Debug for CandidateList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CandidateList")
+            .field("revision", &self.revision)
+            .field("candidates", &self.candidates.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// Which part of the engine produced a pushed [`Update`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSource {
+    /// The neural verification lane.
+    Neural,
+    /// A stand-in used for tests and frontend development.
+    Stub,
+    /// A source this build does not know by name.
+    Other(u8),
+}
+
+impl UpdateSource {
+    pub(crate) fn to_wire(self) -> u8 {
+        match self {
+            UpdateSource::Neural => 1,
+            UpdateSource::Stub => 0x7f,
+            UpdateSource::Other(value) => value,
+        }
+    }
+
+    pub(crate) fn from_wire(value: u8) -> Self {
+        match value {
+            1 => UpdateSource::Neural,
+            0x7f => UpdateSource::Stub,
+            other => UpdateSource::Other(other),
+        }
+    }
+}
+
+/// Better candidates for a reading the host has already answered, sent
+/// without being asked.
+///
+/// An update replaces the candidates shown for revision `revision`. A
+/// frontend must ignore it if the composition has moved on to another
+/// revision; [`crate::client::Client`] does this before handing updates out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Update {
+    /// The revision of the reading the candidates are for.
+    pub revision: u32,
+    /// Where the candidates come from.
+    pub source: UpdateSource,
+    /// Replacement candidates, best first.
+    pub candidates: Vec<Candidate>,
+    /// True if the list was cut short to fit a frame.
+    pub truncated: bool,
+    /// True if no further update will be sent for this revision.
+    pub last: bool,
+}
+
+impl fmt::Debug for Update {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Update")
+            .field("revision", &self.revision)
+            .field("source", &self.source)
+            .field("candidates", &self.candidates.len())
+            .field("truncated", &self.truncated)
+            .field("last", &self.last)
+            .finish()
+    }
+}
+
+/// Whether the host can convert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineState {
+    /// The dictionary is still being opened and verified. Conversion requests
+    /// are refused with [`ErrorCode::NotReady`].
+    Warming,
+    /// Conversion works.
+    Ready,
+    /// The dictionary could not be opened or failed verification. Conversion
+    /// requests are refused with [`ErrorCode::EngineUnavailable`].
+    Failed,
+}
+
+/// The reply to [`Request::Status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Whether the host can convert.
+    pub state: EngineState,
+    /// Protocol version negotiated on this connection.
+    pub protocol_version: u16,
+    /// Version of the host program.
+    pub host_version: String,
+    /// Number of entries in the loaded dictionary (0 unless ready).
+    pub dictionary_entries: u32,
+    /// Number of connected frontends, including this one.
+    pub connections: u16,
+    /// Whether the host has a source of late updates.
+    pub late_updates_available: bool,
+}
+
+/// Why the host refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// The message type or setting is not known to this host. The connection
+    /// stays usable.
+    Unsupported,
+    /// The message could not be decoded or broke a rule of the protocol. The
+    /// host closes the connection.
+    InvalidMessage,
+    /// A request other than `Hello` arrived first, or `Hello` arrived twice.
+    /// The host closes the connection.
+    HandshakeRequired,
+    /// No protocol version in common. The host closes the connection.
+    VersionUnsupported,
+    /// The host is still warming up; try again shortly.
+    NotReady,
+    /// The host has no usable dictionary.
+    EngineUnavailable,
+    /// The request would exceed a limit (for example a reading longer than
+    /// [`MAX_READING_BYTES`]). The composition is unchanged.
+    LimitExceeded,
+    /// A setting's value was rejected (for example a romaji table that does
+    /// not parse). The setting is unchanged.
+    InvalidSetting,
+    /// The host hit an internal error handling this request. The host closes
+    /// the connection.
+    Internal,
+    /// A code this build does not know.
+    Other(u16),
+}
+
+impl ErrorCode {
+    pub(crate) fn to_wire(self) -> u16 {
+        match self {
+            ErrorCode::Unsupported => 1,
+            ErrorCode::InvalidMessage => 2,
+            ErrorCode::HandshakeRequired => 3,
+            ErrorCode::VersionUnsupported => 4,
+            ErrorCode::NotReady => 5,
+            ErrorCode::EngineUnavailable => 6,
+            ErrorCode::LimitExceeded => 7,
+            ErrorCode::InvalidSetting => 8,
+            ErrorCode::Internal => 9,
+            ErrorCode::Other(code) => code,
+        }
+    }
+
+    pub(crate) fn from_wire(code: u16) -> Self {
+        match code {
+            1 => ErrorCode::Unsupported,
+            2 => ErrorCode::InvalidMessage,
+            3 => ErrorCode::HandshakeRequired,
+            4 => ErrorCode::VersionUnsupported,
+            5 => ErrorCode::NotReady,
+            6 => ErrorCode::EngineUnavailable,
+            7 => ErrorCode::LimitExceeded,
+            8 => ErrorCode::InvalidSetting,
+            9 => ErrorCode::Internal,
+            other => ErrorCode::Other(other),
+        }
+    }
+
+    /// Whether the host closes the connection after sending this error.
+    pub fn is_fatal(self) -> bool {
+        matches!(
+            self,
+            ErrorCode::InvalidMessage
+                | ErrorCode::HandshakeRequired
+                | ErrorCode::VersionUnsupported
+                | ErrorCode::Internal
+        )
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            ErrorCode::Unsupported => "the host does not support this request",
+            ErrorCode::InvalidMessage => "the host could not decode the request",
+            ErrorCode::HandshakeRequired => "the connection has not completed its handshake",
+            ErrorCode::VersionUnsupported => "no protocol version in common with the host",
+            ErrorCode::NotReady => "the host is still warming up",
+            ErrorCode::EngineUnavailable => "the host has no usable dictionary",
+            ErrorCode::LimitExceeded => "the request exceeds a protocol limit",
+            ErrorCode::InvalidSetting => "the host rejected the setting's value",
+            ErrorCode::Internal => "the host hit an internal error",
+            ErrorCode::Other(code) => return write!(f, "host error code {code}"),
+        };
+        f.write_str(text)
+    }
+}
+
+/// A message from the host to a frontend: the reply to a request, or a push.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// Reply to [`Request::Hello`].
+    HelloAck {
+        /// The protocol version both sides will use.
+        version: u16,
+        /// Whether the host can convert yet.
+        state: EngineState,
+    },
+    /// Reply to [`Request::Status`].
+    Status(Status),
+    /// Reply to [`Request::Input`], [`Request::Backspace`] and
+    /// [`Request::SetReading`].
+    Composition(Composition),
+    /// Reply to [`Request::Candidates`].
+    Candidates(CandidateList),
+    /// Reply to [`Request::Commit`], [`Request::Cancel`],
+    /// [`Request::SetLeftContext`] and [`Request::Configure`].
+    Ack {
+        /// The revision of the composition after the request.
+        revision: u32,
+    },
+    /// A push: better candidates for an earlier revision. Always sent with
+    /// sequence number [`PUSH_SEQ`].
+    Update(Update),
+    /// The request was refused.
+    Error(ErrorCode),
+}
+
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reply::HelloAck { version, state } => f
+                .debug_struct("HelloAck")
+                .field("version", version)
+                .field("state", state)
+                .finish(),
+            Reply::Status(status) => status.fmt(f),
+            Reply::Composition(composition) => composition.fmt(f),
+            Reply::Candidates(list) => list.fmt(f),
+            Reply::Ack { revision } => f.debug_struct("Ack").field("revision", revision).finish(),
+            Reply::Update(update) => update.fmt(f),
+            Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
+        }
+    }
+}
+
+/// Prints the length of a string instead of its contents.
+struct Size<'a>(&'a str);
+
+impl fmt::Debug for Size<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "hunter2ひみつ秘密";
+
+    fn candidate() -> Candidate {
+        Candidate {
+            text: SECRET.to_string(),
+            cost: 1,
+            segments: vec![Segment {
+                reading: SECRET.to_string(),
+                surface: SECRET.to_string(),
+                known: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn debug_output_never_contains_text() {
+        let want = Want::BEST;
+        let requests = [
+            Request::Input {
+                keys: SECRET.to_string(),
+                want,
+            },
+            Request::SetReading {
+                reading: SECRET.to_string(),
+                want,
+            },
+            Request::Candidates {
+                want,
+                prefix: SECRET.to_string(),
+            },
+            Request::Commit {
+                text: SECRET.to_string(),
+            },
+            Request::SetLeftContext {
+                text: SECRET.to_string(),
+            },
+            Request::Configure(Setting::RomajiTable(SECRET.to_string())),
+        ];
+        let replies = [
+            Reply::Composition(Composition {
+                revision: 7,
+                kana: SECRET.to_string(),
+                pending: SECRET.to_string(),
+                reading: SECRET.to_string(),
+                candidates: vec![candidate()],
+                truncated: false,
+            }),
+            Reply::Candidates(CandidateList {
+                revision: 7,
+                candidates: vec![candidate()],
+                truncated: false,
+            }),
+            Reply::Update(Update {
+                revision: 7,
+                source: UpdateSource::Neural,
+                candidates: vec![candidate()],
+                truncated: false,
+                last: true,
+            }),
+        ];
+        let mut printed = String::new();
+        for request in &requests {
+            printed.push_str(&format!("{request:?}\n{request:#?}\n"));
+        }
+        for reply in &replies {
+            printed.push_str(&format!("{reply:?}\n{reply:#?}\n"));
+        }
+        printed.push_str(&format!("{:?}{:?}", candidate(), candidate().segments));
+        for needle in ["hunter2", "ひみつ", "秘密"] {
+            assert!(!printed.contains(needle), "{printed}");
+        }
+        // The sizes are there instead.
+        assert!(printed.contains(&format!("<{} bytes>", SECRET.len())));
+    }
+
+    #[test]
+    fn error_codes_round_trip() {
+        for code in 0..=20u16 {
+            assert_eq!(ErrorCode::from_wire(code).to_wire(), code);
+        }
+        assert!(ErrorCode::InvalidMessage.is_fatal());
+        assert!(!ErrorCode::NotReady.is_fatal());
+        assert!(!ErrorCode::Other(999).is_fatal());
+    }
+}

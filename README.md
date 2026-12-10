@@ -5,9 +5,11 @@ A Japanese input method (IME) for macOS and Windows with a Rust core.
 **Status: milestone 1.** The platform-independent core engine exists and is
 benchmarked: romaji composition, a memory-mapped dictionary, and a
 lattice/Viterbi kana-kanji converter with N-best, prefix-constrained search
-and an incremental per-keystroke API. There are no OS frontends yet, so tsubame
-cannot be installed as an input method today; what you can run is the
-command-line tool and the benchmarks.
+and an incremental per-keystroke API. So does the engine host, the process
+that frontends will talk to, with its IPC protocol, on Linux, macOS and
+Windows. There are no OS frontends yet, so tsubame cannot be installed as an
+input method today; what you can run is the command-line tool, the engine
+host and the benchmarks.
 
 ## Goals
 
@@ -59,6 +61,10 @@ searches only the paths whose text starts with a given string.
 | --- | --- |
 | `crates/tsubame-core` | The engine as a library: no UI, no OS assumptions, no network. |
 | `crates/tsubame-cli` | The `tsubame` binary: convert text, build dictionaries, run benchmarks. |
+| `crates/tsubame-ipc` | The IPC protocol, the local transport with its access checks, and the client a frontend uses. |
+| `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process. |
+| `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
+| `fuzz` | Fuzz targets for the IPC decoders (a separate Cargo workspace). |
 | `scripts/fetch-data.sh` | Downloads dictionary and benchmark data at pinned commits, with checksums. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
@@ -118,12 +124,59 @@ for key in "kyouha".chars() {
 ```
 
 `Request` and `Candidate` are plain data with no borrowed engine state, so the
-same calls can sit behind a process boundary (the planned Windows frontend
-talks to an engine host process).
+same calls can sit behind a process boundary, which is where frontends use
+them from.
+
+## Engine host
+
+Frontends do not link the engine. One `tsubame-host` process per user and
+login session owns the dictionary, and frontends talk to it over a local
+channel: a Unix domain socket on macOS and Linux, a named pipe on Windows.
+An input method is loaded into every application the user types in; this
+keeps what is loaded there small, lets all applications share one dictionary
+and (later) one model, and means a fault in the engine cannot take an
+application down.
+
+```sh
+cargo build --release
+target/release/tsubame-host serve --dict data/tsubame.dic   # in one terminal
+target/release/tsubame-host status                          # in another
+```
+
+* **Protocol.** Versioned, length-prefixed binary messages: keys or a reading
+  in, the composition and candidates out, commit, cancel, left context,
+  settings. The host can also push *updates*, better candidates for a reading
+  it has already answered, tagged with the revision of the reading they
+  belong to; a frontend drops an update if the user has typed on. That is the
+  seam the neural lane will use; today a stub source exercises it in tests.
+  Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
+* **Who may connect.** Only processes of the same user in the same login
+  session, checked by both ends: a private directory plus kernel peer
+  credentials on Unix; an explicit security descriptor, integrity labels and
+  token checks on Windows. An endpoint somebody else created first is
+  detected and refused, never used. There is no TCP and no other network code.
+  On Windows, elevated applications get a host of their own and sandboxed
+  (AppContainer, low-integrity) applications get none in this version.
+  [`docs/ipc-security.md`](docs/ipc-security.md) has the reasoning, what is
+  tested on which OS, and the known gaps.
+* **Hostile input.** Every message is bounded and strictly validated, every
+  wait has a deadline, and the decoders are fuzzed ([`fuzz/`](fuzz/README.md)).
+* **Failure.** A frontend never waits on the host: client calls have
+  deadlines, a host that dies is reported at once, and the client reconnects
+  in the background and can restart the host. The host verifies the whole
+  dictionary (checksum and internal references) before it answers its first
+  conversion, so a damaged file means "no conversion", not a crash while
+  typing.
+* **Privacy.** The host has no log statement that can carry typed or
+  converted text, in any build.
+
+`tsubame-ipc` is the crate a frontend uses (`Client`, `Supervisor`).
 
 ## Benchmarks
 
-Both benchmarks run from the CLI and in CI on every pull request.
+Both benchmarks run from the CLI and in CI on every pull request. The latency
+benchmark also times keystrokes through the engine host if `tsubame-host` has
+been built (`cargo build --release` builds both).
 
 ```sh
 cargo build --release
@@ -233,6 +286,57 @@ system's page cache. The first launch after a reboot also pays for reading the
 touched pages from disk, which this benchmark cannot measure without
 privileges.
 
+### Latency through the engine host
+
+`bench latency` ends by starting a real `tsubame-host` process, connecting to
+it the way a frontend does, and typing the same readings through it. One
+keystroke is then a request and a reply across the process boundary, with the
+composer and the incremental conversion running in the host.
+`tsubame bench ipc` runs only this part.
+
+From a CI run of the pull request that introduced the host, on a standard
+GitHub-hosted Linux runner with the full Mozc dictionary (the benchmark
+reported `AMD EPYC 9V45 96-Core Processor | 4 logical cores | linux x86_64 |
+avx512`; the caveats about shared runners above apply, and the processor
+differs from run to run):
+
+| Call (Unix domain socket) | Reading | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Empty round trip (a request answered without converting) | | 23.8 µs | 25.6 µs | 34.4 µs |
+| One keystroke through the host | 1–10 kana so far | 24.8 µs | 35.3 µs | 40.2 µs |
+| | 11–20 kana so far | 28.3 µs | 36.1 µs | 41.0 µs |
+| | 21–30 kana so far | 30.3 µs | 37.2 µs | 42.4 µs |
+| | 31–60 kana so far | 32.9 µs | 38.9 µs | 45.4 µs |
+| | 61+ kana so far | 35.6 µs | 41.4 µs | 47.9 µs |
+| | all lengths | 29.2 µs | 37.8 µs | 43.1 µs |
+| The same keystrokes in-process, same run | all lengths | 2.0 µs | 5.1 µs | 18.3 µs |
+| 10 candidates through the host, reading already typed | all lengths | 57.7 µs | 124.0 µs | 194.2 µs |
+
+| Host start | |
+| --- | --- |
+| Launch until the host accepts connections | 1.71 ms |
+| Launch until ready (56 MiB dictionary opened and fully verified) | 75.6 ms |
+| Connect and handshake (p50 of 50) | 65.2 µs |
+
+For readings of up to 30 kana the p95 of a keystroke through the host was
+36.1 µs. The process boundary costs about 27 µs per keystroke here, nearly
+all of it the round trip itself (compare the empty round trip). That is more
+than ten times the conversion it carries, and about fifty times below the
+2 ms goal.
+
+The transport differs by operating system, so CI also measures it on macOS
+and Windows runners. Those jobs use the 13-entry fixture dictionary, which
+makes the conversion negligible: the numbers are the cost of the IPC.
+
+| Runner (same CI run) | Transport | Empty round trip, p50 / p95 / p99 | One keystroke through the host, p50 / p95 / p99 | Connect and handshake, p50 |
+| --- | --- | --- | --- | --- |
+| macOS (`Apple M1 (Virtual)`, 3 logical cores) | Unix domain socket | 17.4 / 37.0 / 60.0 µs | 20.5 / 44.4 / 69.0 µs | 77.1 µs |
+| Windows (`AMD64 Family 25 Model 17`, 4 logical cores) | named pipe | 28.1 / 35.9 / 48.6 µs | 34.6 / 43.0 / 53.1 µs | 209.0 µs |
+
+The host listens before it is ready because it verifies the whole dictionary
+before it converts anything. A frontend that connects in between is told that
+the engine is warming up, and passes keys through.
+
 ## How it works
 
 **Dictionary.** One little-endian file, mapped read-only. Opening it reads a
@@ -289,13 +393,24 @@ editing API yet; left context is carried but not scored.
 * The core depends on one crate, [`memmap2`](https://crates.io/crates/memmap2),
   for portable memory mapping (it pulls in `libc` on Unix). The CLI adds
   nothing: argument parsing, the JSON reader for the benchmark file, and the
-  benchmark statistics are small modules in this repository. `Cargo.lock` has
-  two third-party packages.
-* The only `unsafe` in the workspace is the call that maps the dictionary
-  file. All reads from the map are bounds-checked.
-* The core performs no network access. Data is fetched by a separate shell
-  script, from pinned commits, and verified against SHA-256 checksums recorded
-  in the script.
+  benchmark statistics are small modules in this repository.
+* The IPC transport calls the operating system directly: through `libc` on
+  Unix and through [`windows-sys`](https://crates.io/crates/windows-sys),
+  Microsoft's own bindings (with its companion `windows-link`), on Windows.
+  There is no async runtime and no serialization framework; the codec is a
+  few hundred lines in this repository. `Cargo.lock` has four third-party
+  packages: `memmap2`, `libc`, `windows-sys`, `windows-link`.
+* `unsafe` is confined to two places: the call that maps the dictionary file
+  (all reads from the map are bounds-checked), and the transport's calls
+  into the operating system in `tsubame-ipc/src/transport`, each with a
+  comment saying why it is sound. The protocol, the client and the host
+  contain none. (The Windows access-control tests also call the system
+  directly, to start processes at a lower integrity level.)
+* The fuzzing runtime is a development tool with its own lockfile under
+  `fuzz/`; it is not a dependency of any tsubame crate.
+* Nothing in tsubame performs network access. Data is fetched by a separate
+  shell script, from pinned commits, and verified against SHA-256 checksums
+  recorded in the script.
 * CI runs `cargo-deny` (licenses, advisories, duplicate versions, crate
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
@@ -322,11 +437,13 @@ No code was taken from other input methods.
 
 ## Roadmap
 
-* **M1 (this milestone):** core engine, dictionary, benchmarks, CI.
+* **M1 (this milestone):** core engine, dictionary, benchmarks, CI; the
+  engine host process and its IPC protocol.
 * **M2:** neural verification lane: local inference through llama.cpp, the
   verify → constrain → re-search loop, patching the displayed draft.
 * **M3:** macOS frontend (Swift + InputMethodKit).
-* **M4:** Windows frontend (a Rust TSF DLL talking to an engine host process).
+* **M4:** Windows frontend (a Rust TSF DLL talking to the engine host),
+  including a decision on input in sandboxed (AppContainer) applications.
 * **Later:** learning from history, and training tsubame's own model.
 
 ## License

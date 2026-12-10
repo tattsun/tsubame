@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/tsubame-core", "crates/tsubame-cli"]
+members = [
+    "crates/tsubame-core",
+    "crates/tsubame-cli",
+    "crates/tsubame-ipc",
+    "crates/tsubame-host",
+]
+# A workspace of its own: fuzzing tools stay out of this one's lockfile.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,128 @@
+//! Helpers shared by the integration tests of this crate.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tsubame_core::{Dictionary, DictionarySource, MozcSource, build_to_file};
+use tsubame_host::event::Event;
+use tsubame_host::{Host, HostOptions, Timeouts};
+use tsubame_ipc::client::{Client, ClientOptions};
+use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::transport::Endpoint;
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A private endpoint and a scratch directory holding the fixture
+/// dictionary, removed when the test ends.
+pub struct Fixture {
+    pub endpoint: Endpoint,
+    pub dir: PathBuf,
+    pub dictionary: PathBuf,
+    pub events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let pid = std::process::id();
+        // Short, because Unix socket paths are limited to about 100 bytes.
+        let dir = std::env::temp_dir().join(format!("tsh{pid}x{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let endpoint = Endpoint::new()
+            .with_instance(&format!("h{pid}x{n}"))
+            .unwrap()
+            .with_base_dir(&dir);
+        let dictionary = dir.join("mini.dic");
+        build_dictionary(&dictionary);
+        Fixture {
+            endpoint,
+            dir,
+            dictionary,
+            events: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Host options for this fixture, with short timeouts so that tests of
+    /// slow peers finish quickly, and events recorded.
+    pub fn options(&self) -> HostOptions {
+        let mut options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
+        options.timeouts = Timeouts {
+            handshake: Duration::from_millis(400),
+            frame: Duration::from_millis(400),
+            reply: Duration::from_millis(400),
+            push: Duration::from_millis(250),
+        };
+        let events = Arc::clone(&self.events);
+        options.events = Some(Arc::new(move |event: &Event| {
+            events.lock().unwrap().push(event.clone());
+        }));
+        options
+    }
+
+    /// Starts a host and waits until it can convert.
+    pub fn host(&self) -> Host {
+        self.host_with(self.options())
+    }
+
+    pub fn host_with(&self, options: HostOptions) -> Host {
+        let host = Host::start(options).expect("the host starts");
+        assert_eq!(
+            host.wait_until_warm(Duration::from_secs(30)),
+            EngineState::Ready
+        );
+        host
+    }
+
+    pub fn client(&self) -> Client {
+        Client::connect(&self.endpoint, client_options()).expect("the client connects")
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+
+    /// The same dictionary, opened directly, to compare against.
+    pub fn core_dictionary(&self) -> Arc<Dictionary> {
+        Arc::new(Dictionary::open(&self.dictionary).unwrap())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Generous timeouts: these tests check behaviour, not speed, and CI
+/// machines can stall for a while.
+pub fn client_options() -> ClientOptions {
+    ClientOptions {
+        call_timeout: Duration::from_secs(20),
+        connect_timeout: Duration::from_secs(20),
+        ..ClientOptions::default()
+    }
+}
+
+pub fn build_dictionary(path: &Path) {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
+    let data = MozcSource::new(fixture).load().expect("the fixture loads");
+    build_to_file(data, path).expect("the fixture compiles");
+}
+
+/// Polls `condition` until it holds or `timeout` passes.
+pub fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
