@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 3
+# The tsubame IPC protocol, versions 1 to 4
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -69,7 +69,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 3. A later version may add message
+This document describes versions 1 to 4. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -91,6 +91,12 @@ frontend that has switched late updates on (possible since version 1) now
 gets them from a language model, and gets the model's result first in the
 candidate lists that follow ([Updates](#updates)). A frontend that leaves
 the switch alone is served exactly as before, whatever version it speaks.
+
+**Version 4** adds the user's settings: `GET_SETTING` and `SET_SETTING`,
+and their reply `SETTING`, marked (4) below. They are new message types in
+a block of their own (0x30 and 0xB0); nothing existing was renumbered or
+changed. On an older connection they are refused with `Unsupported`, as
+version 2's requests are on a version 1 connection.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -144,6 +150,8 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
+| 0x30 | `GET_SETTING` (4) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
+| 0x31 | `SET_SETTING` (4) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
 
 What they do:
 
@@ -231,6 +239,23 @@ What they do:
   settings page, a diagnostics tool, a benchmark. A frontend does not need
   it to type. Asking also makes the host look again for a model file that
   was missing or wrong, so that whoever installs one sees it picked up.
+* **`GET_SETTING`** (4) reads one of the user's settings, and
+  **`SET_SETTING`** (4) changes it for every connection of the host and
+  keeps it with the user's data. An empty value puts the setting back to
+  its default. The settings, their values and defaults are listed in
+  [user-data.md](user-data.md#settings); the list is `settings::ALL` in
+  `tsubame-ipc`, so that host, frontend and command-line tool check a
+  value by the same rules. A name the host does not know is refused with
+  `Unsupported`, a value the setting does not take with `InvalidSetting`,
+  and the setting is unchanged. A host that keeps no user data answers
+  `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
+  with `UserDataUnavailable`; one that is still reading the user's data
+  answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
+  choices, not the connection's: the text service reads them, the
+  command-line tool changes them (`tsubame settings`, `tsubame keys`).
+  Nothing is pushed when one changes; a frontend reads them again when
+  the generation in a reply may have moved (on Windows: when the focus
+  moves, and at the first key release on a new connection).
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
@@ -273,6 +298,7 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
                        start_millis:u32 hash_millis:u32 load_millis:u32
                        warm_micros:u32 last_micros:u32 longest_micros:u32
                        cancel_micros:u32 model:string(64) runtime:string(255)
+SETTING         0xB0   generation:u32 flags:u8 value:string                            (4)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -307,6 +333,13 @@ segment    = reading:string surface:string known:u8
   `lessons` the number of reading-spelling pairs learned. Counts only: no
   message returns what was learned.
 
+* `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
+  not, `value` is the default. `generation` counts the changes to any of
+  the user's settings since the host started, from 1; the same generation
+  in two replies means that nothing changed in between. It is 0 from a
+  host that keeps no user data, whose settings never change. A new
+  connection may be to a new host whose count started again: a frontend
+  compares generations within one connection only.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -481,7 +514,7 @@ reading, without a model.
 | 5 | `NotReady` | The engine is still warming up; try again shortly | stays open |
 | 6 | `EngineUnavailable` | The host has no usable dictionary | stays open |
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
-| 8 | `InvalidSetting` | The value of a setting was not acceptable | stays open |
+| 8 | `InvalidSetting` | The value of a setting was not acceptable (of `CONFIGURE` or, 4, of `SET_SETTING`) | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
@@ -533,17 +566,16 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` speaks versions 1 to 3, `InlineClient` versions 1 and 2 (a
-version 3 host serves it as a version 2 frontend; nothing it needs is
-missing there, since pushed updates are older than version 3).
-`InlineClient` has the requests the Windows
-text service needs: the version 1 requests, and of version 2 `PHRASES`,
-`PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the user data status and
-pushed updates (the user dictionary and the learning switches are the
+`Client` and `InlineClient` both speak versions 1 to 4. `InlineClient`
+has the requests the Windows text service needs: the version 1 requests,
+of version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input,
+the user data status and pushed updates, and of version 4 `GET_SETTING`
+(the user dictionary, the learning switches and changing a setting are the
 command-line tool's business and stay with `Client`, and so does
-`NEURAL_STATUS` of version 3). A version 1 host
-refuses the version 2 requests as unsupported; the connection stays usable,
-and the frontend falls back to what version 1 can do.
+`NEURAL_STATUS` of version 3; a version 3 or 4 host serves `InlineClient`
+exactly as it served it at version 2). An older host refuses the newer
+requests as unsupported; the connection stays usable, and the frontend
+falls back to what that version can do (without settings: the defaults).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
