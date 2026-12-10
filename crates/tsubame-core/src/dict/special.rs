@@ -306,13 +306,13 @@ impl<'a> SpecialTable<'a> {
         for index in 0..self.len() {
             let (key, rest) = self
                 .record(index)
-                .ok_or(format!("special record {index} lies outside the section"))?;
+                .ok_or_else(|| format!("special record {index} lies outside the section"))?;
             let reading = std::str::from_utf8(key)
                 .map_err(|_| format!("special reading {index} is not UTF-8"))?;
             if previous.is_some_and(|p| p >= key) {
                 return Err(format!("special readings are not sorted at {index}"));
             }
-            Self::entries(rest).ok_or(format!("special record {index} is malformed"))?;
+            Self::entries(rest).ok_or_else(|| format!("special record {index} is malformed"))?;
             longest = longest.max(reading.chars().count());
             previous = Some(key);
         }
@@ -369,29 +369,42 @@ impl<'a> PostalTable<'a> {
         u32_at(self.bytes, layout[0] + row * 4)
     }
 
-    fn address(&self, layout: &[usize; 6], row: usize) -> Option<String> {
-        let [_, indexes, town_offsets, name_offsets, names, towns] = *layout;
+    /// The bytes of the name of municipality `index`.
+    fn name(&self, layout: &[usize; 6], index: usize) -> Option<&'a [u8]> {
+        let [_, _, _, name_offsets, names, towns] = *layout;
+        let start = u32_at(self.bytes, name_offsets + index * 4)? as usize;
+        let end = u32_at(self.bytes, name_offsets + (index + 1) * 4)? as usize;
+        let name = self
+            .bytes
+            .get(names.checked_add(start)?..names.checked_add(end)?)?;
+        // Names end where towns begin.
+        (names + end <= towns).then_some(name)
+    }
+
+    /// The two parts of the address in `row`: the municipality and the town.
+    fn address_parts(&self, layout: &[usize; 6], row: usize) -> Option<(&'a str, &'a str)> {
+        let [_, indexes, town_offsets, _, _, towns] = *layout;
         let index = usize::from(u16_at(self.bytes, indexes + row * 2)?);
         if index >= self.municipalities() {
             return None;
         }
-        let name_start = u32_at(self.bytes, name_offsets + index * 4)? as usize;
-        let name_end = u32_at(self.bytes, name_offsets + (index + 1) * 4)? as usize;
-        let name = self
-            .bytes
-            .get(names.checked_add(name_start)?..names.checked_add(name_end)?)?;
-        // Names end where towns begin.
-        if names + name_end > towns {
-            return None;
-        }
+        let name = self.name(layout, index)?;
         let town_start = u32_at(self.bytes, town_offsets + row * 4)? as usize;
         let town_end = u32_at(self.bytes, town_offsets + (row + 1) * 4)? as usize;
         let town = self
             .bytes
             .get(towns.checked_add(town_start)?..towns.checked_add(town_end)?)?;
+        Some((
+            std::str::from_utf8(name).ok()?,
+            std::str::from_utf8(town).ok()?,
+        ))
+    }
+
+    fn address(&self, layout: &[usize; 6], row: usize) -> Option<String> {
+        let (name, town) = self.address_parts(layout, row)?;
         let mut address = String::with_capacity(name.len() + town.len());
-        address.push_str(std::str::from_utf8(name).ok()?);
-        address.push_str(std::str::from_utf8(town).ok()?);
+        address.push_str(name);
+        address.push_str(town);
         Some(address)
     }
 
@@ -424,22 +437,54 @@ impl<'a> PostalTable<'a> {
     }
 
     /// Reads every row: `Err` with what is wrong, if anything is.
+    ///
+    /// The engine host runs this over the whole table each time it starts,
+    /// so the text is not read row by row: each municipality's name is
+    /// checked once and the towns are checked as one text, after which a row
+    /// is right if its offsets are in order and fall between characters.
+    /// What passes has an address in every row.
     pub fn verify(&self) -> Result<(), String> {
-        if self.len() == 0 {
+        let rows = self.len();
+        if rows == 0 {
             return Ok(());
         }
         let layout = self
             .layout()
             .ok_or("the postal table does not fit its section")?;
+        let [_, indexes, town_offsets, _, _, towns] = layout;
+        let municipalities = self.municipalities();
+        for index in 0..municipalities {
+            self.name(&layout, index)
+                .and_then(|name| std::str::from_utf8(name).ok())
+                .ok_or_else(|| format!("postal municipality {index} has a bad name"))?;
+        }
+        let town_offset =
+            |row: usize| u32_at(self.bytes, town_offsets + row * 4).map(|offset| offset as usize);
+        let bad_towns = "the towns of the postal table are not text";
+        let first = town_offset(0).ok_or(bad_towns)?;
+        let last = town_offset(rows).ok_or(bad_towns)?;
+        let text = towns
+            .checked_add(first)
+            .zip(towns.checked_add(last))
+            .and_then(|(start, end)| self.bytes.get(start..end))
+            .and_then(|text| std::str::from_utf8(text).ok())
+            .ok_or(bad_towns)?;
         let mut previous = 0;
-        for row in 0..self.len() {
+        let mut town_start = first;
+        for row in 0..rows {
             let code = self
                 .code(&layout, row)
                 .filter(|&code| code >= previous && code <= MAX_POSTAL_CODE)
-                .ok_or(format!("postal row {row} has a bad code"))?;
-            self.address(&layout, row)
-                .ok_or(format!("postal row {row} has a bad address"))?;
+                .ok_or_else(|| format!("postal row {row} has a bad code"))?;
+            let town_end = u16_at(self.bytes, indexes + row * 2)
+                .filter(|&index| usize::from(index) < municipalities)
+                .and_then(|_| town_offset(row + 1))
+                .filter(|&end| {
+                    town_start <= end && end <= last && text.is_char_boundary(end - first)
+                })
+                .ok_or_else(|| format!("postal row {row} has a bad address"))?;
             previous = code;
+            town_start = town_end;
         }
         Ok(())
     }
@@ -549,6 +594,72 @@ mod tests {
         table.verify().unwrap();
         assert!(table.lookup(1_000_001).is_empty());
         assert!(PostalTable::new(&[]).lookup(1_000_001).is_empty());
+    }
+
+    /// The rows one by one, as lookups read them: what `verify` promises.
+    fn every_row_reads(table: &PostalTable) -> bool {
+        let Some(layout) = table.layout() else {
+            return table.len() == 0;
+        };
+        let mut previous = 0;
+        (0..table.len()).all(|row| {
+            let code = table.code(&layout, row);
+            let in_order = code.is_some_and(|code| code >= previous && code <= MAX_POSTAL_CODE);
+            previous = code.unwrap_or(0);
+            in_order && table.address(&layout, row).is_some()
+        })
+    }
+
+    /// `verify` reads the text once and the rows by their offsets. Whatever
+    /// it lets through must be a table of which every row can be read, and
+    /// it must not refuse a table for anything a row does not show.
+    #[test]
+    fn a_verified_postal_table_has_an_address_in_every_row() {
+        let bytes = encode_postal(&[
+            postal(600_000, "北海道札幌市中央区", "旭ケ丘"),
+            postal(600_000, "北海道札幌市中央区", ""),
+            postal(1_000_001, "東京都千代田区", "千代田"),
+            postal(1_000_002, "東京都千代田区", "一ツ橋（1丁目）"),
+            postal(9_071_801, "沖縄県八重山郡与那国町", "与那国"),
+        ])
+        .unwrap();
+        let table = PostalTable::new(&bytes);
+        table.verify().unwrap();
+        assert!(every_row_reads(&table));
+
+        let (mut passed, mut refused) = (0, 0);
+        let mut check = |bytes: &[u8]| {
+            let table = PostalTable::new(bytes);
+            let verified = table.verify().is_ok();
+            assert_eq!(verified, every_row_reads(&table), "{bytes:?}");
+            if verified {
+                passed += 1;
+            } else {
+                refused += 1;
+            }
+        };
+        for cut in 0..bytes.len() {
+            check(&bytes[..cut]);
+        }
+        for at in 0..bytes.len() {
+            for value in [0u8, 1, 0x7f, 0x80, 0xe3, 0xff] {
+                if bytes[at] != value {
+                    let mut damaged = bytes.clone();
+                    damaged[at] = value;
+                    check(&damaged);
+                }
+            }
+            for bit in 0..8 {
+                let mut damaged = bytes.clone();
+                damaged[at] ^= 1 << bit;
+                check(&damaged);
+            }
+        }
+        // Both happen: a changed letter is still a table, a changed offset is not.
+        assert!(
+            passed > 100 && refused > 100,
+            "{passed} passed, {refused} refused"
+        );
     }
 
     /// Every way of cutting or corrupting a section must be survived.
