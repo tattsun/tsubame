@@ -82,6 +82,17 @@ about a megabyte at the limit.
 exactly. A frontend sends it when the user deletes or retypes what they
 have just committed.
 
+**Reconversion.** A commit of a reconverted text
+([reconversion.md](reconversion.md)) is not compared with the converter's
+first choice for the whole reading. The text that was in the document may
+not be the user's writing at all, so it teaches nothing by itself:
+
+* the text committed unchanged, or a cancelled reconversion: nothing;
+* otherwise, each stretch the user changed is learned on its own, as if it
+  had been typed and corrected (against the converter's first choice for
+  that stretch);
+* undo takes it back like any commit (`Session::commit_reconversion`).
+
 **Off, and clear.** With learning switched off nothing is learned *and*
 nothing learned is applied: conversions are those of the system and user
 dictionaries alone. What was learned is kept until it is cleared, and

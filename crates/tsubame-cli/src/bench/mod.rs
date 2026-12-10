@@ -10,6 +10,7 @@ pub mod learning;
 pub mod live;
 pub mod machine;
 pub mod neural;
+pub mod reverse;
 pub mod simmodel;
 pub mod stats;
 pub mod typing;

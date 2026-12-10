@@ -14,7 +14,9 @@
 //! * [`rewrite`]: the stage after the search that adds the candidates no
 //!   dictionary can hold (forms of a number, dates, symbols, emoji);
 //! * [`user`]: the user's own dictionary and what is learned from their
-//!   commits.
+//!   commits;
+//! * [`reverse`]: reverse lookup, from written text back to its reading,
+//!   for reconversion ([`Session::reconvert`]).
 //!
 //! This is the synchronous lane of tsubame's two-lane design: it answers every
 //! keystroke immediately from the dictionary alone. The asynchronous lane, a
@@ -28,6 +30,7 @@ pub mod convert;
 pub mod dict;
 pub mod kana;
 pub mod live;
+pub mod reverse;
 pub mod rewrite;
 pub mod romaji;
 #[cfg(test)]
@@ -35,8 +38,8 @@ mod testutil;
 pub mod user;
 
 pub use convert::{
-    AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position, Request,
-    Segment, Session, convert,
+    AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position,
+    Reconversion, Request, Segment, Session, convert,
 };
 pub use dict::builder::{
     BuildError, BuildStats, build_to_file, build_to_file_with, compile, compile_with,

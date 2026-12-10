@@ -11,7 +11,7 @@ use super::special::{Extras, encode_postal, encode_special};
 use super::{
     ENTRY_RECORD_LEN, FORMAT_VERSION, HEADER_LEN, MAGIC, SECTION_ENTRY_LEN, TAG_CHILDREN,
     TAG_CLASS_FLAGS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META,
-    TAG_NODE_ENTRIES, TAG_POSTAL, TAG_SPECIAL, TAG_SURFACES, fnv1a64,
+    TAG_NODE_ENTRIES, TAG_POSTAL, TAG_REVERSE, TAG_SPECIAL, TAG_SURFACES, fnv1a64,
 };
 
 /// Errors from reading dictionary sources or compiling them.
@@ -326,6 +326,11 @@ pub fn compile_with(
     stats.special_bytes = special_bytes.len();
     stats.postal_rows = super::special::PostalTable::new(&postal_bytes).len();
     stats.postal_bytes = postal_bytes.len();
+    // The index of reverse lookup, in the entries' final order.
+    let reverse = crate::reverse::index::encode(order.iter().enumerate().map(|(id, &i)| {
+        let e = &entries[i];
+        (id as u32, e.key.as_slice(), e.surface.as_str())
+    }));
 
     let mut sections: Vec<([u8; 4], &[u8])> = vec![
         (TAG_LABELS, &labels_bytes),
@@ -347,6 +352,9 @@ pub fn compile_with(
     }
     if !postal_bytes.is_empty() {
         sections.push((TAG_POSTAL, &postal_bytes));
+    }
+    if !reverse.is_empty() {
+        sections.push((TAG_REVERSE, &reverse));
     }
     let section_count = sections.len();
 
