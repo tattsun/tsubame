@@ -27,6 +27,7 @@ USAGE:
     tsubame dict info <FILE> [--verify]
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench latency --data <FILE> [OPTIONS]
+    tsubame bench derive --knbc <DIR> --output <DIR>
 
 COMMON OPTIONS:
     -d, --dict <FILE>     Compiled dictionary [default: $TSUBAME_DICT or data/tsubame.dic]
@@ -46,16 +47,26 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-bench accuracy: top-1 accuracy and character error rate on AJIMEE-Bench
-        --data <FILE>     AJIMEE-Bench evaluation_items.json
+bench accuracy: top-1 accuracy and character error rate, with 95% intervals
+        --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
+                          by `bench derive`
     -n, --count <N>       Also report top-N accuracy [default: 10]
+        --summary         Totals only: no breakdown, no failure kinds
+        --no-context      Do not pass the items' left context to the converter
         --failures        List the items that were converted wrongly
+        --dump <FILE>     Write one tab-separated line per item to FILE
+        --baseline <FILE> Compare item by item with an earlier --dump
         --fail-under <P>  Exit with an error if top-1 accuracy is below P percent
 
 bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
         --rounds <N>      Passes over the readings [default: 20]
         --spawn <N>       Process launches to time, 0 to skip [default: 20]
+
+bench derive: build the dev and held-out evaluation sets from the KNB corpus
+        --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
+    -o, --output <DIR>    Where to write knbc-dev.json and knbc-heldout.json
+        --allow-mismatch  Keep the files even if they are not the reference set
 ";
 
 fn main() -> ExitCode {
@@ -78,6 +89,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
+        (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
         (Some("help" | "--help" | "-h"), _) | (None, _) => {
             print!("{USAGE}");
             Ok(())
@@ -285,7 +297,11 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             DICT,
             value("data", None),
             value("count", Some('n')),
+            flag("summary"),
+            flag("no-context"),
             flag("failures"),
+            value("dump", None),
+            value("baseline", None),
             value("fail-under", None),
         ],
     )?;
@@ -300,10 +316,36 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         ),
     };
     let items = bench::load_items(data)?;
+    // Read before the run, so that a wrong path fails at once and so that
+    // --dump may overwrite the file --baseline names.
+    let baseline = match args.get("baseline") {
+        None => None,
+        Some(path) => {
+            Some(std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?)
+        }
+    };
     let (_, dict) = open_dict(&args)?;
-    let report = bench::accuracy::evaluate(&dict, &items, args.number("count", 10)?);
-    println!("tsubame accuracy benchmark: AJIMEE-Bench, dictionary lane only");
-    report.print(args.flag("failures"));
+    let summary = args.flag("summary");
+    let options = bench::accuracy::Options {
+        n_best: args.number("count", 10)?,
+        use_context: !args.flag("no-context"),
+        // Needed by everything except the bare totals.
+        classify: !summary || args.flag("failures") || args.get("dump").is_some(),
+    };
+    let report = bench::accuracy::evaluate(&dict, &items, options);
+    println!("tsubame accuracy benchmark: {data}, dictionary lane only");
+    print!("{}", report.render(&items, !summary));
+    if let Some(baseline) = baseline {
+        print!("{}", bench::accuracy::compare(&report, &items, &baseline)?);
+    }
+    if args.flag("failures") {
+        println!();
+        print!("{}", report.render_failures(&items));
+    }
+    if let Some(path) = args.get("dump") {
+        std::fs::write(path, report.render_dump(&items))
+            .map_err(|e| format!("writing {path}: {e}"))?;
+    }
     match floor {
         Some(floor) if report.top1_percent() < floor => Err(format!(
             "top-1 accuracy {:.1}% is below the required {floor:.1}%",
@@ -311,6 +353,24 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+fn bench_derive(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            value("knbc", None),
+            value("output", Some('o')),
+            flag("allow-mismatch"),
+        ],
+    )?;
+    let Some(corpus) = args.get("knbc") else {
+        return Err("`bench derive` needs a source: --knbc <corpus1 directory>".to_string());
+    };
+    let Some(output) = args.get("output") else {
+        return Err("`bench derive` needs --output <DIR>".to_string());
+    };
+    bench::knbc::run(corpus, output, args.flag("allow-mismatch"))
 }
 
 fn bench_latency(raw: &[String]) -> Result<(), String> {

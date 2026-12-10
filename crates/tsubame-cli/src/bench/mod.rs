@@ -1,13 +1,16 @@
-//! Benchmarks: conversion accuracy on AJIMEE-Bench and latency.
+//! Benchmarks: conversion accuracy and latency, and the derivation of the
+//! evaluation set from the KNB corpus.
 
 pub mod accuracy;
+pub mod knbc;
 pub mod latency;
 pub mod machine;
+pub mod stats;
 
 use crate::json;
 use tsubame_core::kana::to_hiragana;
 
-/// One AJIMEE-Bench item.
+/// One evaluation item, in AJIMEE-Bench's layout.
 #[derive(Debug, Clone)]
 pub struct Item {
     pub index: String,
@@ -17,15 +20,23 @@ pub struct Item {
     pub context: String,
     /// Every acceptable conversion.
     pub expected: Vec<String>,
+    /// A label to break results down by (the topic, for the KNB corpus).
+    /// Empty for AJIMEE-Bench, which has no such field.
+    pub category: String,
+    /// What the item was sampled with: its author or document. Items of one
+    /// cluster are not independent, which the confidence interval accounts
+    /// for. Empty if unknown.
+    pub cluster: String,
 }
 
-/// Loads AJIMEE-Bench's `evaluation_items.json`.
+/// Loads AJIMEE-Bench's `evaluation_items.json`, or a file derived by
+/// [`knbc`] in the same layout.
 pub fn load_items(path: &str) -> Result<Vec<Item>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
     parse_items(&text).map_err(|e| format!("{path}: {e}"))
 }
 
-fn parse_items(text: &str) -> Result<Vec<Item>, String> {
+pub(crate) fn parse_items(text: &str) -> Result<Vec<Item>, String> {
     let document = json::parse(text).map_err(|e| e.to_string())?;
     let array = document
         .as_array()
@@ -37,6 +48,13 @@ fn parse_items(text: &str) -> Result<Vec<Item>, String> {
                 .get(name)
                 .and_then(json::Value::as_str)
                 .ok_or_else(|| format!("item {n}: missing string field `{name}`"))
+        };
+        let optional = |name: &str| {
+            value
+                .get(name)
+                .and_then(json::Value::as_str)
+                .unwrap_or("")
+                .to_string()
         };
         let expected: Vec<String> = value
             .get("expected_output")
@@ -51,12 +69,10 @@ fn parse_items(text: &str) -> Result<Vec<Item>, String> {
         items.push(Item {
             index: field("index")?.to_string(),
             reading: to_hiragana(field("input")?),
-            context: value
-                .get("context_text")
-                .and_then(json::Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            context: optional("context_text"),
             expected,
+            category: optional("category"),
+            cluster: optional("cluster"),
         });
     }
     Ok(items)
@@ -79,6 +95,8 @@ mod tests {
         assert_eq!(items[0].reading, "かけいを、");
         assert_eq!(items[0].context, "左");
         assert_eq!(items[0].expected, ["家計を、"]);
+        assert_eq!(items[0].category, "");
+        assert_eq!(items[0].cluster, "");
         assert!(parse_items(r#"[{"index": "1"}]"#).is_err());
         assert!(parse_items("{}").is_err());
     }
