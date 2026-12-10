@@ -337,7 +337,7 @@ impl Conn {
                 core.session
                     .add_word(word.start, word.end, &word.surface, word.class);
             }
-            let verified = VerifiedResult {
+            let mut verified = VerifiedResult {
                 candidate,
                 told: None,
             };
@@ -365,22 +365,32 @@ impl Conn {
                 // when the keys after the verified part are gone.
                 _ => None,
             };
+            // Told from before it is on the wire, not from after: the
+            // frontend can answer an update the moment it has it, and a
+            // commit that arrives then has to find the conversion told.
+            // Recording it after the push left a gap in which such a commit
+            // was not taken as a correction of what the frontend had.
+            let told = update.as_ref().map(|_| Instant::now());
+            verified.told = told;
             state.verified = Some(verified);
-            update
+            update.map(|update| (update, told))
         };
-        let Some(update) = update else {
+        let Some((update, told)) = update else {
             return true;
         };
         // Checked again as late as possible; the frontend's client makes
         // the final decision, because the two can still cross on the wire.
         if self.is_outdated(generation) || !self.push(&update, shared.timeouts.push) {
+            // Not told after all. (A connection that moved on has dropped
+            // the result already.)
+            if let Ok(mut state) = self.state.lock()
+                && state.generation == generation
+                && let Some(verified) = &mut state.verified
+                && verified.told == told
+            {
+                verified.told = None;
+            }
             return false;
-        }
-        if let Ok(mut state) = self.state.lock()
-            && state.generation == generation
-            && let Some(verified) = &mut state.verified
-        {
-            verified.told.get_or_insert_with(Instant::now);
         }
         true
     }

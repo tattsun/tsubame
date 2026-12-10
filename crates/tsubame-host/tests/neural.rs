@@ -113,6 +113,10 @@ fn main() {
             a_correction_of_the_verified_text_is_learned,
         ),
         (
+            "a_commit_as_soon_as_the_update_arrives_is_a_correction_too",
+            a_commit_as_soon_as_the_update_arrives_is_a_correction_too,
+        ),
+        (
             "verification_does_not_undo_what_the_user_taught",
             verification_does_not_undo_what_the_user_taught,
         ),
@@ -289,6 +293,21 @@ fn host_with_lane(fixture: &Fixture, lane: NeuralOptions) -> Host {
 
 fn status(client: &Client) -> NeuralStatus {
     client.neural_status().expect("the host answers")
+}
+
+/// The lane's status once it has counted `verified` deliveries. An update
+/// is on its way to the frontend before the lane counts it, so the status
+/// asked for on receiving one can still be the one from before.
+fn status_after(client: &Client, verified: u32) -> NeuralStatus {
+    let mut last = status(client);
+    assert!(
+        wait_for(WAIT, || {
+            last = status(client);
+            last.verified >= verified
+        }),
+        "the lane never counted {verified} verifications: {last:?}"
+    );
+    last
 }
 
 fn wait_for_state(client: &Client, state: NeuralState) -> NeuralStatus {
@@ -493,8 +512,7 @@ fn verified_results_are_pushed_and_lead_the_candidates() {
     let update = update_for(&client, composition.revision);
     assert_eq!(texts(&update)[..2], ["魚", "肴"]);
 
-    let after = status(&client);
-    assert!(after.verified >= 2, "{after:?}");
+    let after = status_after(&client, 2);
     assert!(after.changed >= 1, "{after:?}");
     assert!(after.last_micros > 0);
     assert_eq!(after.timeouts, 0);
@@ -517,7 +535,7 @@ fn a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work() {
     // result is pushed for the reading as it is by then.
     let update = update_for(&client, pending.revision);
     assert_eq!(texts(&update)[..2], ["ネコg", "猫g"]);
-    let after = status(&client);
+    let after = status_after(&client, 1);
     assert_eq!((after.verified, after.abandoned), (1, 0), "{after:?}");
 
     // The same when the key completes a kana while the model is busy:
@@ -527,7 +545,7 @@ fn a_key_that_is_not_a_kana_yet_leaves_the_lane_to_its_work() {
     let update = update_for(&client, next.revision);
     // (The oracle has no opinion on this reading: the draft is confirmed.)
     assert_eq!(update.candidates[0].text, "猫が");
-    let after = status(&client);
+    let after = status_after(&client, 2);
     assert_eq!((after.verified, after.abandoned), (2, 0), "{after:?}");
 }
 
@@ -1033,6 +1051,38 @@ fn a_correction_of_the_verified_text_is_learned() {
     );
     client.commit("魚を").unwrap();
     assert_eq!(typed(&client, "sakanawo").candidates[0].text, "魚を");
+}
+
+fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {
+    // A frontend that shows an update the moment it has it, and a user (or
+    // a benchmark) that commits at once: the host has to have the verified
+    // conversion down as told by the time the update can be answered, not
+    // some time after it was written.
+    let fixture = Fixture::new();
+    let mut lane = lane(&fixture, "normal");
+    lane.shown_after = Duration::ZERO;
+    let _host = learning_host(&fixture, lane);
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::Ready);
+
+    for round in 0..40 {
+        client.clear_learning().unwrap();
+        let composition = typed(&client, "neko");
+        assert_eq!(
+            update_for(&client, composition.revision).candidates[0].text,
+            "ネコ"
+        );
+        client.commit("猫").unwrap();
+
+        let composition = typed(&client, "neko");
+        let update = update_for(&client, composition.revision);
+        assert_eq!(
+            texts(&update)[..2],
+            ["猫", "ネコ"],
+            "round {round}: the commit was not taken as a correction of ネコ"
+        );
+        client.cancel().unwrap();
+    }
 }
 
 fn verification_does_not_undo_what_the_user_taught() {
