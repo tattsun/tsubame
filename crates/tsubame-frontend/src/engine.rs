@@ -2,8 +2,8 @@
 //! talks to the engine host.
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
-//! with fallbacks for a host that only has version 1) the state machine
-//! uses. Every call is expected to return quickly whether or not
+//! with fallbacks for a host that only has version 1, and reconversion
+//! from version 4) the state machine uses. Every call is expected to return quickly whether or not
 //! the host is there: [`HostEngine`] makes them with the thread-free client
 //! of `tsubame-ipc`, whose calls have short deadlines and which never waits
 //! for a host that is absent.
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, PhraseList, Setting, Update,
-    Want,
+    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, PhraseList, Reconversion,
+    Setting, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -84,6 +84,12 @@ pub trait Engine {
     /// `CONFIGURE` secure input (protocol 2): whether what is committed on
     /// this connection must leave no trace.
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError>;
+
+    /// `RECONVERT` (protocol 4): makes text of the document the
+    /// composition, in place of whatever the host had: the characters
+    /// `start..end` of `text`, a stretch of one line, or the phrase at the
+    /// caret `start` if the range is empty.
+    fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError>;
 
     /// A pushed update for the composition as the last reply described it,
     /// if one has arrived, with the connection it arrived on (as
@@ -238,6 +244,10 @@ impl Engine for HostEngine {
 
     fn set_secure(&mut self, on: bool) -> Result<(), EngineError> {
         self.call(|client| client.set_secure_input(on))
+    }
+
+    fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError> {
+        self.call(|client| client.reconvert(text, start, end))
     }
 
     fn poll_update(&mut self) -> Option<(u64, Update)> {

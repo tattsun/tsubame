@@ -963,10 +963,6 @@ impl State {
                     revision,
                     ..Reconversion::default()
                 }));
-                // In secure input the document's text is not even read.
-                if self.secure {
-                    return not_found;
-                }
                 let core = self.core.as_mut().expect("the core was just created");
                 let Some((range, found)) =
                     core.session
@@ -994,6 +990,11 @@ impl State {
                     return Outcome::error(ErrorCode::LimitExceeded);
                 }
                 self.base = found.reading;
+                // In secure input the text around is not kept, as a commit
+                // there is not: the reconversion has no left context.
+                if self.secure {
+                    core.session.set_left_context("");
+                }
                 self.left_context.clear();
                 self.left_context.push_str(core.session.left_context());
                 let original: String = text.chars().skip(range.start).take(range.len()).collect();

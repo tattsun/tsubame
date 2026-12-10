@@ -444,9 +444,9 @@ impl fmt::Debug for PhraseList {
 pub struct Reconversion {
     /// The revision of the reading the host now has.
     pub revision: u32,
-    /// False if nothing in the range could be read back (it is empty, too
-    /// long, or the connection is in secure input). The host's composition
-    /// is then empty, and the rest of the reply is zero.
+    /// False if nothing in the range could be read back (too long, or
+    /// nothing at the caret). The host's composition is then empty, and the
+    /// rest of the reply is zero.
     pub found: bool,
     /// The characters of the request's text that were made the
     /// composition: the selection, or the phrase the host chose at the

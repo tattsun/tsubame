@@ -184,17 +184,26 @@ fn a_reconversion_teaches_only_what_the_user_changed() {
 }
 
 #[test]
-fn secure_input_does_not_read_the_document() {
+fn in_secure_input_a_reconversion_keeps_nothing() {
     let fixture = Fixture::new();
     let host = fixture.host_with(options(&fixture));
     let client = fixture.client();
     client.set_secure_input(true).unwrap();
+    // A private window: the text can be converted again, as it can be
+    // typed there, but nothing of it is learned or kept.
     let found = client.reconvert("猫が肴を食べる", 0, 7).unwrap();
-    assert!(!found.found && found.phrases.is_empty());
-    assert_eq!((found.start, found.end), (0, 0));
+    assert!(found.found);
+    client.commit("ネコが魚を食べる").unwrap();
+    assert_eq!(client.user_data().unwrap().lessons, 0);
+    client.reconvert("猫が肴を食べる", 2, 3).unwrap();
+    client.cancel().unwrap();
     client.set_reading("ねこ", Want::BEST).unwrap();
     client.commit("ネコ").unwrap();
     assert_eq!(client.user_data().unwrap().lessons, 0);
+    // Taking back a commit that taught nothing is not an error.
+    client.undo_commit().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!user_dir(&fixture).join(LEARNING_FILE).exists());
 
     drop(client);
     host.shutdown();

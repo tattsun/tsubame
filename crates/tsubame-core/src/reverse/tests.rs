@@ -276,11 +276,7 @@ fn reconversion_refuses_what_it_cannot_read() {
 /// The characters `reconvert_in` takes from `text` at `start..end`.
 fn taken(session: &mut Session, text: &str, start: usize, end: usize) -> Option<String> {
     let (range, found) = session.reconvert_in(text, start, end)?;
-    let part: String = text
-        .chars()
-        .skip(range.start)
-        .take(range.len())
-        .collect();
+    let part: String = text.chars().skip(range.start).take(range.len()).collect();
     assert_eq!(texts(&found.phrases).concat(), part);
     assert_eq!(
         session.left_context(),
