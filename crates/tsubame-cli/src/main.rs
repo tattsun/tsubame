@@ -5,6 +5,15 @@
 
 #![forbid(unsafe_code)]
 
+// Everything in the Windows package must run on a freshly installed Windows,
+// which has no Visual C++ runtime DLLs: see `.cargo/config.toml`.
+#[cfg(all(windows, target_env = "msvc", not(target_feature = "crt-static")))]
+compile_error!(
+    "tsubame's Windows binaries are linked with the static C runtime. It is switched on in \
+     .cargo/config.toml; RUSTFLAGS in the environment replaces that setting, so add \
+     `-C target-feature=+crt-static` to it."
+);
+
 mod args;
 mod bench;
 mod json;

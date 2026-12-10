@@ -1,0 +1,20 @@
+# Windows (MSVC): link the C runtime statically.
+#
+# Everything tsubame ships for Windows (the text-service DLLs, the engine
+# host, the tools) must run on a freshly installed Windows. Without this the
+# binaries import VCRUNTIME140.dll, which belongs to the Visual C++
+# redistributable, not to Windows: a build machine has it, a new machine does
+# not, and there the DLL cannot be loaded at all (regsvr32 exit code 3).
+#
+# It is here, not in the CI workflow, so that a local `cargo build` produces
+# what CI produces. Two things to know:
+#
+# * `RUSTFLAGS` in the environment replaces these flags instead of adding to
+#   them. The crates that end up in the package refuse to compile for
+#   Windows without the static runtime, so that this cannot go unnoticed.
+# * Native code linked into a Rust binary must use the same runtime (`/MT`,
+#   not `/MD`). A build script sees the choice as `crt-static` in
+#   `CARGO_CFG_TARGET_FEATURE`; crates/tsubame-neural/build.rs passes it on
+#   to CMake. See "The C runtime" in docs/windows-frontend.md.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

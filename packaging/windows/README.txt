@@ -11,6 +11,9 @@ Contents
 
   install.ps1, uninstall.ps1   install and remove (elevated PowerShell)
   diagnose.ps1                 prints the state of the installation
+  check-load.ps1               says whether Windows can load tsubame on
+                               this machine, and if not, why (install.ps1
+                               and diagnose.ps1 run it)
   tsubame-host.exe             the engine host (64-bit, no window)
   tsubame.dic                  the dictionary, compiled from Mozc's
                                open-source dictionary data
@@ -27,6 +30,10 @@ Contents
 Quick start (elevated Windows PowerShell, in this directory):
 
   powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+The package needs nothing else installed (no Visual C++ redistributable).
+If install.ps1 fails it says why and removes what it had installed;
+docs\windows-testing.md, "If the installation fails", says what to do then.
 
 Your own words (ordinary PowerShell, not elevated; the file is what Google
 Japanese Input's Dictionary Tool writes with Tools > Export):
