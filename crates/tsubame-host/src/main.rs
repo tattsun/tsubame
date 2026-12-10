@@ -1,8 +1,10 @@
 //! `tsubame-host`: the engine host process.
 //!
 //! Started once per user and login session, by a login item or by the first
-//! frontend that finds none running. It serves until it is killed; it keeps
-//! no state that would need saving.
+//! frontend that finds none running. It serves until it is killed. What it
+//! keeps for the user (their dictionary, what it learned) is written to
+//! disk within a couple of seconds of changing, so being killed loses at
+//! most that.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +18,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostError, HostOptions};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::EngineState;
+use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 const USAGE: &str = "\
@@ -33,6 +36,10 @@ serve: listen for frontends of the current user and convert for them
                                 Development aid: push the second-best candidate
                                 MS milliseconds after each keystroke, standing
                                 in for the neural lane
+        --user-data-dir <DIR>   Where the user dictionary and the learning
+                                data are kept [default: see docs/user-data.md]
+        --no-user-data          Keep neither: convert with the system
+                                dictionary alone, read and write no other file
     -q, --quiet                 Do not log to standard error
 
 status: ask the running host for its state
@@ -62,6 +69,8 @@ struct Args {
     runtime_dir: Option<String>,
     max_connections: Option<usize>,
     stub_late_updates: Option<u64>,
+    user_data_dir: Option<String>,
+    no_user_data: bool,
     quiet: bool,
     help: bool,
     version: bool,
@@ -98,6 +107,8 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--stub-late-updates" => {
                 args.stub_late_updates = Some(number(name, value(name)?)?);
             }
+            "--user-data-dir" => args.user_data_dir = Some(value(name)?),
+            "--no-user-data" => args.no_user_data = true,
             "-q" | "--quiet" => args.quiet = true,
             "-h" | "--help" | "help" => args.help = true,
             "-V" | "--version" => args.version = true,
@@ -187,6 +198,7 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     if let Some(millis) = args.stub_late_updates {
         options.late_source = Some(Arc::new(StubLateSource::new(Duration::from_millis(millis))));
     }
+    options.user_data.dir = user_data_dir(args);
     if !args.quiet {
         // A log nobody reads any more (a closed pipe) must not stop the
         // host: the write may fail, and `eprintln!` would panic.
@@ -216,10 +228,43 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     }
 }
 
+/// Where this host keeps the user's data, if anywhere.
+fn user_data_dir(args: &Args) -> Option<std::path::PathBuf> {
+    if args.no_user_data {
+        return None;
+    }
+    if let Some(dir) = &args.user_data_dir {
+        // The store wants an absolute path; a relative one is the caller's,
+        // from where they stand.
+        let dir = std::path::PathBuf::from(dir);
+        return Some(std::path::absolute(&dir).unwrap_or(dir));
+    }
+    // An instance other than the default one is a test or development host:
+    // it does not touch the user's real data unless told where.
+    if args.instance.is_some() {
+        return None;
+    }
+    // An elevated host (Windows) serves the applications that run as
+    // administrator. What is typed into those is not mixed into the user's
+    // everyday data, and that data is not handed to them.
+    #[cfg(windows)]
+    {
+        use tsubame_ipc::transport::{IntegrityClass, integrity_class};
+        if !matches!(integrity_class(), Ok(IntegrityClass::Normal)) {
+            return None;
+        }
+    }
+    PrivateDir::default_path()
+}
+
 fn status(endpoint: &Endpoint) -> ExitCode {
-    let status = Client::connect(endpoint, ClientOptions::default()).and_then(|c| c.status());
+    let status = Client::connect(endpoint, ClientOptions::default()).and_then(|c| {
+        let status = c.status()?;
+        // Counts only; a host that is still warming up has none to give.
+        Ok((status, c.user_data().ok()))
+    });
     match status {
-        Ok(status) => {
+        Ok((status, user_data)) => {
             let state = match status.state {
                 EngineState::Warming => "warming up",
                 EngineState::Ready => "ready",
@@ -237,6 +282,16 @@ fn status(endpoint: &Endpoint) -> ExitCode {
                     "none"
                 }
             );
+            match user_data {
+                Some(user) if user.available => println!(
+                    "  user data           {} dictionary entries, {} learned, learning {}",
+                    user.entries,
+                    user.lessons,
+                    if user.learning { "on" } else { "off" }
+                ),
+                Some(_) => println!("  user data           none"),
+                None => {}
+            }
             if status.state == EngineState::Ready {
                 ExitCode::SUCCESS
             } else {

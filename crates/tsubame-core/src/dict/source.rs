@@ -44,6 +44,9 @@ pub struct SourceData {
     pub unknown_id: u16,
     /// `key=value` lines describing the source, stored in the dictionary.
     pub description: String,
+    /// What kind of word each class is (bits of [`crate::dict::class`]), one
+    /// byte per class, or empty if the source does not say.
+    pub class_flags: Vec<u8>,
 }
 
 /// A dictionary format that can be compiled.
@@ -64,7 +67,9 @@ pub trait DictionarySource {
 ///   one cost per line, the cell for (left word's right id `r`, right word's
 ///   left id `l`) at line `r * count + l`.
 /// * `id.def`: `id name` per line, used to find the BOS/EOS class and the
-///   class for unknown words.
+///   class for unknown words, the kind of each class (for phrase
+///   segmentation) and the classes that user-dictionary parts of speech map
+///   to.
 #[derive(Debug, Clone)]
 pub struct MozcSource {
     dir: PathBuf,
@@ -201,6 +206,102 @@ pub fn parse_mozc_id_def(text: &str, path: &Path) -> Result<(u16, u16), BuildErr
     }
 }
 
+/// The parts of speech a user dictionary can name, as (name stored in the
+/// dictionary's metadata, start of the class name in Mozc's `id.def`). Each
+/// maps to the first class whose name starts that way. Conjugating words
+/// (verbs, adjectives) map to the class of their dictionary form.
+pub const MOZC_POS_CLASSES: &[(&str, &str)] = &[
+    ("noun", "名詞,一般,*,*,*,*,*"),
+    ("proper", "名詞,固有名詞,一般,*,*,*,*"),
+    ("person", "名詞,固有名詞,人名,一般,*,*,*"),
+    ("family-name", "名詞,固有名詞,人名,姓,*,*,*"),
+    ("given-name", "名詞,固有名詞,人名,名,*,*,*"),
+    ("organization", "名詞,固有名詞,組織,*,*,*,*"),
+    ("place", "名詞,固有名詞,地域,一般,*,*,*"),
+    ("suru-noun", "名詞,サ変接続,*,*,*,*,*"),
+    ("adjectival-noun", "名詞,形容動詞語幹,*,*,*,*,*"),
+    ("number", "名詞,数,アラビア数字,*,*,*,*"),
+    ("alphabet", "記号,アルファベット,*,*,*,*,*"),
+    ("symbol", "記号,一般,*,*,*,*,*"),
+    ("adverb", "副詞,一般,*,*,*,*,*"),
+    ("adnominal", "連体詞,*,*,*,*,*,*"),
+    ("conjunction", "接続詞,*,*,*,*,*,*"),
+    ("interjection", "感動詞,*,*,*,*,*,*"),
+    ("prefix", "接頭詞,名詞接続,*,*,*,*,*"),
+    ("counter", "名詞,接尾,助数詞,*,*,*,*"),
+    ("suffix", "名詞,接尾,一般,*,*,*,*"),
+    ("person-suffix", "名詞,接尾,人名,*,*,*,*"),
+    ("place-suffix", "名詞,接尾,地域,*,*,*,*"),
+    ("verb-wa", "動詞,自立,*,*,五段・ワ行促音便,基本形,*"),
+    ("verb-godan", "動詞,自立,*,*,五段動詞,基本形,*"),
+    ("verb-ichidan", "動詞,自立,*,*,一段,基本形,*"),
+    ("verb-kuru", "動詞,自立,*,*,カ変・来ル,基本形,*"),
+    ("verb-suru", "動詞,自立,*,*,サ変,基本形,*"),
+    ("verb-ra", "動詞,自立,*,*,ラ変,基本形,*"),
+    ("adjective", "形容詞,自立,*,*,形容詞・アウオ段,基本形,*"),
+    ("final-particle", "助詞,終助詞,*,*,*,*,ね"),
+    ("punctuation", "記号,読点,"),
+];
+
+/// What kind of word a class of Mozc's `id.def` is, from the first two
+/// fields of its name: bits of [`crate::dict::class`].
+fn mozc_class_flags(name: &str) -> u8 {
+    use crate::dict::class::{DEPENDENT, FUNCTION, NUMBER, PREFIX};
+    let mut fields = name.split(',');
+    let major = fields.next().unwrap_or("");
+    let minor = fields.next().unwrap_or("");
+    match (major, minor) {
+        ("助詞" | "助動詞", _) => DEPENDENT | FUNCTION,
+        ("動詞" | "形容詞" | "名詞", "非自立" | "接尾") => DEPENDENT,
+        ("記号", "句点" | "読点" | "括弧閉") => DEPENDENT,
+        ("接頭詞", _) | ("記号", "括弧開") => PREFIX,
+        ("名詞", "数") => NUMBER,
+        _ => 0,
+    }
+}
+
+/// Reads what Mozc's `id.def` says about the classes beyond the special ids:
+/// the kind of each class, and `pos.<name>=<id>` metadata lines for the
+/// parts of speech of [`MOZC_POS_CLASSES`] that the file has.
+///
+/// Classes that `id.def` does not list (ids below `num_classes` without a
+/// line) count as ordinary words.
+pub fn parse_mozc_class_info(
+    text: &str,
+    path: &Path,
+    num_classes: usize,
+) -> Result<(Vec<u8>, String), BuildError> {
+    let mut flags = vec![0u8; num_classes];
+    let mut found: Vec<Option<u16>> = vec![None; MOZC_POS_CLASSES.len()];
+    for (n, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((id, name)) = line.split_once(' ') else {
+            return parse_error(path, n, "expected `id name`");
+        };
+        let Ok(id) = id.parse::<u16>() else {
+            return parse_error(path, n, "id must be a 16-bit integer");
+        };
+        let Some(slot) = flags.get_mut(usize::from(id)) else {
+            return parse_error(path, n, "id is not below the class count");
+        };
+        *slot = mozc_class_flags(name);
+        for (slot, (_, prefix)) in found.iter_mut().zip(MOZC_POS_CLASSES) {
+            if slot.is_none() && name.starts_with(prefix) {
+                *slot = Some(id);
+            }
+        }
+    }
+    let mut lines = String::new();
+    for (id, (key, _)) in found.iter().zip(MOZC_POS_CLASSES) {
+        if let Some(id) = id {
+            lines.push_str(&format!("pos.{key}={id}\n"));
+        }
+    }
+    Ok((flags, lines))
+}
+
 impl DictionarySource for MozcSource {
     fn load(&self) -> Result<SourceData, BuildError> {
         let listing = fs::read_dir(&self.dir)
@@ -233,10 +334,13 @@ impl DictionarySource for MozcSource {
             parse_mozc_connection(&read_text(&connection_path)?, &connection_path)?;
 
         let id_path = self.dir.join("id.def");
-        let (bos_id, unknown_id) = parse_mozc_id_def(&read_text(&id_path)?, &id_path)?;
+        let id_text = read_text(&id_path)?;
+        let (bos_id, unknown_id) = parse_mozc_id_def(&id_text, &id_path)?;
+        let (class_flags, pos_lines) = parse_mozc_class_info(&id_text, &id_path, num_classes)?;
 
         let mut description = String::from("source=mozc-oss\n");
         description.push_str(&self.extra_description);
+        description.push_str(&pos_lines);
         Ok(SourceData {
             entries,
             num_classes,
@@ -245,6 +349,7 @@ impl DictionarySource for MozcSource {
             eos_id: bos_id,
             unknown_id,
             description,
+            class_flags,
         })
     }
 }

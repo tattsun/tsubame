@@ -5,6 +5,7 @@ pub mod accuracy;
 pub mod ipc;
 pub mod knbc;
 pub mod latency;
+pub mod learning;
 pub mod machine;
 pub mod neural;
 pub mod stats;

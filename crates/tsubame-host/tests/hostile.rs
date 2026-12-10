@@ -15,7 +15,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_ipc::proto::codec::{decode_reply, encode_request};
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
-    ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, Reply, Request, Setting, Want,
+    ErrorCode, MAX_FRAME_LEN, MAX_READING_BYTES, PROTOCOL_VERSION, Reply, Request, Setting, Want,
 };
 use tsubame_ipc::transport::Connection;
 
@@ -171,7 +171,13 @@ fn the_handshake_is_mandatory_and_happens_once() {
     );
     assert!(matches!(
         raw.reply(),
-        Some((1, Reply::HelloAck { version: 1, .. }))
+        Some((
+            1,
+            Reply::HelloAck {
+                version: PROTOCOL_VERSION,
+                ..
+            }
+        ))
     ));
     drop(raw);
 
@@ -244,6 +250,61 @@ fn unknown_requests_are_refused_without_closing() {
     // The connection still works.
     raw.request(9, &Request::Status);
     assert!(matches!(raw.reply(), Some((9, Reply::Status(_)))));
+    drop(raw);
+    assert_host_is_healthy(&fixture, &host);
+}
+
+#[test]
+fn requests_of_version_2_are_refused_on_a_version_1_connection() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    // `greeted` offers version 1 only, as a frontend built before version
+    // 2 does.
+    let mut raw = Raw::greeted(&fixture);
+
+    let later = [
+        Request::UndoCommit,
+        Request::Phrases { fixed: Vec::new() },
+        Request::PhraseCandidates {
+            fixed: Vec::new(),
+            count: 3,
+        },
+        Request::UserData,
+        Request::SetLearning { on: false },
+        Request::ClearLearning,
+        Request::RemoveEntry {
+            reading: "ねこ".to_string(),
+            word: "猫".to_string(),
+        },
+        Request::ListEntries { start: 0 },
+        Request::Configure(Setting::SecureInput(true)),
+    ];
+    for (i, request) in later.iter().enumerate() {
+        let seq = 10 + i as u32;
+        assert!(request.min_version() > 1);
+        raw.request(seq, request);
+        assert_eq!(
+            raw.reply(),
+            Some((seq, Reply::Error(ErrorCode::Unsupported)))
+        );
+    }
+
+    // Everything version 1 has still works, commits included.
+    raw.request(
+        40,
+        &Request::SetReading {
+            reading: "ねこ".to_string(),
+            want: Want::BEST,
+        },
+    );
+    assert!(matches!(raw.reply(), Some((40, Reply::Composition(_)))));
+    raw.request(
+        41,
+        &Request::Commit {
+            text: "猫".to_string(),
+        },
+    );
+    assert!(matches!(raw.reply(), Some((41, Reply::Ack { .. }))));
     drop(raw);
     assert_host_is_healthy(&fixture, &host);
 }

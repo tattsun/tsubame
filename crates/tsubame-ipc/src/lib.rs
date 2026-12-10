@@ -12,6 +12,9 @@
 //!   on Windows, Unix domain sockets on macOS and Linux) and the rules about
 //!   who may connect to whom. This is the only part with `unsafe` code, all
 //!   of it calls into the operating system. There is no network code.
+//! * [`store`]: files that only the user may read, for the host's user data
+//!   (the user dictionary and what was learned). It is here because it needs
+//!   the same operating-system checks as the transport.
 //! * [`client`]: what a frontend uses: calls with timeouts, prompt
 //!   detection of a dead host, delivery of pushed updates, and
 //!   [`client::Supervisor`], which reconnects and restarts the host in the
@@ -19,9 +22,10 @@
 //!
 //! The security model and its known gaps are in `docs/ipc-security.md`.
 
-// The exceptions are the operating-system calls in `transport`.
+// The exceptions are the operating-system calls in `transport` and `store`.
 #![deny(unsafe_code)]
 
 pub mod client;
 pub mod proto;
+pub mod store;
 pub mod transport;

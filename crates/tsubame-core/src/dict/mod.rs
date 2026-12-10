@@ -37,7 +37,14 @@
 //!   CONN  i16 × classes²     connection cost, row = right word's left id,
 //!                            column = left word's right id
 //!   META  UTF-8              free-form `key=value` lines describing the source
+//!   CLSF  u8 × classes       optional: what kind of word each class is
+//!                            (see [`class`]); absent in older files
 //! ```
+//!
+//! A reader ignores sections it does not know, so optional sections can be
+//! added without a new format version. `META` lines of the form
+//! `pos.<name>=<class id>` name the classes that user-dictionary parts of
+//! speech map to (see [`Dictionary::pos_class`]).
 //!
 //! The reading trie is stored in breadth-first order, so the children of a node
 //! occupy one contiguous id range and are sorted by label. Lexicon entries are
@@ -71,6 +78,22 @@ pub(crate) const TAG_ENTRY_SURFACES: [u8; 4] = *b"ESRF";
 pub(crate) const TAG_SURFACES: [u8; 4] = *b"SURF";
 pub(crate) const TAG_CONNECTION: [u8; 4] = *b"CONN";
 pub(crate) const TAG_META: [u8; 4] = *b"META";
+pub(crate) const TAG_CLASS_FLAGS: [u8; 4] = *b"CLSF";
+
+/// What kind of word a context class is, as far as phrase segmentation needs
+/// to know. Bits of [`Dictionary::class_flags`].
+pub mod class {
+    /// A word that attaches to the word before it and never starts a phrase
+    /// (文節): particles, auxiliaries, suffixes, closing punctuation.
+    pub const DEPENDENT: u8 = 0x01;
+    /// A word that the next word attaches to: prefixes, opening brackets.
+    pub const PREFIX: u8 = 0x02;
+    /// A numeral; numerals in a row form one phrase.
+    pub const NUMBER: u8 = 0x04;
+    /// A word of grammar rather than of content: particles and auxiliaries.
+    /// (Always [`DEPENDENT`] too.)
+    pub const FUNCTION: u8 = 0x08;
+}
 
 /// Id of the trie root.
 pub const TRIE_ROOT: u32 = 0;
@@ -149,6 +172,8 @@ pub struct Dictionary {
     surfaces: Range<usize>,
     connection: Range<usize>,
     meta: Range<usize>,
+    /// Empty if the file has no `CLSF` section.
+    class_flags: Range<usize>,
     num_classes: usize,
     num_entries: u32,
     num_nodes: u32,
@@ -266,30 +291,41 @@ impl Dictionary {
             _ => return invalid("section table does not fit in the file"),
         };
 
+        // `Ok(None)` if the file has no section with this tag.
+        let find_optional =
+            |tag: [u8; 4], expected_len: Option<u64>| -> Result<Option<Range<usize>>, DictError> {
+                let name = String::from_utf8_lossy(&tag).into_owned();
+                for i in 0..section_count {
+                    let at = HEADER_LEN + i * SECTION_ENTRY_LEN;
+                    if bytes[at..at + 4] != tag {
+                        continue;
+                    }
+                    let offset = header_u64(bytes, at + 8);
+                    let len = header_u64(bytes, at + 16);
+                    let end = offset.checked_add(len);
+                    match end {
+                        Some(end) if offset >= table_end as u64 && end <= bytes.len() as u64 => {}
+                        _ => return invalid(format!("section {name} lies outside the file")),
+                    }
+                    if let Some(expected) = expected_len
+                        && len != expected
+                    {
+                        return invalid(format!(
+                            "section {name} has {len} bytes, expected {expected}"
+                        ));
+                    }
+                    return Ok(Some(offset as usize..(offset + len) as usize));
+                }
+                Ok(None)
+            };
         let find = |tag: [u8; 4], expected_len: Option<u64>| -> Result<Range<usize>, DictError> {
-            let name = String::from_utf8_lossy(&tag).into_owned();
-            for i in 0..section_count {
-                let at = HEADER_LEN + i * SECTION_ENTRY_LEN;
-                if bytes[at..at + 4] != tag {
-                    continue;
-                }
-                let offset = header_u64(bytes, at + 8);
-                let len = header_u64(bytes, at + 16);
-                let end = offset.checked_add(len);
-                match end {
-                    Some(end) if offset >= table_end as u64 && end <= bytes.len() as u64 => {}
-                    _ => return invalid(format!("section {name} lies outside the file")),
-                }
-                if let Some(expected) = expected_len
-                    && len != expected
-                {
-                    return invalid(format!(
-                        "section {name} has {len} bytes, expected {expected}"
-                    ));
-                }
-                return Ok(offset as usize..(offset + len) as usize);
+            match find_optional(tag, expected_len)? {
+                Some(range) => Ok(range),
+                None => invalid(format!(
+                    "section {} is missing",
+                    String::from_utf8_lossy(&tag)
+                )),
             }
-            invalid(format!("section {name} is missing"))
         };
 
         if num_nodes == 0 {
@@ -310,6 +346,7 @@ impl Dictionary {
         let surfaces = find(TAG_SURFACES, None)?;
         let connection = find(TAG_CONNECTION, Some(classes * classes * 2))?;
         let meta = find(TAG_META, None)?;
+        let class_flags = find_optional(TAG_CLASS_FLAGS, Some(classes))?.unwrap_or(0..0);
 
         for (name, id) in [
             ("BOS", bos_right_id),
@@ -331,6 +368,7 @@ impl Dictionary {
             surfaces,
             connection,
             meta,
+            class_flags,
             num_classes,
             num_entries,
             num_nodes,
@@ -467,6 +505,35 @@ impl Dictionary {
         std::str::from_utf8(&self.backing.bytes()[self.meta.clone()]).unwrap_or("")
     }
 
+    /// What kind of word class `id` is: bits of [`class`]. Zero (an ordinary
+    /// independent word) for every class if the dictionary does not say.
+    #[inline]
+    pub fn class_flags(&self, id: u16) -> u8 {
+        self.section(&self.class_flags)
+            .get(usize::from(id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Whether the dictionary records what kind of word each class is.
+    pub fn has_class_flags(&self) -> bool {
+        !self.class_flags.is_empty()
+    }
+
+    /// The class a user-dictionary part of speech maps to: the value of the
+    /// metadata line `pos.<name>=<id>`, if the dictionary has one and the id
+    /// is valid.
+    pub fn pos_class(&self, name: &str) -> Option<u16> {
+        self.metadata().lines().find_map(|line| {
+            let (key, value) = line.strip_prefix("pos.")?.split_once('=')?;
+            if key != name {
+                return None;
+            }
+            let id: u16 = value.parse().ok()?;
+            (usize::from(id) < self.num_classes).then_some(id)
+        })
+    }
+
     /// Sizes of the sections, for `dict info`.
     pub fn section_sizes(&self) -> Vec<(&'static str, usize)> {
         vec![
@@ -478,6 +545,7 @@ impl Dictionary {
             ("surfaces", self.surfaces.len()),
             ("connection matrix", self.connection.len()),
             ("metadata", self.meta.len()),
+            ("class kinds", self.class_flags.len()),
         ]
     }
 

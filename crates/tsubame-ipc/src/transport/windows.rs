@@ -398,6 +398,12 @@ fn own_identity() -> io::Result<Identity> {
     Ok(OWN.get_or_init(|| identity).clone())
 }
 
+/// The user this process runs as: the SID in binary form and as a string.
+pub(crate) fn own_sid() -> io::Result<(Vec<u8>, String)> {
+    let own = own_identity()?;
+    Ok((own.sid, own.sid_string))
+}
+
 /// Refuses processes that must not use a host at all.
 fn usable_identity() -> Result<Identity, TransportError> {
     let own = own_identity()?;
@@ -473,10 +479,10 @@ fn pipe_sddl(own: &Identity) -> String {
 
 /// A self-relative security descriptor copied into memory this crate owns.
 #[derive(Debug)]
-struct SecurityDescriptor(Vec<u64>);
+pub(crate) struct SecurityDescriptor(Vec<u64>);
 
 impl SecurityDescriptor {
-    fn from_sddl(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         let sddl = wide(sddl);
         let mut descriptor: *mut c_void = ptr::null_mut();
         let mut size = 0u32;
@@ -508,7 +514,12 @@ impl SecurityDescriptor {
         Ok(SecurityDescriptor(copy))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    /// The descriptor, for APIs that read one.
+    pub(crate) fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr().cast_mut().cast()
+    }
+
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0.as_ptr().cast_mut().cast(),

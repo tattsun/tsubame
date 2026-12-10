@@ -8,7 +8,10 @@
 //! * one keystroke: a romaji key through the composer and an incremental
 //!   conversion, which is what a frontend does while the user types;
 //! * producing 10 candidates for a reading that is already typed;
-//! * re-searching under a prefix constraint, as the neural lane will ask for.
+//! * re-searching under a prefix constraint, as the neural lane will ask for;
+//! * the first two again with the user's data in the way: a user dictionary
+//!   and learned preferences that touch every reading of the benchmark, and
+//!   what a commit costs when the session learns from it.
 //!
 //! Readings come from AJIMEE-Bench so that lengths and vocabulary are those of
 //! real sentences rather than synthetic strings.
@@ -17,9 +20,11 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::stats::Rng;
 use super::{Item, machine};
+use tsubame_core::kana::{is_hiragana, to_katakana};
 use tsubame_core::romaji::kana_to_romaji;
-use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
+use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session, UserData, UserEntry};
 
 /// Upper bounds (inclusive, in kana) of the reading-length buckets.
 pub const BUCKETS: [(usize, &str); 5] = [
@@ -227,17 +232,7 @@ pub fn run(
         session.convert(&Request::new(&item.reading).n_best(10));
     }
 
-    let mut full = new_buckets();
-    for _ in 0..rounds {
-        for item in items {
-            session.clear();
-            let started = Instant::now();
-            let result = session.convert(&Request::new(&item.reading));
-            let elapsed = started.elapsed();
-            std::hint::black_box(result);
-            full[bucket_of(item.reading.chars().count())].add(elapsed);
-        }
-    }
+    let mut full = full_conversions(&mut session, items, rounds);
     let full_p95 = print_table(
         "full conversion, best candidate (nothing reused from earlier calls)",
         "kana",
@@ -249,22 +244,7 @@ pub fn run(
         .iter()
         .map(|item| kana_to_romaji(&table, &item.reading))
         .collect();
-    let mut keystrokes = new_buckets();
-    for _ in 0..rounds.div_ceil(4) {
-        for keys in &typed {
-            session.clear();
-            let mut composer = Composer::with_table(Arc::clone(&table));
-            for key in keys.chars() {
-                let started = Instant::now();
-                composer.push(key);
-                let reading = composer.reading();
-                let result = session.convert(&Request::new(&reading));
-                let elapsed = started.elapsed();
-                std::hint::black_box(result);
-                keystrokes[bucket_of(reading.chars().count())].add(elapsed);
-            }
-        }
-    }
+    let mut keystrokes = keystrokes(&mut session, &table, &typed, rounds);
     let key_p95 = print_table(
         "one keystroke: romaji key -> composer -> incremental conversion, best candidate",
         "kana so far",
@@ -306,6 +286,8 @@ pub fn run(
         &mut constrained,
     );
 
+    with_user_data(&dict, items, &table, &typed, rounds, full_p95, key_p95);
+
     println!(
         "\ngoal: p95 under {} for readings of up to {TARGET_MAX_KANA} kana",
         format_ns(TARGET.as_nanos() as u64)
@@ -322,6 +304,193 @@ pub fn run(
         );
     }
     Ok(())
+}
+
+/// Times a conversion of each reading from scratch, `rounds` times.
+fn full_conversions(session: &mut Session, items: &[Item], rounds: usize) -> Vec<Samples> {
+    let mut full = new_buckets();
+    for _ in 0..rounds {
+        for item in items {
+            session.clear();
+            let started = Instant::now();
+            let result = session.convert(&Request::new(&item.reading));
+            let elapsed = started.elapsed();
+            std::hint::black_box(result);
+            full[bucket_of(item.reading.chars().count())].add(elapsed);
+        }
+    }
+    full
+}
+
+/// Times every keystroke of typing each reading.
+fn keystrokes(
+    session: &mut Session,
+    table: &Arc<RomajiTable>,
+    typed: &[String],
+    rounds: usize,
+) -> Vec<Samples> {
+    let mut keystrokes = new_buckets();
+    for _ in 0..rounds.div_ceil(4) {
+        for keys in typed {
+            session.clear();
+            let mut composer = Composer::with_table(Arc::clone(table));
+            for key in keys.chars() {
+                let started = Instant::now();
+                composer.push(key);
+                let reading = composer.reading();
+                let result = session.convert(&Request::new(&reading));
+                let elapsed = started.elapsed();
+                std::hint::black_box(result);
+                keystrokes[bucket_of(reading.chars().count())].add(elapsed);
+            }
+        }
+    }
+    keystrokes
+}
+
+/// The p95 over the buckets the latency goal covers.
+fn target_p95(buckets: &[Samples]) -> u64 {
+    let mut target = Samples::default();
+    for (index, samples) in buckets.iter().enumerate() {
+        if BUCKETS[index].0 <= TARGET_MAX_KANA {
+            target.extend(samples);
+        }
+    }
+    target.sort();
+    target.percentile(95.0)
+}
+
+/// Most entries of the synthetic user dictionary.
+const USER_ENTRIES: usize = 10_000;
+
+/// A user dictionary made to be in the way: its readings are pieces of the
+/// benchmark's own readings, so that conversions meet its words at many
+/// positions. (A real one mostly holds readings that rarely come up.) It is
+/// filled up to [`USER_ENTRIES`] with made-up readings, for its size.
+fn synthetic_entries(items: &[Item]) -> Vec<UserEntry> {
+    let mut entries = Vec::new();
+    for item in items {
+        let chars: Vec<char> = item.reading.chars().collect();
+        for start in (0..chars.len()).step_by(4) {
+            let Some(piece) = chars.get(start..start + 3) else {
+                break;
+            };
+            if entries.len() >= USER_ENTRIES || !piece.iter().copied().all(is_hiragana) {
+                continue;
+            }
+            let reading: String = piece.iter().collect();
+            if let Ok(entry) = UserEntry::new(&reading, &to_katakana(&reading), "名詞") {
+                entries.push(entry);
+            }
+        }
+    }
+    let mut rng = Rng::new(0x75_73_65_72);
+    while entries.len() < USER_ENTRIES {
+        let reading: String = (0..5)
+            .filter_map(|_| char::from_u32(0x3042 + rng.below(0x3093 - 0x3042) as u32))
+            .collect();
+        if let Ok(entry) = UserEntry::new(&reading, &to_katakana(&reading), "名詞") {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+/// The same measurements with the user's data loaded, and commits.
+fn with_user_data(
+    dict: &Arc<Dictionary>,
+    items: &[Item],
+    table: &Arc<RomajiTable>,
+    typed: &[String],
+    rounds: usize,
+    plain_full_p95: u64,
+    plain_key_p95: u64,
+) {
+    // What the host gives every session, before the user has added or
+    // taught anything.
+    let empty = UserData::new(Arc::clone(dict));
+    let mut session = Session::with_user_data(Arc::clone(&empty));
+    let empty_full_p95 = target_p95(&full_conversions(&mut session, items, rounds));
+    let empty_key_p95 = target_p95(&keystrokes(&mut session, table, typed, rounds));
+
+    let user = UserData::new(Arc::clone(dict));
+    let (mut entries, mut pieces) = (0usize, 0usize);
+    for entry in synthetic_entries(items) {
+        let known = items
+            .iter()
+            .any(|item| item.reading.contains(&entry.reading));
+        if user.add_entry(entry).unwrap_or(false) {
+            entries += 1;
+            pieces += usize::from(known);
+        }
+    }
+    // Every reading of the benchmark corrected once: the second candidate
+    // is committed, as a user who wanted it would.
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    for item in items {
+        session.clear();
+        session.set_reading(&item.reading);
+        if let Some(other) = session.candidates(2).into_iter().nth(1) {
+            session.commit(&other.text);
+        }
+    }
+    println!(
+        "\nwith the user's data: {entries} user dictionary entries ({pieces} of them pieces of \
+         these readings),\n{} learned reading-spelling pairs (every reading was corrected once)",
+        user.lesson_count()
+    );
+
+    let mut full = full_conversions(&mut session, items, rounds);
+    let full_p95 = print_table("full conversion, best candidate", "kana", &mut full);
+    let mut keys = keystrokes(&mut session, table, typed, rounds);
+    let key_p95 = print_table("one keystroke", "kana so far", &mut keys);
+
+    // Commits, which is where learning happens: of the first candidate
+    // (nothing to learn, the usual case) and of another one.
+    let mut first = Samples::default();
+    let mut other = Samples::default();
+    for _ in 0..rounds.div_ceil(4) {
+        for item in items {
+            session.clear();
+            session.set_reading(&item.reading);
+            let candidates = session.candidates(2);
+            let Some(best) = candidates.first() else {
+                continue;
+            };
+            let started = Instant::now();
+            session.commit(&best.text);
+            first.add(started.elapsed());
+            let Some(second) = candidates.get(1) else {
+                continue;
+            };
+            session.clear();
+            session.set_reading(&item.reading);
+            let started = Instant::now();
+            session.commit(&second.text);
+            other.add(started.elapsed());
+        }
+    }
+    println!("\ncommit of a whole reading (the session learns from it; no disk access)");
+    print_header("committed");
+    print_row("first", &mut first);
+    print_row("another", &mut other);
+
+    println!("\nwhat the user's data costs, p95 for readings of up to {TARGET_MAX_KANA} kana");
+    println!(
+        "  {:<18} {:>14} {:>14} {:>14}",
+        "", "no user data", "empty", "as above"
+    );
+    for (name, plain, empty, loaded) in [
+        ("full conversion", plain_full_p95, empty_full_p95, full_p95),
+        ("one keystroke", plain_key_p95, empty_key_p95, key_p95),
+    ] {
+        println!(
+            "  {name:<18} {:>14} {:>14} {:>14}",
+            format_ns(plain),
+            format_ns(empty),
+            format_ns(loaded)
+        );
+    }
 }
 
 /// Wall time of whole `tsubame convert` processes.

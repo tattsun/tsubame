@@ -92,7 +92,19 @@ pub(crate) struct NBest<'a> {
 }
 
 impl<'a> NBest<'a> {
+    /// Paths over the whole reading.
     pub fn new(dict: &'a Dictionary, tableau: &'a Tableau) -> Self {
+        Self::ending_at(dict, tableau, tableau.final_state(), dict.eos_left_id())
+    }
+
+    /// Paths from the start of the reading to `state`, ranked as if a word
+    /// with left id `next_left_id` followed.
+    pub fn ending_at(
+        dict: &'a Dictionary,
+        tableau: &'a Tableau,
+        state: Option<usize>,
+        next_left_id: u16,
+    ) -> Self {
         let mut search = NBest {
             dict,
             tableau,
@@ -101,8 +113,8 @@ impl<'a> NBest<'a> {
             rankings: HashMap::new(),
             sequence: 0,
         };
-        if let Some(state) = tableau.final_state() {
-            search.push(0, NO_PARENT, state as u32, dict.eos_left_id(), 0);
+        if let Some(state) = state {
+            search.push(0, NO_PARENT, state as u32, next_left_id, 0);
         }
         search
     }

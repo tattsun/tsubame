@@ -82,6 +82,8 @@ pub(crate) fn dictionary() -> Arc<Dictionary> {
         eos_id: BOS,
         unknown_id: UNKNOWN,
         description: "source=test\n".to_string(),
+        // Nothing here depends on what kind of word a class is.
+        class_flags: Vec::new(),
     };
     let (bytes, _) = compile(source).expect("the test dictionary compiles");
     Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"))

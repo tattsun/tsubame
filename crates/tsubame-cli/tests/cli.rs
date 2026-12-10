@@ -250,6 +250,9 @@ fn runs_the_benchmarks() {
         "one keystroke",
         "10 candidates",
         "prefix constraint",
+        "with the user's data: 10000 user dictionary entries",
+        "commit of a whole reading",
+        "what the user's data costs",
         "p95",
         "goal: p95 under 2.00 ms",
     ] {
@@ -465,4 +468,246 @@ fn times_keystrokes_through_the_engine_host() {
         "/nonexistent/host",
     ]);
     assert!(!missing.status.success());
+}
+
+#[test]
+fn simulates_users_who_correct_the_converter() {
+    let ws = Workspace::new("learning");
+    // Two authors. The first writes ネコ, which the converter gets wrong
+    // until it has been corrected once; the second writes 猫, and must not
+    // be served the first one's habits.
+    let items = ws.dir.join("authors.json");
+    let item = |index: usize, author: &str, context: &str, reading: &str, expected: &str| {
+        format!(
+            "{{\"index\": \"{index}\", \"context_text\": \"{context}\", \"input\": \"{reading}\", \
+             \"expected_output\": [\"{expected}\"], \"cluster\": \"{author}\"}}"
+        )
+    };
+    let lines = [
+        item(1, "a", "", "ネコガサカナヲタベル", "ネコが魚を食べる"),
+        item(2, "b", "", "ネコガサカナヲタベル", "猫が魚を食べる"),
+        item(3, "a", "ネコが魚を食べる", "ネコ", "ネコ"),
+        item(4, "a", "ネコ", "ネコガサカナヲタベル", "ネコが魚を食べる"),
+        item(5, "b", "猫が魚を食べる", "ネコ", "猫"),
+    ];
+    std::fs::write(&items, format!("[{}]", lines.join(",\n"))).unwrap();
+    let items = items.to_string_lossy().into_owned();
+    let dump = ws.dir.join("learning.tsv");
+
+    let report = stdout(&tsubame(&[
+        "bench",
+        "learning",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &items,
+        "--dump",
+        dump.to_str().unwrap(),
+        "--fail-under-gain",
+        "40",
+    ]));
+    assert!(
+        report.contains("items 5, simulated users 2 (largest 3 sentences)"),
+        "{report}"
+    );
+    let row = |name: &str| -> Vec<String> {
+        report
+            .lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("no row {name}: {report}"))[name.len()..]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(row("no learning (baseline)")[..2], ["40.0%", "(2/5)"]);
+    assert_eq!(row("class of the committed word")[..2], ["40.0%", "(2/5)"]);
+    // Fixed: the first author's second and third sentence. Broken: none.
+    assert_eq!(
+        row("learning + class")[..5],
+        ["80.0%", "(4/5)", "2", "0", "+40.00"]
+    );
+    assert!(
+        report.contains("commits: 5 of 5 are a conversion"),
+        "{report}"
+    );
+    let dumped = std::fs::read_to_string(&dump).unwrap();
+    assert!(dumped.contains("\n3\t1\t0\t1\tネコ\tネコ\n"), "{dumped}");
+    assert!(dumped.contains("\n5\t1\t1\t1\t猫\t猫\n"), "{dumped}");
+
+    // As one user, the two authors' habits fight each other.
+    let report = stdout(&tsubame(&[
+        "bench",
+        "learning",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &items,
+        "--as-one-user",
+    ]));
+    assert!(
+        report.contains("simulated users 1 (largest 5 sentences)"),
+        "{report}"
+    );
+
+    // The floor is a floor.
+    let output = tsubame(&[
+        "bench",
+        "learning",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &items,
+        "--fail-under-gain",
+        "40.5",
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("below the required +40.50"));
+    // Items that do not say who wrote them are not silently one user's.
+    let output = tsubame(&["bench", "learning", "--dict", &ws.dict, "--data", &ws.items]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--as-one-user"));
+
+    let report = stdout(&tsubame(&[
+        "bench", "context", "--dict", &ws.dict, "--data", &items,
+    ]));
+    assert!(report.contains("tsubame context benchmark"), "{report}");
+}
+
+/// A host process that is killed when the test ends, however it ends.
+struct HostProcess(std::process::Child);
+
+impl Drop for HostProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
+    let host = Path::new(env!("CARGO_BIN_EXE_tsubame"))
+        .with_file_name(format!("tsubame-host{}", std::env::consts::EXE_SUFFIX));
+    if !host.is_file() {
+        eprintln!("SKIPPED: tsubame-host is not built (run the tests of the whole workspace)");
+        return;
+    }
+    let ws = Workspace::new("userdict");
+    let instance = format!("cli{}", std::process::id());
+    let runtime = ws.dir.to_string_lossy().into_owned();
+    let user_dir = ws.dir.join("user");
+    let endpoint = ["--instance", instance.as_str(), "--runtime-dir", &runtime];
+    let run = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend_from_slice(&endpoint);
+        tsubame(&all)
+    };
+
+    // An export as Google Japanese Input writes it, with what such files
+    // have in practice: a comment, an empty line, a verb, a name tsubame
+    // does not know, and a line that is not an entry.
+    let export = ws.dir.join("export.txt");
+    std::fs::write(
+        &export,
+        "# comment\n\
+         つばめ\t燕\t名詞\t鳥\n\
+         \n\
+         ねこ\tネコ\t抑制単語\t\n\
+         はしる\t走る\t動詞ラ行五段\t\n\
+         ほげ\tホゲ\t謎の品詞\t\n\
+         no tab here\n",
+    )
+    .unwrap();
+    let export = export.to_string_lossy().into_owned();
+
+    // Without a host: the file can be looked at, nothing else.
+    let report = stdout(&run(&["userdict", "import", &export, "--dry-run"]));
+    assert!(report.contains(": 4 entries"), "{report}");
+    assert!(report.contains("1 lines are not entries"), "{report}");
+    assert!(report.contains("(line 7)"), "{report}");
+    assert!(report.contains("1 verbs and adjectives"), "{report}");
+    assert!(report.contains("1  謎の品詞"), "{report}");
+    assert!(report.contains("nothing was changed"), "{report}");
+    let output = run(&["userdict", "import", &export]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not running"));
+
+    let _host = HostProcess(
+        Command::new(&host)
+            .arg("serve")
+            .args(endpoint)
+            .args(["--dict", &ws.dict, "--quiet", "--user-data-dir"])
+            .arg(&user_dir)
+            .env_remove("TSUBAME_DICT")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("the host starts"),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let output = run(&["learning", "status"]);
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(text.contains("learning            on"), "{text}");
+            assert!(text.contains("dictionary entries  0"), "{text}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the host did not come up: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let report = stdout(&run(&["userdict", "import", &export]));
+    assert!(report.contains("added 4, already there 0"), "{report}");
+    // Importing the same file again changes nothing.
+    let report = stdout(&run(&["userdict", "import", &export]));
+    assert!(report.contains("added 0, already there 4"), "{report}");
+
+    assert_eq!(
+        stdout(&run(&["userdict", "add", "さかな", "鮭", "--comment", "x"])).trim(),
+        "added"
+    );
+    assert_eq!(
+        stdout(&run(&["userdict", "add", "サカナ", "鮭", "--comment=x"])).trim(),
+        "already there"
+    );
+    let listed = stdout(&run(&["userdict", "list"]));
+    assert_eq!(
+        listed,
+        "つばめ\t燕\t名詞\t鳥\n\
+         ねこ\tネコ\t抑制単語\t\n\
+         はしる\t走る\t動詞ラ行五段\t\n\
+         ほげ\tホゲ\t謎の品詞\t\n\
+         さかな\t鮭\t名詞\tx\n"
+    );
+    assert_eq!(
+        stdout(&run(&["userdict", "remove", "ほげ", "ホゲ"])).trim(),
+        "removed 1"
+    );
+    assert!(
+        !run(&["userdict", "remove", "ほげ", "ホゲ"])
+            .status
+            .success()
+    );
+    assert!(!run(&["userdict", "add", "よみだけ"]).status.success());
+    assert!(!run(&["userdict", "frobnicate"]).status.success());
+
+    // The host saves by itself, into the directory it was given.
+    let saved = user_dir.join("user-dictionary.tsv");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !std::fs::read_to_string(&saved)
+        .is_ok_and(|text| text.contains("鮭") && !text.contains("ホゲ"))
+    {
+        assert!(std::time::Instant::now() < deadline, "nothing was saved");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    assert!(stdout(&run(&["learning", "off"])).contains("learning is off"));
+    assert!(stdout(&run(&["learning", "status"])).contains("learning            off"));
+    assert!(stdout(&run(&["learning", "on"])).contains("learning is on"));
+    assert!(stdout(&run(&["learning", "clear"])).contains("forgot 0 learned"));
+    assert!(!run(&["learning"]).status.success());
+    assert!(!run(&["learning", "status", "extra"]).status.success());
 }

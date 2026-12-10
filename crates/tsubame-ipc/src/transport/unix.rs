@@ -70,11 +70,15 @@ pub(super) fn check_peer(own: &Identity, peer: &Identity) -> Result<(), &'static
     Ok(())
 }
 
-fn own_identity() -> io::Result<Identity> {
+/// The effective user id of this process.
+pub(crate) fn effective_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::geteuid() };
+    unsafe { libc::geteuid() }
+}
+
+fn own_identity() -> io::Result<Identity> {
     Ok(Identity {
-        uid,
+        uid: effective_uid(),
         session: own_session()?,
         pid: Some(std::process::id()),
     })

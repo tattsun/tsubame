@@ -5,20 +5,49 @@
 //! work that is cheapest to reuse between keystrokes, because appending a
 //! character can only add words that *end* at the new character.
 
+use std::sync::Arc;
+
 use crate::dict::{Dictionary, TRIE_ROOT};
 use crate::kana::char_to_katakana;
+use crate::user::index::{OVERLAY_ROOT, Overlay};
 
 /// Word ids below this value are dictionary entry ids.
 pub(crate) const EXTRA_BASE: u32 = 0x4000_0000;
 /// Word ids from [`EXTRA_BASE`] up to this value are indices into
-/// [`Lattice::extra`]; ids from this value on are the fallback words below.
+/// [`Lattice::extra`]; the ids from this value on are the fallback words
+/// below, the user's words ([`USER_BASE`]) and [`BOS_WORD`].
 pub(crate) const UNKNOWN_BASE: u32 = 0x8000_0000;
 /// The input character itself, as a word the dictionary does not know.
 pub(crate) const UNKNOWN_IDENTITY: u32 = UNKNOWN_BASE;
 /// The input character in katakana.
 pub(crate) const UNKNOWN_KATAKANA: u32 = UNKNOWN_BASE + 1;
+/// Word ids from here up to [`BOS_WORD`] are words of the user's own (the
+/// user dictionary, learned words): index `id - USER_BASE` into
+/// [`Lattice::user_words`].
+pub(crate) const USER_BASE: u32 = UNKNOWN_BASE + 0x100;
 /// The beginning-of-sentence pseudo word.
 pub(crate) const BOS_WORD: u32 = u32::MAX;
+
+/// A cost change that removes a word from the lattice (a suppressed word).
+pub(crate) const SUPPRESS: i32 = i32::MAX;
+
+/// Whether `word` is an input character passed through because no
+/// dictionary has a word there.
+#[inline]
+pub(crate) fn is_fallback(word: u32) -> bool {
+    (UNKNOWN_BASE..USER_BASE).contains(&word)
+}
+
+/// A word that is not in the system dictionary: an entry of the user
+/// dictionary or a word learned from what the user committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserWord {
+    pub left_id: u16,
+    pub right_id: u16,
+    /// Word cost, with what was learned about the word already applied.
+    pub cost: i32,
+    pub surface: Arc<str>,
+}
 
 /// Word cost of an unknown single character kept as typed.
 ///
@@ -35,10 +64,14 @@ pub(crate) const UNKNOWN_KATAKANA_COST: i32 = 16000;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Span {
     pub start: u32,
-    /// First word id; dictionary entries `first..first + count`, or one of the
-    /// `UNKNOWN_*` ids with `count == 1`.
+    /// First word id; dictionary entries `first..first + count`, one of the
+    /// `UNKNOWN_*` ids with `count == 1`, or the user's words
+    /// `first..first + count` from [`USER_BASE`] up.
     pub first: u32,
     pub count: u32,
+    /// For dictionary entries with learned cost changes: one more than the
+    /// index of their list in [`Lattice::adjusts`]. Zero for none.
+    pub adjust: u32,
 }
 
 /// A word that is in this lattice only: added for the current reading by
@@ -66,6 +99,16 @@ pub(crate) struct Lattice {
     cursors: Vec<Vec<u32>>,
     /// `ends[q]` lists the spans ending at position `q` (`ends[0]` is empty).
     pub ends: Vec<Vec<Span>>,
+    /// Like `cursors`, for the trie of the user's own readings.
+    overlay_cursors: Vec<Vec<u32>>,
+    /// The user's words that match somewhere, copied in when they matched:
+    /// the lattice stays valid whatever happens to the user's data later.
+    pub user_words: Vec<UserWord>,
+    /// Learned cost changes of dictionary entries, as (entry id, change)
+    /// lists sorted by entry id; see [`Span::adjust`].
+    adjusts: Vec<Arc<[(u32, i32)]>>,
+    /// `marks[p]`: lengths of `user_words` and `adjusts` after `p` characters.
+    marks: Vec<(u32, u32)>,
 }
 
 impl Lattice {
@@ -75,6 +118,10 @@ impl Lattice {
             extra: Vec::new(),
             cursors: Vec::new(),
             ends: vec![Vec::new()],
+            overlay_cursors: Vec::new(),
+            user_words: Vec::new(),
+            adjusts: Vec::new(),
+            marks: vec![(0, 0)],
         }
     }
 
@@ -82,11 +129,29 @@ impl Lattice {
         self.chars.len()
     }
 
-    /// Appends one character and records every word that ends at it.
-    pub fn push(&mut self, dict: &Dictionary, ch: char) {
+    /// The learned cost changes of a span's dictionary entries (usually
+    /// none).
+    #[inline]
+    pub fn adjusts_of(&self, span: &Span) -> &[(u32, i32)] {
+        match span.adjust {
+            0 => &[],
+            n => &self.adjusts[n as usize - 1],
+        }
+    }
+
+    /// The user's word with id `word`.
+    #[inline]
+    pub fn user_word(&self, word: u32) -> &UserWord {
+        &self.user_words[(word - USER_BASE) as usize]
+    }
+
+    /// Appends one character and records every word that ends at it:
+    /// dictionary words, and the user's own from `overlay` if there is one.
+    pub fn push(&mut self, dict: &Dictionary, overlay: Option<&Overlay>, ch: char) {
         let old_len = self.chars.len();
         self.chars.push(ch);
         self.cursors.push(Vec::new());
+        self.overlay_cursors.push(Vec::new());
         let mut spans = Vec::new();
 
         // Only starts within the longest reading's length can still be alive.
@@ -108,7 +173,46 @@ impl Lattice {
                     start: start as u32,
                     first: entries.start,
                     count: entries.end - entries.start,
+                    adjust: 0,
                 });
+            }
+        }
+
+        if let Some(overlay) = overlay.filter(|overlay| !overlay.is_empty()) {
+            let dictionary_spans = spans.len();
+            let window_start = old_len.saturating_sub(overlay.max_key_chars());
+            for (start, path) in self
+                .overlay_cursors
+                .iter_mut()
+                .enumerate()
+                .skip(window_start)
+            {
+                if path.len() != old_len - start {
+                    continue;
+                }
+                let node = path.last().copied().unwrap_or(OVERLAY_ROOT);
+                let Some(next) = overlay.child(node, ch) else {
+                    continue;
+                };
+                path.push(next);
+                let found = overlay.node(next);
+                if !found.adjusts.is_empty()
+                    && let Some(span) = spans[..dictionary_spans]
+                        .iter_mut()
+                        .find(|span| span.start as usize == start)
+                {
+                    self.adjusts.push(Arc::clone(&found.adjusts));
+                    span.adjust = self.adjusts.len() as u32;
+                }
+                if !found.words.is_empty() {
+                    spans.push(Span {
+                        start: start as u32,
+                        first: USER_BASE + self.user_words.len() as u32,
+                        count: found.words.len() as u32,
+                        adjust: 0,
+                    });
+                    self.user_words.extend(found.words.iter().cloned());
+                }
             }
         }
 
@@ -118,15 +222,19 @@ impl Lattice {
             start: old_len as u32,
             first: UNKNOWN_IDENTITY,
             count: 1,
+            adjust: 0,
         });
         if char_to_katakana(ch) != ch {
             spans.push(Span {
                 start: old_len as u32,
                 first: UNKNOWN_KATAKANA,
                 count: 1,
+                adjust: 0,
             });
         }
         self.ends.push(spans);
+        self.marks
+            .push((self.user_words.len() as u32, self.adjusts.len() as u32));
     }
 
     /// Adds a word over `start..end` and returns false if the span is not
@@ -146,10 +254,28 @@ impl Lattice {
                 start: word.start,
                 first: id,
                 count: 1,
+                adjust: 0,
             });
             self.extra.push(word);
         }
         true
+    }
+
+    /// The added words that lie within the first `len` characters and are
+    /// still part of the lattice, in the order they were added.
+    pub fn extras_within(&self, len: usize) -> Vec<ExtraWord> {
+        let mut ids: Vec<u32> = self
+            .ends
+            .iter()
+            .take(len + 1)
+            .flatten()
+            .filter(|span| (EXTRA_BASE..UNKNOWN_BASE).contains(&span.first))
+            .map(|span| span.first)
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|id| self.extra[(id - EXTRA_BASE) as usize].clone())
+            .collect()
     }
 
     /// Drops everything after the first `len` characters.
@@ -166,6 +292,14 @@ impl Lattice {
         for (start, path) in self.cursors.iter_mut().enumerate() {
             path.truncate(len - start);
         }
+        self.overlay_cursors.truncate(len);
+        for (start, path) in self.overlay_cursors.iter_mut().enumerate() {
+            path.truncate(len - start);
+        }
+        self.marks.truncate(len + 1);
+        let (user_words, adjusts) = self.marks[len];
+        self.user_words.truncate(user_words as usize);
+        self.adjusts.truncate(adjusts as usize);
     }
 
     /// Surface of an unknown word ending at position `end`.

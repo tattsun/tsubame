@@ -1,0 +1,267 @@
+# Learning from commits
+
+When the user commits a conversion other than the one tsubame put first,
+tsubame prefers it the next time. This document says what exactly is
+remembered, why that and not something richer, how it was measured, and
+where it falls short. Where the data lives and how to delete it is in
+[user-data.md](user-data.md).
+
+The code is `crates/tsubame-core/src/user/` (the data) and
+`Session::commit` in `crates/tsubame-core/src/convert/mod.rs` (the
+learning step).
+
+## The model
+
+**What is remembered** is one number per *(reading, spelling)* pair: a
+change to the cost of every word with that reading and that spelling,
+whatever its word class. Negative means preferred. `とき → とき: -900` and
+`とき → 時: +900` together say "this user writes とき in kana". Nothing else
+is kept: no sentences, no neighbouring words, no times.
+
+**When it changes.** A commit is compared with what the converter would
+have put first for the same reading.
+
+* Same text: nothing is learned. Agreeing with the converter teaches it
+  nothing, so ordinary typing does not move any number.
+* Different text: the two are compared as paths through the lattice. The
+  words only the committed text has are made cheaper, the words only the
+  converter's choice has are made dearer, by one step sized so that the
+  committed text now wins by a margin (500 cost units; costs are about
+  `-500 · ln(probability)`). This is a passive-aggressive update: the
+  smallest change that would have made the converter right. The step is
+  repeated against the new first choice, at most four times, until the
+  committed text comes first.
+* A text that is not a conversion of the reading at all (the frontend
+  committed raw keys, say) teaches nothing.
+
+**Words the dictionary lacks.** A stretch of the committed text that the
+dictionaries can only spell character by character in kana (a katakana word
+they do not have) is first added as a *learned word*, so that the lesson is
+about that word and not about single kana. The same happens to a word that
+was added to the reading by the neural lane (`Session::add_word`) and then
+committed. Learned words have the class of unknown words and a fixed cost.
+They are stored with the lessons, and dropped when they have not been used
+for four half-lives (below).
+
+**What carries no lesson.** Particles and auxiliaries written in kana (`は`,
+`の`, `です`): they are in nearly every sentence, and one correction in which
+`は` lost to `歯` must not make every later `は` dearer. The word chosen
+instead still carries its half. Single characters the dictionaries only pass
+through (digits, symbols) carry none either.
+
+**Decay.** Time is counted in commits, not on a clock. A lesson loses half
+its weight every 20,000 commits *since it was last used*; committing any
+word with that reading renews every lesson about the reading. A preference
+in daily use never fades; a one-off choice does, and is dropped when it no
+longer matters.
+
+**Size.** At most 20,000 pairs. Beyond that the weakest (after decay) are
+dropped. A lesson is two short strings and two numbers, so the file is
+about a megabyte at the limit.
+
+**Undo.** A commit's changes are kept as a list until the next commit, and
+`Session::undo_commit` (`UNDO_COMMIT` in the protocol) takes them back
+exactly. A frontend sends it when the user deletes or retypes what they
+have just committed.
+
+**Off, and clear.** With learning switched off nothing is learned *and*
+nothing learned is applied: conversions are those of the system and user
+dictionaries alone. What was learned is kept until it is cleared, and
+clearing forgets everything, in memory and on disk. In a secure-input
+context (a password field) nothing is learned and the commit leaves no
+trace; see [user-data.md](user-data.md).
+
+**Cost.** Lessons live in a small trie of readings next to the system
+dictionary's; building the lattice walks both. A commit that agrees with
+the converter costs one extra search for the committed text; one that
+teaches costs a few. None of it touches the disk: a separate thread writes
+the file. [The README](../README.md#latency-with-the-users-data) has the
+numbers.
+
+## Why this model
+
+**Per word, not per sentence.** Remembering whole conversions (reading of
+the sentence → text) is exact and never wrong, but a sentence is rarely
+typed twice: of the 2,167 dev sentences, 16 have a reading their author had
+typed before.
+
+**Without neighbouring context.** Most of what a converter gets "wrong" is
+a consistent personal spelling of a common word (an estimated 59% of the
+failures in a labelled sample; see
+[evaluation.md](evaluation.md#what-it-gets-wrong-dev-1160-failures); the
+labelling was done by an AI model in one pass and not checked by a person,
+so that share is indicative). Such a preference recurs in sentences that
+share nothing else, so a lesson tied to the words around it would not carry
+over. The price is paid on true homophones: `行って` and `言って` are both
+right, in different sentences, and this model learns "whichever was
+corrected last". That is the main thing wrong with it; see the limits
+below.
+
+**Both sides of the choice.** Making only the committed words cheaper
+(`--no-penalize` below) recovers about half as much and breaks twice as
+many sentences. The likely reason: a bonus on `とき` large enough to beat
+`時` in one sentence also makes `とき` win against everything else that
+could stand there, while a penalty on `時` is specific to the word the user
+rejected.
+
+**Not carried over to other forms of the word.** A lesson about `行って` is
+not applied to `行った`. Doing that (finding the other forms of the same
+word through the dictionary and moving them together) was implemented and
+measured: 116 sentences fixed and 46 broken on dev against 116 and 40
+without it, so it was removed.
+
+## How it is measured
+
+There is no log of anyone's typing to test with, and there should not be.
+What exists is the larger evaluation set ([evaluation.md](evaluation.md)):
+blog sentences with hand-checked readings, **with the author of every
+sentence known and each author's sentences in the order they were
+written**. That is enough to play a user:
+
+1. take one author's sentences in order;
+2. convert the sentence's reading and score the result, as the accuracy
+   benchmark does;
+3. then *commit the author's own text* for it, as a user who corrects the
+   converter would;
+4. go on to the next sentence with whatever was learned so far.
+
+Every sentence is scored before it is committed, so nothing is ever tested
+on itself, and the run without learning scores exactly the same items: the
+two are compared item by item (which sentences were fixed, which broken,
+and an exact sign test on those). Each author starts with nothing learned.
+
+`tsubame bench learning --data data/eval/knbc-dev.json` runs it. Only the
+dev half of the set is used, here and in CI; the held-out half was not run
+or looked at for any of this.
+
+What the simulation cannot show: the authors wrote these sentences without
+tsubame, so nobody ever *accepted* a wrong-but-tolerable conversion, picked
+from a candidate list, or changed their mind. A real user teaches less
+cleanly than a reference text does. The authors are also few (39), their
+histories short (a median of 36 sentences; seven authors have more than 50
+and one has more than 200), and blog text is one register.
+
+## Results (dev set, 2,167 sentences by 39 authors)
+
+Top-1 accuracy, dictionary lane only. "Fixed" and "broken" are sentences
+that learning turned from wrong to right and from right to wrong.
+
+| | Top-1 | Fixed | Broken | Net | Sign test |
+| --- | --- | --- | --- | --- | --- |
+| No learning | 46.5% (1007) | | | | |
+| Learning | 49.8% (1080) | 107 | 34 | **+3.4 points** | p < 0.0001 |
+| Learning, and the class of the committed word as context | 49.6% (1075) | 107 | 39 | +3.1 points | p < 0.0001 |
+| The class of the committed word alone | 46.3% (1004) | 2 | 5 | −0.1 points | p = 0.45 |
+
+The third row is what the product does (the host both learns and remembers
+the class; see below for the class).
+
+**How fast.** The same run, by how many sentences the author had committed
+before the one being scored:
+
+| Sentences committed before | Sentences | Authors | No learning | With learning | Fixed | Broken | Net | Sign test |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0–9 | 388 | 39 | 44.8% | 46.4% | 8 | 2 | +1.5 points | p = 0.11 |
+| 10–49 | 1,021 | 38 | 43.7% | 46.7% | 43 | 12 | +3.0 points | p < 0.0001 |
+| 50–199 | 398 | 7 | 49.0% | 53.8% | 27 | 8 | +4.8 points | p = 0.002 |
+| 200 and more | 360 | 1 | 53.3% | 56.7% | 29 | 17 | +3.3 points | p = 0.10 |
+
+So: about a point and a half within the first ten sentences, three points
+by fifty, close to five between fifty and two hundred. Beyond two hundred
+there is one author, and that row says nothing about users in general. The
+gain keeps growing over the range the data covers and the data ends before
+it levels off.
+
+**How much of the possible.** Of 2,167 commits, 2,142 were texts the
+dictionaries can spell and 1,065 taught something. Learning recovers about
+9% of the failures (107 of 1,160). It cannot recover a failure whose
+correction the author has not made before. A count made during development,
+at the level of characters, found that of the roughly 1,090 sentences still
+wrong after learning about 50 consist entirely of corrections the same
+author had already made earlier, and about 130 contain at least one. With
+histories this short, most mistakes are first occurrences.
+
+**Different users, different habits.** Treating all 39 authors as one user
+(`--as-one-user`) gains 1.0 point: 174 sentences fixed, 153 broken. One
+author's `できる` is another's `出来る`, and a model that remembers the last
+correction is pulled back and forth. This is why learning belongs to the
+user and is not something to ship pre-trained from a corpus.
+
+### Variations
+
+Each row changes one thing against the defaults; "learning" row of the
+table above, without the class. With about 140 sentences changing either
+way, differences of a few tenths of a point between rows are noise; the
+defaults were not tuned to them.
+
+| Variation | Fixed | Broken | Net |
+| --- | --- | --- | --- |
+| Defaults | 107 | 34 | +3.37 |
+| Only make the committed words cheaper (`--no-penalize`) | 109 | 69 | +1.85 |
+| Words written as read carry no lesson (`--no-identity`) | 104 | 34 | +3.23 |
+| Particles carry lessons too (`--function-words`) | 116 | 40 | +3.51 |
+| Margin 0 / 1000 (default 500) | 94 / 111 | 29 / 40 | +3.00 / +3.28 |
+| One step per commit, not up to four (`--max-steps 0`) | 101 | 27 | +3.41 |
+| Weight capped at 2000 (default 8000) | 108 | 28 | +3.69 |
+| Step capped at 1500 (default 6000) | 109 | 31 | +3.60 |
+| Half-life 200 / 2000 commits (default 20,000) | 104 / 106 | 26 / 32 | +3.60 / +3.41 |
+
+Two things can be read from it. Penalizing the rejected word matters; the
+rest does not, on this data. And the smaller caps and the short half-lives
+all break fewer sentences: a more timid learner looks slightly better here.
+The defaults stay bolder because the simulation understates how persistent
+a real user's preference is (a user corrects the same word until it sticks,
+and expects it to stick), but that is a judgement, not a measurement.
+
+## The class of the last committed word
+
+Milestone 1 found that guessing the class of the word before the cursor
+from raw text lowered accuracy, and left the idea of remembering the class
+at commit time, when it is known. That is now done: a session remembers the
+class of the last word of each commit, and the next conversion starts from
+that class instead of from the beginning of a sentence, for as long as the
+text before the cursor still ends with what was committed. After
+sentence-ending punctuation the next conversion starts a sentence again.
+
+Measured two ways on dev:
+
+* In the simulation above, where a commit is a whole sentence: −0.1 points
+  (2 fixed, 5 broken). Nothing to gain was expected here: the next sentence
+  starts a sentence.
+* Where it should matter, inside a sentence (`tsubame bench context`): each
+  sentence is cut in two at a word boundary near its middle, the first half
+  is committed, and the second half is converted with and without the
+  remembered class. 2,131 sentences: 66.9% both ways, 21 fixed and 21
+  broken.
+
+So remembering the class is **neutral**, not an improvement: it no longer
+hurts, as guessing did, and it does not help on this data. It is kept
+because it is the correct model of what the user is doing (continuing a
+sentence) and it costs nothing, and because it is what the neural lane's
+context will build on. The honest summary is a null result.
+
+## Limits, and what is wrong with this design
+
+* **Last correction wins on true homophones.** With no context in the
+  lesson, a user who writes both `行って` and `言って` teaches the
+  converter back and forth, and each lesson can break the other use. The
+  broken sentences in the tables above are where this shows (they were not
+  classified one by one). A lesson conditioned on a neighbouring
+  word class would separate them; it was not built because, with histories
+  this short, there is no data to show that it helps more than it
+  fragments.
+* **The ceiling is low on this data.** Three points, where failures that
+  are a matter of spelling habit are estimated at over half. Most of a
+  short history's mistakes are first occurrences; the model can only repeat
+  a correction, not generalize from one.
+* **One spelling per reading.** `にわにわ → 二羽庭` cannot be learned: both
+  halves have the same reading, and the lesson is per (reading, spelling),
+  not per position.
+* **Single characters.** If a correction leaves one character that no
+  dictionary knows next to known words, there is no word to carry the
+  lesson. Runs of two or more become a learned word.
+* **Learned words have no real class.** They are treated like unknown
+  words, so they connect to their neighbours worse than a dictionary word
+  would.
+* **The simulation is optimistic about the teacher and pessimistic about
+  time** (above). None of this has been measured on anyone's real typing.

@@ -327,3 +327,93 @@ fn finds_special_classes_in_mozc_id_def() {
     assert!(parse_mozc_id_def("0 BOS/EOS,*\n", Path::new("id.def")).is_err());
     assert!(parse_mozc_id_def("nonsense\n", Path::new("id.def")).is_err());
 }
+
+#[test]
+fn records_the_kind_of_each_class_and_the_parts_of_speech() {
+    use super::class::{DEPENDENT, FUNCTION, NUMBER, PREFIX};
+    use super::source::parse_mozc_class_info;
+
+    // Lines as Mozc's id.def has them.
+    let id_def = "\
+0 BOS/EOS,*,*,*,*,*,*
+1 名詞,一般,*,*,*,*,*
+2 助詞,格助詞,一般,*,*,*,が
+3 助動詞,*,*,*,特殊・デス,基本形,です
+4 動詞,自立,*,*,五段動詞,基本形,*
+5 動詞,自立,*,*,五段動詞,連用形,*
+6 動詞,非自立,*,*,一段,基本形,*
+7 名詞,数,アラビア数字,*,*,*,*
+8 接頭詞,名詞接続,*,*,*,*,*
+9 名詞,接尾,助数詞,*,*,*,*
+10 記号,句点,*,*,*,*,*
+11 名詞,サ変接続,*,*,*,*,*
+12 名詞,一般,*,*,*,*,二つ目
+";
+    let (flags, lines) = parse_mozc_class_info(id_def, Path::new("id.def"), 14).unwrap();
+    assert_eq!(
+        flags,
+        [
+            0,
+            0,
+            DEPENDENT | FUNCTION,
+            DEPENDENT | FUNCTION,
+            0,
+            0,
+            DEPENDENT,
+            NUMBER,
+            PREFIX,
+            DEPENDENT,
+            DEPENDENT,
+            0,
+            0,
+            // Not listed: an ordinary word.
+            0,
+        ]
+    );
+    // The first class whose name starts as the part of speech does; verbs
+    // map to the dictionary form, not to the first form listed.
+    assert_eq!(
+        lines,
+        "pos.noun=1\npos.suru-noun=11\npos.number=7\npos.prefix=8\npos.counter=9\n\
+         pos.verb-godan=4\n"
+    );
+    for bad in ["x 名詞", "70000 名詞", "14 名詞,一般", "名詞"] {
+        assert!(
+            matches!(
+                parse_mozc_class_info(bad, Path::new("id.def"), 14),
+                Err(BuildError::Parse { .. })
+            ),
+            "{bad}"
+        );
+    }
+
+    // Through a compiled dictionary.
+    let dict = mini_dict();
+    assert!(dict.has_class_flags());
+    assert_eq!(dict.class_flags(testutil::PARTICLE), DEPENDENT | FUNCTION);
+    assert_eq!(dict.class_flags(testutil::NOUN), 0);
+    assert_eq!(dict.class_flags(u16::MAX), 0);
+    assert_eq!(dict.pos_class("noun"), Some(testutil::NOUN));
+    assert_eq!(dict.pos_class("verb-godan"), Some(testutil::VERB));
+    assert_eq!(dict.pos_class("person"), None);
+    assert_eq!(dict.pos_class(""), None);
+
+    // A dictionary that says nothing about its classes (one compiled before
+    // this section existed) opens, and every class is an ordinary word.
+    let mut plain = mini_source();
+    plain.class_flags = Vec::new();
+    plain.description = "source=test\npos.noun=9999\npos.person=x\n".to_string();
+    let (bytes, _) = compile(plain).unwrap();
+    let dict = Dictionary::from_bytes(bytes).unwrap();
+    dict.verify().unwrap();
+    assert!(!dict.has_class_flags());
+    assert_eq!(dict.class_flags(testutil::PARTICLE), 0);
+    // A class id that is not one of the dictionary's is not a mapping.
+    assert_eq!(dict.pos_class("noun"), None);
+    assert_eq!(dict.pos_class("person"), None);
+
+    // One flag per class, or none at all.
+    let mut short = mini_source();
+    short.class_flags.pop();
+    assert!(compile(short).is_err());
+}

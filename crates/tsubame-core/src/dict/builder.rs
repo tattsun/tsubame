@@ -9,8 +9,8 @@ use std::path::Path;
 use super::source::SourceData;
 use super::{
     ENTRY_RECORD_LEN, FORMAT_VERSION, HEADER_LEN, MAGIC, SECTION_ENTRY_LEN, TAG_CHILDREN,
-    TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META, TAG_NODE_ENTRIES,
-    TAG_SURFACES, fnv1a64,
+    TAG_CLASS_FLAGS, TAG_CONNECTION, TAG_ENTRY_RECORDS, TAG_ENTRY_SURFACES, TAG_LABELS, TAG_META,
+    TAG_NODE_ENTRIES, TAG_SURFACES, fnv1a64,
 };
 
 /// Errors from reading dictionary sources or compiling them.
@@ -73,6 +73,7 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
         eos_id,
         unknown_id,
         description,
+        class_flags,
     } = source;
 
     if num_classes == 0 || num_classes > usize::from(u16::MAX) + 1 {
@@ -85,6 +86,12 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
             "connection matrix has {} cells, expected {}",
             connection.len(),
             num_classes * num_classes
+        )));
+    }
+    if !class_flags.is_empty() && class_flags.len() != num_classes {
+        return Err(BuildError::Parse(format!(
+            "{} class kinds for {num_classes} classes",
+            class_flags.len()
         )));
     }
     for (name, id) in [("BOS", bos_id), ("EOS", eos_id), ("unknown", unknown_id)] {
@@ -286,7 +293,7 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
         .collect();
     let meta = format!("format={FORMAT_VERSION}\n{description}");
 
-    let sections: [([u8; 4], &[u8]); 8] = [
+    let mut sections: Vec<([u8; 4], &[u8])> = vec![
         (TAG_LABELS, &labels_bytes),
         (TAG_CHILDREN, &children_bytes),
         (TAG_NODE_ENTRIES, &node_entries_bytes),
@@ -296,10 +303,16 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
         (TAG_CONNECTION, &matrix),
         (TAG_META, meta.as_bytes()),
     ];
+    // Optional: a source that does not know what its classes are leaves it
+    // out, and readers treat every class as an ordinary word.
+    if !class_flags.is_empty() {
+        sections.push((TAG_CLASS_FLAGS, &class_flags));
+    }
+    let section_count = sections.len();
 
-    let table_end = HEADER_LEN + sections.len() * SECTION_ENTRY_LEN;
+    let table_end = HEADER_LEN + section_count * SECTION_ENTRY_LEN;
     let mut out: Vec<u8> = vec![0; table_end];
-    let mut table: Vec<u8> = Vec::with_capacity(sections.len() * SECTION_ENTRY_LEN);
+    let mut table: Vec<u8> = Vec::with_capacity(section_count * SECTION_ENTRY_LEN);
     for (tag, bytes) in sections {
         while !out.len().is_multiple_of(8) {
             out.push(0);
@@ -314,7 +327,7 @@ pub fn compile(source: SourceData) -> Result<(Vec<u8>, BuildStats), BuildError> 
 
     out[0..8].copy_from_slice(MAGIC);
     out[8..12].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-    out[12..16].copy_from_slice(&(sections.len() as u32).to_le_bytes());
+    out[12..16].copy_from_slice(&(section_count as u32).to_le_bytes());
     let file_len = out.len() as u64;
     out[16..24].copy_from_slice(&file_len.to_le_bytes());
     out[32..36].copy_from_slice(&(num_classes as u32).to_le_bytes());

@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, version 1
+# The tsubame IPC protocol, versions 1 and 2
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -24,9 +24,13 @@ protocol and none is planned.
 * The host may also send *updates* at any time, between replies: better
   candidates for a reading it has already answered. Nobody asks for an
   individual update, and the frontend is free to ignore any of them.
-* All state belongs to the connection: the composition, the left context
-  and the settings. Two frontends never see each other's state, and a new
-  connection starts empty.
+* The composition, the left context and the settings belong to the
+  connection. Two frontends never see each other's, and a new connection
+  starts empty.
+* What the connections of a user share is that user's own data, which the
+  host keeps: the user dictionary and what commits have taught it
+  (version 2). A word added or a preference learned through one connection
+  is used in the next conversion on every connection.
 
 ## Framing
 
@@ -65,11 +69,20 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes version 1, the only one so far. A later version
-may add message types, settings and error codes; it does not change the
-framing or the handshake. A frontend that only knows version 1 keeps
-working against a newer host; a newer frontend offers a range and gets the
-best version the host has.
+This document describes versions 1 and 2. A later version may add message
+types, settings and error codes; it does not change the framing or the
+handshake, and it does not change what an existing message means. A
+frontend that only knows version 1 keeps working against a newer host; a
+newer frontend offers a range and gets the best version the host has.
+
+**Version 2** adds the user dictionary, learning from commits, secure
+input, and phrases. Everything it adds is marked (2) below. On a connection
+that agreed on version 1 those requests are answered with
+`ERROR Unsupported` and the connection stays open, whichever side is the
+older one: a version 1 host does not know their types, and a version 2 host
+refuses them on a version 1 connection. Nothing of version 1 was changed or
+removed; the one difference a version 1 frontend can observe is that the
+host now learns from its `COMMIT`s (below), if the user has learning on.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -113,6 +126,15 @@ just typing.
 | 0x15 | `CANCEL` | none | `ACK` |
 | 0x16 | `SET_LEFT_CONTEXT` | `text`: string, up to 4096 bytes | `ACK` |
 | 0x17 | `CONFIGURE` | `setting`: u8, then the setting's value | `ACK` |
+| 0x18 | `UNDO_COMMIT` (2) | none | `ACK` |
+| 0x19 | `PHRASES` (2) | `fixed` | `PHRASE_LIST` |
+| 0x1a | `PHRASE_CANDIDATES` (2) | `count`: u8, 0 to 64; `fixed` | `TEXT_LIST` |
+| 0x20 | `USER_DATA` (2) | none | `USER_DATA_STATUS` |
+| 0x21 | `SET_LEARNING` (2) | `on`: u8, 0 or 1 | `ACK` |
+| 0x22 | `CLEAR_LEARNING` (2) | none | `ACK` |
+| 0x23 | `ADD_ENTRY` (2) | `entry` | `COUNT` |
+| 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
+| 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 
 What they do:
 
@@ -128,19 +150,91 @@ What they do:
 * **`CANDIDATES`** asks again about the current reading, typically for more
   candidates than the keystroke reply carried (the user pressed space) or
   for candidates that start with `prefix`. It does not change the reading.
-* **`COMMIT`** says that `text` was inserted into the document. The host
-  appends it to its left context and clears the composition. `text` is what
-  was actually committed, which need not be a candidate the host offered.
+* **`COMMIT`** says that `text` was inserted into the document for the
+  current reading. The host appends it to its left context and clears the
+  composition. `text` is what was actually committed, which need not be a
+  candidate the host offered. A host that keeps user data also *learns*
+  from it: if `text` is a conversion of the reading other than the one the
+  host put first, it will be preferred from now on
+  ([learning.md](learning.md)). And the host remembers the word class the
+  commit ended in, so that the next conversion continues the sentence;
+  it keeps that for as long as the left context ends with what was
+  committed. Nothing is learned if learning is off, the connection is in
+  secure input, or `text` is not a conversion of the reading.
+* **`UNDO_COMMIT`** (2) takes the last `COMMIT` of this connection back:
+  what it taught is unlearned and the left context is what it was before.
+  A frontend sends it when the user deletes what they have just committed
+  (or retypes it). It applies to the last commit, once; with nothing to
+  take back it does nothing. What the commit taught is unlearned whatever
+  was typed since; the left context is put back only if nothing has set it
+  to something else in between.
 * **`CANCEL`** clears the composition and leaves the left context alone.
 * **`SET_LEFT_CONTEXT`** replaces the left context: the text before the
   cursor, used to choose between candidates. A frontend sends it when
   composition starts somewhere new. The host keeps only the tail it uses.
+* **`PHRASES`** (2) splits the current reading into phrases (文節): each a
+  content word with the particles and endings that belong to it, with its
+  conversion. `fixed` pins phrases from the left; the rest is converted
+  again under those boundaries:
+
+  ```
+  fixed  = count:u16 phrase*          at most 1024
+  phrase = chars:u16 flags:u8 [text:string]
+  ```
+
+  `chars` is the length of the phrase in characters of the reading, at
+  least 1. Flag bit 0 says that `text` follows: the phrase must be spelled
+  exactly so; without it the host chooses. An empty `fixed` asks for the
+  host's own split. To move the first boundary one character to the left a
+  frontend sends one phrase with `chars` one smaller than the first phrase
+  had; to choose a candidate for a phrase it sends that phrase with `text`.
+  The text of the phrases in order is the conversion to show, and to
+  `COMMIT`, which is how what the user did here reaches learning.
+* **`PHRASE_CANDIDATES`** (2) lists what else the *last* phrase of `fixed`
+  could be: up to `count` spellings, best first, always including the
+  reading in hiragana and in katakana. The phrases before it are context.
+* **`USER_DATA`** (2) asks what the host keeps for the user.
+* **`SET_LEARNING`** (2) switches learning on or off for the user (not just
+  for this connection). Off means that nothing is learned *and* that
+  nothing learned is applied; what was learned is kept, and comes back
+  with on. The switch survives a restart of the host.
+* **`CLEAR_LEARNING`** (2) forgets everything that was learned, in memory
+  and on disk.
+* **`ADD_ENTRY`** (2) adds a word to the user dictionary:
+
+  ```
+  entry = reading:string word:string pos:string comment:string
+  ```
+
+  `reading` and `word` are 1 to 300 bytes, `comment` up to 300 and `pos`
+  up to 64; none contains a control character. `pos` is a part-of-speech
+  name as Google Japanese Input and Mozc export it
+  ([user-data.md](user-data.md) lists them and what each does). The reply
+  counts the entries added: 1, or 0 if the dictionary already had it (same
+  reading, word and part of speech; its comment is then replaced).
+* **`REMOVE_ENTRY`** (2) removes the entries with this reading and this
+  word, whatever their part of speech. The reply counts them.
+* **`LIST_ENTRIES`** (2) returns the entries from index `start` on, as many
+  as fit in a frame (at most 1024). A frontend pages through with `start`
+  set to the previous `start` plus the number it received, until that
+  reaches `total`.
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
   |---|---|---|---|
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
   | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
+  | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
+
+### Secure input
+
+The frontend is the only party that knows where the user is typing, so it
+is the frontend that says so. The host's side of the promise is narrow and
+checkable: with the setting on, nothing the connection sends ends up in the
+learning data or anywhere else outside the memory of that connection, and
+that memory holds the current composition only. A frontend built for
+version 1 cannot make the statement; such a frontend should not be used
+where it matters, or the user should switch learning off.
 
 The composition is limited to 4096 bytes of reading. An `INPUT` that would
 exceed it is refused with `LimitExceeded` and changes nothing.
@@ -155,6 +249,11 @@ COMPOSITION     0x90   revision:u32 flags:u8 kana:string pending:string
                        reading:string candidates
 CANDIDATE_LIST  0x91   revision:u32 flags:u8 candidates
 ACK             0x92   revision:u32
+PHRASE_LIST     0x93   revision:u32 flags:u8 count:u16 (reading:string text:string)*   (2)
+TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*                     (2)
+COUNT           0x95   count:u32                                                       (2)
+ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
+USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
@@ -173,6 +272,21 @@ segment    = reading:string surface:string known:u8
   sent because the frame would have been too large. At most 64 candidates
   and 1024 segments per candidate are ever sent; strings in replies are at
   most 32768 bytes.
+
+* `PHRASE_LIST`: flag bit 0 (`found`) is 0, and the list empty, if the
+  reading cannot be split as `fixed` asks: the lengths go past its end, or
+  a phrase cannot be spelled as its `text`. At most 1024 phrases; the
+  readings of the phrases, in order, are the whole reading. A reading with
+  more phrases than fit in a frame is answered with `LimitExceeded`.
+* `TEXT_LIST`: flag bit 0 is `truncated`, as for candidates.
+* `ENTRY_LIST`: `total` is the size of the user dictionary and `start` the
+  index of the first entry sent (`total`, with no entries, if the request
+  asked for more than there is).
+* `USER_DATA_STATUS`: flag bit 0 `available` (the host keeps user data at
+  all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
+  connection has it on); `entries` is the size of the user dictionary and
+  `lessons` the number of reading-spelling pairs learned. Counts only: no
+  message returns what was learned.
 
 ### Revisions
 
@@ -218,7 +332,7 @@ The host gives a frontend a short time (250 ms by default) to accept an
 update. A frontend that does not read loses the update, not the host's
 attention.
 
-In this version the host has no neural lane yet. The seam is there
+The host has no neural lane yet. The seam is there
 (`LateSource` in `tsubame-host`), with a stub source that the tests and
 `tsubame-host --stub-late-updates <ms>` use.
 
@@ -235,6 +349,11 @@ In this version the host has no neural lane yet. The seam is there
 | 7 | `LimitExceeded` | The request would exceed a limit of the composition | stays open |
 | 8 | `InvalidSetting` | The value of a setting was not acceptable | stays open |
 | 9 | `Internal` | The host failed while handling the request | closed |
+| 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
+| 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
+
+An `ADD_ENTRY` whose reading or word is empty once surrounding white space
+is removed is refused with `InvalidSetting`.
 
 Unknown codes must be treated as non-fatal errors of the request.
 
@@ -289,8 +408,8 @@ The user types `ne`, `ko`, then the host finds something better, then the
 user types on. Bodies only; integers written in decimal.
 
 ```
--> HELLO      seq=1  "TSBM" 1 1
-<- HELLO_ACK  seq=1  version=1 state=Ready
+-> HELLO      seq=1  "TSBM" 1 2
+<- HELLO_ACK  seq=1  version=2 state=Ready
 -> CONFIGURE  seq=2  setting=1 want={candidates=3}
 <- ACK        seq=2  revision=0
 -> INPUT      seq=3  want={1} keys="n"
@@ -305,12 +424,36 @@ user types on. Bodies only; integers written in decimal.
 <- COMPOSITION seq=6 revision=4 kana="ねこ" pending="g" ...
 ```
 
-## What is not in version 1
+The user then moves a phrase boundary, picks another spelling, commits,
+and thinks better of it (version 2):
 
-* Segment-level editing (moving a boundary, converting one segment) is done
-  with `CANDIDATES` and a prefix; there is no state machine for the
-  candidate window on the host. Frontends own that.
-* Learning and user dictionaries: `COMMIT` tells the host what was chosen,
-  which is where learning will hook in, but nothing is stored yet.
-* Any message a frontend could use to make the host read or write a file,
-  or run anything. Settings are values, never paths.
+```
+-> SET_READING seq=7  want={1} reading="ねこがさかなをたべる"
+<- COMPOSITION seq=7  revision=5 ... [猫が魚を食べる]
+-> PHRASES    seq=8  fixed=[]
+<- PHRASE_LIST seq=8  revision=5 found [ねこが/猫が, さかなを/魚を, たべる/食べる]
+-> PHRASES    seq=9  fixed=[{chars=2}]
+<- PHRASE_LIST seq=9  revision=5 found [ねこ/猫, が/が, さかなを/魚を, たべる/食べる]
+-> PHRASE_CANDIDATES seq=10 count=5 fixed=[{chars=2}]
+<- TEXT_LIST  seq=10 revision=5 [猫, ネコ, ねこ]
+-> PHRASES    seq=11 fixed=[{chars=2 text="ネコ"}]
+<- PHRASE_LIST seq=11 revision=5 found [ねこ/ネコ, が/が, さかなを/魚を, たべる/食べる]
+-> COMMIT     seq=12 text="ネコが魚を食べる"          learned: ねこ is ネコ for this user
+<- ACK        seq=12 revision=6
+-> UNDO_COMMIT seq=13                                 the user deleted it: unlearned
+<- ACK        seq=13 revision=6
+```
+
+## What is not in the protocol
+
+* A state machine for the candidate window. The host answers questions
+  about the current reading (`CANDIDATES`, `PHRASES`,
+  `PHRASE_CANDIDATES`); which phrase has the focus and what is highlighted
+  is the frontend's business, and nothing of it is kept on the host.
+* A way to read what was learned. It can be counted, switched off and
+  cleared; it cannot be listed over the protocol.
+* Importing a dictionary file: a tool reads the file and sends its entries
+  one by one (`tsubame userdict import` does).
+* Any message a frontend could use to make the host read or write a file
+  of its choosing, or run anything. Settings are values, never paths; the
+  one directory the host writes to is chosen when it is started.

@@ -1,6 +1,7 @@
 //! `tsubame`: command-line front end to the tsubame core.
 //!
-//! Converts readings, builds dictionaries and runs the benchmarks.
+//! Converts readings, builds dictionaries, runs the benchmarks, and edits
+//! the user dictionary and the learning data of the running engine host.
 
 #![forbid(unsafe_code)]
 
@@ -8,6 +9,7 @@ mod args;
 mod bench;
 mod json;
 mod neural;
+mod userdata;
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
@@ -26,7 +28,14 @@ USAGE:
     tsubame convert [OPTIONS] [TEXT]...
     tsubame dict build --mozc <DIR> --output <FILE>
     tsubame dict info <FILE> [--verify]
+    tsubame userdict import <FILE> [--dry-run]
+    tsubame userdict add <READING> <WORD> [--pos <NAME>] [--comment <TEXT>]
+    tsubame userdict remove <READING> <WORD>
+    tsubame userdict list
+    tsubame learning status|on|off|clear
     tsubame bench accuracy --data <FILE> [OPTIONS]
+    tsubame bench learning --data <FILE> [OPTIONS]
+    tsubame bench context --data <FILE>
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
@@ -51,6 +60,25 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
+userdict, learning: the user's own words, and what commits have taught.
+    Both are kept by the running engine host (tsubame-host); these commands
+    talk to it. docs/user-data.md says where the files are.
+  userdict import     Add the entries of a file exported by Google Japanese
+                      Input or Mozc (tab-separated: reading, word, part of
+                      speech, comment) and report what was done with them
+        --dry-run     Only report what the file contains
+  userdict add        Add one word
+        --pos <NAME>      Part of speech, as those programs name it [default: 名詞]
+        --comment <TEXT>  A note kept with the entry
+  userdict remove     Remove the entries with this reading and this word
+  userdict list       Print every entry, in the format `import` reads
+  learning status     Whether learning is on, and how much was learned
+  learning on|off     Off: nothing is learned and nothing learned is applied;
+                      what was learned is kept
+  learning clear      Forget everything that was learned
+        --instance <NAME>     The host's endpoint, if it is not the default one
+        --runtime-dir <DIR>   Unix: directory of the host's socket directory
+
 bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --data <FILE>     AJIMEE-Bench evaluation_items.json, or a file written
                           by `bench derive`
@@ -65,6 +93,27 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
                           outputs: what the lattice allows at best (needs no model)
+
+bench learning: what learning from commits recovers. Each author's items are
+    converted in order; after each one the author's own text is committed, as
+    a user would. Scored against the same run without learning, item by item.
+        --data <FILE>     A file written by `bench derive` (it says who wrote
+                          each item)
+        --as-one-user     Treat all items as one user's, in file order
+        --dump <FILE>     Write one tab-separated line per item to FILE
+        --fail-under-gain <P>
+                          Exit with an error if learning gains fewer than P
+                          points of top-1 accuracy
+        --margin <N>, --max-steps <N>, --max-step <N>, --max-weight <N>,
+        --half-life <N>, --learned-word-cost <N>, --no-penalize,
+        --no-identity, --function-words
+                          Parameters of the model, for experiments
+                          (docs/learning.md)
+
+bench context: what remembering the class of the last committed word does.
+    Each item is cut in two at a word boundary; the first part is committed
+    and the second converted, with and without the remembered class.
+        --data <FILE>     Evaluation items
 
 bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
@@ -111,7 +160,11 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("convert"), _) => convert(&raw[1..]),
         (Some("dict"), Some("build")) => dict_build(&raw[2..]),
         (Some("dict"), Some("info")) => dict_info(&raw[2..]),
+        (Some("userdict"), _) => userdata::userdict(&raw[1..]),
+        (Some("learning"), _) => userdata::learning(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
+        (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
+        (Some("bench"), Some("context")) => bench_context(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
         (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
         (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
@@ -491,6 +544,101 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> {
+    let mut params = tsubame_core::LearningParams::default();
+    let number = |name: &str, default: i32| -> Result<i32, String> {
+        Ok(args.number(name, default as usize)? as i32)
+    };
+    params.margin = number("margin", params.margin)?;
+    params.max_steps = args.number("max-steps", params.max_steps)?;
+    params.half_life = args.number("half-life", params.half_life as usize)? as u32;
+    params.max_weight = number("max-weight", params.max_weight)?;
+    params.max_step = number("max-step", params.max_step)?;
+    params.learned_word_cost = number("learned-word-cost", params.learned_word_cost)?;
+    if args.flag("no-penalize") {
+        params.penalize = false;
+    }
+    if args.flag("no-identity") {
+        params.identity = false;
+    }
+    if args.flag("function-words") {
+        params.function_words = true;
+    }
+    Ok(params)
+}
+
+fn bench_learning(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            flag("as-one-user"),
+            value("dump", None),
+            value("fail-under-gain", None),
+            value("margin", None),
+            value("max-steps", None),
+            value("half-life", None),
+            value("max-weight", None),
+            value("max-step", None),
+            value("learned-word-cost", None),
+            flag("no-penalize"),
+            flag("no-identity"),
+            flag("function-words"),
+        ],
+    )?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench learning` needs --data <file written by `bench derive`>".to_string());
+    };
+    let floor = match args.get("fail-under-gain") {
+        None => None,
+        Some(text) => Some(
+            text.parse::<f64>()
+                .ok()
+                .filter(|floor| floor.is_finite())
+                .ok_or_else(|| format!("`--fail-under-gain` expects points, got `{text}`"))?,
+        ),
+    };
+    let items = bench::load_items(data)?;
+    if items.iter().all(|item| item.cluster.is_empty()) && !args.flag("as-one-user") {
+        return Err(format!(
+            "{data} does not say who wrote each item; use --as-one-user to treat it as one user's"
+        ));
+    }
+    let params = learning_params(&args)?;
+    let (_, dict) = open_dict(&args)?;
+    let report = bench::learning::run(&dict, &items, params, args.flag("as-one-user"));
+    println!("tsubame learning benchmark: {data}, dictionary lane only");
+    println!("each user's sentences in order: convert, score, then commit the user's own text");
+    print!("{}", report.render());
+    if let Some(path) = args.get("dump") {
+        std::fs::write(path, report.render_dump(&items))
+            .map_err(|e| format!("writing {path}: {e}"))?;
+    }
+    match floor {
+        Some(floor) if report.gain_points() < floor => Err(format!(
+            "learning gains {:+.2} points of top-1 accuracy, below the required {floor:+.2}",
+            report.gain_points()
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn bench_context(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(raw, &[DICT, value("data", None)])?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench context` needs --data <evaluation items>".to_string());
+    };
+    let items = bench::load_items(data)?;
+    let (_, dict) = open_dict(&args)?;
+    println!("tsubame context benchmark: {data}, dictionary lane only");
+    print!(
+        "{}",
+        bench::learning::split_sentences(&dict, &items).render()
+    );
+    Ok(())
 }
 
 fn bench_derive(raw: &[String]) -> Result<(), String> {

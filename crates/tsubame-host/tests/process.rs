@@ -144,6 +144,68 @@ fn serves_reports_status_and_refuses_a_second_instance() {
 }
 
 #[test]
+fn the_host_program_keeps_user_data_where_it_is_told_and_logs_none_of_it() {
+    let fixture = Fixture::new();
+    let dir = fixture.dir.join("user data");
+    let dir_arg = dir.to_str().unwrap();
+
+    // A development host (one with an instance name) keeps no user data
+    // unless it is told where.
+    let mut host = HostProcess::spawn(&fixture, &[]);
+    let client = connect_when_ready(&fixture);
+    assert!(!client.user_data().unwrap().available);
+    drop(client);
+    host.kill();
+
+    let mut host = HostProcess::spawn(&fixture, &["--user-data-dir", dir_arg]);
+    let client = connect_when_ready(&fixture);
+    assert!(client.user_data().unwrap().available);
+    client.set_reading("ねこ", Want::BEST).unwrap();
+    client.commit("ネコ").unwrap();
+    let entry = tsubame_ipc::proto::UserEntry {
+        reading: "つばめ".to_string(),
+        word: "燕".to_string(),
+        pos: "名詞".to_string(),
+        comment: "himitsu".to_string(),
+    };
+    assert!(client.add_entry(&entry).unwrap());
+    // The host is not asked to save, and not stopped politely either.
+    assert!(wait_for(Duration::from_secs(30), || {
+        dir.join("learning.tsv").exists() && dir.join("user-dictionary.tsv").exists()
+    }));
+    drop(client);
+    std::thread::sleep(Duration::from_millis(200));
+    let log = host.kill();
+    assert!(log.contains("user data ready"), "{log}");
+    for needle in ["ねこ", "ネコ", "つばめ", "燕", "himitsu", "user data/"] {
+        assert!(
+            !log.contains(needle),
+            "`{needle}` leaked into the log:\n{log}"
+        );
+    }
+
+    // The next host has what the killed one learned.
+    let mut host = HostProcess::spawn(&fixture, &["--user-data-dir", dir_arg]);
+    let client = connect_when_ready(&fixture);
+    let status = client.user_data().unwrap();
+    assert_eq!(status.entries, 1);
+    assert!(status.lessons > 0);
+    let composition = client.set_reading("ねこ", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "ネコ");
+    drop(client);
+    host.kill();
+
+    // `--no-user-data` wins over a directory.
+    let mut host = HostProcess::spawn(&fixture, &["--user-data-dir", dir_arg, "--no-user-data"]);
+    let client = connect_when_ready(&fixture);
+    assert!(!client.user_data().unwrap().available);
+    let composition = client.set_reading("ねこ", Want::BEST).unwrap();
+    assert_eq!(composition.candidates[0].text, "猫");
+    drop(client);
+    host.kill();
+}
+
+#[test]
 fn usage_errors_and_a_bad_dictionary_are_reported() {
     let output = Command::new(HOST).arg("--help").output().unwrap();
     assert!(output.status.success());

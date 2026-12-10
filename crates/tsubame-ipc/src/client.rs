@@ -37,8 +37,9 @@ use std::time::{Duration, Instant};
 use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    PUSH_SEQ, Reply, Request, Setting, Status, Update, Want,
+    CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reply, Request, Setting, Status,
+    TextList, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -393,6 +394,109 @@ impl Client {
         }
     }
 
+    /// Takes back the last commit made on this connection: what it taught
+    /// is unlearned and the left context is as before it. Call it when the
+    /// user deletes what they have just committed.
+    ///
+    /// This and the calls below need protocol 2; an older host refuses them
+    /// with [`ErrorCode::Unsupported`]
+    /// and the connection stays usable.
+    pub fn undo_commit(&self) -> Result<(), ClientError> {
+        self.ack(&Request::UndoCommit)
+    }
+
+    /// The current reading as phrases (文節), the first ones as `fixed`
+    /// says. With `fixed` empty: the best conversion, in phrases. To resize
+    /// a phrase, pass the phrases before it as they are shown and then the
+    /// phrase with its new length and no text.
+    pub fn phrases(&self, fixed: &[FixedPhrase]) -> Result<PhraseList, ClientError> {
+        let request = Request::Phrases {
+            fixed: fixed.to_vec(),
+        };
+        match self.call(&request)? {
+            Reply::Phrases(list) => Ok(list),
+            _ => Err(self.protocol_error("unexpected reply to a phrases request")),
+        }
+    }
+
+    /// Up to `count` ways to write the last phrase of `fixed`, given the
+    /// phrases before it.
+    pub fn phrase_candidates(
+        &self,
+        fixed: &[FixedPhrase],
+        count: u8,
+    ) -> Result<TextList, ClientError> {
+        let request = Request::PhraseCandidates {
+            fixed: fixed.to_vec(),
+            count,
+        };
+        match self.call(&request)? {
+            Reply::Texts(list) => Ok(list),
+            _ => Err(self.protocol_error("unexpected reply to a phrase candidates request")),
+        }
+    }
+
+    /// What the host keeps for the user, and whether this connection is in
+    /// secure input.
+    pub fn user_data(&self) -> Result<UserDataStatus, ClientError> {
+        match self.call(&Request::UserData)? {
+            Reply::UserData(status) => Ok(status),
+            _ => Err(self.protocol_error("unexpected reply to a user data request")),
+        }
+    }
+
+    /// Tells the host whether this connection is in a place whose text must
+    /// not be kept (a password field, a private window). While it is,
+    /// nothing committed here is learned from or kept.
+    pub fn set_secure_input(&self, on: bool) -> Result<(), ClientError> {
+        self.configure(Setting::SecureInput(on))
+    }
+
+    /// Switches learning on or off for the whole host.
+    pub fn set_learning(&self, on: bool) -> Result<(), ClientError> {
+        self.ack(&Request::SetLearning { on })
+    }
+
+    /// Makes the host forget everything it has learned.
+    pub fn clear_learning(&self) -> Result<(), ClientError> {
+        self.ack(&Request::ClearLearning)
+    }
+
+    /// Adds an entry to the user dictionary. Returns false if it was there
+    /// already.
+    pub fn add_entry(&self, entry: &UserEntry) -> Result<bool, ClientError> {
+        Ok(self.count(&Request::AddEntry(entry.clone()))? > 0)
+    }
+
+    /// Removes every user-dictionary entry with this reading and word.
+    /// Returns how many there were.
+    pub fn remove_entry(&self, reading: &str, word: &str) -> Result<u32, ClientError> {
+        self.count(&Request::RemoveEntry {
+            reading: reading.to_string(),
+            word: word.to_string(),
+        })
+    }
+
+    /// One frame's worth of the user dictionary, from entry `start` on.
+    pub fn list_entries(&self, start: u32) -> Result<EntryList, ClientError> {
+        match self.call(&Request::ListEntries { start })? {
+            Reply::Entries(list) => Ok(list),
+            _ => Err(self.protocol_error("unexpected reply to a list request")),
+        }
+    }
+
+    /// The whole user dictionary, fetched frame by frame.
+    pub fn entries(&self) -> Result<Vec<UserEntry>, ClientError> {
+        let mut entries = Vec::new();
+        loop {
+            let list = self.list_entries(entries.len() as u32)?;
+            if list.entries.is_empty() {
+                return Ok(entries);
+            }
+            entries.extend(list.entries);
+        }
+    }
+
     /// The newest pushed update for the composition as the frontend last saw
     /// it, if one arrived. Updates for earlier revisions have already been
     /// discarded.
@@ -423,6 +527,13 @@ impl Client {
         match self.call(request)? {
             Reply::Composition(composition) => Ok(composition),
             _ => Err(self.protocol_error("unexpected reply to an input request")),
+        }
+    }
+
+    fn count(&self, request: &Request) -> Result<u32, ClientError> {
+        match self.call(request)? {
+            Reply::Count { count } => Ok(count),
+            _ => Err(self.protocol_error("unexpected reply")),
         }
     }
 
@@ -608,7 +719,14 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         Reply::Candidates(list) => state.revision = Some(list.revision),
         Reply::Ack { revision } => state.revision = Some(*revision),
         Reply::Update(_) => return Err("the host sent an update as a reply"),
-        Reply::HelloAck { .. } | Reply::Status(_) | Reply::Error(_) => {}
+        Reply::Phrases(list) => state.revision = Some(list.revision),
+        Reply::Texts(list) => state.revision = Some(list.revision),
+        Reply::HelloAck { .. }
+        | Reply::Status(_)
+        | Reply::Count { .. }
+        | Reply::Entries(_)
+        | Reply::UserData(_)
+        | Reply::Error(_) => {}
     }
     state.reply = Some(reply);
     drop(state);

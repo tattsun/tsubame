@@ -1,0 +1,789 @@
+//! What belongs to the user rather than to the system dictionary: their own
+//! words, and what the converter has learned from their choices.
+//!
+//! [`UserData`] holds both, in memory, for one system dictionary. It is
+//! shared: every [`Session`](crate::Session) created with
+//! [`Session::with_user_data`](crate::Session::with_user_data) converts with
+//! it and teaches it, and a change made through one session (or through the
+//! methods here) is seen by the others at their next keystroke.
+//!
+//! * [`dictionary`]: the user dictionary and its text format (the one Google
+//!   Japanese Input and Mozc export).
+//! * [`learning`]: the learning model and its file.
+//!
+//! This module does no I/O. It turns text into state and state into text;
+//! where the text is stored, and who may read it, is decided by the engine
+//! host (`docs/user-data.md`).
+//!
+//! # Cost on the typing path
+//!
+//! A keystroke takes one shared lock and walks a second, small trie next to
+//! the system dictionary's. Words and cost changes are resolved against the
+//! system dictionary when they are *changed*, not when they are looked up.
+//! Changes take the lock exclusively for a few microseconds.
+
+pub mod dictionary;
+pub(crate) mod index;
+pub mod learning;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use crate::convert::{SUPPRESS, UserWord};
+use crate::dict::Dictionary;
+use dictionary::{EntryError, ImportReport, Line, MAX_ENTRIES, PosKind, UserEntry};
+use index::Overlay;
+use learning::{
+    Change, LESSON_SLACK, LearningFileError, LearningParams, Lesson, MAX_LESSON_BYTES, MAX_LESSONS,
+};
+
+/// Nodes of the index looked after per commit: fading is applied, and spent
+/// lessons are dropped, a few readings at a time, so that no commit pays for
+/// the whole store.
+const SWEEP_PER_COMMIT: usize = 32;
+/// A lesson's "last used" is only moved forward once it is this many commits
+/// behind, so that ordinary typing does not rewrite the store (and with it
+/// the file) on every commit.
+const RENEW_AFTER: u32 = 64;
+
+/// A word of a committed or rejected text, as the learner sees it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Feature {
+    pub reading: String,
+    pub surface: String,
+    /// +1 for each time the committed text has the word and the converter's
+    /// choice does not, -1 for the reverse.
+    pub sign: i32,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Inner {
+    pub overlay: Overlay,
+    /// The user dictionary, in the order of the file.
+    entries: Vec<UserEntry>,
+    /// Commits seen with learning on.
+    clock: u32,
+    lessons: usize,
+    /// Where the next commit continues looking after the index.
+    sweep: usize,
+}
+
+/// The user's dictionary and learning data for one system dictionary.
+pub struct UserData {
+    dict: Arc<Dictionary>,
+    params: LearningParams,
+    /// Class ids of the parts of speech the dictionary lists.
+    pos_classes: HashMap<&'static str, u16>,
+    inner: RwLock<Inner>,
+    learning: AtomicBool,
+    /// Changes whenever a conversion could come out differently.
+    generation: AtomicU64,
+    dictionary_revision: AtomicU64,
+    learning_revision: AtomicU64,
+}
+
+impl fmt::Debug for UserData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserData")
+            .field("entries", &self.entry_count())
+            .field("lessons", &self.lesson_count())
+            .field("learning", &self.learning_enabled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl UserData {
+    /// Empty user data for `dict`, with learning switched on.
+    pub fn new(dict: Arc<Dictionary>) -> Arc<UserData> {
+        Self::with_params(dict, LearningParams::default())
+    }
+
+    /// Like [`UserData::new`], with other numbers for the learning model.
+    pub fn with_params(dict: Arc<Dictionary>, params: LearningParams) -> Arc<UserData> {
+        let pos_classes = crate::dict::source::MOZC_POS_CLASSES
+            .iter()
+            .filter_map(|(key, _)| Some((*key, dict.pos_class(key)?)))
+            .collect();
+        Arc::new(UserData {
+            dict,
+            params,
+            pos_classes,
+            inner: RwLock::new(Inner::default()),
+            learning: AtomicBool::new(true),
+            generation: AtomicU64::new(0),
+            dictionary_revision: AtomicU64::new(0),
+            learning_revision: AtomicU64::new(0),
+        })
+    }
+
+    /// The system dictionary this data is resolved against.
+    pub fn dictionary(&self) -> &Arc<Dictionary> {
+        &self.dict
+    }
+
+    /// The numbers of the learning model in use.
+    pub fn params(&self) -> &LearningParams {
+        &self.params
+    }
+
+    /// A number that changes whenever conversions may come out differently.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// A number that changes whenever the user dictionary changes; for
+    /// whoever saves it.
+    pub fn dictionary_revision(&self) -> u64 {
+        self.dictionary_revision.load(Ordering::Acquire)
+    }
+
+    /// A number that changes whenever what [`UserData::learning_file`] would
+    /// write changes.
+    pub fn learning_revision(&self) -> u64 {
+        self.learning_revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, Inner> {
+        // The data stays consistent if a holder panicked: every change is
+        // applied reading by reading.
+        self.inner.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn changed(&self, conversions: bool) {
+        if conversions {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// The class of a user-dictionary word: the one its part of speech maps
+    /// to, else that of a plain noun, else the class of unknown words.
+    fn class_of(&self, key: &str) -> u16 {
+        self.pos_classes
+            .get(key)
+            .or_else(|| self.pos_classes.get("noun"))
+            .copied()
+            .unwrap_or_else(|| self.dict.unknown_id())
+    }
+
+    /// Recomputes what the converter sees for one reading. Returns whether
+    /// it changed.
+    fn refresh(&self, inner: &mut Inner, id: u32) -> bool {
+        let dict = &*self.dict;
+        let learning = self.learning_enabled();
+        let clock = inner.clock;
+        let node = inner.overlay.node(id);
+        let system = dict.lookup(&node.reading);
+        let weight_of = |surface: &str| -> i32 {
+            if !learning {
+                return 0;
+            }
+            node.lessons
+                .iter()
+                .find(|lesson| lesson.surface == surface)
+                .map_or(0, |lesson| lesson.effective(clock, self.params.half_life))
+        };
+
+        let mut words: Vec<UserWord> = Vec::new();
+        let mut adjusts: Vec<(u32, i32)> = Vec::new();
+        let mut add_word = |word: UserWord| match words.iter_mut().find(|w| {
+            w.surface == word.surface && w.left_id == word.left_id && w.right_id == word.right_id
+        }) {
+            Some(same) => same.cost = same.cost.min(word.cost),
+            None => words.push(word),
+        };
+        for entry in &node.entries {
+            let class = match entry.kind() {
+                PosKind::Class(key) => self.class_of(key),
+                PosKind::Unknown => self.class_of("noun"),
+                PosKind::SuggestionOnly => continue,
+                PosKind::Suppress => {
+                    for id in system.clone() {
+                        if dict.surface(id) == entry.word {
+                            adjusts.push((id, SUPPRESS));
+                        }
+                    }
+                    continue;
+                }
+            };
+            add_word(UserWord {
+                left_id: class,
+                right_id: class,
+                cost: self.params.user_word_cost + weight_of(&entry.word),
+                surface: entry.word.as_str().into(),
+            });
+        }
+        if learning {
+            for lesson in &node.lessons {
+                let weight = lesson.effective(clock, self.params.half_life);
+                let mut in_system = false;
+                for id in system.clone() {
+                    if dict.surface(id) == lesson.surface {
+                        in_system = true;
+                        if weight != 0 {
+                            adjusts.push((id, weight));
+                        }
+                    }
+                }
+                let in_user = node.entries.iter().any(|e| e.word == lesson.surface);
+                if lesson.word && !in_system && !in_user {
+                    let class = dict.unknown_id();
+                    add_word(UserWord {
+                        left_id: class,
+                        right_id: class,
+                        cost: self.params.learned_word_cost + weight,
+                        surface: lesson.surface.as_str().into(),
+                    });
+                }
+            }
+        }
+        // One change per entry; a suppression wins over a lesson.
+        adjusts.sort_unstable_by_key(|&(id, change)| (id, std::cmp::Reverse(change)));
+        adjusts.dedup_by_key(|&mut (id, _)| id);
+
+        let node = inner.overlay.node(id);
+        if node.words == words && *node.adjusts == adjusts[..] {
+            return false;
+        }
+        inner.overlay.set_derived(id, words, adjusts);
+        true
+    }
+
+    fn refresh_all(&self, inner: &mut Inner) {
+        for id in 1..inner.overlay.nodes.len() as u32 {
+            if !inner.overlay.node(id).reading.is_empty() {
+                self.refresh(inner, id);
+            }
+        }
+    }
+
+    // ----- the user dictionary ---------------------------------------------
+
+    /// Adds an entry to the lists. `Ok(Some(node))` if it is new, `Ok(None)`
+    /// if the dictionary already had it (its comment may have changed).
+    fn insert_entry(&self, inner: &mut Inner, entry: UserEntry) -> Result<Option<u32>, EntryError> {
+        let id = inner.overlay.insert(&entry.reading);
+        let node = &mut inner.overlay.nodes[id as usize];
+        // The comment is not part of an entry's identity: a second entry
+        // that differs only there replaces the first one's comment.
+        if let Some(same) = node
+            .entries
+            .iter_mut()
+            .find(|e| e.word == entry.word && e.pos == entry.pos)
+        {
+            if same.comment != entry.comment {
+                same.comment.clone_from(&entry.comment);
+                if let Some(listed) = inner.entries.iter_mut().find(|e| {
+                    e.reading == entry.reading && e.word == entry.word && e.pos == entry.pos
+                }) {
+                    listed.comment = entry.comment;
+                }
+                self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
+            }
+            return Ok(None);
+        }
+        if inner.entries.len() >= MAX_ENTRIES {
+            return Err(EntryError::Full);
+        }
+        node.entries.push(entry.clone());
+        inner.entries.push(entry);
+        Ok(Some(id))
+    }
+
+    /// Adds an entry. Returns false if the dictionary already had it (the
+    /// same reading, word and part of speech); its comment is then replaced
+    /// by this one's.
+    pub fn add_entry(&self, entry: UserEntry) -> Result<bool, EntryError> {
+        let mut inner = self.write();
+        match self.insert_entry(&mut inner, entry)? {
+            Some(id) => {
+                self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
+                let changed = self.refresh(&mut inner, id);
+                self.changed(changed);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Removes every entry with this reading and this word, whatever its
+    /// part of speech. Returns how many there were.
+    pub fn remove_entry(&self, reading: &str, word: &str) -> usize {
+        let reading = crate::kana::to_hiragana(reading.trim());
+        let word = word.trim();
+        let mut inner = self.write();
+        let Some(id) = inner.overlay.find(&reading) else {
+            return 0;
+        };
+        let node = &mut inner.overlay.nodes[id as usize];
+        let before = node.entries.len();
+        node.entries.retain(|e| e.word != word);
+        let removed = before - node.entries.len();
+        if removed > 0 {
+            inner
+                .entries
+                .retain(|e| !(e.reading == reading && e.word == word));
+            self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
+            let changed = self.refresh(&mut inner, id);
+            self.changed(changed);
+        }
+        removed
+    }
+
+    /// The entries, in the order they were added.
+    pub fn entries(&self) -> Vec<UserEntry> {
+        self.read().entries.clone()
+    }
+
+    /// Number of entries.
+    pub fn entry_count(&self) -> usize {
+        self.read().entries.len()
+    }
+
+    /// Adds the entries of a dictionary file to the dictionary (the format
+    /// of [`dictionary`]). Entries already present are skipped.
+    pub fn import_entries(&self, text: &str) -> ImportReport {
+        let mut inner = self.write();
+        self.import_into(&mut inner, text)
+    }
+
+    /// Replaces the dictionary by the entries of a dictionary file.
+    pub fn load_entries(&self, text: &str) -> ImportReport {
+        let mut inner = self.write();
+        let mut touched = Vec::new();
+        for (id, node) in inner.overlay.nodes.iter_mut().enumerate() {
+            if !node.entries.is_empty() {
+                node.entries.clear();
+                touched.push(id as u32);
+            }
+        }
+        inner.entries.clear();
+        let mut changed = false;
+        for id in touched {
+            changed |= self.refresh(&mut inner, id);
+        }
+        self.changed(changed);
+        self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
+        self.import_into(&mut inner, text)
+    }
+
+    fn import_into(&self, inner: &mut Inner, text: &str) -> ImportReport {
+        let mut report = ImportReport::default();
+        let mut touched: Vec<u32> = Vec::new();
+        for line in text.lines() {
+            let entry = match dictionary::parse_line(line) {
+                Line::Skip => continue,
+                Line::Invalid => {
+                    report.invalid_lines += 1;
+                    continue;
+                }
+                Line::Entry(entry) => entry,
+            };
+            match self.insert_entry(inner, entry) {
+                Ok(Some(id)) => {
+                    let added = inner.entries.last().expect("an entry was just added");
+                    report.count_added(added);
+                    touched.push(id);
+                }
+                Ok(None) => report.duplicates += 1,
+                Err(_) => report.over_limit += 1,
+            }
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        let mut changed = false;
+        for id in touched {
+            changed |= self.refresh(inner, id);
+        }
+        self.changed(changed);
+        if report.added > 0 {
+            self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        report
+    }
+
+    /// The dictionary as a file in the format of [`dictionary`], which
+    /// Google Japanese Input and Mozc import.
+    pub fn dictionary_file(&self) -> String {
+        dictionary::format_entries(self.read().entries.iter())
+    }
+
+    // ----- learning --------------------------------------------------------
+
+    /// Whether commits teach, and what was learned is applied.
+    pub fn learning_enabled(&self) -> bool {
+        self.learning.load(Ordering::Acquire)
+    }
+
+    /// Switches learning on or off. Off means that nothing is learned *and*
+    /// that nothing learned is applied: conversions are those of the system
+    /// and user dictionaries alone. What was learned is kept until
+    /// [`UserData::clear_learning`].
+    pub fn set_learning(&self, on: bool) {
+        let mut inner = self.write();
+        if self.learning.swap(on, Ordering::AcqRel) != on {
+            self.refresh_all(&mut inner);
+            self.changed(true);
+        }
+    }
+
+    /// Forgets everything that was learned.
+    pub fn clear_learning(&self) {
+        let mut inner = self.write();
+        let mut touched = Vec::new();
+        for (id, node) in inner.overlay.nodes.iter_mut().enumerate() {
+            if !node.lessons.is_empty() {
+                // Drop the text, not just the list.
+                node.lessons = Vec::new();
+                touched.push(id as u32);
+            }
+        }
+        inner.lessons = 0;
+        inner.clock = 0;
+        for id in touched {
+            self.refresh(&mut inner, id);
+        }
+        self.compact(&mut inner);
+        self.changed(true);
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Number of (reading, spelling) pairs remembered.
+    pub fn lesson_count(&self) -> usize {
+        self.read().lessons
+    }
+
+    /// The learning data as a file (see [`learning`]).
+    pub fn learning_file(&self) -> String {
+        let inner = self.read();
+        learning::write_file(
+            inner.clock,
+            inner.overlay.nodes.iter().flat_map(|node| {
+                node.lessons
+                    .iter()
+                    .map(move |lesson| (node.reading.as_str(), lesson))
+            }),
+        )
+    }
+
+    /// Replaces what was learned by the contents of a learning file. On
+    /// error nothing changes.
+    pub fn load_learning(&self, text: &str) -> Result<usize, LearningFileError> {
+        let parsed = learning::parse_file(text, &self.params)?;
+        let mut inner = self.write();
+        for node in &mut inner.overlay.nodes {
+            node.lessons = Vec::new();
+        }
+        inner.lessons = 0;
+        inner.clock = parsed.clock;
+        for (reading, lesson) in parsed.lessons {
+            let id = inner.overlay.insert(&reading);
+            let node = &mut inner.overlay.nodes[id as usize];
+            // A file with the same pair twice is not one this code wrote;
+            // the first line counts.
+            if node.lessons.iter().all(|l| l.surface != lesson.surface) {
+                node.lessons.push(lesson);
+                inner.lessons += 1;
+            }
+        }
+        self.trim(&mut inner, MAX_LESSONS);
+        self.compact(&mut inner);
+        self.refresh_all(&mut inner);
+        self.changed(true);
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        Ok(inner.lessons)
+    }
+
+    /// Drops the weakest lessons until at most `keep` are left.
+    fn trim(&self, inner: &mut Inner, keep: usize) {
+        if inner.lessons <= keep {
+            return;
+        }
+        let clock = inner.clock;
+        let half_life = self.params.half_life;
+        let mut strengths: Vec<i32> = inner
+            .overlay
+            .nodes
+            .iter()
+            .flat_map(|node| node.lessons.iter())
+            .map(|lesson| lesson.effective(clock, half_life).abs())
+            .collect();
+        let drop = strengths.len() - keep;
+        let (_, &mut threshold, _) = strengths.select_nth_unstable(drop - 1);
+        // Everything weaker than the threshold goes, and as many of those at
+        // the threshold as needed.
+        let mut at_threshold = drop
+            - strengths
+                .iter()
+                .filter(|&&strength| strength < threshold)
+                .count();
+        let mut touched = Vec::new();
+        for (id, node) in inner.overlay.nodes.iter_mut().enumerate() {
+            let before = node.lessons.len();
+            node.lessons.retain(|lesson| {
+                let strength = lesson.effective(clock, half_life).abs();
+                if strength < threshold {
+                    return false;
+                }
+                if strength == threshold && at_threshold > 0 {
+                    at_threshold -= 1;
+                    return false;
+                }
+                true
+            });
+            if node.lessons.len() != before {
+                touched.push(id as u32);
+            }
+        }
+        inner.lessons = keep;
+        let mut changed = false;
+        for id in touched {
+            changed |= self.refresh(inner, id);
+        }
+        self.changed(changed);
+    }
+
+    /// Rebuilds the index without the nodes that no longer hold anything,
+    /// if those have become the larger part of it.
+    fn compact(&self, inner: &mut Inner) {
+        let live = inner.overlay.live_nodes();
+        if inner.overlay.nodes.len() <= 1024 + 8 * live {
+            return;
+        }
+        let old = std::mem::take(&mut inner.overlay);
+        for node in old.nodes {
+            if !node.is_live() {
+                continue;
+            }
+            let id = inner.overlay.insert(&node.reading);
+            let new = &mut inner.overlay.nodes[id as usize];
+            new.entries = node.entries;
+            new.lessons = node.lessons;
+        }
+        inner.sweep = 0;
+        self.refresh_all(inner);
+        self.changed(true);
+    }
+
+    /// Counts one commit: moves the clock, and looks after a few readings
+    /// of the index (see [`SWEEP_PER_COMMIT`]).
+    fn tick(&self, inner: &mut Inner) {
+        inner.clock = inner.clock.saturating_add(1);
+        let nodes = inner.overlay.nodes.len();
+        let mut changed = false;
+        for _ in 0..SWEEP_PER_COMMIT.min(nodes) {
+            inner.sweep = (inner.sweep + 1) % nodes;
+            let id = inner.sweep;
+            if inner.overlay.nodes[id].lessons.is_empty() {
+                continue;
+            }
+            let clock = inner.clock;
+            let node = &mut inner.overlay.nodes[id];
+            let before = node.lessons.len();
+            node.lessons
+                .retain(|lesson| !lesson.is_spent(clock, &self.params));
+            let dropped = before - node.lessons.len();
+            if dropped > 0 {
+                inner.lessons -= dropped;
+                self.learning_revision.fetch_add(1, Ordering::AcqRel);
+            }
+            changed |= self.refresh(inner, id as u32);
+        }
+        self.changed(changed);
+    }
+
+    /// Whether a word can carry a lesson.
+    pub(crate) fn can_learn(&self, reading: &str, surface: &str) -> bool {
+        !reading.is_empty()
+            && !surface.is_empty()
+            && reading.len() <= MAX_LESSON_BYTES
+            && surface.len() <= MAX_LESSON_BYTES
+            && (self.params.identity || reading != surface)
+            && !reading.chars().any(char::is_control)
+            && !surface.chars().any(char::is_control)
+    }
+
+    /// Adds learned words: stretches of a committed text that the
+    /// dictionaries could only spell character by character.
+    pub(crate) fn add_words(&self, words: &[(String, String)]) -> Vec<Change> {
+        let mut inner = self.write();
+        let mut changes = Vec::new();
+        let mut changed = false;
+        for (reading, surface) in words {
+            if reading.len() > MAX_LESSON_BYTES || surface.len() > MAX_LESSON_BYTES {
+                continue;
+            }
+            let id = inner.overlay.insert(reading);
+            let clock = inner.clock;
+            let node = &mut inner.overlay.nodes[id as usize];
+            match node.lessons.iter_mut().find(|l| l.surface == *surface) {
+                Some(lesson) if lesson.word => continue,
+                Some(lesson) => lesson.word = true,
+                None => {
+                    node.lessons.push(Lesson {
+                        surface: surface.clone(),
+                        weight: 0,
+                        used: clock,
+                        word: true,
+                    });
+                    inner.lessons += 1;
+                }
+            }
+            changes.push(Change {
+                reading: reading.clone(),
+                surface: surface.clone(),
+                delta: 0,
+                word: true,
+            });
+            changed |= self.refresh(&mut inner, id);
+        }
+        if !changes.is_empty() {
+            self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        self.changed(changed);
+        changes
+    }
+
+    /// One learning step: the committed text lost to the converter's choice
+    /// by `gap`; `features` are the words in which the two differ. Returns
+    /// what was changed, for [`UserData::revert`]; nothing if no word can
+    /// carry the lesson.
+    pub(crate) fn teach(&self, features: &[Feature], gap: i32) -> Vec<Change> {
+        let has_chosen = features.iter().any(|f| f.sign > 0);
+        let used: Vec<&Feature> = features
+            .iter()
+            .filter(|f| f.sign != 0 && (f.sign > 0 || self.params.penalize || !has_chosen))
+            .collect();
+        let occurrences: usize = used.iter().map(|f| f.sign.unsigned_abs() as usize).sum();
+        let step = learning::step_size(gap, occurrences, &self.params);
+        if step == 0 {
+            return Vec::new();
+        }
+        let mut targets: Vec<(String, String, i32)> = Vec::new();
+        for feature in used {
+            let delta = step.saturating_mul(feature.sign);
+            targets.push((feature.reading.clone(), feature.surface.clone(), delta));
+        }
+        let mut inner = self.write();
+        let clock = inner.clock;
+        let mut changes = Vec::new();
+        let mut changed = false;
+        for (reading, surface, delta) in targets {
+            let id = inner.overlay.insert(&reading);
+            let node = &mut inner.overlay.nodes[id as usize];
+            let at = match node.lessons.iter().position(|l| l.surface == surface) {
+                Some(at) => at,
+                None => {
+                    node.lessons.push(Lesson {
+                        surface: surface.clone(),
+                        weight: 0,
+                        used: clock,
+                        word: false,
+                    });
+                    inner.lessons += 1;
+                    inner.overlay.nodes[id as usize].lessons.len() - 1
+                }
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            // A lesson about a reading renews everything known about it.
+            let half_life = self.params.half_life;
+            for lesson in &mut node.lessons {
+                lesson.weight = lesson.effective(clock, half_life);
+                lesson.used = clock;
+            }
+            let lesson = &mut node.lessons[at];
+            let before = lesson.weight;
+            let limit = self.params.max_weight;
+            // Chosen words get cheaper, rejected ones dearer.
+            lesson.weight = before.saturating_sub(delta).clamp(-limit, limit);
+            changes.push(Change {
+                reading,
+                surface,
+                delta: lesson.weight - before,
+                word: false,
+            });
+            changed |= self.refresh(&mut inner, id);
+        }
+        if inner.lessons > MAX_LESSONS + LESSON_SLACK {
+            self.trim(&mut inner, MAX_LESSONS);
+            self.compact(&mut inner);
+        }
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        self.changed(changed);
+        changes
+    }
+
+    /// Counts a commit, and renews what is known about the readings of its
+    /// words: a lesson that keeps being used does not fade.
+    pub(crate) fn confirm<'a>(&self, readings: impl Iterator<Item = &'a str>) {
+        let mut inner = self.write();
+        let clock = inner.clock;
+        let half_life = self.params.half_life;
+        let mut changed = false;
+        for reading in readings {
+            let Some(id) = inner.overlay.find(reading) else {
+                continue;
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            let stale = node
+                .lessons
+                .iter()
+                .any(|l| clock.saturating_sub(l.used) >= RENEW_AFTER);
+            if !stale {
+                continue;
+            }
+            for lesson in &mut node.lessons {
+                // Renewing stops the fading; it does not give back what has
+                // faded already.
+                lesson.weight = lesson.effective(clock, half_life);
+                lesson.used = clock;
+            }
+            self.learning_revision.fetch_add(1, Ordering::AcqRel);
+            changed |= self.refresh(&mut inner, id);
+        }
+        self.changed(changed);
+        self.tick(&mut inner);
+    }
+
+    /// Takes a commit's changes back.
+    pub(crate) fn revert(&self, changes: &[Change]) {
+        let mut inner = self.write();
+        let mut changed = false;
+        for change in changes.iter().rev() {
+            let Some(id) = inner.overlay.find(&change.reading) else {
+                continue;
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            let Some(at) = node
+                .lessons
+                .iter()
+                .position(|l| l.surface == change.surface)
+            else {
+                // Dropped in the meantime; nothing left to take back.
+                continue;
+            };
+            let lesson = &mut node.lessons[at];
+            lesson.weight = lesson.weight.saturating_sub(change.delta);
+            if change.word {
+                lesson.word = false;
+            }
+            if lesson.weight == 0 && !lesson.word {
+                node.lessons.remove(at);
+                inner.lessons -= 1;
+            }
+            changed |= self.refresh(&mut inner, id);
+        }
+        if !changes.is_empty() {
+            self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        self.changed(changed);
+    }
+}
+
+#[cfg(test)]
+mod tests;

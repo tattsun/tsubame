@@ -266,7 +266,8 @@ it is correct):
   UTF-8 and out-of-range values are errors, never panics. The decoders
   are fuzzed (below) and have a deterministic mutation test that runs with
   the ordinary tests;
-* no request names a file or makes the host run anything;
+* no request names a file or makes the host run anything. The host writes
+  to one directory, chosen when it is started (next section);
 * every wait has a deadline: the handshake, the rest of a frame once it
   has begun, every reply the host writes, every call a frontend makes;
 * the host serves a bounded number of connections, isolates them from
@@ -282,6 +283,45 @@ one conversion under `catch_unwind`. If any of that fails the host stays
 up in the *failed* state and answers `EngineUnavailable`; it never converts
 with a dictionary that has not been verified, and it does not exit, so
 that a supervisor does not restart it in a loop.
+
+## The user's data
+
+Since protocol version 2 the host keeps a user dictionary and what it
+learned from commits ([user-data.md](user-data.md)). That changes what a
+connection is worth: a process that can connect could already read what the
+user types into it; now it can also add words to the user's dictionary,
+switch learning off or clear it, and teach the converter by committing.
+What it still cannot do is *read* what was learned: no message returns it
+(the user dictionary can be listed; that is its purpose). The rule about
+who may connect is unchanged and now carries this too.
+
+The files are held to the same standard as the socket directory, by code in
+the same crate (`tsubame-ipc/src/store`):
+
+* **Unix.** The data directory must be a real directory owned by the user,
+  mode `0700` (created so, or narrowed to it). Files are created `0600`
+  through a new temporary name with `O_NOFOLLOW`, and renamed into place.
+  A file is opened with `O_NOFOLLOW | O_NONBLOCK` and checked *after*
+  opening, on the descriptor: a regular file, owned by the user. A symbolic
+  link, a FIFO or somebody else's file in its place is not read.
+* **Windows.** The directory must be owned by the user's SID (or by the
+  Administrators group: the owner Windows gives to what an elevated
+  process creates, and nobody an ordinary user can impersonate) and gets a
+  protected DACL with a single entry (full control for the user's SID,
+  inherited). Protected: nothing is inherited from the parent. An elevated
+  host keeps no user data unless it is given a directory, so that what is
+  typed into elevated applications and the unelevated user's data do not
+  mix in either direction.
+* **Both.** Files have size limits that are checked before reading and
+  again while reading. Contents are parsed as hostile: the learning file
+  carries a checksum and is used whole or not at all, the dictionary file
+  is read line by line with every field bounded, and loading happens under
+  `catch_unwind` during warm-up, so that a file that breaks the parser
+  costs the user data and not the host.
+* **Secure input.** A frontend marks a connection as being in a place whose
+  text must not be kept; the host then learns nothing from it and keeps
+  nothing of its commits. This is a statement the frontend makes, and the
+  host cannot check it: a frontend that does not say so is believed.
 
 ## Logging
 
@@ -350,7 +390,23 @@ outlives it:
   a host that runs for days. The host marks its files as used and exits
   if they disappear all the same, but the better arrangement is the one
   in the first item of this list: a `launchd` agent.
-* **Crash dumps** may contain what was being typed.
+* **Crash dumps** may contain what was being typed, and now also what was
+  learned.
+* **The user's data is not encrypted.** It is protected by file permissions
+  only: root, a backup, or the disk in someone else's hands reads it.
+* **The checks on the data directory are made on paths.** The default
+  directory is under the user's home, where only the user can replace a
+  path component. `--user-data-dir` in a place others can write to (a
+  shared folder) would let them swap a parent directory between the check
+  and the use; the option is for tests and unusual setups and is not
+  checked for this.
+* **Any process that may connect can change the user's data** (add
+  dictionary entries, teach, clear). That is every process of the same
+  user at the same level, which could also edit the files; but through the
+  host it needs no file access, which matters for sandboxed-but-connected
+  processes if those are ever allowed.
+* **Secure input depends on the frontend saying so.** There are no
+  frontends yet, so today nothing detects a password field.
 
 ## What is tested, and where
 
@@ -364,6 +420,9 @@ tests run it again with a copy of the process token at a lowered level.
 | Host against malformed, stalling and silent peers | run | run | run |
 | Client against a dead, silent or lying host | run | run | run |
 | Real host process: second instance, kill and reconnect, supervisor restart, log contents | run | run | run |
+| User data through the host: learning, undo, secure input, off and clear, restart, truncated and garbage files, a killed host keeps what it saved, nothing of it in the log | run | run | run |
+| Data directory and files: modes, narrowing of wider modes, symbolic links refused, atomic replacement leaves no temporary file | run | run | n/a |
+| Data directory: owner and access-control list (exactly one entry, the user's), an existing open directory is closed | n/a | n/a | run |
 | Directory and socket modes, symbolic links, non-sockets, stale socket, lock | run | run | n/a |
 | A deleted socket: the listener notices, can still be closed, and leaves a replacement alone; the host exits and the next one starts | run | run | n/a |
 | Connecting to a host that has stopped accepting times out | run | n/a (refused at once) | not tested |
@@ -379,7 +438,13 @@ Not tested anywhere, because the CI runners cannot produce the situation
 or no test was written for it: a second login session; a real AppContainer
 process (the low-integrity tests cover the label, not the package entry);
 a process with a restricted token; a second Windows user; a system or
-service account; a temporary-directory cleaner at work.
+service account; a temporary-directory cleaner at work; a second user
+trying to read the data directory (the modes and the access-control list
+are checked, the attempt itself is not made); a crash in the middle of
+replacing a file (the sequence is write, flush, rename, and each step is
+tested, but no test kills the process between them); an elevated Windows
+host declining user data (the runners' test processes are elevated, so the
+ordinary case is what cannot be told apart there).
 
 ## Fuzzing
 

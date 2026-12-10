@@ -151,6 +151,16 @@ jobs:
         run: |
           target/release/tsubame bench accuracy --data data/eval/knbc-heldout.json \
             --summary | tee accuracy-knbc-heldout.txt
+      # Learning from commits (docs/learning.md): every author of the dev
+      # half is played as a user whose own text is committed after each
+      # sentence. Dev only; the held-out half is never used for this. Fails
+      # if learning recovers less than the floor.
+      - name: Learning from commits (KNB corpus, dev)
+        run: |
+          target/release/tsubame bench learning --data data/eval/knbc-dev.json \
+            --fail-under-gain 2.5 | tee learning-knbc-dev.txt
+          target/release/tsubame bench context --data data/eval/knbc-dev.json \
+            | tee context-knbc-dev.txt
       - name: Summary
         if: always()
         run: |
@@ -176,6 +186,10 @@ jobs:
             echo '```'
             cat accuracy-knbc-heldout.txt 2>/dev/null \
               || echo 'not run (only on pushes to main)'
+            echo '```'
+            echo '### Learning from commits, KNB corpus dev set'
+            echo '```'
+            cat learning-knbc-dev.txt context-knbc-dev.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

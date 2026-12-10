@@ -146,7 +146,14 @@ pub(crate) fn mini_source() -> SourceData {
         bos_id: BOS,
         eos_id: BOS,
         unknown_id: UNKNOWN,
-        description: "source=test\n".to_string(),
+        description: format!("source=test\npos.noun={NOUN}\npos.verb-godan={VERB}\n"),
+        class_flags: {
+            let mut flags = vec![0u8; NUM_CLASSES];
+            let function = crate::dict::class::DEPENDENT | crate::dict::class::FUNCTION;
+            flags[usize::from(PARTICLE)] = function;
+            flags[usize::from(AUXILIARY)] = function;
+            flags
+        },
     }
 }
 

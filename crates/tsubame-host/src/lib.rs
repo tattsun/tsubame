@@ -18,9 +18,14 @@
 //!   Verifying reads the whole file, so it doubles as the warm-up.
 //! * **Contained failures.** A request that panics anyway ends its own
 //!   connection and nothing else.
-//! * **Isolation.** Connections share nothing but the read-only dictionary.
+//! * **Isolation.** Connections share the read-only dictionary and the
+//!   user's own data (their dictionary, and what was learned from their
+//!   commits), nothing else. A connection in secure input teaches nothing.
 //! * **Silence.** The host logs [`event::Event`]s, which cannot hold typed or
 //!   converted text.
+//! * **Privacy of what is kept.** User data lives in a directory that only
+//!   the user can read ([`userdata`]), is written by a thread of its own,
+//!   and is never sent anywhere: the host has no network code.
 //!
 //! The asynchronous lane plugs in through [`late::LateSource`].
 
@@ -29,6 +34,7 @@
 mod conn;
 pub mod event;
 pub mod late;
+pub mod userdata;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -46,6 +52,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 use conn::Conn;
 use event::{Event, EventSink};
 use late::{LateLane, LateSource};
+use userdata::{Store, UserDataOptions};
 
 /// Locks a mutex whose data stays consistent even if a holder panicked.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,11 +104,14 @@ pub struct HostOptions {
     pub upkeep: Duration,
     /// Where events go. `None` discards them.
     pub events: Option<EventSink>,
+    /// Whether and where the user dictionary and learning data are kept.
+    /// Not at all by default.
+    pub user_data: UserDataOptions,
 }
 
 impl HostOptions {
     /// Options with the defaults: up to 256 connections, no late updates,
-    /// events discarded.
+    /// no user data, events discarded.
     pub fn new(endpoint: Endpoint, dictionary: impl Into<PathBuf>) -> Self {
         HostOptions {
             endpoint,
@@ -111,6 +121,7 @@ impl HostOptions {
             timeouts: Timeouts::default(),
             upkeep: Duration::from_secs(600),
             events: None,
+            user_data: UserDataOptions::default(),
         }
     }
 }
@@ -156,7 +167,11 @@ impl std::error::Error for HostError {
 
 pub(crate) enum Engine {
     Warming,
-    Ready(Arc<Dictionary>),
+    Ready {
+        dictionary: Arc<Dictionary>,
+        /// The user's data, if the host keeps any.
+        store: Option<Arc<Store>>,
+    },
     Failed,
 }
 
@@ -199,6 +214,31 @@ impl Shared {
 
     pub(crate) fn connection_count(&self) -> usize {
         lock(&self.connections).len()
+    }
+
+    /// The user's data, once the engine is ready and if the host keeps any.
+    pub(crate) fn store(&self) -> Option<Arc<Store>> {
+        match &*lock(&self.engine) {
+            Engine::Ready { store, .. } => store.clone(),
+            _ => None,
+        }
+    }
+
+    /// Waits until the engine is no longer warming up or the host stops.
+    /// Returns the user's data, if the host then keeps any.
+    pub(crate) fn store_when_warm(&self) -> Option<Arc<Store>> {
+        let mut engine = lock(&self.engine);
+        while matches!(*engine, Engine::Warming) && !self.is_stopping() {
+            engine = self
+                .engine_changed
+                .wait_timeout(engine, Duration::from_millis(100))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        match &*engine {
+            Engine::Ready { store, .. } => store.clone(),
+            _ => None,
+        }
     }
 
     pub(crate) fn remove_connection(&self, id: u64) {
@@ -282,9 +322,14 @@ impl Host {
             threads: Vec::new(),
         };
         let dictionary = options.dictionary;
+        let user_data = options.user_data;
+        let save_interval = user_data.save_interval;
+        let keeps_data = user_data.dir.is_some();
         let warm = {
             let shared = Arc::clone(&shared);
-            spawn("tsubame-warm-up", move || warm_up(&shared, &dictionary))
+            spawn("tsubame-warm-up", move || {
+                warm_up(&shared, &dictionary, user_data.dir);
+            })
         };
         let late = {
             let shared = Arc::clone(&shared);
@@ -294,7 +339,14 @@ impl Host {
             let shared = Arc::clone(&shared);
             spawn("tsubame-accept", move || accept_loop(&shared, &listener))
         };
-        for thread in [warm, late, accept] {
+        let mut threads = vec![warm, late, accept];
+        if keeps_data {
+            let shared = Arc::clone(&shared);
+            threads.push(spawn("tsubame-save", move || {
+                userdata::run(&shared, save_interval);
+            }));
+        }
+        for thread in threads {
             match thread {
                 Ok(thread) => host.threads.push(thread),
                 Err(e) => {
@@ -360,6 +412,10 @@ impl Host {
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.closer.close();
         self.shared.begin_stop();
+        // The saving thread writes once more on its way out.
+        if let Some(store) = self.shared.store() {
+            store.save_soon();
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -380,7 +436,7 @@ impl Drop for Host {
 
 /// Opens and verifies the dictionary, then runs one conversion so that the
 /// first real one finds the code and data it needs already in memory.
-fn warm_up(shared: &Shared, path: &std::path::Path) {
+fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let started = Instant::now();
         let dictionary = Dictionary::open(path)?;
@@ -400,7 +456,16 @@ fn warm_up(shared: &Shared, path: &std::path::Path) {
                 open_micros: open.as_micros().min(u128::from(u64::MAX)) as u64,
                 verify_millis: verify.as_millis().min(u128::from(u64::MAX)) as u64,
             };
-            (Engine::Ready(dictionary), event)
+            let store = user_data.and_then(|dir| {
+                catch_unwind(AssertUnwindSafe(|| Store::open(shared, &dictionary, dir)))
+                    .unwrap_or_else(|_| {
+                        shared.emit(&Event::UserDataUnavailable {
+                            reason: "the user data could not be loaded",
+                        });
+                        None
+                    })
+            });
+            (Engine::Ready { dictionary, store }, event)
         }
         Ok(Err(e)) => (
             Engine::Failed,

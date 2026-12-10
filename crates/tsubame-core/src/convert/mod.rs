@@ -27,12 +27,20 @@ mod nbest;
 mod tableau;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_user;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::dict::{Dictionary, Entry};
-use lattice::{EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE};
+use crate::dict::{Dictionary, Entry, class};
+use crate::kana::{char_to_hiragana, is_hiragana};
+use crate::user::learning::Change;
+use crate::user::{Feature, UserData};
+use lattice::{
+    EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
+};
+pub(crate) use lattice::{SUPPRESS, UserWord};
 use nbest::NBest;
 use tableau::{Scratch, Tableau};
 
@@ -43,8 +51,9 @@ pub struct Segment {
     pub reading: String,
     /// How the word is written.
     pub surface: String,
-    /// False if the word is not in the dictionary (kept as typed, or in
-    /// katakana).
+    /// False if the word is in no dictionary (kept as typed, or in
+    /// katakana). Words of the user dictionary and learned words count as
+    /// known.
     pub known: bool,
 }
 
@@ -106,6 +115,89 @@ impl<'a> Request<'a> {
     }
 }
 
+/// A phrase (文節) of a conversion: a content word with the particles and
+/// endings that attach to it. What a user moves between, resizes and picks
+/// candidates for when correcting a conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phrase {
+    /// The part of the reading the phrase covers.
+    pub reading: String,
+    /// How the phrase is written.
+    pub text: String,
+    /// The words it is made of.
+    pub words: Vec<Segment>,
+}
+
+/// A phrase whose extent the user has decided, for [`Session::phrases`] and
+/// [`Session::phrase_candidates`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedPhrase<'a> {
+    /// Length of the phrase, in characters of the reading.
+    pub chars: usize,
+    /// How the phrase is written, if the user has decided that too.
+    pub text: Option<&'a str>,
+}
+
+/// What [`Session::commit`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CommitReport {
+    /// Whether the committed text is a conversion of the reading (a path
+    /// through the dictionaries). Only such a commit can teach anything or
+    /// tell the session the class of the word before the cursor.
+    pub recognized: bool,
+    /// Number of (reading, spelling) pairs whose learned cost changed, or
+    /// that were added as learned words.
+    pub learned: usize,
+}
+
+/// Longest reading, in characters, that a [`Session`] converts.
+///
+/// Compositions are a sentence or two; this bound only keeps time and memory
+/// finite if a caller passes something much larger.
+pub const MAX_READING_CHARS: usize = 1000;
+
+/// The session keeps at most this many bytes of text before the cursor.
+pub const MAX_LEFT_CONTEXT_BYTES: usize = 4096;
+
+/// Characters of a commit kept to recognise the same place again (see
+/// [`Session::set_left_context`]).
+const ANCHOR_CHARS: usize = 8;
+/// Characters after which a new sentence begins.
+const SENTENCE_ENDS: [char; 7] = ['。', '．', '！', '？', '!', '?', '\n'];
+/// Longest stretch of kana, in characters, that is learned as a word.
+const MAX_LEARNED_WORD_CHARS: usize = 32;
+
+/// A word on a path through the lattice.
+#[derive(Debug, Clone, Copy)]
+struct Word {
+    start: usize,
+    end: usize,
+    id: u32,
+    left_id: u16,
+    right_id: u16,
+}
+
+/// The class of the word before the cursor, known because this session
+/// committed that word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Context {
+    right_id: u16,
+    /// The end of the committed text: the class holds for as long as the
+    /// text before the cursor ends like this.
+    anchor: String,
+}
+
+/// What the last commit changed, kept so that it can be taken back.
+#[derive(Clone)]
+struct LastCommit {
+    changes: Vec<Change>,
+    /// The left context and the class before the commit.
+    left_context: String,
+    context: Option<Context>,
+    /// The left context the commit left.
+    after: String,
+}
+
 /// The conversion state of one composition.
 ///
 /// A session owns the lattice and Viterbi state for the reading it was last
@@ -116,36 +208,62 @@ impl<'a> Request<'a> {
 /// Memory grows with the reading (on the order of a kilobyte per kana with
 /// the Mozc dictionary), so only the first [`MAX_READING_CHARS`] characters
 /// are converted; anything beyond is appended to every candidate unchanged.
-/// Longest reading, in characters, that a [`Session`] converts.
-///
-/// Compositions are a sentence or two; this bound only keeps time and memory
-/// finite if a caller passes something much larger.
-pub const MAX_READING_CHARS: usize = 1000;
-
-#[derive(Debug)]
 pub struct Session {
     dict: Arc<Dictionary>,
+    user: Option<Arc<UserData>>,
+    /// The generation of `user` the lattice was built against.
+    user_generation: u64,
     lattice: Lattice,
     tableau: Tableau,
     scratch: Scratch,
     left_context: String,
     /// The part of the reading beyond `MAX_READING_CHARS`.
     overflow: String,
+    context: Option<Context>,
+    private: bool,
+    last_commit: Option<LastCommit>,
+}
+
+/// The reading and the context are what the user types: sizes only.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("reading_chars", &self.lattice.len())
+            .field("left_context_bytes", &self.left_context.len())
+            .field("user_data", &self.user.is_some())
+            .field("private", &self.private)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
-    /// A session with an empty reading.
+    /// A session with an empty reading that converts with the system
+    /// dictionary alone.
     pub fn new(dict: Arc<Dictionary>) -> Self {
         let tableau = Tableau::new(dict.bos_right_id(), &[]);
         let scratch = Scratch::new(dict.num_classes());
         Session {
             dict,
+            user: None,
+            user_generation: 0,
             lattice: Lattice::new(),
             tableau,
             scratch,
             left_context: String::new(),
             overflow: String::new(),
+            context: None,
+            private: false,
+            last_commit: None,
         }
+    }
+
+    /// A session that also converts with, and teaches, the user's dictionary
+    /// and learning data.
+    pub fn with_user_data(user: Arc<UserData>) -> Self {
+        let mut session = Session::new(Arc::clone(user.dictionary()));
+        session.user_generation = user.generation();
+        session.user = Some(user);
+        session
     }
 
     /// The dictionary this session converts with.
@@ -153,32 +271,92 @@ impl Session {
         &self.dict
     }
 
-    /// Forgets the current reading and context.
+    /// The user data this session converts with, if any.
+    pub fn user_data(&self) -> Option<&Arc<UserData>> {
+        self.user.as_ref()
+    }
+
+    /// Forgets the current reading and context, and the last commit.
     pub fn clear(&mut self) {
         self.lattice.truncate(0);
-        self.tableau.truncate(0);
         self.left_context.clear();
         self.overflow.clear();
+        self.last_commit = None;
+        self.set_context(None);
+        self.tableau.truncate(0);
+    }
+
+    /// Marks the session as being in a place whose text must not be kept: a
+    /// password field, a private window. While set, [`Session::commit`]
+    /// learns nothing and keeps nothing of the committed text, and there is
+    /// no commit to take back. Conversion itself is unchanged.
+    pub fn set_private(&mut self, private: bool) {
+        if private && !self.private {
+            self.last_commit = None;
+        }
+        self.private = private;
+    }
+
+    /// Whether [`Session::set_private`] is in effect.
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
+    /// The class a sentence starts after: that of the word before the cursor
+    /// if this session committed it, else the beginning of a sentence.
+    fn start_right_id(&self) -> u16 {
+        self.context
+            .as_ref()
+            .map_or(self.dict.bos_right_id(), |context| context.right_id)
+    }
+
+    fn set_context(&mut self, context: Option<Context>) {
+        let before = self.start_right_id();
+        self.context = context;
+        let after = self.start_right_id();
+        if before != after || self.tableau.start_right_id() != after {
+            // Every path starts from the class: search again from the start.
+            self.tableau = Tableau::new(after, &[]);
+            let dict = &*self.dict;
+            for _ in 0..self.lattice.len() {
+                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
+            }
+        }
     }
 
     /// Sets the text before the cursor.
     ///
-    /// The context is carried in the request and kept by the session so that
-    /// the neural lane can condition on it. The dictionary lane does not score
-    /// with it yet: every conversion starts from the beginning-of-sentence
-    /// class. Guessing the class of the word before the cursor from raw text
-    /// (three variants were tried) lowered accuracy on AJIMEE-Bench's
-    /// context items, so that was left out rather than shipped unproven.
+    /// The dictionary lane does not read the text. What it uses is the
+    /// *class of the last word* before the cursor, and it knows that class
+    /// only where it committed the word itself ([`Session::commit`]): the
+    /// class is kept for as long as the text set here still ends with what
+    /// was committed, and otherwise the next conversion starts as at the
+    /// beginning of a sentence. (Guessing the class from raw text was tried
+    /// in three variants and lowered accuracy.) The text itself is kept for
+    /// the neural lane.
     pub fn set_left_context(&mut self, text: &str) {
         if self.left_context != text {
             self.left_context.clear();
-            self.left_context.push_str(text);
+            self.left_context
+                .push_str(tail(text, MAX_LEFT_CONTEXT_BYTES));
+        }
+        let still_there = self
+            .context
+            .as_ref()
+            .is_some_and(|context| self.left_context.ends_with(&context.anchor));
+        if !still_there && self.context.is_some() {
+            self.set_context(None);
         }
     }
 
     /// The text before the cursor, as last set.
     pub fn left_context(&self) -> &str {
         &self.left_context
+    }
+
+    /// Whether the session knows the class of the word before the cursor.
+    pub fn knows_left_class(&self) -> bool {
+        self.context.is_some()
     }
 
     /// The current reading.
@@ -209,13 +387,67 @@ impl Session {
         };
         self.overflow.clear();
         self.overflow.push_str(overflow);
-        let keep = self.common_prefix_len(reading);
+        let mut keep = self.common_prefix_len(reading);
+        let mut added = Vec::new();
+        if let Some(user) = &self.user {
+            // If the user's data changed, what was built with the old data
+            // is not reused. The words added to this reading
+            // ([`Session::add_word`]) are not the user's data: they stay.
+            let generation = user.generation();
+            if generation != self.user_generation {
+                self.user_generation = generation;
+                added = self.lattice.extras_within(keep);
+                keep = 0;
+            }
+        }
+        self.build(reading, keep, added);
+    }
+
+    /// Builds the lattice and the tableau for `reading` from character
+    /// `keep` on, then puts `added` words back.
+    fn build(&mut self, reading: &str, keep: usize, added: Vec<ExtraWord>) {
         self.lattice.truncate(keep);
         self.tableau.truncate(keep);
-        let dict = &*self.dict;
-        for ch in reading.chars().skip(keep) {
-            self.lattice.push(dict, ch);
-            self.tableau.extend(dict, &self.lattice, &mut self.scratch);
+        {
+            let dict = &*self.dict;
+            let guard = self.user.as_ref().map(|user| user.read());
+            let overlay = guard.as_ref().map(|inner| &inner.overlay);
+            for ch in reading.chars().skip(keep) {
+                self.lattice.push(dict, overlay, ch);
+                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
+            }
+        }
+        for word in added {
+            self.insert_extra(word);
+        }
+    }
+
+    /// Adds a word to the lattice and extends the tableau over it.
+    fn insert_extra(&mut self, word: ExtraWord) -> bool {
+        let end = word.end as usize;
+        let added = self.lattice.add_extra(word);
+        if added {
+            // Paths through positions from `end` on may now be cheaper.
+            self.tableau.truncate(end - 1);
+            let dict = &*self.dict;
+            while self.tableau.len() < self.lattice.len() {
+                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
+            }
+        }
+        added
+    }
+
+    /// Builds the lattice again if the user's data changed under it.
+    fn refresh(&mut self) {
+        let stale = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.generation() != self.user_generation);
+        if stale {
+            let reading: String = self.lattice.chars.iter().collect();
+            let overflow = std::mem::take(&mut self.overflow);
+            self.set_reading(&reading);
+            self.overflow = overflow;
         }
     }
 
@@ -230,7 +462,9 @@ impl Session {
     /// in results its [`Segment::known`] is false.
     ///
     /// The word belongs to this reading only. It is dropped when the reading
-    /// changes at or before `end` and when the session is cleared. Returns
+    /// changes at or before `end` and when the session is cleared. If the
+    /// user commits a text that contains it, a session with user data learns
+    /// it as a word ([`Session::commit`]). Returns
     /// false, and adds nothing, if the span is not inside the reading (or
     /// reaches past [`MAX_READING_CHARS`]), the surface is empty or a
     /// context id is not one of the dictionary's.
@@ -242,23 +476,14 @@ impl Session {
         let (Ok(start32), Ok(end32)) = (u32::try_from(start), u32::try_from(end)) else {
             return false;
         };
-        let added = self.lattice.add_extra(ExtraWord {
+        self.insert_extra(ExtraWord {
             start: start32,
             end: end32,
             surface: surface.to_string(),
             left_id: class.left_id,
             right_id: class.right_id,
             cost: i32::from(class.cost),
-        });
-        if added {
-            // Paths through positions from `end` on may now be cheaper.
-            self.tableau.truncate(end - 1);
-            let dict = &*self.dict;
-            while self.tableau.len() < self.lattice.len() {
-                self.tableau.extend(dict, &self.lattice, &mut self.scratch);
-            }
-        }
-        added
+        })
     }
 
     /// The best candidate for the current reading, or `None` if it is empty.
@@ -298,13 +523,9 @@ impl Session {
         if n == 0 || self.lattice.len() == 0 {
             return Vec::new();
         }
-        let dict = &*self.dict;
-        let mut tableau = Tableau::new(dict.bos_right_id(), prefix.as_bytes());
-        for _ in 0..self.lattice.len() {
-            tableau.extend(dict, &self.lattice, &mut self.scratch);
-        }
+        let tableau = self.search(prefix.as_bytes(), false);
         if n == 1 {
-            return match tableau.best_path(dict) {
+            return match tableau.best_path(&self.dict) {
                 Some((cost, words)) => vec![self.candidate(&tableau, cost, &words)],
                 None => Vec::new(),
             };
@@ -321,6 +542,17 @@ impl Session {
         self.set_left_context(request.left_context);
         self.set_reading(request.reading);
         self.candidates_with_prefix(request.prefix, request.n_best)
+    }
+
+    /// A search over the current lattice under limits (see
+    /// [`Tableau::limited`]).
+    fn search(&mut self, constraint: &[u8], exact: bool) -> Tableau {
+        let dict = &*self.dict;
+        let mut tableau = Tableau::limited(self.start_right_id(), constraint, exact, Vec::new());
+        for _ in 0..self.lattice.len() {
+            tableau.extend(dict, &self.lattice, &mut self.scratch);
+        }
+        tableau
     }
 
     fn n_best(&self, tableau: &Tableau, n: usize) -> Vec<Candidate> {
@@ -343,30 +575,58 @@ impl Session {
         out
     }
 
-    fn candidate(&self, tableau: &Tableau, cost: i32, words: &[(u32, u32)]) -> Candidate {
+    /// The words of a path, in reading order.
+    fn words(&self, tableau: &Tableau, path: &[(u32, u32)]) -> Vec<Word> {
+        path.iter()
+            .map(|&(state_index, incoming_index)| {
+                let state = &tableau.states[state_index as usize];
+                let incoming = state.incoming[incoming_index as usize];
+                Word {
+                    start: tableau.states[incoming.from as usize].pos as usize,
+                    end: state.pos as usize,
+                    id: incoming.word,
+                    left_id: incoming.left_id,
+                    right_id: incoming.right_id,
+                }
+            })
+            .collect()
+    }
+
+    fn surface_of(&self, word: &Word) -> String {
+        if word.id < EXTRA_BASE {
+            self.dict.surface(word.id).to_string()
+        } else if word.id < UNKNOWN_BASE {
+            self.lattice.extra[(word.id - EXTRA_BASE) as usize]
+                .surface
+                .clone()
+        } else if word.id >= USER_BASE {
+            self.lattice.user_word(word.id).surface.to_string()
+        } else {
+            self.lattice.unknown_surface(word.id, word.end).to_string()
+        }
+    }
+
+    fn reading_of(&self, word: &Word) -> String {
+        self.lattice.chars[word.start..word.end].iter().collect()
+    }
+
+    fn segment(&self, word: &Word) -> Segment {
+        Segment {
+            reading: self.reading_of(word),
+            surface: self.surface_of(word),
+            // A word of the system dictionary or of the user's own; not
+            // one added to this reading, and not a character passed through.
+            known: word.id < EXTRA_BASE || word.id >= USER_BASE,
+        }
+    }
+
+    fn candidate(&self, tableau: &Tableau, cost: i32, path: &[(u32, u32)]) -> Candidate {
         let mut text = String::new();
-        let mut segments = Vec::with_capacity(words.len());
-        for &(state_index, incoming_index) in words {
-            let state = &tableau.states[state_index as usize];
-            let incoming = state.incoming[incoming_index as usize];
-            let start = tableau.states[incoming.from as usize].pos as usize;
-            let end = state.pos as usize;
-            let known = incoming.word < EXTRA_BASE;
-            let surface = if known {
-                self.dict.surface(incoming.word).to_string()
-            } else if incoming.word < UNKNOWN_BASE {
-                self.lattice.extra[(incoming.word - EXTRA_BASE) as usize]
-                    .surface
-                    .clone()
-            } else {
-                self.lattice.unknown_surface(incoming.word, end).to_string()
-            };
-            text.push_str(&surface);
-            segments.push(Segment {
-                reading: self.lattice.chars[start..end].iter().collect(),
-                surface,
-                known,
-            });
+        let mut segments = Vec::with_capacity(path.len());
+        for word in self.words(tableau, path) {
+            let segment = self.segment(&word);
+            text.push_str(&segment.surface);
+            segments.push(segment);
         }
         if !self.overflow.is_empty() {
             text.push_str(&self.overflow);
@@ -382,6 +642,462 @@ impl Session {
             segments,
         }
     }
+
+    // ----- commits and learning ---------------------------------------------
+
+    /// The cheapest path that spells exactly `text`, with its cost.
+    fn path_of(&mut self, text: &str) -> Option<(i32, Vec<Word>)> {
+        if self.lattice.len() == 0 || !self.overflow.is_empty() {
+            return None;
+        }
+        let tableau = self.search(text.as_bytes(), true);
+        let (cost, path) = tableau.best_path(&self.dict)?;
+        Some((cost, self.words(&tableau, &path)))
+    }
+
+    /// The converter's first choice, with its cost.
+    fn best_words(&self) -> Option<(i32, Vec<Word>)> {
+        let (cost, path) = self.tableau.best_path(&self.dict)?;
+        Some((cost, self.words(&self.tableau, &path)))
+    }
+
+    /// Words to learn from a path: stretches that no dictionary knows and
+    /// that are spelled out in kana, character by character, and words that
+    /// were added to this reading only ([`Session::add_word`]).
+    fn unknown_words(&self, user: &UserData, words: &[Word]) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at < words.len() {
+            if (EXTRA_BASE..UNKNOWN_BASE).contains(&words[at].id) {
+                let word = &words[at];
+                let (reading, surface) = (self.reading_of(word), self.surface_of(word));
+                if word.end - word.start <= MAX_LEARNED_WORD_CHARS
+                    && user.can_learn(&reading, &surface)
+                {
+                    found.push((reading, surface));
+                }
+                at += 1;
+                continue;
+            }
+            if !is_fallback(words[at].id) {
+                at += 1;
+                continue;
+            }
+            let run = words[at..]
+                .iter()
+                .take_while(|word| is_fallback(word.id))
+                .count();
+            let (reading, surface): (String, String) = words[at..at + run]
+                .iter()
+                .map(|word| (self.reading_of(word), self.surface_of(word)))
+                .unzip();
+            let is_kana = surface
+                .chars()
+                .all(|c| c == 'ー' || is_hiragana(char_to_hiragana(c)));
+            if (2..=MAX_LEARNED_WORD_CHARS).contains(&run) && is_kana {
+                found.push((reading, surface));
+            }
+            at += run;
+        }
+        found
+    }
+
+    /// The words in which the committed path and the converter's choice
+    /// differ, as far as they can carry a lesson.
+    fn differing_words(&self, user: &UserData, chosen: &[Word], best: &[Word]) -> Vec<Feature> {
+        let mut counts: HashMap<(String, String), i32> = HashMap::new();
+        for (words, sign) in [(chosen, 1), (best, -1)] {
+            for word in words {
+                if is_fallback(word.id) {
+                    continue;
+                }
+                let (reading, surface) = (self.reading_of(word), self.surface_of(word));
+                let function = self.dict.class_flags(word.left_id) & class::FUNCTION != 0;
+                if function && reading == surface && !user.params().function_words {
+                    continue;
+                }
+                *counts.entry((reading, surface)).or_default() += sign;
+            }
+        }
+        let mut features: Vec<Feature> = counts
+            .into_iter()
+            .filter(|((reading, surface), sign)| *sign != 0 && user.can_learn(reading, surface))
+            .map(|((reading, surface), sign)| Feature {
+                reading,
+                surface,
+                sign,
+            })
+            .collect();
+        // The order in which pairs are changed must not depend on the hash.
+        features.sort_unstable_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
+        features
+    }
+
+    /// Learns from `text` having been committed for the current reading.
+    /// Returns the path of `text` after learning and what was changed.
+    fn learn(&mut self, user: &Arc<UserData>, text: &str) -> (Option<Vec<Word>>, Vec<Change>) {
+        let mut changes = Vec::new();
+        let Some((_, words)) = self.path_of(text) else {
+            return (None, changes);
+        };
+        let unknown = self.unknown_words(user, &words);
+        if !unknown.is_empty() {
+            changes.extend(user.add_words(&unknown));
+            // Built again with the learned words, and without the words
+            // added to this reading: the lesson must hold when they are
+            // gone, as they will be the next time.
+            let reading: String = self.lattice.chars.iter().collect();
+            self.user_generation = user.generation();
+            self.build(&reading, 0, Vec::new());
+        }
+        let mut chosen = None;
+        for _ in 0..=user.params().max_steps {
+            let Some((cost, words)) = self.path_of(text) else {
+                break;
+            };
+            let Some((best_cost, best)) = self.best_words() else {
+                chosen = Some(words);
+                break;
+            };
+            let same = best.len() == words.len()
+                && best
+                    .iter()
+                    .zip(&words)
+                    .all(|(a, b)| a.id == b.id && a.start == b.start);
+            let features = if same || changes.len() > 4 * MAX_READING_CHARS {
+                Vec::new()
+            } else if self.text_of(&best) == text {
+                // Another way to the same text: nothing to learn.
+                Vec::new()
+            } else {
+                self.differing_words(user, &words, &best)
+            };
+            chosen = Some(words);
+            if features.is_empty() {
+                break;
+            }
+            let step = user.teach(&features, cost - best_cost);
+            if step.is_empty() {
+                break;
+            }
+            changes.extend(step);
+            self.refresh();
+        }
+        if let Some(words) = &chosen {
+            let readings: Vec<String> = words
+                .iter()
+                .filter(|word| !is_fallback(word.id))
+                .map(|word| self.reading_of(word))
+                .collect();
+            user.confirm(readings.iter().map(String::as_str));
+        }
+        (chosen, changes)
+    }
+
+    fn text_of(&self, words: &[Word]) -> String {
+        words.iter().map(|word| self.surface_of(word)).collect()
+    }
+
+    /// The user committed `text` for the current reading.
+    ///
+    /// * If the session has user data, learning is on and the session is not
+    ///   private, the commit is compared with the converter's first choice
+    ///   and what differs is learned (see [`crate::user::learning`]).
+    /// * The class of the last committed word is remembered, so that the
+    ///   next conversion continues the sentence instead of starting one.
+    /// * `text` is appended to the left context and the reading is cleared.
+    ///
+    /// `text` need not be a candidate this session offered. If it is not a
+    /// conversion of the reading at all (the frontend committed raw keys,
+    /// say), nothing is learned and the next conversion starts as at the
+    /// beginning of a sentence.
+    pub fn commit(&mut self, text: &str) -> CommitReport {
+        let before = LastCommit {
+            changes: Vec::new(),
+            left_context: self.left_context.clone(),
+            context: self.context.clone(),
+            after: String::new(),
+        };
+        self.refresh();
+        let learner = self
+            .user
+            .clone()
+            .filter(|user| user.learning_enabled() && !self.private);
+        let (words, changes) = match &learner {
+            Some(user) => self.learn(user, text),
+            None => (self.path_of(text).map(|(_, words)| words), Vec::new()),
+        };
+        let report = CommitReport {
+            recognized: words.is_some(),
+            learned: changes.len(),
+        };
+
+        // After the end of a sentence the next word begins one, whatever
+        // class the full stop has.
+        let ends_sentence = text.ends_with(SENTENCE_ENDS);
+        let last = words.as_ref().and_then(|words| words.last());
+        let context = last.filter(|_| !ends_sentence).map(|last| {
+            let skip = text.chars().count().saturating_sub(ANCHOR_CHARS);
+            Context {
+                right_id: last.right_id,
+                anchor: text.chars().skip(skip).collect(),
+            }
+        });
+        self.lattice.truncate(0);
+        self.overflow.clear();
+        if self.private {
+            // Nothing of the text is kept, and with it no place to continue
+            // from.
+            self.left_context.clear();
+            self.last_commit = None;
+            self.set_context(None);
+        } else {
+            self.left_context.push_str(text);
+            if self.left_context.len() > MAX_LEFT_CONTEXT_BYTES {
+                self.left_context = tail(&self.left_context, MAX_LEFT_CONTEXT_BYTES).to_string();
+            }
+            self.last_commit = Some(LastCommit {
+                changes,
+                after: self.left_context.clone(),
+                ..before
+            });
+            self.set_context(context);
+        }
+        self.tableau.truncate(0);
+        report
+    }
+
+    /// Takes the last commit back: what it taught is unlearned, and the left
+    /// context and the remembered word class are what they were before it.
+    /// For when the user deletes what they have just committed. Returns
+    /// false if there is no commit to take back (none yet, already taken
+    /// back, or made in a private session). The reading is not restored.
+    ///
+    /// What the commit taught is unlearned whatever happened since. The left
+    /// context is put back only if it is still the one the commit left: if
+    /// it was set to something else in between, the cursor is elsewhere and
+    /// that text stands.
+    pub fn undo_commit(&mut self) -> bool {
+        let Some(last) = self.last_commit.take() else {
+            return false;
+        };
+        if let Some(user) = &self.user {
+            user.revert(&last.changes);
+        }
+        if self.left_context == last.after {
+            self.left_context = last.left_context;
+            self.set_context(last.context);
+        }
+        true
+    }
+
+    // ----- phrases -----------------------------------------------------------
+
+    /// Whether `word` starts a new phrase after `previous`.
+    fn starts_phrase(&self, previous: &Word, word: &Word) -> bool {
+        // Characters no dictionary knows form one phrase with their like.
+        if is_fallback(word.id) || is_fallback(previous.id) {
+            return !(is_fallback(word.id) && is_fallback(previous.id));
+        }
+        let before = self.dict.class_flags(previous.right_id);
+        let flags = self.dict.class_flags(word.left_id);
+        if flags & class::DEPENDENT != 0 || before & class::PREFIX != 0 {
+            return false;
+        }
+        !(flags & class::NUMBER != 0 && before & class::NUMBER != 0)
+    }
+
+    fn phrase(&self, words: &[Word]) -> Phrase {
+        let words: Vec<Segment> = words.iter().map(|word| self.segment(word)).collect();
+        Phrase {
+            reading: words.iter().map(|w| w.reading.as_str()).collect(),
+            text: words.iter().map(|w| w.surface.as_str()).collect(),
+            words,
+        }
+    }
+
+    /// The search for a conversion whose first phrases are `fixed`: the
+    /// tableau, and the positions where the fixed phrases end.
+    fn fixed_search(&mut self, fixed: &[FixedPhrase<'_>]) -> Option<(Tableau, Vec<u32>)> {
+        self.refresh();
+        if !self.overflow.is_empty() {
+            return None;
+        }
+        let mut ends = Vec::with_capacity(fixed.len());
+        let mut end = 0usize;
+        let mut texts = Vec::new();
+        let mut open = false;
+        for phrase in fixed {
+            if phrase.chars == 0 {
+                return None;
+            }
+            end = end.checked_add(phrase.chars)?;
+            if end > self.lattice.len() {
+                return None;
+            }
+            ends.push(end as u32);
+            match phrase.text {
+                // A spelling can only be required from the start on.
+                Some(_) if open => return None,
+                Some(text) => texts.push(text),
+                None => open = true,
+            }
+        }
+        let dict = &*self.dict;
+        let mut tableau = Tableau::phrased(self.start_right_id(), ends.clone(), &texts);
+        for _ in 0..self.lattice.len() {
+            tableau.extend(dict, &self.lattice, &mut self.scratch);
+        }
+        Some((tableau, ends))
+    }
+
+    /// Converts the reading into phrases (文節), with the first ones as the
+    /// user fixed them.
+    ///
+    /// With `fixed` empty this is the best candidate, split into phrases.
+    /// Otherwise phrase *i* of the result covers exactly `fixed[i].chars`
+    /// characters of the reading and is written `fixed[i].text` where that
+    /// is given, and the rest of the reading is converted again under those
+    /// boundaries. This is what resizing a phrase (文節の伸縮) needs: pass
+    /// the phrases before the one being resized as they are shown, then the
+    /// resized one with its new length and no text.
+    ///
+    /// Texts can be given for the leading phrases only, not after one
+    /// without. `None` if `fixed` is longer than the reading, breaks that
+    /// rule, or asks for a spelling the dictionaries cannot produce there.
+    ///
+    /// Where a phrase ends is decided from the word classes the dictionary
+    /// records (`Dictionary::class_flags`); with a dictionary that records
+    /// none, every word is a phrase.
+    pub fn phrases(&mut self, fixed: &[FixedPhrase<'_>]) -> Option<Vec<Phrase>> {
+        if self.lattice.len() == 0 {
+            return fixed.is_empty().then(Vec::new);
+        }
+        let (tableau, ends) = self.fixed_search(fixed)?;
+        let (_, path) = tableau.best_path(&self.dict)?;
+        let words = self.words(&tableau, &path);
+
+        let mut phrases = Vec::new();
+        let mut at = 0;
+        for (phrase, &end) in fixed.iter().zip(&ends) {
+            let count = words[at..]
+                .iter()
+                .take_while(|word| word.end <= end as usize)
+                .count();
+            let found = self.phrase(&words[at..at + count]);
+            debug_assert!(phrase.text.is_none_or(|text| text == found.text));
+            phrases.push(found);
+            at += count;
+        }
+        let mut start = at;
+        for index in at + 1..=words.len() {
+            if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
+                phrases.push(self.phrase(&words[start..index]));
+                start = index;
+            }
+        }
+        if !self.overflow.is_empty() {
+            phrases.push(Phrase {
+                reading: self.overflow.clone(),
+                text: self.overflow.clone(),
+                words: Vec::new(),
+            });
+        }
+        Some(phrases)
+    }
+
+    /// Up to `n` ways to write the last phrase of `fixed`, best first, given
+    /// the phrases before it. The phrase's own `text` is ignored. The
+    /// reading itself, in hiragana and in katakana, is among them if `n`
+    /// leaves room for the two; spellings that put only some of the
+    /// characters in katakana are not.
+    ///
+    /// Empty under the conditions for which [`Session::phrases`] returns
+    /// `None`.
+    pub fn phrase_candidates(&mut self, fixed: &[FixedPhrase<'_>], n: usize) -> Vec<String> {
+        let Some((last, earlier)) = fixed.split_last() else {
+            return Vec::new();
+        };
+        let mut limits: Vec<FixedPhrase<'_>> = earlier.to_vec();
+        limits.push(FixedPhrase {
+            chars: last.chars,
+            text: None,
+        });
+        let Some((tableau, ends)) = self.fixed_search(&limits) else {
+            return Vec::new();
+        };
+        let end = ends[ends.len() - 1] as usize;
+        let start = end - last.chars;
+        // Rank by what follows in the best conversion under these
+        // boundaries, so that the candidates fit the rest of the sentence.
+        let next_left_id = tableau
+            .best_path(&self.dict)
+            .and_then(|(_, path)| {
+                self.words(&tableau, &path)
+                    .into_iter()
+                    .find(|word| word.start >= end)
+            })
+            .map_or(self.dict.eos_left_id(), |word| word.left_id);
+
+        let reading: String = self.lattice.chars[start..end].iter().collect();
+        let katakana = crate::kana::to_katakana(&reading);
+        let mut out: Vec<String> = Vec::new();
+        let mut search = NBest::ending_at(
+            &self.dict,
+            &tableau,
+            tableau.free_state_at(end),
+            next_left_id,
+        );
+        let mut budget = n.saturating_mul(64).saturating_add(256);
+        while out.len() < n && budget > 0 {
+            budget -= 1;
+            let Some((_, path)) = search.next_path() else {
+                break;
+            };
+            let words = self.words(&tableau, &path);
+            let mut words = words.iter().filter(|word| word.start >= start);
+            let text: String = words.clone().map(|word| self.surface_of(word)).collect();
+            // Katakana for single characters no dictionary has a word for
+            // is how the whole reading gets written in katakana, which is
+            // offered below; a mixture of the two is nobody's spelling.
+            let patchwork = words.any(|word| word.id == UNKNOWN_KATAKANA) && text != katakana;
+            if !patchwork && !out.contains(&text) {
+                out.push(text);
+            }
+        }
+        let missing: Vec<&String> = [&reading, &katakana]
+            .into_iter()
+            .filter(|plain| !out.contains(plain))
+            .collect();
+        // Room for them is made by dropping the weakest of the others.
+        let room = n.saturating_sub(missing.len()).max(1);
+        while out.len() > room {
+            match out
+                .iter()
+                .rposition(|text| *text != reading && *text != katakana)
+            {
+                Some(weakest) => out.remove(weakest),
+                None => break,
+            };
+        }
+        out.extend(missing.into_iter().cloned());
+        out.dedup();
+        out.truncate(n);
+        out
+    }
+}
+
+/// Keeps the end of `text`, at most `max` bytes, cut at a character
+/// boundary.
+fn tail(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
 }
 
 /// Converts `reading` once, without keeping a session.

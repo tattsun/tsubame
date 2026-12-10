@@ -1,9 +1,12 @@
 //! One connection: reading frames, handling requests, writing replies.
 //!
 //! Each connection has its own thread, its own composition state and its own
-//! settings. Nothing a frontend sends can reach the state of another
-//! connection; the only things connections share are the read-only
-//! dictionary and the late-update thread.
+//! settings. Nothing a frontend sends can reach the composition of another
+//! connection. What connections share are the read-only dictionary, the
+//! late-update thread, and the user's own data: the user dictionary and what
+//! commits have taught, which every connection of the user converts with.
+//! Changing that data only touches memory; a thread of its own writes it to
+//! disk (`userdata`), so no request waits for a file.
 //!
 //! The limits a peer cannot get around:
 //!
@@ -22,20 +25,23 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{Composer, RomajiTable, Session};
+use tsubame_core::{Composer, EntryError, RomajiTable, Session};
 use tsubame_ipc::proto::codec::{
-    DecodeError, LIST_OVERHEAD, composition_overhead, decode_request, encode_reply, fit_candidates,
+    DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, composition_overhead,
+    decode_request, encode_reply, entry_len, fit_candidates, fit_texts, phrase_len,
 };
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
-    Candidate, CandidateList, Composition, EngineState, ErrorCode, MAX_CONTEXT_BYTES,
-    MAX_READING_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Reply, Request, Segment,
-    Setting, Status, Want,
+    Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
+    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES, MAX_READING_BYTES,
+    MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, Reply,
+    Request, Segment, Setting, Status, TextList, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::transport::Connection;
 
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
+use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
 
 /// Converts a candidate from the core's type to the protocol's.
@@ -78,6 +84,8 @@ struct State {
     revision: u32,
     /// What the frontend wants in pushed updates; none by default.
     late: Want,
+    /// The frontend is in a place whose text must not be kept.
+    secure: bool,
 }
 
 /// A connection as the rest of the host sees it.
@@ -107,6 +115,7 @@ impl Conn {
                 left_context: String::new(),
                 revision: 0,
                 late: Want::NONE,
+                secure: false,
             }),
             revision: AtomicU32::new(0),
             closed: AtomicBool::new(false),
@@ -295,12 +304,15 @@ impl State {
     /// convert (yet).
     fn core(&mut self, shared: &Shared) -> Result<&mut Core, ErrorCode> {
         if self.core.is_none() {
-            let dictionary = match &*lock(&shared.engine) {
-                Engine::Ready(dictionary) => Arc::clone(dictionary),
+            let mut session = match &*lock(&shared.engine) {
+                Engine::Ready {
+                    store: Some(store), ..
+                } => Session::with_user_data(Arc::clone(&store.user)),
+                Engine::Ready { dictionary, .. } => Session::new(Arc::clone(dictionary)),
                 Engine::Warming => return Err(ErrorCode::NotReady),
                 Engine::Failed => return Err(ErrorCode::EngineUnavailable),
             };
-            let mut session = Session::new(dictionary);
+            session.set_private(self.secure);
             session.set_left_context(&self.left_context);
             self.core = Some(Core {
                 composer: Composer::with_table(Arc::clone(&self.table)),
@@ -381,12 +393,16 @@ impl State {
             }
             (_, Some(version)) => version,
         };
+        if request.min_version() > version {
+            // Not part of the version this connection agreed on.
+            return Outcome::error(ErrorCode::Unsupported);
+        }
 
         match request {
             Request::Hello { .. } => unreachable!("handled above"),
             Request::Status => {
                 let dictionary_entries = match &*lock(&shared.engine) {
-                    Engine::Ready(dictionary) => dictionary.num_entries(),
+                    Engine::Ready { dictionary, .. } => dictionary.num_entries(),
                     _ => 0,
                 };
                 Outcome::reply(Reply::Status(Status {
@@ -456,10 +472,192 @@ impl State {
                 }))
             }
             Request::Commit { text } => {
-                let context = format!("{}{text}", self.left_context);
-                self.set_left_context(&context);
+                match &mut self.core {
+                    // The session learns from the commit (unless learning is
+                    // off or the connection is in secure input), remembers
+                    // the class of the last word, and extends its context.
+                    Some(core) => {
+                        core.session.commit(&text);
+                        self.left_context.clear();
+                        self.left_context.push_str(core.session.left_context());
+                    }
+                    // Nothing was converted on this connection yet.
+                    None if self.secure => self.left_context.clear(),
+                    None => {
+                        let context = format!("{}{text}", self.left_context);
+                        self.left_context = tail(&context, MAX_CONTEXT_BYTES).to_string();
+                    }
+                }
                 let revision = self.clear_composition(conn);
                 Outcome::reply(Reply::Ack { revision })
+            }
+            Request::UndoCommit => {
+                if let Some(core) = &mut self.core
+                    && core.session.undo_commit()
+                {
+                    self.left_context.clear();
+                    self.left_context.push_str(core.session.left_context());
+                }
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
+            }
+            Request::Phrases { fixed } => {
+                let revision = self.revision;
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                let found = core.session.phrases(&fixed_of(&fixed));
+                let mut list = PhraseList {
+                    revision,
+                    found: found.is_some(),
+                    phrases: found
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|phrase| Phrase {
+                            reading: phrase.reading,
+                            text: phrase.text,
+                        })
+                        .collect(),
+                };
+                let size: usize = list.phrases.iter().map(phrase_len).sum();
+                let fits = list.phrases.len() <= MAX_PHRASES
+                    && PHRASE_LIST_OVERHEAD + size <= MAX_FRAME_LEN
+                    && list
+                        .phrases
+                        .iter()
+                        .all(|p| p.reading.len().max(p.text.len()) <= MAX_TEXT_BYTES);
+                if !fits {
+                    // Half a sentence in phrases is of no use to anyone.
+                    list.phrases.clear();
+                    return Outcome::error(ErrorCode::LimitExceeded);
+                }
+                Outcome::reply(Reply::Phrases(list))
+            }
+            Request::PhraseCandidates { fixed, count } => {
+                let revision = self.revision;
+                let core = match self.core(shared) {
+                    Ok(core) => core,
+                    Err(code) => return Outcome::error(code),
+                };
+                let mut texts = if count == 0 {
+                    Vec::new()
+                } else {
+                    core.session
+                        .phrase_candidates(&fixed_of(&fixed), usize::from(count))
+                };
+                let truncated = fit_texts(&mut texts);
+                Outcome::reply(Reply::Texts(TextList {
+                    revision,
+                    texts,
+                    truncated,
+                }))
+            }
+            Request::UserData => {
+                let store = match store(shared) {
+                    Ok(store) => Some(store),
+                    // Not known yet: the data is loaded with the dictionary.
+                    Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
+                    Err(_) => None,
+                };
+                Outcome::reply(Reply::UserData(UserDataStatus {
+                    available: store.is_some(),
+                    learning: store.as_ref().is_some_and(|s| s.user.learning_enabled()),
+                    secure_input: self.secure,
+                    entries: store.as_ref().map_or(0, |s| count(s.user.entry_count())),
+                    lessons: store.as_ref().map_or(0, |s| count(s.user.lesson_count())),
+                }))
+            }
+            Request::SetLearning { on } => match store(shared) {
+                Ok(store) => {
+                    store.user.set_learning(on);
+                    store.save_soon();
+                    Outcome::reply(Reply::Ack {
+                        revision: self.revision,
+                    })
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::ClearLearning => match store(shared) {
+                Ok(store) => {
+                    store.user.clear_learning();
+                    // Forgotten on disk too, now rather than in a moment.
+                    store.save_soon();
+                    Outcome::reply(Reply::Ack {
+                        revision: self.revision,
+                    })
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::AddEntry(entry) => {
+                let store = match store(shared) {
+                    Ok(store) => store,
+                    Err(code) => return Outcome::error(code),
+                };
+                let entry = tsubame_core::UserEntry::with_comment(
+                    &entry.reading,
+                    &entry.word,
+                    &entry.pos,
+                    &entry.comment,
+                );
+                let added = match entry.and_then(|entry| store.user.add_entry(entry)) {
+                    Ok(added) => added,
+                    Err(EntryError::Full) => return Outcome::error(ErrorCode::DictionaryFull),
+                    // The decoder has checked what the protocol requires of
+                    // an entry; this is an entry of nothing but spaces.
+                    Err(_) => return Outcome::error(ErrorCode::InvalidSetting),
+                };
+                // Saved at the saving thread's next turn: an import adds
+                // thousands of entries, one request each.
+                Outcome::reply(Reply::Count {
+                    count: u32::from(added),
+                })
+            }
+            Request::RemoveEntry { reading, word } => match store(shared) {
+                Ok(store) => {
+                    let removed = store.user.remove_entry(&reading, &word);
+                    Outcome::reply(Reply::Count {
+                        count: count(removed),
+                    })
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::ListEntries { start } => match store(shared) {
+                Ok(store) => {
+                    let all = store.user.entries();
+                    let mut used = ENTRY_LIST_OVERHEAD;
+                    let entries: Vec<UserEntry> = all
+                        .iter()
+                        .skip(start as usize)
+                        .take(MAX_ENTRIES_PER_MESSAGE)
+                        .map(|entry| UserEntry {
+                            reading: entry.reading.clone(),
+                            word: entry.word.clone(),
+                            pos: entry.pos.clone(),
+                            comment: entry.comment.clone(),
+                        })
+                        .take_while(|entry| {
+                            used += entry_len(entry);
+                            used <= MAX_FRAME_LEN
+                        })
+                        .collect();
+                    Outcome::reply(Reply::Entries(EntryList {
+                        total: count(all.len()),
+                        start: start.min(count(all.len())),
+                        entries,
+                    }))
+                }
+                Err(code) => Outcome::error(code),
+            },
+            Request::Configure(Setting::SecureInput(on)) => {
+                self.secure = on;
+                if let Some(core) = &mut self.core {
+                    core.session.set_private(on);
+                }
+                Outcome::reply(Reply::Ack {
+                    revision: self.revision,
+                })
             }
             Request::Cancel => {
                 let revision = self.clear_composition(conn);
@@ -495,6 +693,32 @@ impl State {
             }
         }
     }
+}
+
+/// The user's data, or the error that says the host keeps none.
+fn store(shared: &Shared) -> Result<Arc<Store>, ErrorCode> {
+    match &*lock(&shared.engine) {
+        Engine::Ready {
+            store: Some(store), ..
+        } => Ok(Arc::clone(store)),
+        Engine::Ready { store: None, .. } => Err(ErrorCode::UserDataUnavailable),
+        Engine::Warming => Err(ErrorCode::NotReady),
+        Engine::Failed => Err(ErrorCode::EngineUnavailable),
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn fixed_of(fixed: &[FixedPhrase]) -> Vec<tsubame_core::FixedPhrase<'_>> {
+    fixed
+        .iter()
+        .map(|phrase| tsubame_core::FixedPhrase {
+            chars: usize::from(phrase.chars),
+            text: phrase.text.as_deref(),
+        })
+        .collect()
 }
 
 /// How long a refused frontend is given to read the refusal.
@@ -703,7 +927,7 @@ impl Shared {
     pub(crate) fn engine_state(&self) -> EngineState {
         match &*lock(&self.engine) {
             Engine::Warming => EngineState::Warming,
-            Engine::Ready(_) => EngineState::Ready,
+            Engine::Ready { .. } => EngineState::Ready,
             Engine::Failed => EngineState::Failed,
         }
     }
