@@ -258,6 +258,13 @@ jobs:
         run: scripts/fetch-model.sh
       - name: Build
         run: cargo build --release --locked -p tsubame-cli --features neural
+      # The Rust side is linked with the static C runtime on Windows
+      # (.cargo/config.toml) and build.rs tells CMake to compile llama.cpp
+      # the same way. If the two ever disagree, the program imports the
+      # Visual C++ runtime DLLs again; this is where that shows.
+      - name: The C and C++ runtime is linked statically (Windows)
+        if: runner.os == 'Windows'
+        run: python -I scripts/check-pe-imports.py --forbid-only target/release/tsubame.exe
       - name: Tests
         run: |
           cargo test --release --locked -p tsubame-neural --features llama
