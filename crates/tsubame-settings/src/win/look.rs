@@ -246,9 +246,16 @@ fn line_height(font: HFONT) -> i32 {
     metrics.tmHeight
 }
 
+/// `text` in UTF-16 with a terminating zero. DrawText reads the first
+/// character even of an empty text (an empty `Vec`'s pointer is not one
+/// it may read: the first windows drawn with an empty label died of it).
+fn terminated(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
 /// The size of `text` in `font`: one line, or wrapped to `width`.
 pub fn text_size(font: HFONT, text: &str, width: i32, flags: u32) -> (i32, i32) {
-    let units: Vec<u16> = text.encode_utf16().collect();
+    let units = terminated(text);
     let mut rect = RECT {
         left: 0,
         top: 0,
@@ -263,7 +270,7 @@ pub fn text_size(font: HFONT, text: &str, width: i32, flags: u32) -> (i32, i32) 
         DrawTextW(
             dc,
             units.as_ptr(),
-            units.len() as i32,
+            units.len() as i32 - 1,
             &mut rect,
             flags | DT_CALCRECT,
         );
@@ -350,7 +357,10 @@ impl Surface {
     /// Text in `rect` (the bitmap's coordinates). `flags` are DrawText's;
     /// without `DT_NOPREFIX` a `&` underlines the next character.
     pub fn text(&self, text: &str, font: HFONT, color: Rgb, rect: RECT, flags: u32) {
-        let units: Vec<u16> = text.encode_utf16().collect();
+        if text.is_empty() {
+            return;
+        }
+        let units = terminated(text);
         let mut rect = rect;
         // SAFETY: our DC; the font is selected and put back; the text's
         // length is given.
@@ -360,7 +370,7 @@ impl Surface {
             DrawTextW(
                 self.dc,
                 units.as_ptr(),
-                units.len() as i32,
+                units.len() as i32 - 1,
                 &mut rect,
                 flags,
             );

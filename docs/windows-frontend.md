@@ -2088,7 +2088,14 @@ look at it, both written by the same AI model as the windows.
   file names) and switches it off again. If a
   welcome is open before its check (the text service starts one by itself
   the first time it is used while the mark is not set), the log says which
-  process started it. Everything it added is removed at the end.
+  process started it. Everything it added is removed at the end. A
+  window procedure that faults ends the program with 0xC000041D, which
+  says nothing about where; so the checker names a file in
+  `TSUBAME_SETTINGS_CRASH_NOTE` when it starts the program, the program
+  writes there the exception, where it happened and the stack (with
+  function names, from the PDB the build left on the runner), and the
+  checker prints it after the window's `close` check. Without the
+  variable the program sets nothing up (`src/win/crash.rs`).
 
 What this cannot show: what the windows look like to a person (only the
 screenshots, of one display, show that); the mouse; moving through a window

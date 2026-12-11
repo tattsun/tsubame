@@ -434,9 +434,9 @@ pub fn set_path(dialog: HWND, id: u16, path: &Path) {
                 SelectObject(dc, font)
             };
             let extent = |text: &str| {
-                let units: Vec<u16> = text.encode_utf16().collect();
+                let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
                 let mut size = SIZE::default();
-                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32 - 1, &mut size);
                 size.cx
             };
             let room = (rect.right - rect.left) - extent("W");
