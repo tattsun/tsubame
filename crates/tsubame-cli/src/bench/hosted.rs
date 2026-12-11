@@ -580,7 +580,7 @@ pub struct TypingOptions {
 /// takes from them can be measured: the same keys at the same pace are
 /// typed on a connection that is verified for and on one that is not, and
 /// the work the threads did per second is compared.
-struct Load {
+pub(super) struct Load {
     stop: Arc<AtomicBool>,
     /// Blocks of work done, all threads together.
     done: Arc<AtomicU64>,
@@ -588,7 +588,7 @@ struct Load {
 }
 
 impl Load {
-    fn start(threads: usize) -> Load {
+    pub(super) fn start(threads: usize) -> Load {
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicU64::new(0));
         let threads = (0..threads)

@@ -176,9 +176,11 @@ jobs:
             | tee latency.txt
       # The engine host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (one pass of the
-      # dictionary's checksum over 64 MiB; see `tsubame bench ipc --help`),
-      # so that the limit holds on a slow runner as on a fast one. Fails if
-      # the fastest of five starts is over the limit. The host verifies the
+      # dictionary's checksum over 64 MiB on each of three threads at once,
+      # as many as the host verifies on, just before each start; see
+      # `tsubame bench ipc --help`), so that the limit holds on a slow or
+      # busy runner as on a fast one. Fails if the fastest of five starts is
+      # over the limit. The host verifies the
       # whole dictionary before it converts: a larger dictionary, or more
       # work before the first conversion, shows here. When the limit was
       # set the runners measured 1.00 to 1.02 (docs/ci.md, "The host's

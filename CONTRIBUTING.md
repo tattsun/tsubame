@@ -21,10 +21,10 @@ About ten minutes, bounded by the Windows end-to-end job.
   cargo-deny.
 * `Windows frontend`: the COM declarations against Microsoft's bindings;
   the package built, installed, typed through in real programs and
-  uninstalled; the installed host's start-up, with a limit that only warns
-  on a pull request and fails on `main` (it went over on three changes that
-  did not touch the host, for a reason not known yet: docs/ci.md, "The
-  host's start-up"). It is the longest job (about ten minutes) and still runs
+  uninstalled; the installed host's start-up, with a limit (it only warned
+  on pull requests for a while, when Windows Update on the runner pushed it
+  over on changes that did not touch the host: docs/ci.md, "The host's
+  start-up"). It is the longest job (about ten minutes) and still runs
   on every change: it is the only test of what a user installs, through the
   real text services framework.
 * `Fuzz`, only when the change touches the protocol code, the host or the

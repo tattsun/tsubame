@@ -876,7 +876,7 @@ ipc --starts 5`; the parts are the host's own account, from its log):
 | Launch until it converts (five starts) | 90.9 to 92.8 ms | 100.0 to 104.4 ms |
 | of which verifying, the parts at the same time | 89.2 to 90.9 ms | 91.4 to 95.2 ms |
 | warm-up conversion; loading user data (empty) | 0.2 ms; 0.1 to 0.2 ms | 0.2 to 0.3 ms; 0.8 to 0.9 ms |
-| Reference: one pass of FNV-1a over 64 MiB in the benchmark's process | 90.4 ms | 83.8 ms |
+| Reference: one pass of FNV-1a over 64 MiB in the benchmark's process (on one thread, as then) | 90.4 ms | 83.8 ms |
 | Start divided by the reference; the CI limit | 1.01 to 1.03; 1.3 | 1.19 to 1.25; 1.5 |
 
 Before the change the host ran the parts one after the other, so it
@@ -890,18 +890,22 @@ on one machine.
 
 **The limit.** CI fails if the fastest of five starts, from launch until the
 host converts, takes longer than a multiple of a fixed piece of work timed
-in the same process just before: one pass of FNV-1a over 64 MiB in memory.
+in the same process just before each start: one pass of FNV-1a over 64 MiB
+in memory on each of three threads at once, as many as the host verifies on.
 That work is the kind the start waits for, but its size does not grow with
 the dictionary, so a larger dictionary, or more work in front of the first
-conversion, raises the ratio on a slow runner as on a fast one. The limits
-are a fifth to a quarter above the highest the runners measured; the host
-before the change would have been at about 1.7 (Linux) and 2.1 (Windows). Both checks
-run on every pull request, in a few seconds each. On Windows a start over the
-limit only warns on a pull request and fails on `main`: the Windows runner
-was sometimes slow to start the host on changes that did not touch it, for a
-reason not known yet. [docs/ci.md](docs/ci.md#the-hosts-start-up) has the
-runs the limits were set from, those slow runs, and what the checks cannot
-see.
+conversion, raises the ratio on a slow runner as on a fast one; and it runs
+on as many threads as the start, so other programs that take processors away
+slow both. The limits are a fifth to a quarter above the highest the runners
+measured; the host before the change would have been at about 1.7 (Linux)
+and 2.1 (Windows). Both checks run on every pull request, in a few seconds
+each. Until December 2026 the reference ran on one thread, and the Windows
+check failed now and then on changes that did not touch the host: Windows
+Update, busy on about two of the runner's four logical processors, slowed
+the start by a third and the one-thread reference by a few percent.
+[docs/ci.md](docs/ci.md#the-hosts-start-up) has the runs the limits were set
+from, those slow runs, how often each way of judging tripped, and what the
+checks cannot see.
 
 The user's data is loaded before the first conversion too. CI starts the
 host with none, so how long a large user dictionary or a full learning file
