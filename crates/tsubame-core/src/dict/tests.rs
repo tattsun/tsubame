@@ -490,6 +490,34 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
 }
 
 #[test]
+fn the_classes_are_named_by_a_hash_of_id_def() {
+    use super::source::class_table_id;
+    let id_def = "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n";
+    let same = class_table_id(id_def);
+    assert_eq!(same.len(), 16);
+    // Line endings and blank lines do not change what the ids mean.
+    assert_eq!(
+        class_table_id("0 BOS/EOS,*,*,*,*,*,*\r\n\r\n1 名詞,一般,*,*,*,*,*\r\n"),
+        same
+    );
+    // A class renamed or renumbered does.
+    assert_ne!(
+        class_table_id("0 BOS/EOS,*,*,*,*,*,*\n1 名詞,固有名詞,*,*,*,*,*\n"),
+        same
+    );
+    assert_ne!(
+        class_table_id("0 BOS/EOS,*,*,*,*,*,*\n2 名詞,一般,*,*,*,*,*\n"),
+        same
+    );
+
+    assert_eq!(mini_dict().class_table(), Some("test-classes"));
+    let mut plain = mini_source();
+    plain.description = "source=test\n".to_string();
+    let (bytes, _) = compile(plain).unwrap();
+    assert_eq!(Dictionary::from_bytes(bytes).unwrap().class_table(), None);
+}
+
+#[test]
 fn conjugation_tables_come_from_cforms_and_id_def() {
     use super::Ending;
     use super::source::parse_mozc_conjugations;

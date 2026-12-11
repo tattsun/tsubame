@@ -42,7 +42,7 @@ use crate::kana::{char_to_hiragana, is_hiragana};
 use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
 use crate::user::history::Recorded;
 use crate::user::learning::Change;
-use crate::user::{Feature, UserData};
+use crate::user::{Feature, NewWord, UserData};
 use lattice::{
     EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
 };
@@ -1009,8 +1009,9 @@ impl Session {
 
     /// Words to learn from a path: stretches that no dictionary knows and
     /// that are spelled out in kana, character by character, and words that
-    /// were added to this reading only ([`Session::add_word`]).
-    fn unknown_words(&self, user: &UserData, words: &[Word]) -> Vec<(String, String)> {
+    /// were added to this reading only ([`Session::add_word`]), these with
+    /// the class they were added with.
+    fn unknown_words(&self, user: &UserData, words: &[Word]) -> Vec<NewWord> {
         let mut found = Vec::new();
         let mut at = 0;
         while at < words.len() {
@@ -1023,7 +1024,11 @@ impl Session {
                     && word.end - word.start <= MAX_LEARNED_WORD_CHARS
                     && user.can_learn(&reading, &surface)
                 {
-                    found.push((reading, surface));
+                    found.push(NewWord {
+                        reading,
+                        surface,
+                        class: Some((word.left_id, word.right_id)),
+                    });
                 }
                 at += 1;
                 continue;
@@ -1044,7 +1049,12 @@ impl Session {
                 .chars()
                 .all(|c| c == 'ー' || is_hiragana(char_to_hiragana(c)));
             if (2..=MAX_LEARNED_WORD_CHARS).contains(&run) && is_kana {
-                found.push((reading, surface));
+                // No class of its own: it gets the one of an unknown word.
+                found.push(NewWord {
+                    reading,
+                    surface,
+                    class: None,
+                });
             }
             at += run;
         }

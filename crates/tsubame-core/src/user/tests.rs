@@ -188,7 +188,7 @@ fn a_damaged_learning_file_is_not_used() {
         file[..cut].to_string(),
         flipped,
         format!("{file}extra\n"),
-        file.replace("#tsubame-learning\t1", "#tsubame-learning\t2"),
+        file.replace("#tsubame-learning\t1", "#tsubame-learning\t3"),
     ];
     for text in &damaged {
         let result = user.load_learning(text);

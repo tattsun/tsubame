@@ -53,9 +53,32 @@ dictionaries can only spell character by character in kana (a katakana word
 they do not have) is first added as a *learned word*, so that the lesson is
 about that word and not about single kana. The same happens to a word that
 was added to the reading by the neural lane (`Session::add_word`) and then
-committed. Learned words have the class of unknown words and a fixed cost.
-They are stored with the lessons, and dropped when they have not been used
-for four half-lives (below).
+committed. Learned words have a fixed cost. They are stored with the
+lessons, and dropped when they have not been used for four half-lives
+(below).
+
+**The class of a learned word** is the one it had in the text that taught
+it, where it had one of its own. A word the neural lane added has the class
+of the dictionary word it is a form of (`川` read `がわ` in `ほそがわ` has the
+class of `川` read `かわ`), a number form a number's, an era year a noun's. A stretch spelled out in kana has no class
+of its own and gets the converter's class for words it does not know (a
+noun that takes `する`, as most katakana words are). The class decides how
+the word connects to its neighbours, as a dictionary word's does.
+
+The class is kept in the learning file as the dictionary's class ids. An id
+means something only in the dictionary it came from, so the file also names
+that dictionary's classes (the `classes=` line `dict build` records, a hash
+of Mozc's `id.def`). Read with a dictionary whose classes are others, the
+learned words stay and get the class of unknown words. A file with no class
+to keep is written in the format of builds before classes were kept
+(version 1); one with a class is version 2, which those builds set aside as
+damaged ([user-data.md](user-data.md#damaged-files)).
+
+The learning simulation below cannot show what the class changes. In its
+2,167 sentences, the dictionary lane makes six learned words: one katakana
+word and number forms, whose class is the same as before. Learned words
+come from the neural lane, and the run of learning through the host with
+the neural lane is the measurement that includes them.
 
 **Special conversions.** A candidate that the rewriting stage added
 ([special-conversions.md](special-conversions.md)) is not a path through
@@ -172,6 +195,33 @@ not applied to `行った`. Doing that (finding the other forms of the same
 word through the dictionary and moving them together) was implemented and
 measured: 116 sentences fixed and 46 broken on dev against 116 and 40
 without it, so it was removed.
+
+**Not tied to the word before.** A reading could keep a spelling for each
+context: a lesson that holds only after a word of a given class (`と` before
+`言って`, `二羽` before `庭`), next to the one that holds after any word. The
+search can apply that at little cost, because it already keeps the best
+path for each class of the word before. It was implemented and measured in
+four variants (2026-12, AI-run, on a development machine): the step shared
+between the two kinds of lesson or the tied one added on top, and tied
+lessons for every word in dispute or only for readings that already had
+another chosen spelling.
+
+| Variant | Learning: top-1 (fixed / broken) | Learning + class | Pairs kept |
+| --- | --- | --- | --- |
+| Without (what ships) | 1080 (107 / 34) | 1075 | 3,427 |
+| Step shared | 1068 (84 / 23) | 1063 | 7,293 |
+| Added on top | 1078 (103 / 32) | 1072 | 6,930 |
+| Readings with another chosen spelling, step shared | 1075 (99 / 31) | 1070 | 4,012 |
+| Readings with another chosen spelling, added on top | 1076 (104 / 35) | 1070 | 3,933 |
+
+None is better. The tied lessons fix what they are meant for (`と言ってくれた`
+came out right), but they also break unrelated sentences (`少しは` →
+`す腰は`): a class is wide, and a lesson about it fires in places that share
+only the class. Sharing the step halves what the plain lesson learns, and
+the plain lesson is what carries over to new sentences. So it was removed.
+Tying a lesson to the word before itself, not its class, would be narrower.
+But it would write pairs of the user's words into the learning file, which
+holds no neighbouring words by design (above), so it was not tried.
 
 ## How it is measured
 
@@ -396,22 +446,24 @@ What this says, and does not:
   lesson, a user who writes both `行って` and `言って` teaches the
   converter back and forth, and each lesson can break the other use. The
   broken sentences in the tables above are where this shows (they were not
-  classified one by one). A lesson conditioned on a neighbouring
-  word class would separate them; it was not built because, with histories
-  this short, there is no data to show that it helps more than it
-  fragments.
+  classified one by one). A lesson conditioned on the class of the word
+  before was built and measured, and did worse ("Not tied to the word
+  before", above).
 * **The ceiling is low on this data.** Three points, where failures that
   are a matter of spelling habit are estimated at over half. Most of a
   short history's mistakes are first occurrences; the model can only repeat
   a correction, not generalize from one.
-* **One spelling per reading.** `にわにわ → 二羽庭` cannot be learned: both
-  halves have the same reading, and the lesson is per (reading, spelling),
-  not per position.
+* **One spelling per reading and context.** `にわにわ → 二羽庭` cannot be
+  learned: both halves have the same reading, and the lesson is per
+  (reading, spelling), not per position. A reading does keep a number for
+  each spelling, but which one wins does not depend on the words around
+  it (see above for the attempt).
 * **Single characters.** If a correction leaves one character that no
   dictionary knows next to known words, there is no word to carry the
   lesson. Runs of two or more become a learned word.
-* **Learned words have no real class.** They are treated like unknown
-  words, so they connect to their neighbours worse than a dictionary word
-  would.
+* **A kana stretch has no real class.** A learned word spelled out in kana
+  is treated like an unknown word (a noun that takes `する`), so it connects
+  to its neighbours worse than a dictionary word of its own class would.
+  Words the neural lane added keep their class (above).
 * **The simulation is optimistic about the teacher and pessimistic about
   time** (above). None of this has been measured on anyone's real typing.

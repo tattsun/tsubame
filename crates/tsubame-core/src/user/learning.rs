@@ -64,8 +64,11 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// dropping is rare.
 pub(crate) const LESSON_SLACK: usize = MAX_LESSONS / 16;
 
-/// First line of a learning file.
+/// First line of a learning file without word classes, the format every
+/// build reads.
 const HEADER: &str = "#tsubame-learning\t1";
+/// First line of a learning file with the classes of learned words.
+const HEADER_2: &str = "#tsubame-learning\t2";
 
 /// The numbers of the learning model. The defaults are the ones tsubame
 /// ships with; the benchmark can vary them.
@@ -131,6 +134,10 @@ pub(crate) struct Lesson {
     pub used: u32,
     /// A word the dictionaries lack, offered as a word of its own.
     pub word: bool,
+    /// The class of a learned word, as (left id, right id): the one it had
+    /// in the text that taught it. `None`: the class the converter gives a
+    /// word it does not know (or a number's, for a number).
+    pub class: Option<(u16, u16)>,
 }
 
 impl fmt::Debug for Lesson {
@@ -140,6 +147,7 @@ impl fmt::Debug for Lesson {
             .field("weight", &self.weight)
             .field("used", &self.used)
             .field("word", &self.word)
+            .field("class", &self.class)
             .finish()
     }
 }
@@ -233,26 +241,47 @@ pub(crate) struct Parsed {
 /// input method remembers about them:
 ///
 /// ```text
-/// #tsubame-learning <TAB> 1
+/// #tsubame-learning <TAB> 2
 /// #clock <TAB> <commits seen>
-/// <reading> <TAB> <spelling> <TAB> <weight> <TAB> <clock at last use> <TAB> <w or ->
+/// #classes <TAB> <what identifies the dictionary's classes>
+/// <reading> <TAB> <spelling> <TAB> <weight> <TAB> <clock at last use> <TAB> <w or -> <TAB> <class>
 /// …
 /// #end <TAB> <number of lessons> <TAB> <FNV-1a 64 of everything before this line, hex>
 /// ```
+///
+/// `<class>` is a learned word's class as `<left id>,<right id>`, or `-`.
+/// Class ids mean something only with the dictionary they came from, which
+/// the `#classes` line names ([`crate::dict::Dictionary::class_table`]).
+/// Version 1, which builds before word classes read, has neither: it is
+/// written when there is no class to keep, so that a file only changes
+/// version when it has to.
 ///
 /// The last line makes a file that was cut short, or edited by hand without
 /// care, detectable: such a file is not used at all.
 pub(crate) fn write_file<'a>(
     clock: u32,
     lessons: impl Iterator<Item = (&'a str, &'a Lesson)>,
+    class_table: Option<&str>,
 ) -> String {
     use fmt::Write as _;
+    let lessons: Vec<(&str, &Lesson)> = lessons.collect();
+    let classes = class_table
+        .filter(|table| text_field(table).is_ok())
+        .filter(|_| lessons.iter().any(|(_, lesson)| lesson.class.is_some()));
     let mut out = String::with_capacity(4096);
-    let _ = writeln!(out, "{HEADER}");
-    let _ = writeln!(out, "#clock\t{clock}");
-    let mut count = 0usize;
-    for (reading, lesson) in lessons {
-        let _ = writeln!(
+    match classes {
+        Some(table) => {
+            let _ = writeln!(out, "{HEADER_2}");
+            let _ = writeln!(out, "#clock\t{clock}");
+            let _ = writeln!(out, "#classes\t{table}");
+        }
+        None => {
+            let _ = writeln!(out, "{HEADER}");
+            let _ = writeln!(out, "#clock\t{clock}");
+        }
+    }
+    for (reading, lesson) in &lessons {
+        let _ = write!(
             out,
             "{reading}\t{}\t{}\t{}\t{}",
             lesson.surface,
@@ -260,10 +289,16 @@ pub(crate) fn write_file<'a>(
             lesson.used,
             if lesson.word { 'w' } else { '-' }
         );
-        count += 1;
+        if classes.is_some() {
+            let _ = match lesson.class {
+                Some((left, right)) => write!(out, "\t{left},{right}"),
+                None => write!(out, "\t-"),
+            };
+        }
+        out.push('\n');
     }
     let checksum = crate::dict::fnv1a64(out.as_bytes());
-    let _ = writeln!(out, "#end\t{count}\t{checksum:016x}");
+    let _ = writeln!(out, "#end\t{}\t{checksum:016x}", lessons.len());
     out
 }
 
@@ -274,15 +309,37 @@ fn text_field(field: &str) -> Result<&str, LearningFileError> {
     Ok(field)
 }
 
+/// The dictionary a learning file is read for, as far as the classes of
+/// learned words go: what identifies its classes, and how many it has.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Classes<'a> {
+    pub table: &'a str,
+    pub count: usize,
+}
+
 /// Reads a learning file. Strict: a file is used whole or not at all.
-pub(crate) fn parse_file(text: &str, params: &LearningParams) -> Result<Parsed, LearningFileError> {
+///
+/// A learned word's class is kept if the file names the same classes as
+/// `classes` and the ids are among them; otherwise the word is read without
+/// one (it then has the class of an unknown word, as before classes were
+/// kept).
+pub(crate) fn parse_file(
+    text: &str,
+    params: &LearningParams,
+    classes: Option<Classes<'_>>,
+) -> Result<Parsed, LearningFileError> {
     if text.len() > MAX_FILE_BYTES {
         return Err(LearningFileError::TooLarge);
     }
-    let Some(rest) = text.strip_prefix(HEADER) else {
+    let version = if text.starts_with(HEADER) {
+        1
+    } else if text.starts_with(HEADER_2) {
+        2
+    } else {
         return Err(LearningFileError::NotALearningFile);
     };
-    if !rest.starts_with('\n') {
+    // Both headers have the same length.
+    if !text[HEADER.len()..].starts_with('\n') {
         return Err(LearningFileError::NotALearningFile);
     }
     // The end marker is the last line, and covers everything before it.
@@ -312,11 +369,24 @@ pub(crate) fn parse_file(text: &str, params: &LearningParams) -> Result<Parsed, 
             .map_err(|_| LearningFileError::InvalidLine)?,
         None => return Err(LearningFileError::InvalidLine),
     };
+    // How many classes the file's ids may name, if they are this
+    // dictionary's.
+    let usable = if version == 2 {
+        let table = lines
+            .next()
+            .and_then(|line| line.strip_prefix("#classes\t"))
+            .ok_or(LearningFileError::InvalidLine)?;
+        text_field(table)?;
+        classes
+            .filter(|classes| classes.table == table)
+            .map(|classes| classes.count)
+    } else {
+        None
+    };
     let mut lessons = Vec::with_capacity(count.min(MAX_LESSONS + LESSON_SLACK));
     for line in lines {
         let mut fields = line.split('\t');
-        let (Some(reading), Some(surface), Some(weight), Some(used), Some(word), None) = (
-            fields.next(),
+        let (Some(reading), Some(surface), Some(weight), Some(used), Some(word)) = (
             fields.next(),
             fields.next(),
             fields.next(),
@@ -325,6 +395,14 @@ pub(crate) fn parse_file(text: &str, params: &LearningParams) -> Result<Parsed, 
         ) else {
             return Err(LearningFileError::InvalidLine);
         };
+        let class = if version == 2 {
+            fields.next().ok_or(LearningFileError::InvalidLine)?
+        } else {
+            "-"
+        };
+        if fields.next().is_some() {
+            return Err(LearningFileError::InvalidLine);
+        }
         let (Ok(weight), Ok(used)) = (weight.parse::<i32>(), used.parse::<u32>()) else {
             return Err(LearningFileError::InvalidLine);
         };
@@ -336,6 +414,22 @@ pub(crate) fn parse_file(text: &str, params: &LearningParams) -> Result<Parsed, 
         if weight.checked_abs().is_none_or(|w| w > params.max_weight) || used > clock {
             return Err(LearningFileError::InvalidLine);
         }
+        let class = match class {
+            "-" => None,
+            // Only a learned word has a class.
+            _ if !word => return Err(LearningFileError::InvalidLine),
+            ids => {
+                let Some((Ok(left), Ok(right))) = ids
+                    .split_once(',')
+                    .map(|(left, right)| (left.parse::<u16>(), right.parse::<u16>()))
+                else {
+                    return Err(LearningFileError::InvalidLine);
+                };
+                usable
+                    .filter(|&n| usize::from(left) < n && usize::from(right) < n)
+                    .map(|_| (left, right))
+            }
+        };
         lessons.push((
             text_field(reading)?.to_string(),
             Lesson {
@@ -343,6 +437,7 @@ pub(crate) fn parse_file(text: &str, params: &LearningParams) -> Result<Parsed, 
                 weight,
                 used,
                 word,
+                class,
             },
         ));
     }
@@ -362,7 +457,13 @@ mod tests {
             weight,
             used,
             word,
+            class: None,
         }
+    }
+
+    /// The classes of a dictionary whose `classes=` line is `table`.
+    fn classes(table: &str) -> Option<Classes<'_>> {
+        Some(Classes { table, count: 100 })
     }
 
     #[test]
@@ -410,61 +511,127 @@ mod tests {
             ("とき", lesson("時", 450, 7, false)),
             ("つばめ", lesson("ツバメ", -1200, 9, true)),
         ];
-        let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)));
+        // No class to keep: version 1, whatever the dictionary.
+        let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)), Some("ab12"));
         assert!(text.starts_with("#tsubame-learning\t1\n#clock\t12\nとき\tとき\t-450\t7\t-\n"));
-        let parsed = parse_file(&text, &params).unwrap();
+        let parsed = parse_file(&text, &params, classes("ab12")).unwrap();
         assert_eq!(parsed.clock, 12);
         assert_eq!(parsed.lessons.len(), 3);
         for ((reading, lesson), (r, l)) in parsed.lessons.iter().zip(&lessons) {
             assert_eq!((reading.as_str(), lesson), (*r, l));
         }
-        let empty = write_file(0, std::iter::empty());
-        assert!(parse_file(&empty, &params).unwrap().lessons.is_empty());
+        let empty = write_file(0, std::iter::empty(), None);
+        assert!(
+            parse_file(&empty, &params, None)
+                .unwrap()
+                .lessons
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn learned_words_keep_their_class_with_the_same_dictionary() {
+        let params = LearningParams::default();
+        let mut word = lesson("川", -300, 9, true);
+        word.class = Some((12, 13));
+        let lessons = [
+            ("がわ", word.clone()),
+            ("つばめ", lesson("ツバメ", -1200, 9, true)),
+            ("とき", lesson("時", 450, 7, false)),
+        ];
+        let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)), Some("ab12"));
+        assert!(text.starts_with(
+            "#tsubame-learning\t2\n#clock\t12\n#classes\tab12\n\
+             がわ\t川\t-300\t9\tw\t12,13\nつばめ\tツバメ\t-1200\t9\tw\t-\n"
+        ));
+        let parsed = parse_file(&text, &params, classes("ab12")).unwrap();
+        for ((reading, lesson), (r, l)) in parsed.lessons.iter().zip(&lessons) {
+            assert_eq!((reading.as_str(), lesson), (*r, l));
+        }
+
+        // Another dictionary's classes, ids it does not have, a dictionary
+        // that does not say: the words are kept, without their class.
+        let without = |parsed: Parsed| parsed.lessons[0].1.class;
+        assert_eq!(
+            without(parse_file(&text, &params, classes("cd34")).unwrap()),
+            None
+        );
+        let few = Some(Classes {
+            table: "ab12",
+            count: 13,
+        });
+        assert_eq!(without(parse_file(&text, &params, few).unwrap()), None);
+        assert_eq!(without(parse_file(&text, &params, None).unwrap()), None);
+        assert_eq!(
+            parse_file(&text, &params, None).unwrap().lessons.len(),
+            3,
+            "nothing else is lost"
+        );
+
+        // A dictionary that cannot name its classes: version 1, and the
+        // classes are not written.
+        let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)), None);
+        assert!(text.starts_with("#tsubame-learning\t1\n"));
+        let parsed = parse_file(&text, &params, classes("ab12")).unwrap();
+        assert_eq!(parsed.lessons[0].1.class, None);
     }
 
     #[test]
     fn damaged_files_are_refused_whole() {
         let params = LearningParams::default();
+        let mut word = lesson("川", -300, 9, true);
+        word.class = Some((12, 13));
         let lessons = [
             ("とき", lesson("とき", -450, 7, false)),
             ("とき", lesson("時", 450, 7, false)),
+            ("がわ", word),
         ];
-        let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)));
-        assert!(parse_file(&text, &params).is_ok());
+        for table in [None, Some("ab12")] {
+            let text = write_file(12, lessons.iter().map(|(r, l)| (*r, l)), table);
+            let classes = table.and_then(classes);
+            assert!(parse_file(&text, &params, classes).is_ok());
 
-        // Every way of cutting the file short.
-        for cut in 0..text.len() {
-            if !text.is_char_boundary(cut) {
-                continue;
+            // Every way of cutting the file short.
+            for cut in 0..text.len() {
+                if !text.is_char_boundary(cut) {
+                    continue;
+                }
+                assert!(
+                    parse_file(&text[..cut], &params, classes).is_err(),
+                    "cut at {cut}"
+                );
             }
-            assert!(parse_file(&text[..cut], &params).is_err(), "cut at {cut}");
-        }
-        // A changed byte anywhere.
-        for at in 0..text.len() {
-            let mut bytes = text.clone().into_bytes();
-            bytes[at] ^= 0x01;
-            if let Ok(changed) = String::from_utf8(bytes) {
-                assert!(parse_file(&changed, &params).is_err(), "byte {at}");
+            // A changed byte anywhere.
+            for at in 0..text.len() {
+                let mut bytes = text.clone().into_bytes();
+                bytes[at] ^= 0x01;
+                if let Ok(changed) = String::from_utf8(bytes) {
+                    assert!(parse_file(&changed, &params, classes).is_err(), "byte {at}");
+                }
             }
         }
         assert_eq!(
-            parse_file("", &params).err(),
+            parse_file("", &params, None).err(),
             Some(LearningFileError::NotALearningFile)
         );
         assert_eq!(
-            parse_file("#tsubame-learning\t2\n", &params).err(),
+            parse_file("#tsubame-learning\t3\n", &params, None).err(),
             Some(LearningFileError::NotALearningFile)
         );
         // Lines that are well-formed text but not lessons, under a valid end
         // marker.
-        let with_body = |body: &str| {
-            let mut text = format!("{HEADER}\n#clock\t5\n{body}");
+        let with_body = |head: &str, body: &str| {
+            let mut text = format!("{head}{body}");
             let checksum = crate::dict::fnv1a64(text.as_bytes());
             let count = body.lines().count();
             text.push_str(&format!("#end\t{count}\t{checksum:016x}\n"));
             text
         };
-        assert!(parse_file(&with_body("とき\t時\t10\t5\t-\n"), &params).is_ok());
+        let v1 = |body: &str| with_body(&format!("{HEADER}\n#clock\t5\n"), body);
+        let v2 = |body: &str| with_body(&format!("{HEADER_2}\n#clock\t5\n#classes\tab12\n"), body);
+        let parse = |text: &str| parse_file(text, &params, classes("ab12"));
+        assert!(parse(&v1("とき\t時\t10\t5\t-\n")).is_ok());
+        assert!(parse(&v2("とき\t時\t10\t5\t-\t-\nがわ\t川\t10\t5\tw\t1,2\n")).is_ok());
         for body in [
             "とき\t時\t10\t5\n",        // too few fields
             "とき\t時\t10\t5\t-\tx\n",  // too many
@@ -476,12 +643,32 @@ mod tests {
             "とき\t時\t-2147483648\t5\t-\n",
         ] {
             assert_eq!(
-                parse_file(&with_body(body), &params).err(),
+                parse(&v1(body)).err(),
                 Some(LearningFileError::InvalidLine),
                 "{body:?}"
             );
         }
+        for body in [
+            "とき\t時\t10\t5\t-\n",          // no class field
+            "とき\t時\t10\t5\t-\t-\tx\n",    // too many
+            "とき\t時\t10\t5\t-\t1,2\n",     // a class on a lesson that is no word
+            "がわ\t川\t10\t5\tw\t1\n",       // one id
+            "がわ\t川\t10\t5\tw\t1,x\n",     // not a number
+            "がわ\t川\t10\t5\tw\t1,70000\n", // not a class id at all
+        ] {
+            assert_eq!(
+                parse(&v2(body)).err(),
+                Some(LearningFileError::InvalidLine),
+                "{body:?}"
+            );
+        }
+        // Version 2 without the line naming the classes.
+        let text = with_body(
+            &format!("{HEADER_2}\n#clock\t5\n"),
+            "とき\t時\t10\t5\t-\t-\n",
+        );
+        assert_eq!(parse(&text).err(), Some(LearningFileError::InvalidLine));
         let long = "あ".repeat(MAX_LESSON_BYTES / 3 + 1);
-        assert!(parse_file(&with_body(&format!("{long}\t時\t10\t5\t-\n")), &params).is_err());
+        assert!(parse(&v1(&format!("{long}\t時\t10\t5\t-\n"))).is_err());
     }
 }

@@ -652,6 +652,16 @@ impl Dictionary {
         !self.class_flags.is_empty()
     }
 
+    /// What identifies this dictionary's word classes (the metadata line
+    /// `classes=`; see [`source::class_table_id`]), if it records it: a
+    /// class id means the same in two dictionaries with the same value.
+    pub fn class_table(&self) -> Option<&str> {
+        self.metadata()
+            .lines()
+            .find_map(|line| line.strip_prefix("classes="))
+            .filter(|value| !value.is_empty())
+    }
+
     /// The class a user-dictionary part of speech maps to: the value of the
     /// metadata line `pos.<name>=<id>`, if the dictionary has one and the id
     /// is valid.

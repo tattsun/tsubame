@@ -55,6 +55,16 @@ const SWEEP_PER_COMMIT: usize = 32;
 /// the file) on every commit.
 const RENEW_AFTER: u32 = 64;
 
+/// A word to learn ([`UserData::add_words`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewWord {
+    pub reading: String,
+    pub surface: String,
+    /// The class it had in the text, as (left id, right id), if it had one
+    /// of its own.
+    pub class: Option<(u16, u16)>,
+}
+
 /// A word of a committed or rejected text, as the learner sees it.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Feature {
@@ -342,9 +352,12 @@ impl UserData {
                     } else {
                         dict.unknown_id()
                     };
+                    // The class it had in the text that taught it, if that
+                    // is known.
+                    let (left_id, right_id) = lesson.class.unwrap_or((class, class));
                     add_word(UserWord {
-                        left_id: class,
-                        right_id: class,
+                        left_id,
+                        right_id,
                         cost: self.params.learned_word_cost + weight,
                         surface: lesson.surface.as_str().into(),
                     });
@@ -649,13 +662,18 @@ impl UserData {
                     .iter()
                     .map(move |lesson| (node.reading.as_str(), lesson))
             }),
+            self.dict.class_table(),
         )
     }
 
     /// Replaces what was learned by the contents of a learning file. On
     /// error nothing changes.
     pub fn load_learning(&self, text: &str) -> Result<usize, LearningFileError> {
-        let parsed = learning::parse_file(text, &self.params)?;
+        let classes = self.dict.class_table().map(|table| learning::Classes {
+            table,
+            count: self.dict.num_classes(),
+        });
+        let parsed = learning::parse_file(text, &self.params, classes)?;
         let mut inner = self.write();
         for node in &mut inner.overlay.nodes {
             node.lessons = Vec::new();
@@ -833,12 +851,19 @@ impl UserData {
     }
 
     /// Adds learned words: stretches of a committed text that the
-    /// dictionaries could only spell character by character.
-    pub(crate) fn add_words(&self, words: &[(String, String)]) -> Vec<Change> {
+    /// dictionaries could only spell character by character, and words that
+    /// were added to its reading. Each comes with the class it had in the
+    /// text, if it had one of its own.
+    pub(crate) fn add_words(&self, words: &[NewWord]) -> Vec<Change> {
         let mut inner = self.write();
         let mut changes = Vec::new();
         let mut changed = false;
-        for (reading, surface) in words {
+        for NewWord {
+            reading,
+            surface,
+            class,
+        } in words
+        {
             if reading.len() > MAX_LESSON_BYTES || surface.len() > MAX_LESSON_BYTES {
                 continue;
             }
@@ -847,13 +872,17 @@ impl UserData {
             let node = &mut inner.overlay.nodes[id as usize];
             match node.lessons.iter_mut().find(|l| l.surface == *surface) {
                 Some(lesson) if lesson.word => continue,
-                Some(lesson) => lesson.word = true,
+                Some(lesson) => {
+                    lesson.word = true;
+                    lesson.class = *class;
+                }
                 None => {
                     node.lessons.push(Lesson {
                         surface: surface.clone(),
                         weight: 0,
                         used: clock,
                         word: true,
+                        class: *class,
                     });
                     inner.lessons += 1;
                 }
@@ -908,6 +937,7 @@ impl UserData {
                         weight: 0,
                         used: clock,
                         word: false,
+                        class: None,
                     });
                     inner.lessons += 1;
                     inner.overlay.nodes[id as usize].lessons.len() - 1
@@ -1138,6 +1168,7 @@ impl UserData {
             lesson.weight = lesson.weight.saturating_sub(change.delta);
             if change.word {
                 lesson.word = false;
+                lesson.class = None;
             }
             if lesson.weight == 0 && !lesson.word {
                 node.lessons.remove(at);
