@@ -123,7 +123,8 @@ function Get-ProductCode([string]$Path) {
     return $code
 }
 
-# The installed products named tsubame, from Settings > Apps' list.
+# The installed products named tsubame, from Settings > Apps' list. Callers
+# wrap it in @(): a function that returns an empty array returns nothing.
 function Get-Products {
     return @(Get-ChildItem -LiteralPath $UninstallKey -ErrorAction SilentlyContinue |
         Where-Object { "$($_.GetValue('DisplayName'))" -eq 'tsubame' } |
@@ -186,6 +187,18 @@ function Get-PendingDeletes {
     return @(@($value.PendingFileRenameOperations) | Where-Object { $_ } | ForEach-Object { $_ -replace '^\\\?\?\\', '' })
 }
 
+# No installed file is among Windows' deletions at its next start. A removal
+# while programs had tsubame loaded (uninstall.ps1, in the steps before)
+# leaves deletions at the files' own names, and the installer takes them
+# back for the files it puts there.
+function Test-KeptAtRestart([string]$When) {
+    $pending = @(Get-PendingDeletes)
+    $doomed = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike '*.old-*' -and $pending -contains $_.FullName } |
+        ForEach-Object { $_.FullName })
+    Check ($doomed.Count -eq 0) "$When, no installed file is deleted when Windows next starts ($($doomed -join ', '))"
+}
+
 # A program that holds a DLL loaded, as a program a user types in holds the
 # text service. Says "loaded" in the marker file once it does.
 function Start-Holder([string]$PowerShell, [string]$Dll, [string]$Marker) {
@@ -227,7 +240,7 @@ switch ($Step) {
         Check ($code -eq 1603) "the installation failed with Windows Installer's error (exit code $code)"
         $log = "$(Get-Content -LiteralPath (Join-Path $Evidence 'rollback.txt') -Raw)"
         Check ($log -match 'Register64') 'what failed was registering the 64-bit text service'
-        Check ((Get-Products).Count -eq 0) 'no product named tsubame is installed'
+        Check (@(Get-Products).Count -eq 0) 'no product named tsubame is installed'
         Test-Unregistered 'after the failure'
         Check (-not (Get-RunEntry)) 'no sign-in entry'
         Check (-not (Test-Path -LiteralPath $StartMenu)) 'no Start menu folder'
@@ -242,7 +255,7 @@ switch ($Step) {
     }
 
     'install' {
-        Check ((Get-Products).Count -eq 0) 'nothing named tsubame was installed before'
+        Check (@(Get-Products).Count -eq 0) 'nothing named tsubame was installed before'
         # Japanese out of the user's languages first (install.ps1's test
         # added it), to see what enabling tsubame does for a user who has
         # none. The list must keep one language.
@@ -256,13 +269,14 @@ switch ($Step) {
         Write-Host "the user's languages before: $($before -join ', ')"
         $code = Invoke-Msiexec 'install' @('/i', ('"' + $Msi + '"'))
         Check ($code -eq 0) "installed silently (exit code $code)"
-        Check ((Get-Products).Count -eq 1) 'one product named tsubame is installed'
+        Check (@(Get-Products).Count -eq 1) 'one product named tsubame is installed'
         Test-Registered 'installed'
         $after = @(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" })
         Write-Host "the user's languages after: $($after -join ', ')"
         Write-Evidence 'languages.txt' (@('before: ' + ($before -join ', ')) + @($after | ForEach-Object { "after: $_" }))
         Check (Test-Enabled) "tsubame is among the installing user's keyboards ($Tip)"
         Check ([bool](Get-RunEntry)) 'the engine host starts when a user signs in'
+        Test-KeptAtRestart 'installed'
     }
 
     'upgrade' {
@@ -310,6 +324,7 @@ switch ($Step) {
             $others = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File |
                 Where-Object { $_.Name -like '*.old-*' -and $_.Name -notlike 'tsubame_tsf.dll.old-*' })
             Check ($others.Count -eq 0) "no other file set aside is left ($(($others | ForEach-Object { $_.Name }) -join ', '))"
+            Test-KeptAtRestart 'upgraded'
         } finally {
             foreach ($holder in $holders) { try { Stop-Process -Id $holder.Id -Force } catch { } }
             if ($engine) { try { Stop-Process -Id $engine.Id -Force -ErrorAction SilentlyContinue } catch { } }
@@ -431,7 +446,7 @@ public static extern IntPtr FreeSid(IntPtr sid);
             $code = Invoke-Msiexec 'uninstall' @('/x', $product)
             Check ($code -eq 0) "uninstalled silently (exit code $code)"
         }
-        Check ((Get-Products).Count -eq 0) 'nothing named tsubame is in Settings > Apps'
+        Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is in Settings > Apps'
         Check (-not (Test-Path -LiteralPath $folder)) 'the folder of the profile left behind is gone'
         $registered = @(Get-ChildItem -LiteralPath $mappings -ErrorAction SilentlyContinue |
             Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' })

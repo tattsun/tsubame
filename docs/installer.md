@@ -69,7 +69,10 @@ What it does, in order:
 8. When the installation has succeeded (a *commit* action, so that a
    failure can still put everything back): deletes the files set aside, or
    has Windows delete them when it next starts if a program still holds
-   them.
+   them. It also takes back the deletions at the next start that name a
+   file it has just installed: `uninstall.ps1`, run while programs had
+   tsubame loaded, leaves such deletions at the files' own names, and
+   Windows would otherwise delete the new files when it restarts.
 
 The files inherit their access list from `C:\Program Files`, which lets
 AppContainers (sandboxed applications) read and execute them. `install.ps1`
@@ -145,7 +148,7 @@ runtime, a search path of Windows' own directories) after the
 |---|---|
 | Build | the custom actions DLL passes clippy and the import allow-list; three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; a model is in a package exactly when one was given |
 | A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut or keyboard |
-| Install | silent; registered in both views at the installed files; in the installing user's keyboards; sign-in entry |
+| Install | for a user without Japanese among their languages: silent; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; no installed file is to be deleted at the next start (the `install.ps1` removal before leaves such deletions) |
 | Upgrade | as above |
 | What it installed | every installed file is the staged package's, byte for byte (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
 | Type through it | the probe in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |

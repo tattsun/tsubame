@@ -33,8 +33,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, REG_MULTI_SZ,
+    REG_SAM_FLAGS, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
@@ -251,7 +252,47 @@ pub extern "system" fn RemoveOldFiles(handle: MSIHANDLE) -> u32 {
         install.log(&format!(
             "{deleted} file(s) deleted, {later} left for the next start of Windows"
         ));
+        if !everything {
+            keep_installed_files(install, &dir);
+        }
     })
+}
+
+/// Takes back the deletions at Windows' next start of files that this
+/// installation has just put in `dir`: a removal of tsubame while programs
+/// had it loaded (`uninstall.ps1`, which deletes in-use files at their own
+/// names) leaves them, and Windows would otherwise delete the new files.
+/// See `files::without_deletions_of`.
+fn keep_installed_files(install: &Install, dir: &Path) {
+    const VALUE: &str = "PendingFileRenameOperations";
+    let Some(key) = Key::open_with(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager",
+        KEY_QUERY_VALUE | KEY_SET_VALUE,
+    ) else {
+        install.log("the list of operations for the next start cannot be opened");
+        return;
+    };
+    let Some(value) = key.multi_string(VALUE) else {
+        return;
+    };
+    let dir = dir.to_string_lossy();
+    let Some((kept, dropped)) =
+        files::without_deletions_of(&value, &dir, |path| Path::new(path).is_file())
+    else {
+        return;
+    };
+    let written = if kept.iter().all(|&c| c == 0) {
+        key.delete_value(VALUE)
+    } else {
+        key.set_multi_string(VALUE, &kept)
+    };
+    for path in &dropped {
+        install.log(&format!(
+            "{path} was to be deleted when Windows next starts, which would delete the new file: {}",
+            if written { "not any more" } else { "could not be changed" }
+        ));
+    }
 }
 
 /// Deferred, elevated, uninstalling (and installing, for what earlier
@@ -432,11 +473,80 @@ struct Key(HKEY);
 
 impl Key {
     fn open(parent: HKEY, path: &str) -> Option<Key> {
+        Key::open_with(parent, path, KEY_READ)
+    }
+
+    fn open_with(parent: HKEY, path: &str, access: REG_SAM_FLAGS) -> Option<Key> {
         let path = wide(path);
         let mut key: HKEY = null_mut();
         // SAFETY: the path is NUL-terminated; the key is closed on drop.
-        let status = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, KEY_READ, &mut key) };
+        let status = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, access, &mut key) };
         (status == ERROR_SUCCESS).then_some(Key(key))
+    }
+
+    /// A multi-string value as it is stored, empty strings included (which
+    /// `PendingFileRenameOperations` has), if there is one.
+    fn multi_string(&self, name: &str) -> Option<Vec<u16>> {
+        let name = wide(name);
+        let mut size = 0u32;
+        // SAFETY: the name is NUL-terminated; with no buffer, the call
+        // only says how many bytes the value has.
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                null(),
+                name.as_ptr(),
+                RRF_RT_REG_MULTI_SZ,
+                null_mut(),
+                null_mut(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        // Room for the value growing between the two calls.
+        let mut buffer = vec![0u16; size as usize / 2 + 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: as above; the buffer is `size` bytes long.
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                null(),
+                name.as_ptr(),
+                RRF_RT_REG_MULTI_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        buffer.truncate(size as usize / 2);
+        Some(buffer)
+    }
+
+    fn set_multi_string(&self, name: &str, value: &[u16]) -> bool {
+        let name = wide(name);
+        // SAFETY: the name is NUL-terminated; the data is `value`, whose
+        // length in bytes is passed.
+        unsafe {
+            RegSetValueExW(
+                self.0,
+                name.as_ptr(),
+                0,
+                REG_MULTI_SZ,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            ) == ERROR_SUCCESS
+        }
+    }
+
+    fn delete_value(&self, name: &str) -> bool {
+        let name = wide(name);
+        // SAFETY: the name is NUL-terminated.
+        unsafe { RegDeleteValueW(self.0, name.as_ptr()) == ERROR_SUCCESS }
     }
 
     fn subkeys(&self) -> Vec<String> {

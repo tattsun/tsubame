@@ -167,6 +167,54 @@ pub fn delete(file: &Path) -> io::Result<()> {
     fs::remove_file(file)
 }
 
+/// Windows' list of what to rename or delete when it next starts, before
+/// any program can hold the files (the registry value
+/// `PendingFileRenameOperations`): NUL-terminated pairs of a source and a
+/// target in NT form (`\??\C:\...`), where an empty target means "delete",
+/// and one more NUL at the end.
+///
+/// A removal of tsubame while programs have it loaded that deletes in-use
+/// files at their own names (as `uninstall.ps1` does) leaves deletions
+/// there. When an installation then puts a new file under such a name,
+/// Windows would delete the new file at its next start. This returns the
+/// list without the deletions of files under `dir` for which `installed`
+/// says yes (given the path in Win32 form), and the paths it left out;
+/// `None` when it leaves out nothing. Renames, deletions of files set
+/// aside by the installer (`*.old-*`) and everything outside `dir` stay.
+pub fn without_deletions_of(
+    value: &[u16],
+    dir: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<(Vec<u16>, Vec<String>)> {
+    let prefix = format!("{}\\", dir.trim_end_matches('\\')).to_lowercase();
+    let mut parts = value.split(|&c| c == 0);
+    let mut kept = Vec::with_capacity(value.len());
+    let mut dropped = Vec::new();
+    while let Some(source) = parts.next().filter(|source| !source.is_empty()) {
+        let target = parts.next().unwrap_or(&[]);
+        let path = String::from_utf16_lossy(source);
+        let plain = path.strip_prefix(r"\??\").unwrap_or(&path);
+        let name = plain.rsplit('\\').next().unwrap_or("");
+        if target.is_empty()
+            && plain.to_lowercase().starts_with(&prefix)
+            && !is_aside(name)
+            && installed(plain)
+        {
+            dropped.push(plain.to_string());
+            continue;
+        }
+        kept.extend_from_slice(source);
+        kept.push(0);
+        kept.extend_from_slice(target);
+        kept.push(0);
+    }
+    if dropped.is_empty() {
+        return None;
+    }
+    kept.push(0);
+    Some((kept, dropped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +319,83 @@ mod tests {
     fn stamps_are_plain() {
         assert_eq!(clean_stamp("{5D2A4971-57DA}"), "5D2A4971-57DA");
         assert_eq!(clean_stamp("..\\..\\x"), "x");
+    }
+    fn operations(pairs: &[(&str, &str)]) -> Vec<u16> {
+        let mut value = Vec::new();
+        for (source, target) in pairs {
+            value.extend(source.encode_utf16());
+            value.push(0);
+            value.extend(target.encode_utf16());
+            value.push(0);
+        }
+        value.push(0);
+        value
+    }
+
+    #[test]
+    fn deletions_of_installed_files_are_taken_back() {
+        let value = operations(&[
+            (r"\??\C:\Program Files\tsubame\x64\tsubame_tsf.dll", ""),
+            (
+                r"\??\C:\Program Files\tsubame\x64\tsubame_tsf.dll.old-ABC",
+                "",
+            ),
+            (r"\??\C:\Program Files\tsubame\gone.dll", ""),
+            (r"\??\C:\Program Files\tsubame-other\x.dll", ""),
+            (
+                r"\??\C:\Temp\a.tmp",
+                r"!\??\C:\Program Files\tsubame\tsubame.dic",
+            ),
+            (r"\??\C:\PROGRAM FILES\TSUBAME\tsubame-host.exe", ""),
+            (r"\??\C:\Program Files\tsubame", ""),
+        ]);
+        let installed = |path: &str| {
+            let path = path.to_lowercase();
+            path.ends_with(r"x64\tsubame_tsf.dll")
+                || path.ends_with("tsubame-host.exe")
+                || path.ends_with(".old-abc")
+        };
+        let (kept, dropped) =
+            without_deletions_of(&value, r"C:\Program Files\tsubame\", installed).unwrap();
+        assert_eq!(
+            dropped,
+            [
+                r"C:\Program Files\tsubame\x64\tsubame_tsf.dll",
+                r"C:\PROGRAM FILES\TSUBAME\tsubame-host.exe",
+            ]
+        );
+        assert_eq!(
+            kept,
+            operations(&[
+                (
+                    r"\??\C:\Program Files\tsubame\x64\tsubame_tsf.dll.old-ABC",
+                    ""
+                ),
+                (r"\??\C:\Program Files\tsubame\gone.dll", ""),
+                (r"\??\C:\Program Files\tsubame-other\x.dll", ""),
+                (
+                    r"\??\C:\Temp\a.tmp",
+                    r"!\??\C:\Program Files\tsubame\tsubame.dic"
+                ),
+                (r"\??\C:\Program Files\tsubame", ""),
+            ])
+        );
+    }
+
+    #[test]
+    fn nothing_to_take_back() {
+        let value = operations(&[(r"\??\C:\Temp\a.tmp", "")]);
+        assert!(without_deletions_of(&value, r"C:\Program Files\tsubame", |_| true).is_none());
+        assert!(without_deletions_of(&[0], r"C:\Program Files\tsubame", |_| true).is_none());
+        assert!(without_deletions_of(&[], r"C:\Program Files\tsubame", |_| true).is_none());
+    }
+
+    #[test]
+    fn everything_taken_back_leaves_an_empty_list() {
+        let value = operations(&[(r"\??\C:\Program Files\tsubame\tsubame.dic", "")]);
+        let (kept, dropped) =
+            without_deletions_of(&value, r"C:\Program Files\tsubame", |_| true).unwrap();
+        assert_eq!(kept, [0]);
+        assert_eq!(dropped.len(), 1);
     }
 }
