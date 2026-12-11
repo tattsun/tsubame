@@ -729,10 +729,12 @@ switch ($Step) {
         $ErrorActionPreference = 'Continue'
         $ready = $false
         $answer = ''
-        foreach ($try in 1..60) {
-            $answer = & (Join-Path $location 'tsubame-host.exe') status 2>&1 | Out-String
+        # Asked as an ordinary program: the host the probe started runs at
+        # medium integrity, and an elevated client would look for another.
+        foreach ($try in 1..40) {
+            $answer = Invoke-Ordinary (Join-Path $location 'tsubame-host.exe') @('status')
             if ($answer -match 'neural lane\s+ready') { $ready = $true; break }
-            Start-Sleep -Milliseconds 500
+            Start-Sleep -Seconds 1
         }
         $lane = @($answer -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 25)
         Note 'neural' "ready: $ready; status: $($lane -join ' | ')"
