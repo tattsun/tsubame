@@ -1,11 +1,13 @@
 # Can tsubame be an MSIX package?
 
-**No.** An MSIX package can carry the engine host, the inference program
-and the settings program, but not the text service: Windows does not let
-any process outside the package load a DLL from the package's folder, and
-every program a person types in is outside it. Nothing in MSIX registers a
-text service either. Microsoft's documentation says as much in general
-terms; the experiment below shows it for tsubame, on the CI runner.
+**No.** An MSIX package can carry the engine host and the settings
+program, but not the text service: Windows does not let any process
+outside the package load a DLL from the package's folder, and every
+program a person types in is outside it. Nothing in MSIX registers a text
+service either. And the inference process does not run from a package:
+it refuses to, because it is not confined there as the host asks. Microsoft's documentation says the
+first two in general terms; the experiment below shows all three for
+tsubame, on the CI runner.
 
 So tsubame is installed by an MSI ([installer.md](installer.md)), and a
 Microsoft Store listing would be that MSI, which the Store does not update
@@ -53,7 +55,7 @@ Every observation is a line of `results.txt` in the run's artifact
 | Does the DLL load from the install location into an ordinary, an elevated, an AppContainer, a low-integrity process? | **No, into none of them.** With the registration made from copies outside the package and then pointed at the package's DLLs, the probe ran as in CI: ordinary 64-bit, elevated 64-bit, elevated 32-bit, AppContainer, low integrity. In every run tsubame is selected but its DLL is never loaded (*activations: 0*). A plain `LoadLibrary` from an ordinary program fails with `ERROR_ACCESS_DENIED`. | run |
 | Why | The package's files are readable by everyone, but executable only by the package's own processes. Their security descriptor has the conditional entry `(XA;ID;0x1200a9;;;BU;(WIN://SYSAPPID Contains "<package family>"))`: read and execute for users only in a process of that package. Other processes get read alone (`FR`). Microsoft says the same of the one in-process COM declaration it has: it "doesn't work for most normal packages due to ACLs on the install location that prevent the package's dlls from being loaded outside the package". | run (`icacls`, SDDL); read (*com4:Extension*, 2026-06-17) |
 | Registration only for the current user (`HKCU`), as code without elevation could write it? | **No.** `ActivateProfile` fails with `E_FAIL`; the framework does not take a text service registered under `HKCU` alone. | run |
-| Do the host and the inference process start from the package? | The host **yes**: started from the package's folder by any program, it runs with the package's identity. The inference process: see the run linked at the end. | run |
+| Do the host and the inference process start from the package? | The host **yes**: started from the package's folder by any program, it runs with the package's identity. The inference process **no, not usefully**: the packaged host starts it, and it refuses to run because it does not find itself confined as the host asks (a less privileged AppContainer, low integrity, the mitigation policies). The host reports "the inference process could not be confined" and the neural lane stays off. Which of the inference process's checks failed was not looked into. | run |
 | Where does the user's data go? | Into the package's private storage, `%LOCALAPPDATA%\Packages\<package family>\LocalCache\Local\tsubame`, not `%LOCALAPPDATA%\tsubame`: a word added through the packaged host with `tsubame userdict add` landed there. | run |
 | Does it survive an update while in use? | Not while the DLL is loaded, because no program outside the package can load it. With the package's engine host running, the update fails: `0x80073D02`, "resources it modifies are currently in use … the following apps need to be closed". With `-ForceApplicationShutdown` it succeeds: the host is killed, and the old version's folder is gone at once. A registration made outside the package, as above, then points at that deleted folder; the path changes with every version. Microsoft: "Do not service a package while it's in use". The Store closes a running app to update it. | run; read (*MSIX servicing while in use*, 2026-09-01; *extensions* page) |
 | Does uninstalling leave anything behind? | Nothing that the package made: its folders, the packaged COM catalog and the private storage are removed. That includes the user dictionary and learning, which `uninstall.ps1` and the MSI keep. A registration made outside the package stays, pointing at a deleted folder. | run; read (*behind the scenes*, 2026-09-30) |
@@ -86,4 +88,7 @@ Every observation is a line of `results.txt` in the run's artifact
 - *Choose a distribution path*:
   <https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path>
 
-The run: <https://github.com/tattsun/tsubame/actions/runs/48792543205>.
+The run: <https://github.com/tattsun/tsubame/actions/runs/48795695691>.
+An earlier run of the same steps,
+<https://github.com/tattsun/tsubame/actions/runs/48792543205>, saw the
+same, except that it did not get as far as the inference process.
