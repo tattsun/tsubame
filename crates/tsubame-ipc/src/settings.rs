@@ -5,7 +5,8 @@
 //! protocol (`GET_SETTING`, version 5) and the command-line tool changes
 //! them (`SET_SETTING`). A host that keeps no user data, such as the one
 //! that serves elevated programs on Windows, answers every setting with
-//! its default and changes none.
+//! its default, live conversion with off ([`Spec::without_user_data`]),
+//! and changes none.
 //!
 //! A value is checked where it arrives (the host, against [`Spec::check`],
 //! and a romaji table against the rules of the table itself) and again
@@ -26,7 +27,8 @@ pub const KEYS_PRESET: &str = "keys.preset";
 pub const KEYS_TABLE: &str = "keys.table";
 /// Longest key table, in bytes.
 pub const MAX_KEY_TABLE_BYTES: usize = 32 * 1024;
-/// Name of the setting that switches live conversion on (`on`) or off.
+/// Name of the setting that switches live conversion on (`on`, the
+/// default) or off.
 pub const LIVE: &str = "live";
 /// Name of the setting that chooses live conversion's preset.
 pub const LIVE_PRESET: &str = "live.preset";
@@ -153,7 +155,11 @@ pub const ALL: &[Spec] = &[
     Spec {
         name: LIVE,
         kind: Kind::Choice(&["off", "on"]),
-        default: "off",
+        // On (TSU-51; it was off before, and the store does not keep a
+        // value equal to the default, so a user who switched it off then
+        // left nothing on disk). A host that keeps no user data has it off
+        // ([`Spec::without_user_data`]).
+        default: "on",
         summary: "live conversion: the text converts while it is typed",
         saved: true,
     },
@@ -323,6 +329,18 @@ impl Spec {
                     Ok(())
                 }
             }
+        }
+    }
+
+    /// Its value in a host that keeps no user data (the one that serves
+    /// elevated programs on Windows, one started with `--no-user-data`):
+    /// the default, except that live conversion is off there. Such a host
+    /// cannot read what the user chose, and a user who switched live
+    /// conversion off must not get it in those programs.
+    pub fn without_user_data(&self) -> &'static str {
+        match self.name {
+            LIVE => "off",
+            _ => self.default,
         }
     }
 

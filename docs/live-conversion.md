@@ -1244,20 +1244,23 @@ in short:
   host test `a_reconversion_is_not_live_and_nothing_rewrites_it` checks
   this; it holds because only `EDIT` starts a live composition.
 * **The settings** are the user's, kept with the others
-  ([user-data.md](user-data.md#settings)): `live` (off by default),
-  `live.preset`, `live.policy` (a policy in full, used instead of the
-  preset while it is set) and `live.enter`. `tsubame live on`, `tsubame
+  ([user-data.md](user-data.md#settings)): `live` (on by default since
+  TSU-51; off before), `live.preset`, `live.policy` (a policy in full, used
+  instead of the preset while it is set) and `live.enter`. `tsubame live off`, `tsubame
   live preset calm`, `tsubame live enter twice` and `tsubame live policy
   calm,pause=500` change them ([user-data.md](user-data.md#live-conversion)),
   as `tsubame settings set` does. The host reads them when a composition
-  starts; a host without user data has them at their defaults. A
+  starts; a host without user data has live conversion off (it cannot
+  read what the user chose, and an off must not be overridden) and the
+  others at their defaults. A
   sandboxed application has no live conversion whatever they say: the
   requests are refused there, because the policy's timer and pushes run on
   one thread shared by every connection and outside a sandboxed
   connection's time budget
-  ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)). Off,
-  nothing changes for anybody: the frontends keep converting on Space with
-  the requests they used before, and the tests of that path are unchanged.
+  ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)).
+  Switched off, nothing changes for that user: the frontends keep
+  converting on Space with the requests they used before, and the tests of
+  that path are unchanged (they run for a user who switched it off).
 * **The keystroke path.** The policy runs on the key's own request, before
   the reply: it is what the reply carries. It costs microseconds; `bench
   ipc` times a key with live conversion on and off, and the policy alone

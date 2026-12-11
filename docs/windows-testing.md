@@ -260,6 +260,14 @@ Keys in this milestone, with the default key table (Microsoft IME's; see
 while kana are being typed (dotted underline), "converting" after Space
 (solid underline, the focused phrase bold).
 
+**Live conversion is on by default**: the text converts while you type,
+one word behind the cursor ([Live conversion](#live-conversion), which has
+its own keys and checks). The table and the items below describe typing
+with it off, as Microsoft IME and Google Japanese Input type by default.
+Switch it off for them (`tools\tsubame.exe live off`, or the settings
+window's 入力 page), and back on afterwards (`tools\tsubame.exe live on`);
+most of them are worth trying both ways.
+
 | Key | Nothing being typed | Typing | Converting |
 |---|---|---|---|
 | small letters | start typing | romaji → kana | commit the conversion and start typing again |
@@ -588,8 +596,9 @@ has opened these windows)
     (choose ATOK, then try ATOK's keys in a program you switch to) and its
     自分のキー設定... window (read a keymap exported from Google Japanese
     Input; try キー設定に重ねず、このファイルだけを使う, and 標準に戻す...);
-    live conversion on the 入力 page (switch it on, then type in a program
-    you switch to: see [Live conversion](#live-conversion)); suggestions on
+    live conversion on the 入力 page (on for a new installation; switch it
+    off, then type in a program you switch to: see
+    [Live conversion](#live-conversion)); suggestions on
     the サジェスト page (switch them off, change how many and from which
     character, then type in a program you switch to; 入力履歴を消去...); the
     language model's line, and the command shown when there is no model.
@@ -770,14 +779,20 @@ each result helps.
 ## Live conversion
 
 The text converts while you type, without Space, as the engine host decides
-([live-conversion.md](live-conversion.md)). It is **off** unless you switch
-it on; off, everything above is unchanged. Nobody has typed with it on a
-real machine yet: everything below is new.
+([live-conversion.md](live-conversion.md)). It is **on** unless you switch
+it off; off, everything above is unchanged. It is never on in sandboxed
+applications or in elevated (administrator) programs. Nobody has typed with
+it on a real machine yet: everything below is new.
 
-**Switching it on.** In a PowerShell window (not elevated):
+Builds before this one had it off by default and did not keep an "off"
+anywhere: if you switched it off with one of those, it is on again after
+updating. Switch it off once more; from now on that is kept.
+
+**Switching it off and on.** In a PowerShell window (not elevated):
 
 ```powershell
-& "C:\Program Files\tsubame\tools\tsubame.exe" live status
+& "C:\Program Files\tsubame\tools\tsubame.exe" live status    # "on (the default)" for a new installation
+& "C:\Program Files\tsubame\tools\tsubame.exe" live off
 & "C:\Program Files\tsubame\tools\tsubame.exe" live on
 ```
 
@@ -795,7 +810,7 @@ effect the same way:
 ```powershell
 & "C:\Program Files\tsubame\tools\tsubame.exe" live preset calm      # steady (default), eager, calm
 & "C:\Program Files\tsubame\tools\tsubame.exe" live enter twice      # shown (default), convert, twice
-& "C:\Program Files\tsubame\tools\tsubame.exe" live off
+& "C:\Program Files\tsubame\tools\tsubame.exe" settings reset live   # back to the default: on
 ```
 
 Live conversion works in hiragana mode; in the katakana and full-width
@@ -871,8 +886,21 @@ Please try, in Notepad and in a browser at least:
     without clicking anywhere. Then `live on` the same way: the next word
     you type should convert as you type. The settings window's switch (入力
     page) should do the same for the program you go back to.
+1. **The first sentence after installing**, before anything else: on a
+    machine where tsubame was never installed (or for a Windows user who
+    never used it), without opening the settings, type
+    `kyouhaiitenkidesune` in Notepad at your own speed and press Enter at
+    once; then type it again and stop for a moment before Enter. What did
+    you see while typing, what was committed, and was it what you
+    expected? Would you have known how to switch it off? (CI types the same
+    sentence at 120 ms a key and prints what was on screen as the probe's
+    `live-default/first-sentence-*` notes; the model is not installed
+    there, as on your machine until you fetch it.)
+1. **In an elevated program** (an administrator PowerShell): no live
+    conversion there, whatever the setting says, because the user's
+    settings cannot be read there. The text should stay kana until Space.
 
-Afterwards `live off` puts everything back as it was.
+Afterwards `settings reset live` puts the default back (on).
 
 ## Your own words
 
