@@ -19,6 +19,7 @@
 //! | [`Kind::Symbol`] | the reading of a symbol | `やじるし` → `→` |
 //! | [`Kind::Emoticon`] | `かお`, `かおもじ`, or a reading from the data | `(^_^)` |
 //! | [`Kind::Emoji`] | a reading from the data | `ねこ` → `🐱` |
+//! | [`Kind::Kanji`] | a reading of a kanji in the data | `かん` → `汗`, `乾` |
 //!
 //! `docs/special-conversions.md` lists every trigger.
 //!
@@ -64,6 +65,14 @@
 //!    then finds and ranks by itself. A symbol, 顔文字 or emoji that the
 //!    user chose for a reading comes directly after the first candidate for
 //!    that reading from then on (see [`Kind::lesson`]).
+//! 9. **Single kanji come after the words.** The kanji of the reading
+//!    that the list does not have yet follow the ordinary candidates that
+//!    are words for the reading, and those within [`KANJI_MARGIN`] of the
+//!    first candidate's cost; they go before the first ordinary candidate
+//!    that is neither (a guess at a phrase far behind the first, `家ん` for
+//!    `かん`). All of them stand there, in the order of the data, which
+//!    puts the common kanji first; rule 7 does not limit them, since the
+//!    whole list is what a user looks for there.
 //!
 //! # Committing a special candidate
 //!
@@ -80,6 +89,7 @@ pub mod date;
 pub mod number;
 pub mod symbol;
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use crate::dict::Dictionary;
@@ -98,6 +108,9 @@ pub enum Kind {
     Symbol,
     Emoticon,
     Emoji,
+    /// A single kanji (or a kanji with its kana ending, `恵み`) read that
+    /// way, from a table of the readings of kanji.
+    Kanji,
 }
 
 /// What committing a special candidate teaches the converter.
@@ -119,14 +132,16 @@ impl Kind {
     /// A form of a number is learned as a word: somebody who writes `２０２６`
     /// wants it in every sentence. A symbol, a 顔文字 or an emoji is
     /// remembered as a preference for its reading only: as a word, `🐱`
-    /// chosen once for `ねこ` would turn up in `猫がいる`. A date, the answer
+    /// chosen once for `ねこ` would turn up in `猫がいる`. So is a single
+    /// kanji: learned as a word, `田` chosen for `だ` in a name turned
+    /// `スタートだ` into `スタート田` in the learning benchmark. A date, the answer
     /// to a calculation and an address teach nothing: the first two would be
     /// wrong tomorrow, and the last would write an address into the learning
     /// file.
     pub fn lesson(self) -> Lesson {
         match self {
             Kind::Number | Kind::Era => Lesson::Word,
-            Kind::Symbol | Kind::Emoticon | Kind::Emoji => Lesson::Preference,
+            Kind::Symbol | Kind::Emoticon | Kind::Emoji | Kind::Kanji => Lesson::Preference,
             Kind::Calculation | Kind::Postal | Kind::Date => Lesson::Nothing,
         }
     }
@@ -138,6 +153,7 @@ impl Kind {
             1 => Kind::Symbol,
             2 => Kind::Emoticon,
             3 => Kind::Emoji,
+            4 => Kind::Kanji,
             _ => return None,
         })
     }
@@ -149,6 +165,7 @@ impl Kind {
             Kind::Symbol => Some(1),
             Kind::Emoticon => Some(2),
             Kind::Emoji => Some(3),
+            Kind::Kanji => Some(4),
             _ => None,
         }
     }
@@ -170,6 +187,12 @@ pub(crate) const LOOKAHEAD: usize = EMOJI_FLOOR + 1;
 pub const PROMOTED: usize = 8;
 /// Special candidates of one kind offered for one reading, at most.
 const MAX_PER_KIND: usize = 512;
+/// Ordinary candidates whose cost is at most this much above the first
+/// one's come before the single kanji, whether they are words or not
+/// (`来た` for `きた`). 5,000 cost units are a factor of about 20,000 in
+/// probability. Mozc drops candidates behind the first by more than about
+/// 6,900 altogether.
+pub const KANJI_MARGIN: i32 = 5000;
 /// A number of more digits than this is not learned as a word: it is more
 /// likely a telephone or account number than a number somebody writes twice.
 pub const MAX_LEARNED_DIGITS: usize = 8;
@@ -365,31 +388,37 @@ impl Rewriter {
     /// order they are offered. Numbers are not among them: those come from
     /// candidates, not from the reading alone.
     pub fn specials(&self, dict: &Dictionary, reading: &str) -> Vec<Special> {
+        self.specials_where(dict, reading, |_| true)
+    }
+
+    /// The candidates of [`Rewriter::specials`] whose text `keep` accepts,
+    /// in the same order. What `keep` refuses is passed over before
+    /// anything else is done with it, which matters for a reading with
+    /// hundreds of kanji; so the limit of [`MAX_PER_KIND`] counts only what
+    /// was kept, and with a `keep` that refuses some texts a kind with more
+    /// than that many for one reading could yield one that
+    /// [`Rewriter::specials`] would have cut. (No reading has that many in
+    /// the default dictionary: at most about 450, the 顔文字 of `かおもじ`.)
+    fn specials_where(
+        &self,
+        dict: &Dictionary,
+        reading: &str,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<Special> {
         let mut out: Vec<Special> = Vec::new();
         if self.off || reading.is_empty() {
             return out;
         }
-        let mut add = |kind: Kind, texts: Vec<String>| {
-            let mut count = 0;
-            for text in texts {
-                if count == MAX_PER_KIND {
-                    break;
-                }
-                if !text.is_empty() && text != reading && out.iter().all(|s| s.text != text) {
-                    out.push(Special { kind, text });
-                    count += 1;
-                }
-            }
-        };
-
+        // The texts that are made here rather than read from a table.
+        let mut made: Vec<(Kind, Vec<String>)> = Vec::new();
         if calc::looks_like_expression(reading)
             && let Some(value) = calc::evaluate(reading)
         {
             let expression = calc::normalized(reading);
-            add(
+            made.push((
                 Kind::Calculation,
                 vec![value.clone(), format!("{expression}{value}")],
-            );
+            ));
         }
         if let Some(code) = postal_code(reading) {
             // The addresses, then each with its code in front.
@@ -400,35 +429,63 @@ impl Rewriter {
                     format!("〒{:03}-{:04} {address}", code / 10_000, code % 10_000)
                 }),
             );
-            add(Kind::Postal, texts);
+            made.push((Kind::Postal, texts));
         }
         if let Some(trigger) = date::trigger(reading)
             && let Some(now) = self.now()
         {
-            add(Kind::Date, date::texts(trigger, now));
+            made.push((Kind::Date, date::texts(trigger, now)));
         }
-        add(Kind::Era, era_texts(reading));
+        made.push((Kind::Era, era_texts(reading)));
 
-        let from_data = dict.special_entries(reading);
-        let of_kind = |kind: Kind| -> Vec<String> {
+        let from_data = dict.special_entries_in_place(reading);
+        let of_kind = |kind: Kind| {
             from_data
                 .iter()
-                .filter(|(k, _)| *k == kind)
-                .map(|(_, text)| text.clone())
-                .collect()
+                .filter(move |(k, _)| *k == kind)
+                .map(|(_, text)| *text)
         };
-        let mut symbols: Vec<String> = symbol::symbols(reading)
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        symbols.extend(of_kind(Kind::Symbol));
-        add(Kind::Symbol, symbols);
-        let mut emoticons = of_kind(Kind::Emoticon);
-        if matches!(reading, "かお" | "かおもじ") {
-            emoticons.extend(EMOTICONS.iter().map(|s| s.to_string()));
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (kind, texts) in &made {
+            let mut texts = texts.iter().map(String::as_str);
+            add_specials(&mut out, &mut seen, reading, &keep, *kind, &mut texts);
         }
-        add(Kind::Emoticon, emoticons);
-        add(Kind::Emoji, of_kind(Kind::Emoji));
+        let mut symbols = symbol::symbols(reading)
+            .iter()
+            .copied()
+            .chain(of_kind(Kind::Symbol));
+        add_specials(
+            &mut out,
+            &mut seen,
+            reading,
+            &keep,
+            Kind::Symbol,
+            &mut symbols,
+        );
+        let everyday: &[&str] = if matches!(reading, "かお" | "かおもじ") {
+            EMOTICONS
+        } else {
+            &[]
+        };
+        let mut emoticons = of_kind(Kind::Emoticon).chain(everyday.iter().copied());
+        add_specials(
+            &mut out,
+            &mut seen,
+            reading,
+            &keep,
+            Kind::Emoticon,
+            &mut emoticons,
+        );
+        for kind in [Kind::Emoji, Kind::Kanji] {
+            add_specials(
+                &mut out,
+                &mut seen,
+                reading,
+                &keep,
+                kind,
+                &mut of_kind(kind),
+            );
+        }
         out
     }
 
@@ -859,6 +916,35 @@ impl Rewriter {
             &[Kind::Emoji],
             floor.max(EMOJI_FLOOR.min(drafts.len())),
         ));
+        // Rule 9: single kanji after the words and the near guesses. A word
+        // here is one word for the trigger followed by the particles that
+        // end the first candidate (`感は` for `かんは`, not `感派`).
+        let is_word = |draft: &Draft| {
+            draft.pieces.split_first().is_some_and(|(piece, rest)| {
+                piece.listed
+                    && piece.start == start
+                    && piece.end == trigger_end
+                    && rest
+                        .iter()
+                        .map(|p| p.surface.as_str())
+                        .eq(tail.iter().map(|p| p.surface.as_str()))
+            })
+        };
+        let kanji_at = (1..drafts.len())
+            .find(|&index| {
+                let draft = &drafts[index];
+                !is_word(draft) && draft.cost > top.cost.saturating_add(KANJI_MARGIN)
+            })
+            .unwrap_or(drafts.len());
+        let kanji_cost = drafts[kanji_at - 1].cost;
+        insertions.push((
+            kanji_at,
+            specials
+                .iter()
+                .filter(|special| special.kind == Kind::Kanji)
+                .map(|special| special_offer(special, kanji_cost))
+                .collect(),
+        ));
         insertions.push((drafts.len(), over));
 
         let mut out: Vec<Offer> = Vec::new();
@@ -977,17 +1063,16 @@ impl Rewriter {
                     break;
                 }
                 reading.push(c);
-                for special in self.specials(scene.dict, &reading) {
-                    if wanted.contains(&special.text) {
-                        let lesson = special.kind.lesson();
-                        add(
-                            start,
-                            start + length + 1,
-                            special.text,
-                            special.kind,
-                            lesson,
-                        );
-                    }
+                let wanted_here = |text: &str| wanted.contains(text);
+                for special in self.specials_where(scene.dict, &reading, wanted_here) {
+                    let lesson = special.kind.lesson();
+                    add(
+                        start,
+                        start + length + 1,
+                        special.text,
+                        special.kind,
+                        lesson,
+                    );
                 }
             }
         }
@@ -1001,6 +1086,32 @@ impl Rewriter {
             .max(symbol::MAX_READING_CHARS)
             .max(MAX_ERA_CHARS)
             .max(dict.max_special_reading_chars())
+    }
+}
+
+/// Adds the texts of one kind that `keep` accepts to `out`, for
+/// [`Rewriter::specials_where`]: at most [`MAX_PER_KIND`] of them, each
+/// text once over all kinds, never the reading itself.
+fn add_specials<'t>(
+    out: &mut Vec<Special>,
+    seen: &mut HashSet<&'t str>,
+    reading: &str,
+    keep: &impl Fn(&str) -> bool,
+    kind: Kind,
+    texts: &mut dyn Iterator<Item = &'t str>,
+) {
+    let mut count = 0;
+    for text in texts {
+        if count == MAX_PER_KIND {
+            break;
+        }
+        if !text.is_empty() && text != reading && keep(text) && seen.insert(text) {
+            count += 1;
+            out.push(Special {
+                kind,
+                text: text.to_string(),
+            });
+        }
     }
 }
 
@@ -1188,13 +1299,16 @@ mod tests {
 
     #[test]
     fn kinds_have_stable_codes() {
-        for kind in [Kind::Symbol, Kind::Emoticon, Kind::Emoji] {
+        for kind in [Kind::Symbol, Kind::Emoticon, Kind::Emoji, Kind::Kanji] {
             assert_eq!(kind.code().and_then(Kind::from_code), Some(kind));
         }
+        assert_eq!(Kind::Kanji.code(), Some(4));
+        assert_eq!(Kind::from_code(5), None);
         assert_eq!(Kind::Number.code(), None);
         assert_eq!(Kind::from_code(0), None);
         assert_eq!(Kind::Number.lesson(), Lesson::Word);
         assert_eq!(Kind::Symbol.lesson(), Lesson::Preference);
+        assert_eq!(Kind::Kanji.lesson(), Lesson::Preference);
         assert_eq!(Kind::Date.lesson(), Lesson::Nothing);
     }
 }
