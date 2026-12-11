@@ -109,7 +109,15 @@ GitHub.
 
 *In Azure (the organisation's Microsoft Entra tenant):*
 
-1. An Azure subscription for the organisation, if there is none.
+1. A Microsoft Entra tenant and an Azure subscription in it. A Partner
+   Center account that signs in with a personal Microsoft account has no
+   tenant: **Partner Center** > gear icon > **Account settings** >
+   **Tenants** > **Create Microsoft Entra ID** makes one, with a work
+   account (`name@<directory>.onmicrosoft.com`) as its global
+   administrator ([Microsoft's page](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/create-new-azure-ad-tenant)).
+   Every step below is done signed in with that work account. In the
+   **Azure portal**, **Subscriptions** > **Add**: a pay-as-you-go
+   subscription in the organisation's name.
 2. **Subscriptions** > the subscription > **Resource providers** >
    `Microsoft.CodeSigning` > **Register**.
 3. **Artifact Signing Accounts** > **Create**: the subscription, a new
