@@ -232,8 +232,11 @@ $code = Invoke-Wix @('build', '-nologo', '-arch', 'x64', '-dcl', $Compression,
 if ($code) { Fail "wix build failed (exit code $code)" }
 
 # Windows Installer's own consistency checks (ICE), with the rules WiX
-# ships (darice.cub).
-$code = Invoke-Wix @('msi', 'validate', '-nologo', $built)
+# ships (darice.cub). Three are left out: ICE38, ICE43 and ICE57 take the
+# Start menu folder for a user's own and want the shortcuts' component keyed
+# in HKCU. This package is per machine (ALLUSERS=1), where that folder is
+# the all-users Start menu and an HKLM key is right.
+$code = Invoke-Wix @('msi', 'validate', '-nologo', '-sice', 'ICE38', '-sice', 'ICE43', '-sice', 'ICE57', $built)
 if ($code) { Fail "the package fails Windows Installer's consistency checks (exit code $code)" }
 
 # What the package will run: every custom action and every binary, read
