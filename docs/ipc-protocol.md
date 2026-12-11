@@ -199,7 +199,12 @@ What they do:
   they are, which is how a frontend with kana input sends them; a voiced or
   semi-voiced sound mark (`゛` `゜`, or their half-width forms) sent right
   after a kana that takes it, with no keys pending, joins it (`か` `゛` →
-  `が`), whatever the table says.
+  `が`), whatever the table says. Symbol keys are sent as frontends type
+  them, most of them full-width (`input_symbol` in `proto`); the host's
+  tables (the built-in one, and the user's `romaji.table`, which is written
+  with the keys as pressed) are read through the same rule, so that a rule
+  for `t'i` is one for `t’i`. A connection that has not set a table of its
+  own takes a new user table at its next `INPUT` with nothing composed.
 * **`BACKSPACE`** removes the last unit of the composition: a pending key,
   or else the last kana.
 * **`SET_READING`** replaces the composition with a reading in kana, for
@@ -315,8 +320,9 @@ What they do:
   [user-data.md](user-data.md#settings); the list is `settings::ALL` in
   `tsubame-ipc`, so that host, frontend and command-line tool check a
   value by the same rules. A name the host does not know is refused with
-  `Unsupported`, a value the setting does not take with `InvalidSetting`,
-  and the setting is unchanged. One setting, `private` (private mode), is
+  `Unsupported`, a value the setting does not take with `InvalidSetting`
+  (for `romaji.table`, also a table the host could not type with), and
+  the setting is unchanged. One setting, `private` (private mode), is
   kept in the host's memory only and is `off` whenever the host starts;
   while it is `on`, every connection is served as if it had secure input
   on (below), whatever it set itself, and a connection follows a change
@@ -326,7 +332,8 @@ What they do:
   answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
   choices, not the connection's: the text service reads them, the
   command-line tool and the settings window change them (`tsubame
-  settings`, `tsubame keys`).
+  settings`, `tsubame keys`, `tsubame romaji`), and the host itself uses
+  `romaji.table`.
   Nothing is pushed when one changes; a frontend reads them again when
   the generation in a reply may have moved (on Windows: when the focus
   moves, and at the first key release on a new connection).
@@ -347,7 +354,7 @@ What they do:
   | Setting | Name | Value | Meaning |
   |---|---|---|---|
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
-  | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
+  | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table of this connection (tab-separated, the format of `RomajiTable::from_tsv`), used as given. Empty restores the table the host types with: the user's (`romaji.table`), else the built-in one. Clears the composition. A table that does not parse, or has a rule whose input is longer than 16 characters, is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
   | 8 | suggestions (6) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's setting `suggest.count` decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off (`suggest.show`), or with an empty composition. |
 

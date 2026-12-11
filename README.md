@@ -114,7 +114,8 @@ Inside the core:
 * **`romaji`**: an incremental state machine fed one key at a time (pending
   consonants, `n`/`nn`, small tsu, backspace), driven entirely by a rule table
   that can be replaced or extended
-  ([default table](crates/tsubame-core/src/romaji_default.tsv)).
+  ([default table](crates/tsubame-core/src/romaji_default.tsv)); a user's
+  table is read in Google Japanese Input's format, with bounds.
 * **`dict`**: a compiled binary dictionary that is memory-mapped and read in
   place, and the builder that produces it. Sources are pluggable through the
   `DictionarySource` trait; Mozc's open-source dictionary is the first one.
@@ -236,6 +237,7 @@ keeps that choice too, and the Windows text service reads it from there:
 target/release/tsubame keys preset atok            # or kotoeri; ms-ime is the default
 target/release/tsubame keys import keymap.txt      # a keymap exported from Google Japanese Input, over the preset
 target/release/tsubame settings set input.method kana   # the kana printed on a Japanese keyboard; romaji is the default
+target/release/tsubame romaji import romaji.txt   # a romaji table exported from Google Japanese Input
 target/release/tsubame settings                    # every setting, its value and what it takes
 ```
 
