@@ -2,12 +2,20 @@ name: Live conversion study
 
 # Prints the tables behind docs/live-conversion.md: every display policy
 # setting against model speed and typing pace, and the neural lane's
-# heuristics switched off one at a time. Slow (a model on a CPU), so it runs
-# only when what it measures changes, and on demand. The everyday checks of
-# the display policy are in ci.yml.
+# heuristics switched off one at a time. Slow (a model on a CPU), so it does
+# not run on pull requests: a change to the display policy or the verifier
+# starts it on its branch (`gh workflow run live-study.yml --ref <branch>`,
+# see CONTRIBUTING.md). It also runs on main when what it measures changes,
+# and every night. It fails if converted text ever goes back to kana; its
+# tables have no limits (docs/ci.md). The everyday checks of the display
+# policy are in ci.yml.
 on:
   workflow_dispatch:
-  pull_request:
+  schedule:
+    # Every night at 17:53 UTC, finished long before 22:00 UTC.
+    - cron: "53 17 * * *"
+  push:
+    branches: [main]
     paths:
       - crates/tsubame-core/src/live/**
       - crates/tsubame-neural/src/verify.rs

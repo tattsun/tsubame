@@ -1,9 +1,27 @@
 name: CI
 
+# Pull requests get the checks every change needs (formatting, lint, tests on
+# Linux and Windows, the neural crates' tests and smoke runs, the dictionary
+# benchmarks, cargo-deny). The neural lane's measurements, in one process and
+# through the engine host, run on pushes to main, every night, and when the
+# workflow is started by hand on a branch:
+#   gh workflow run ci.yml --ref <branch> -f measure=in-process|through-host|both
+# CONTRIBUTING.md says which change asks for which; docs/ci.md has the
+# thresholds that make those runs fail.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Every night at 17:41 UTC, finished long before 22:00 UTC.
+    - cron: "41 17 * * *"
+  workflow_dispatch:
+    inputs:
+      measure:
+        description: "The neural lane's measurements to run: in one process, through the engine host, or both"
+        type: choice
+        default: both
+        options: [both, in-process, through-host]
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -240,6 +258,12 @@ jobs:
             cat reverse-knbc-dev.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The limits above, checked again from what was printed, so that a
+      # failure says which one and by how much at the top of the run's page;
+      # and the held-out set's floor (main only).
+      - name: Thresholds
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/ci-thresholds.py benchmarks
 
   # The neural lane: the only job that compiles C++ (llama.cpp, from pinned
   # source) and downloads a model. Everything above builds and passes without
@@ -258,6 +282,8 @@ jobs:
       TSUBAME_LLAMA_CPU: x86-64-v3
       # A missing model fails the tests here instead of skipping them.
       TSUBAME_REQUIRE_MODEL: "1"
+      # The benchmarks at the end: not on pull requests (see the top).
+      MEASURE: ${{ github.event_name != 'pull_request' && inputs.measure != 'through-host' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,7 +381,7 @@ jobs:
       # Benchmarks, on Linux only. Model inference on a shared 4-core runner
       # without a GPU: the times say how the lane behaves on a slow machine.
       - name: Cache benchmark and dictionary data
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -365,21 +391,21 @@ jobs:
             data/knbc
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
       - name: Fetch pinned data and build the dictionary
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         run: |
           scripts/fetch-data.sh data
           target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
           target/release/tsubame bench derive \
             --knbc data/knbc/KNBC_v1.0_090925_utf8/corpus1 --output data/eval
       - name: Accuracy with verification (AJIMEE-Bench)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         run: |
           target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
             --summary --dump ajimee-dictionary.tsv > /dev/null
           target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
             --neural --baseline ajimee-dictionary.tsv --fail-under 78 | tee neural-ajimee.txt
       - name: Accuracy with verification (KNB corpus, dev)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         run: |
           target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
             --summary --dump dev-dictionary.tsv > /dev/null
@@ -388,7 +414,7 @@ jobs:
       # The same loop with a stand-in for the model that always prefers a
       # reference answer: how many sentences the lattice can write at all.
       - name: What the lattice allows at best (no model)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         run: |
           target/release/tsubame bench accuracy --data data/ajimee/evaluation_items.json \
             --oracle --summary | tee neural-oracle-ajimee.txt
@@ -403,10 +429,16 @@ jobs:
       # Ends with the display simulation: the presets of the display policy
       # with the model at the speed of the reference machine.
       - name: Typing simulation (time to the verified result, cache reuse, display policies)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MEASURE == 'true'
         run: |
           target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
             --neural --items 60 --cache-items 15 --paced-items 10 | tee neural-typing.txt
+      # Every limit of the measurements above, checked again from what they
+      # printed, so that a failure says which and by how much, at the top of
+      # the run's page. Fails on what has no limit of its own above.
+      - name: Thresholds
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.MEASURE == 'true' }}
+        run: python3 -I scripts/ci-thresholds.py neural
       - name: Summary
         if: always()
         run: |
@@ -429,8 +461,10 @@ jobs:
   # The neural lane where a frontend meets it: through the engine host and
   # the inference process it starts. The measurements of the job above are
   # taken in one process; these are taken across two process boundaries.
+  # Measurements only: not on pull requests (see the top).
   neural-host:
     name: neural lane through the engine host
+    if: github.event_name != 'pull_request' && inputs.measure != 'in-process'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -581,6 +615,10 @@ jobs:
         run: |
           target/release/tsubame bench learning --data data/eval/knbc-dev.json \
             --through-host --jobs 3 --threads 1 | tee host-learning.txt
+      # As in the job above: every limit, said in words when one fails.
+      - name: Thresholds
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/ci-thresholds.py neural-host
       - name: Summary
         if: always()
         run: |

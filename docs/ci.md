@@ -1,0 +1,145 @@
+# What CI runs, and when it fails
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) has the rule and which change asks for
+which run. This page has the details: what each workflow runs on which
+event, the limits that make a measuring run fail, what those limits were set
+from, and what they cannot see.
+
+## Which workflow runs when
+
+| Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
+| --- | --- | --- | --- | --- |
+| `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both` |
+| `Windows frontend` (`windows.yml`) | everything | everything | | |
+| `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
+| `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
+| `macOS` (`macos.yml`) | | | 17:17 | yes |
+
+The nightly runs start between 17:00 and 18:30 UTC and take at most about 40
+minutes (the job through the engine host), so their results are there well
+before the morning check at 22:00 UTC (07:00 in Japan).
+
+In `ci.yml`, a pull request gets every job, except that the job
+`neural lane (ubuntu-latest)` stops after its tests, smoke runs and clippy,
+and `neural lane through the engine host` is skipped. Everything else is the
+same on every event. The measurements the two neural jobs skip on pull
+requests are, in one process: accuracy with verification on AJIMEE-Bench and
+KNB dev, the oracle (what the lattice allows), the held-out half (on `main`
+only) and the typing simulation; through the host: typing (start-up, memory,
+key to verified result, contention, one and four inference threads),
+accuracy and special conversions against one process, and learning with
+verification. They are run, unchanged, on the other events.
+
+## Limits
+
+Every figure below is checked by the "Thresholds" step of its job
+(`scripts/ci-thresholds.py`). When one fails, the step fails, an error
+annotation names the measurement, the figure, the limit and the distance
+between them (the annotations are listed at the top of the run's page, and
+by `gh api repos/<owner>/<repo>/check-runs/<job id>/annotations`), and the
+job's summary starts with a line such as "2 of 12 thresholds FAILED"
+followed by the same sentences. A run with all limits met says
+"All 12 thresholds met". Some of the limits are also given to `tsubame
+bench` (`--fail-under`), which stops the step at the failure itself; they
+are the same numbers.
+
+The figures were recorded in 32 runs of `ci.yml` between 2026-12-10 20:51
+and 2026-12-11 00:23 UTC (pull requests and `main`), on hosted runners with
+four logical cores that reported seven processors: AMD EPYC 7763, 9V45 and
+9V74, Intel Xeon 6973P-C, 6975P-C, Platinum 8370C and Platinum 8573C.
+Accuracy and learning figures were identical in all 32: they do not depend
+on the processor (accuracy and learning are measured without a time limit).
+Only the latency figures vary.
+
+### Dictionary lane (`accuracy + latency benchmarks`, also on pull requests)
+
+| Measurement | Limit | Recorded | Margin |
+| --- | --- | --- | --- |
+| AJIMEE-Bench, top-1 | at least 53% | 54.0% | 1 point (2 of 200 sentences) |
+| KNB corpus dev, top-1 | at least 46% | 46.5% | 0.5 points (10 of 2,167) |
+| KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run (README) | 1.9 points (36 of 1,901) |
+| Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
+| Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
+
+These are deterministic: a change either moves them or it does not. Floors
+just under the current figure are meant to be raised when the figure
+improves. The held-out floor was set from the figure recorded in the README
+when the set was introduced, not from a later run: its later figures were
+not looked at (see [evaluation.md](evaluation.md)). Latency of the
+dictionary lane has no limit.
+
+### Neural lane in one process (`neural lane (ubuntu-latest)`)
+
+| Measurement | Limit | Recorded | Margin |
+| --- | --- | --- | --- |
+| AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
+| KNB dev with verification, top-1 | at least 53% | 57.4% (1,244) | 4.4 points (95 sentences) |
+| KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run (README) | 4.1 points (78 sentences) |
+| AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
+| KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
+| Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
+| Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
+
+### Neural lane through the engine host (`neural lane through the engine host`)
+
+| Measurement | Limit | Recorded | Margin |
+| --- | --- | --- | --- |
+| Typing with the host's defaults, key to verified result, p95 of all 1,814 results | at most 120 ms | 40.8 to 78.6 ms | 53% over the slowest run |
+| The same, verified results that arrived | at least 99% | 100% | 1 point |
+| One key every 120 ms, nothing else running: verified while current | at least 95% | 99.7 to 100% | 4.7 points |
+| AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
+| KNB dev through the host, top-1 | at least 53% | 57.4% | as in one process |
+| Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
+| Special conversions: readings whose list differs from one process | exactly 0 | 0 | none |
+| Special conversions: the expected candidate among the first ten | 100% | 100% | none |
+| Learning with verification, KNB dev: gain of learning added to verification | at least +0.5 points | +1.25 (82 fixed, 55 broken) | 0.75 points (16 sentences) |
+| Learning, lane off: the host's answers that differ from one process (without; with learning) | exactly 0 | 0 | none |
+
+### How the latency limits were chosen, and what they cannot see
+
+Latency depends on the processor the runner lands on, and differs between
+runs on the same processor model. In the 32 runs, the p95 from a key to its
+verified result in one process was 41.8 to 44.9 ms on the EPYC 9V45, 58.2
+to 72.2 ms on the EPYC 9V74, 61.5 to 66.1 ms on the Xeon 6975P-C, 69.4 to
+74.5 ms on the EPYC 7763, 70.9 to 74.8 ms on the Xeon Platinum 8573C, and
+83.4 ms in the one run on a Xeon Platinum 8370C, the slowest seen. Through
+the host it was 40.8 to 49.2 ms on the EPYC 9V45, 70.7 to 73.9 ms on the
+EPYC 7763, 71.2 to 74.3 ms on the Xeon Platinum 8573C, and 60.4 to 78.6 ms
+on the EPYC 9V74, whose slowest run is the slowest seen. The limit of
+120 ms is 44% above the slowest run in one process and 53% above it through
+the host, for processors slower than any seen so far and for noise.
+
+So a slowdown is seen only when it is large: on the slowest runners, more
+than about 1.5 times; on the fastest (EPYC 9V45, p95 about 43 ms), nearly 3
+times. Losing the reuse of the model's cache, which makes the p95 3.3 to
+3.7 times longer in the benchmark's own comparison (on its first 15
+sentences), would be seen on every runner. A 20 to 30% slowdown is not seen
+at all: it is within what the runners differ by. To measure a smaller
+difference, run both versions on one machine, alternately, as the README's
+latency sections describe. The shares of keys verified while still current
+at one key every 120 ms catch a lane that falls behind (they were 98 to
+100%; at three busy threads beside the lane they drop to 4 to 7%).
+
+The runs with one and four inference threads and with busy threads beside
+the lane have no limits: they show how the lane gives way, which varies far
+more between runners (87.5 to 100% of keys verified in time with two busy
+threads).
+
+### What the accuracy limits cannot see
+
+The floors on accuracy with verification are several points under the
+figures (4.4 on KNB dev, 8.5 on AJIMEE-Bench), set when the figures varied
+by a few sentences between processors; in the 32 runs above they did not
+vary at all. A loss of less than the margin, 95 sentences on KNB dev, is not
+seen; to judge a change to conversion quality, compare it with the version
+before item by item (`--dump` and `--baseline`, [evaluation.md](evaluation.md)).
+
+### Without limits
+
+* The live conversion study (`live-study.yml`) prints tables that compare
+  settings with each other. It fails only if converted text goes back to
+  kana under any policy, which `tsubame bench typing` checks every time.
+* The IPC round trip on Windows, the dictionary lane's latency, the host's
+  start-up and memory, the context benchmark, and the Windows package's
+  typing through the installed host print figures without limits.
+* Fuzzing fails on a crash, a timeout or memory beyond its limit.
