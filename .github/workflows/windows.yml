@@ -586,7 +586,7 @@ jobs:
           $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue).Count
           $watch = [Diagnostics.Stopwatch]::StartNew()
           & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
-              --rounds 2 --starts 5 --start-limit 1.5 |
+              --rounds 2 --starts 5 --start-limit 0.5 |
             Tee-Object -FilePath evidence\start-up.txt
           $code = $LASTEXITCODE
           $seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1)
