@@ -814,8 +814,11 @@ jobs:
             else
               set --
             fi
+            # Last, a start with every core busy, which stop once the lane
+            # has started: how soon the lane works on a calm machine again.
             target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
-              --through-host --items 2 --paced-items 8 --starts 1 --loads 0,2,3,4 "$@" \
+              --through-host --items 2 --paced-items 8 --starts 1 --loads 0,2,3,4 \
+              --start-beside "$(nproc)" "$@" \
               | tee "contention/$label-$round.txt"
           }
           if [ -n "$COMPARE" ]; then
@@ -828,7 +831,8 @@ jobs:
         run: |
           python=python3
           [ "$RUNNER_OS" = Windows ] && python=python
-          "$python" -I scripts/contention-summary.py contention/*.txt | tee contention/summary.md
+          # UTF-8 on Windows too, where a pipe gets the ANSI code page.
+          "$python" -X utf8 -I scripts/contention-summary.py contention/*.txt | tee contention/summary.md
           {
             echo "### The lane beside busy threads (${{ matrix.os }}, runner ${{ matrix.runner }})"
             cat contention/summary.md

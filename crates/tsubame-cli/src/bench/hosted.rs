@@ -143,6 +143,12 @@ impl Running {
     /// Starts a host and waits until it converts, and, with the lane, until
     /// the model is ready. A lane that is off is an error that says why.
     pub fn start(launch: &Launch) -> Result<Running, String> {
+        Running::start_lane(launch, false)
+    }
+
+    /// Like [`Running::start`], but with the lane in whatever state it is
+    /// in once it has started (off included) rather than an error.
+    fn start_lane(launch: &Launch, any_state: bool) -> Result<Running, String> {
         let number = LAUNCHES.fetch_add(1, Ordering::Relaxed);
         let name = format!("bench{}x{number}", std::process::id());
         let endpoint = Endpoint::new()
@@ -237,6 +243,10 @@ impl Running {
                     {
                         std::thread::sleep(Duration::from_millis(2));
                     }
+                    NeuralState::Starting | NeuralState::Restarting => {
+                        return Err("the host's neural lane did not start".to_string());
+                    }
+                    _ if any_state => break Some((started.elapsed(), status)),
                     state => {
                         return Err(format!(
                             "the host's neural lane is not running: {}",
@@ -560,6 +570,9 @@ pub struct TypingOptions {
     pub loads: Vec<usize>,
     /// How many times to start the host for the start-up times.
     pub starts: usize,
+    /// At the end, start the host again beside this many busy threads, stop
+    /// them, and type: how soon the lane works once the machine is calm.
+    pub start_beside: Option<usize>,
 }
 
 /// Threads that do nothing useful as fast as they can: the other programs
@@ -687,6 +700,8 @@ struct Typed {
     /// Sentences whose last reading was verified, and how long after the
     /// last key.
     finals: Samples,
+    /// When the first verified result arrived.
+    first_verified: Option<Instant>,
     correct_draft: usize,
     correct_shown: usize,
     /// Unhurried pass only: sentences whose result is the one the whole
@@ -735,6 +750,7 @@ fn type_sentence(
                 && update.revision == revision
             {
                 let elapsed = sent.elapsed();
+                typed.first_verified.get_or_insert_with(Instant::now);
                 typed.verified[bucket_of(kana)].add(elapsed);
                 typed.verified_all.add(elapsed);
                 *shown = first(&update.candidates);
@@ -1130,6 +1146,85 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
     println!("memory at the end");
     print_memory("engine host", running.host_pid());
     print_memory("inference process", end.worker_pid);
+    drop(running);
+    if let Some(load) = options.start_beside {
+        start_beside(
+            launch,
+            load,
+            paced,
+            &keys_of,
+            options.key_interval,
+            patience,
+        )?;
+    }
+    Ok(())
+}
+
+/// Starts the host beside `load` busy threads (a machine that is busy when
+/// the user signs in), stops them once the lane has started, and types the
+/// `paced` sentences: what the lane made of its start, and how soon after
+/// the machine calmed down verified results arrive.
+fn start_beside(
+    launch: &Launch,
+    load: usize,
+    paced: &[Item],
+    keys_of: &dyn Fn(&Item) -> String,
+    key_interval: Duration,
+    patience: Duration,
+) -> Result<(), String> {
+    let busy = Load::start(load);
+    let host = Running::start_lane(launch, true)?;
+    drop(busy);
+    let calm = Instant::now();
+    let (took, status) = host.lane.clone().ok_or("the lane is needed")?;
+    println!(
+        "
+started beside {load} busy threads, which stop once the lane has started"
+    );
+    println!(
+        "  the lane after {}: {} (one pass took {:.1} ms)",
+        format_ns(took.as_nanos() as u64),
+        status.state.describe(),
+        f64::from(status.warm_micros) / 1000.0
+    );
+    let client = host.listening_client(1)?;
+    let mut typed = Typed {
+        verified: vec![Samples::default(); BUCKETS.len()],
+        ..Typed::default()
+    };
+    for item in paced {
+        type_sentence(
+            &client,
+            &keys_of(item),
+            Some(key_interval),
+            patience,
+            &mut typed,
+        )?;
+    }
+    let typing = calm.elapsed();
+    let state = call("neural status", client.neural_status())?.state;
+    println!(
+        "  then {} sentences, one key every {} ms, in {}: verified while still current: {} of \
+         {} ({:.1}%)",
+        typed.sentences,
+        key_interval.as_millis(),
+        format_ns(typing.as_nanos() as u64),
+        typed.verified_all.len(),
+        typed.asked,
+        percent(typed.verified_all.len(), typed.asked)
+    );
+    match typed.first_verified {
+        Some(at) => println!(
+            "  first verified result {} after the busy threads stopped; the lane now {}",
+            format_ns(at.saturating_duration_since(calm).as_nanos() as u64),
+            state.describe()
+        ),
+        None => println!(
+            "  first verified result: none in {}; the lane now {}",
+            format_ns(typing.as_nanos() as u64),
+            state.describe()
+        ),
+    }
     Ok(())
 }
 

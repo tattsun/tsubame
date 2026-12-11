@@ -11,6 +11,8 @@ of their work while the other one was, the time from a key to its verified
 result, the longest verification of the run and the longest wait for the
 inference process to stop. One line per run, so that the spread between
 runs of one build can be set against the difference between the builds.
+With `--start-beside`, also what the lane made of a start beside busy
+threads and how soon verified results arrived once they had stopped.
 
 Only the standard library is used.
 
@@ -32,6 +34,10 @@ LANE = re.compile(r"the lane: .*?(\d+) out of time; .*?now (.*)$")
 LONGEST = re.compile(r"longest verification\s+([\d.]+) ms")
 STOPPING = re.compile(r"stopping for a newer reading\s+at most ([\d.]+) ms")
 MACHINE = re.compile(r"^machine\s+(.*)$")
+BESIDE = re.compile(r"^started beside (\d+) busy threads")
+BESIDE_LANE = re.compile(r"^  the lane after (.+?): (.*) \(one pass took ([\d.]+) ms\)$")
+BESIDE_TYPED = re.compile(r"verified while still current: (\d+) of (\d+) \(([\d.]+)%\)")
+BESIDE_FIRST = re.compile(r"^  first verified result:? (.+?)(?: after the busy threads stopped)?; the lane now (.*)$")
 
 
 def busy(label):
@@ -42,8 +48,9 @@ def busy(label):
 
 
 def parse(path):
-    run = {"loads": {}, "longest": None, "stopping": None, "machine": ""}
+    run = {"loads": {}, "longest": None, "stopping": None, "machine": "", "beside": None}
     load = None
+    beside = False
     with open(path, encoding="utf-8", errors="replace") as file:
         for line in file:
             line = line.rstrip("\n")
@@ -55,6 +62,22 @@ def parse(path):
                 continue
             if line and not line.startswith(" "):
                 load = None
+                beside = False
+            if match := BESIDE.match(line):
+                beside = True
+                run["beside"] = {"busy": int(match.group(1))}
+                continue
+            if beside:
+                if match := BESIDE_LANE.match(line):
+                    run["beside"]["after"] = match.group(1)
+                    run["beside"]["lane"] = match.group(2)
+                    run["beside"]["pass_ms"] = float(match.group(3))
+                elif match := BESIDE_TYPED.search(line):
+                    run["beside"]["current"] = float(match.group(3))
+                elif match := BESIDE_FIRST.match(line):
+                    run["beside"]["first"] = match.group(1)
+                    run["beside"]["state"] = match.group(2)
+                continue
             if match := LONGEST.search(line):
                 run["longest"] = float(match.group(1))
             if match := STOPPING.search(line):
@@ -122,6 +145,24 @@ def main(paths):
             if name.startswith(label + "-"):
                 print(
                     f"| {label} | {name} | {cell(run['longest'])} | {cell(run['stopping'])} |"
+                )
+    besides = [(label, name, run["beside"]) for label, name, run in runs if run["beside"]]
+    if besides:
+        print()
+        print(
+            "| Started beside busy threads | Build | Run | Lane after start-up | "
+            "One pass at start-up, ms | First verified result after they stopped | "
+            "Verified before the next key, after | Lane at the end |"
+        )
+        print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for label in labels:
+            for run_label, name, beside in besides:
+                if run_label != label:
+                    continue
+                print(
+                    f"| {beside['busy']} | {label} | {name} | {beside.get('lane', '–')} | "
+                    f"{cell(beside.get('pass_ms'))} | {beside.get('first', '–')} | "
+                    f"{cell(beside.get('current'), '{:.1f}%')} | {beside.get('state', '–')} |"
                 )
     return 0
 
