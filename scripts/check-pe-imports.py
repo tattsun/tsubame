@@ -50,6 +50,10 @@ ALLOWED = {
     "dwmapi.dll",
     "gdi32.dll",
     "kernel32.dll",
+    # Windows Installer: the installer's custom actions (tsubame_setup.dll,
+    # packaging/windows/setup) read their data and write to the log through
+    # it. They run inside Windows Installer, which has it loaded already.
+    "msi.dll",
     "ntdll.dll",
     "ole32.dll",
     "oleaut32.dll",

@@ -91,6 +91,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsubame-setup"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "tsubame-tsf"
 version = "0.1.0"
 dependencies = [

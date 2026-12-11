@@ -1,0 +1,37 @@
+[package]
+name = "tsubame-setup"
+description = "The custom actions of tsubame's Windows installer (MSI): what Windows Installer cannot do by itself"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `tsubame_setup.dll`: stored in the installer's Binary table and run by
+# Windows Installer during installation only. It is not installed. The rlib
+# is for the tests of the parts that are not Windows-specific.
+crate-type = ["cdylib", "rlib"]
+
+# No dependency beyond Microsoft's raw bindings, which the text service and
+# the IPC layer use already (same version, so nothing new is downloaded or
+# built). On other platforms the crate has only the plain file logic.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    # MsiGetPropertyW, MsiProcessMessage and the record functions: the
+    # custom actions read their data from, and write their log to, the
+    # installation that runs them.
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+] }
+
+[lints]
+workspace = true

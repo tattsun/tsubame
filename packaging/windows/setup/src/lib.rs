@@ -1,0 +1,85 @@
+//! The custom actions of tsubame's Windows installer.
+//!
+//! Windows Installer does most of the installation from the tables of the
+//! package (`packaging/windows/installer/tsubame.wxs`): files, the sign-in
+//! entry of the engine host, the Start menu, the entry in Settings > Apps.
+//! The text service is registered by `regsvr32`, which calls the DLL's own
+//! `DllRegisterServer` (Microsoft's documented way: `RegisterProfile`, not
+//! registry entries written by hand). This DLL does the rest, which Windows
+//! Installer cannot do by itself:
+//!
+//! * **an upgrade while programs have tsubame loaded**: the files they may
+//!   hold are renamed before the new ones are written, the engine hosts are
+//!   stopped (the text service starts the new one), and the old files are
+//!   deleted when nothing holds them any more, or when Windows next starts.
+//!   Without this Windows Installer would replace the DLL only at the next
+//!   restart, and ask for one;
+//! * **enabling tsubame for the user who installs it** (`InstallLayoutOrTip`,
+//!   as Microsoft's requirements for input methods recommend), and taking it
+//!   out of that user's keyboards when uninstalling;
+//! * **what an engine host can leave behind**: the AppContainer profiles of
+//!   inference processes whose host was killed at the wrong moment, for
+//!   every user of the machine; and the firewall rules that test builds
+//!   before the inference process ran in an AppContainer added.
+//!
+//! Every action logs what it did into the installation's log (`msiexec /l*v`)
+//! and none of them fails the installation: each one's failure leaves a
+//! working tsubame (at worst, Windows Installer replaces a file at the next
+//! restart, or the user adds tsubame to their keyboards by hand).
+//!
+//! It is stored in the installer's Binary table and runs inside Windows
+//! Installer only; it is not installed.
+
+#[cfg(windows)]
+mod actions;
+pub mod files;
+
+/// The text service's class identifier, as `crates/tsubame-tsf/src/guids.rs`
+/// has it.
+pub const CLSID: &str = "{5D2A4971-57DA-45F1-975C-4A413454E9F7}";
+
+/// The text service's Japanese language profile, as `guids.rs` has it.
+pub const PROFILE: &str = "{3517F251-76BE-44A2-81E0-D582196CAE09}";
+
+/// What `InstallLayoutOrTip` is given: language, class and profile.
+pub fn tip() -> String {
+    format!("0411:{CLSID}{PROFILE}")
+}
+
+/// The names under which an engine host registers the AppContainer profile
+/// of an inference process (`tsubame-ipc`, `worker/windows.rs`).
+pub const PROFILE_PREFIX: &str = "tsubame.inference.";
+
+/// The programs of an installation that run on their own and are stopped
+/// before files are replaced or removed.
+pub const PROGRAMS: [&str; 3] = [
+    "tsubame-host.exe",
+    "tsubame-infer.exe",
+    "tsubame-settings.exe",
+];
+
+/// The firewall rules that test builds before the inference process ran in
+/// an AppContainer added (install.ps1 removes them too).
+pub const OLD_FIREWALL_RULES: [&str; 2] = ["tsubame-infer-out", "tsubame-infer-in"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The identifiers must be the text service's own: a typo would enable
+    /// nothing, silently.
+    #[test]
+    fn identifiers_are_the_text_services() {
+        let guids = include_str!("../../../../crates/tsubame-tsf/src/guids.rs");
+        assert!(guids.contains(&format!("\"{CLSID}\"")), "class");
+        let profile = PROFILE.trim_matches(|c| c == '{' || c == '}');
+        assert!(guids.contains(&format!("`{{{profile}}}`")), "profile");
+    }
+
+    /// The prefix must be the one the engine host uses.
+    #[test]
+    fn profile_prefix_is_the_hosts() {
+        let worker = include_str!("../../../../crates/tsubame-ipc/src/worker/windows.rs");
+        assert!(worker.contains(&format!("\"{PROFILE_PREFIX}\"")), "prefix");
+    }
+}
