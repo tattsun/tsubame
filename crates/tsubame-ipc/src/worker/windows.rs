@@ -201,6 +201,9 @@ pub struct Confinement {
     pub mitigations: u64,
     /// The child-process policy.
     pub no_children: bool,
+    /// The names of the variables of the host's environment the worker
+    /// gets; `None`: all of them.
+    pub environment: Option<Vec<&'static str>>,
 }
 
 impl Default for Confinement {
@@ -211,6 +214,7 @@ impl Default for Confinement {
             keep_profile: false,
             mitigations: MITIGATIONS,
             no_children: true,
+            environment: Some(ENVIRONMENT.to_vec()),
         }
     }
 }
@@ -704,11 +708,29 @@ enum AttributeError {
     Other(io::Error),
 }
 
-/// The environment of a worker: what the system libraries need to find
-/// themselves, and nothing of the user's.
-fn environment() -> Vec<u16> {
+/// The variables of the host's environment that a worker gets: what the
+/// system libraries need to find themselves, and the places of the user's
+/// profile, which Windows needs to make a process in an AppContainer (with
+/// only the first three, `CreateProcess` fails with "the system could not
+/// find the environment option"). Windows points `LOCALAPPDATA`, `TEMP` and
+/// `TMP` into the AppContainer's profile folder, which is gone by the time
+/// the worker runs. They tell the worker the user's profile directory, and
+/// nothing else of the user's.
+pub(super) const ENVIRONMENT: [&str; 8] = [
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+    "TMP",
+];
+
+/// The environment block of a worker, with the variables named.
+fn environment(names: &[&str]) -> Vec<u16> {
     let mut block = Vec::new();
-    for name in ["SystemRoot", "SystemDrive", "windir"] {
+    for &name in names {
         if let Some(value) = std::env::var_os(name) {
             block.extend(name.encode_utf16());
             block.push(b'=' as u16);
@@ -776,7 +798,10 @@ impl Worker {
 
         let mut line = command_line(program, args)?;
         let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
-        let environment = environment();
+        let environment = confinement.environment.as_deref().map(environment);
+        let environment_ptr: *const c_void = environment
+            .as_ref()
+            .map_or(ptr::null(), |block| block.as_ptr().cast());
         // Somewhere every process may be, and not the host's directory.
         let directory: Option<Vec<u16>> = std::env::var_os("SystemRoot").map(|root| {
             Path::new(&root)
@@ -816,8 +841,8 @@ impl Worker {
             | BELOW_NORMAL_PRIORITY_CLASS;
         // SAFETY: every string is NUL-terminated and outlives the call; the
         // command line is a mutable buffer as the API requires; the
-        // environment block is UTF-16 and doubly NUL-terminated, as the flag
-        // says. `startup` is an extended structure, as its `cb` and the flag
+        // environment block, where one is passed (null: this process's), is
+        // UTF-16 and doubly NUL-terminated, as the flag says. `startup` is an extended structure, as its `cb` and the flag
         // say, and its attribute list is alive, as is every value it points
         // to. Handles are inherited, but only the two in the list. The
         // program is named by its full path, so nothing is searched for.
@@ -832,7 +857,7 @@ impl Worker {
                     ptr::null(),
                     1,
                     flags,
-                    environment.as_ptr().cast(),
+                    environment_ptr,
                     directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
                     (&raw const startup).cast(),
                     &raw mut info,
@@ -845,7 +870,7 @@ impl Worker {
                     ptr::null(),
                     1,
                     flags,
-                    environment.as_ptr().cast(),
+                    environment_ptr,
                     directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
                     (&raw const startup).cast(),
                     &raw mut info,

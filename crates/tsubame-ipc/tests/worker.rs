@@ -311,6 +311,23 @@ fn probe(args: &[String]) {
             "environment",
             &std::env::vars_os().count().to_string(),
         );
+        // TEMPORARY (TSU-31 CI rounds): which variables, and whether Windows
+        // pointed the temporary directory into the AppContainer's profile.
+        #[cfg(windows)]
+        {
+            let mut names: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            say(channel, "environment-names", &names.join(","));
+            say(
+                channel,
+                "temp-in-packages",
+                &std::env::var_os("TEMP")
+                    .is_some_and(|temp| temp.to_string_lossy().contains("\\Packages\\"))
+                    .to_string(),
+            );
+        }
     }
     say(channel, "end", "");
     let mut buffer = [0u8; 256];
@@ -1328,6 +1345,48 @@ mod experiments {
                 "microsoft-signed-only",
                 Confinement {
                     mitigations: all.mitigations | 1 << 44,
+                    ..all.clone()
+                },
+            ),
+            (
+                "environment-system-only",
+                Confinement {
+                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir"]),
+                    ..all.clone()
+                },
+            ),
+            (
+                "environment-localappdata",
+                Confinement {
+                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir", "LOCALAPPDATA"]),
+                    ..all.clone()
+                },
+            ),
+            (
+                "environment-userprofile",
+                Confinement {
+                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir", "USERPROFILE"]),
+                    ..all.clone()
+                },
+            ),
+            (
+                "environment-localappdata-temp",
+                Confinement {
+                    environment: Some(vec![
+                        "SystemRoot",
+                        "SystemDrive",
+                        "windir",
+                        "LOCALAPPDATA",
+                        "TEMP",
+                        "TMP",
+                    ]),
+                    ..all.clone()
+                },
+            ),
+            (
+                "environment-inherited",
+                Confinement {
+                    environment: None,
                     ..all.clone()
                 },
             ),
