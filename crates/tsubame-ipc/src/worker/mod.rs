@@ -19,8 +19,10 @@
 //!   the model. The worker cannot be made to read another file by telling
 //!   it another path, because it is not told a path.
 //! * Nothing else: no other handles (Windows: an explicit handle list;
-//!   Unix: every other descriptor is closed), an almost empty environment,
-//!   a working directory that is not the user's, and standard error
+//!   Unix: every other descriptor is closed), an almost empty environment
+//!   (Unix: empty; Windows: where the system and the user's profile are,
+//!   which Windows needs to make an AppContainer process), a working
+//!   directory that is not the user's, and standard error
 //!   discarded, so that whatever the model's runtime prints goes nowhere.
 //!
 //! # What is taken away, and by whom

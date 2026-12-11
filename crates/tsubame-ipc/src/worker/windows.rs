@@ -53,7 +53,8 @@
 //!    clipboard, to other programs' window handles, to the desktop or to
 //!    global atoms; killed when the host exits or closes the job, and on an
 //!    unhandled exception without an error dialog.
-//! 6. Below-normal priority, a minimal environment, the system directory as
+//! 6. Below-normal priority, a minimal environment ([`ENVIRONMENT`]), the
+//!    system directory as
 //!    working directory, no console, and no error dialogs: a program that
 //!    cannot be loaded fails quietly.
 //!
