@@ -55,6 +55,11 @@ ALLOWED = {
     "oleaut32.dll",
     "user32.dll",
     "uxtheme.dll",
+    # CreateAppContainerProfile and DeleteAppContainerProfile: the engine
+    # host registers an AppContainer profile for each start of the inference
+    # process, which Windows needs before it starts a process in an
+    # AppContainer, and deletes it before that process runs.
+    "userenv.dll",
 }
 
 # What a binary linked with the dynamic C or C++ runtime imports. These get

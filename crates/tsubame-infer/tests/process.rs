@@ -169,10 +169,7 @@ mod with_runtime {
         #[cfg(unix)]
         assert_eq!(ready.restrictions, restriction::ALL);
         #[cfg(windows)]
-        assert_eq!(
-            ready.restrictions,
-            restriction::FILES | restriction::PROCESSES | restriction::PRIORITY
-        );
+        assert_eq!(ready.restrictions, restriction::ALL & !restriction::NO_DUMP);
         assert!(ready.warm_micros > 0);
 
         let options = LlamaOptions {

@@ -1433,8 +1433,9 @@ by the Windows frontend's tests and probe, but nobody has typed with it.
   comment saying why it is sound; the Windows half of the private data
   directory (`tsubame-ipc/src/store/windows.rs`: owner and access-control
   list); the code that starts the inference process and takes its rights
-  away (`tsubame-ipc/src/worker`: the restricted token and job object on
-  Windows, the sandbox profile on macOS, Landlock and seccomp on Linux);
+  away (`tsubame-ipc/src/worker`: the AppContainer, mitigation policies
+  and job object on Windows, the sandbox profile on macOS, Landlock and
+  seccomp on Linux);
   the module that calls the llama.cpp
   shim (`tsubame-infer/src/llama.rs`; the rest of that crate denies
   `unsafe`); and the Windows text service, which is `unsafe` where the
@@ -1540,8 +1541,10 @@ No code was taken from other input methods.
   sandbox of its own and not yet in real Store applications
   ([`docs/windows-frontend.md`](docs/windows-frontend.md#sandboxed-applications)).
 * **Later:** conjugation of user dictionary verbs, learning that knows its
-  context, an AppContainer for the inference process on Windows, and
-  training tsubame's own model.
+  context, the language model in sandboxed applications on Windows (its
+  inference process runs in an AppContainer now; what else that needs is
+  in [`docs/ipc-security.md`](docs/ipc-security.md#no-other-process-yet)),
+  and training tsubame's own model.
 
 The roadmap above was written from the engine outward.
 [`docs/parity.md`](docs/parity.md) looks from the other side: what somebody

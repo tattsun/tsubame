@@ -301,13 +301,26 @@ jobs:
           & .\scripts\ci-installer-failures.ps1 -Package "$PWD\dist\tsubame-windows" `
             -NeedsRuntime "$PWD\target\control\needs-runtime.dll" -NoRegister "$PWD\target\control\no-register.dll"
           exit $LASTEXITCODE
-      - name: Install
+      # Versions before the inference process ran in an AppContainer added
+      # two firewall rules for it. They are made here as such a version made
+      # them, and installing must remove them.
+      - name: Install (over the firewall rules of an earlier version)
         id: install
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
+          $old = @('tsubame-infer-out', 'tsubame-infer-in')
+          $infer = "$env:ProgramFiles\tsubame\tsubame-infer.exe"
+          New-NetFirewallRule -Name $old[0] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
+          New-NetFirewallRule -Name $old[1] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
           & .\dist\tsubame-windows\install.ps1 -AddToLanguageList
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Get-NetFirewallRule -Name $old -ErrorAction SilentlyContinue) {
+            Write-Host 'the firewall rules of the earlier version are still there'
+            exit 1
+          }
       - name: The text service is registered for 64-bit and 32-bit programs
         shell: powershell
         run: |
@@ -456,7 +469,7 @@ jobs:
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
               'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
               'tsubame-infer.exe: the DLLs it needs are here',
-              'no model installed', 'firewall rules that block the inference program: 2 of 2',
+              'no model installed',
               'readable by sandboxed applications: yes', '64-bit usable in sandboxed applications (immersive support): declared',
               '32-bit usable in sandboxed applications (immersive support): declared') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
@@ -562,6 +575,12 @@ jobs:
           }
           Write-Host $answer
           if (-not $ready) { Write-Host 'the neural lane did not become ready'; exit 1 }
+          # This host is the elevated programs' one: its inference process is
+          # in an AppContainer all the same.
+          if (-not $answer.Contains('taken away: no files, no sockets, no child processes, low priority')) {
+            Write-Host 'the inference process is not confined as it should be'
+            exit 1
+          }
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
           & "$dir\tools\tsubame.exe" bench typing --through-host --dict "$dir\tsubame.dic" `
@@ -569,6 +588,44 @@ jobs:
               --data data\ajimee\evaluation_items.json --items 10 --paced-items 5 --starts 2 --loads 0,4 |
             Tee-Object -FilePath evidence\neural-typing.txt
           if ($LASTEXITCODE) { exit 1 }
+      # The everyday case: the engine host started by a program that is not
+      # elevated (the runner's shell is). The probe runs the benchmark as such
+      # a program (medium integrity, the Administrators group for deny only,
+      # no privileges, the token its user's own as UAC's is: Windows makes the
+      # AppContainer's token from the host's, which the host must be able to
+      # open); the benchmark starts the installed host, and the host
+      # starts the installed inference program in its AppContainer. It must
+      # become ready, verify, and report that it cannot use files, sockets
+      # or new processes.
+      - name: The installed host, started by an ordinary program, verifies with the model
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          & "$dir\tools\tsubame-tsf-probe.exe" ordinary "$dir\tools\tsubame.exe" bench typing --through-host `
+              --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" --model $model `
+              --data "$PWD\data\ajimee\evaluation_items.json" --items 4 --paced-items 2 --starts 1 --loads 0 |
+            Tee-Object -FilePath evidence\neural-typing-ordinary.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $output = Get-Content evidence\neural-typing-ordinary.txt -Raw
+          foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
+            if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
+          }
+      # The host registers an AppContainer profile for each start of the
+      # inference process and deletes it before that process runs: after the
+      # starts above, none is left, neither its folder nor its registration.
+      - name: No AppContainer profile of the inference process stays behind
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $folders = @(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'tsubame.inference.*' })
+          $mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+          $registered = @(Get-ChildItem $mappings -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' })
+          Write-Host "profile folders: $($folders.Count), registrations: $($registered.Count)"
+          if ($folders.Count -or $registered.Count) { exit 1 }
       - name: Neural lane as installed
         if: ${{ !cancelled() }}
         run: |
@@ -577,6 +634,14 @@ jobs:
               echo '### Neural lane through the installed host (shared CI runner, CPU only, expect noise)'
               echo '```'
               cat evidence/neural-typing.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f evidence/neural-typing-ordinary.txt ]; then
+            {
+              echo '### The same, the host started by an ordinary (not elevated) program'
+              echo '```'
+              cat evidence/neural-typing-ordinary.txt
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -597,8 +662,27 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
+          # A profile of the inference process as a host killed between
+          # registering and deleting it would leave it behind; the
+          # uninstaller must remove it.
+          Add-Type -Namespace Tsubame -Name Profiles -MemberDefinition @'
+          [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+          public static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, int count, out IntPtr sid);
+          [DllImport("advapi32.dll")]
+          public static extern IntPtr FreeSid(IntPtr sid);
+          '@
+          $sid = [IntPtr]::Zero
+          $hr = [Tsubame.Profiles]::CreateAppContainerProfile('tsubame.inference.1.0', 'left behind', 'left behind', [IntPtr]::Zero, 0, [ref]$sid)
+          if ($hr -lt 0) { Write-Host ('could not make a profile to leave behind: 0x{0:x8}' -f $hr); exit 1 }
+          [void][Tsubame.Profiles]::FreeSid($sid)
+          $folder = "$env:LOCALAPPDATA\Packages\tsubame.inference.1.0"
+          $mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+          function Registered { @(Get-ChildItem $mappings -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' }).Count }
+          Write-Host "left behind: folder $(Test-Path -LiteralPath $folder), registrations $(Registered)"
           & "$env:ProgramFiles\tsubame\uninstall.ps1"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $folder) { Write-Host 'the folder of a profile left behind is still there'; exit 1 }
+          if (Registered) { Write-Host 'a profile left behind is still registered'; exit 1 }
           # Through cmd: Windows PowerShell turns what a program writes to
           # its standard error into an error of its own, and here "not found"
           # is the answer hoped for.
@@ -614,7 +698,7 @@ jobs:
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\tsubame-host.exe") { Write-Host 'the host program is still installed'; exit 1 }
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\models") { Write-Host 'the model is still installed'; exit 1 }
           if (Get-Process -Name 'tsubame-infer' -ErrorAction SilentlyContinue) { Write-Host 'an inference process is still running'; exit 1 }
-          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'the firewall rules are still there'; exit 1 }
+          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'firewall rules of an earlier version are there'; exit 1 }
           if (Test-Path -LiteralPath "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\tsubame") { Write-Host 'the Start menu folder is still there'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0

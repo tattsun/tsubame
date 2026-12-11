@@ -24,6 +24,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The AppContainer profile each worker is started in.
+    "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
     # One call: no error dialog for a worker that cannot be loaded.
     "Win32_System_Diagnostics_Debug",
@@ -31,9 +33,17 @@ windows-sys = { version = "0.101", features = [
     # Job objects: a worker process cannot start others and ends with the host.
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    # The worker test looks at what the inference process can read of the
+    # user's registry.
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The worker test starts Windows's sockets library itself, to report what a
+# confined process gets when it asks.
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
 
 # Both the tests and the worker process they start; see the file.
 [[test]]

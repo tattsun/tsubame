@@ -190,14 +190,14 @@ changed for the worse after Space, or flickered, are worth reporting with
 the reading you typed.
 
 **What runs.** A second background program, `tsubame-infer.exe`, started
-by the host. It runs with reduced rights (it cannot read your files or
-start programs), at below-normal priority, and `install.ps1` has added two
-Windows Firewall rules that block it from the network in both directions.
-Those are precautions for a large body of third-party code that sees what
-is being typed, not signs of anything it does: it has no network code. What
-the reduced rights do **not** cover on Windows is written down in
-`docs\ipc-security.md`; that the firewall rules have their effect has not
-been tested by anyone.
+by the host, at below-normal priority, in an AppContainer of its own (the
+sandbox of Store applications) with none of their capabilities: it cannot
+read your files, write anything, start programs or use the network. Those
+are precautions for a large body of third-party code that sees what is
+being typed, not signs of anything it does: it has no network code. What
+the sandbox does **not** cover is written down in `docs\ipc-security.md`.
+Earlier versions had `install.ps1` add two Windows Firewall rules for it
+instead; installing this version removes them.
 
 Please try, and note:
 
@@ -216,7 +216,38 @@ Please try, and note:
   status output must not grow while you type there. Nothing typed in such
   a place is given to the inference program.
 * **An elevated program** gets its own host and with it its own
-  `tsubame-infer.exe`.
+  `tsubame-infer.exe`, in a sandbox just like the other one.
+* **Its sandbox.** `tsubame-host.exe status` (in an ordinary PowerShell)
+  ends the line of the inference process with `taken away: no files, no
+  sockets, no child processes, low priority`. If you have Process Explorer
+  (Sysinternals), its *Integrity* column says `AppContainer` for
+  `tsubame-infer.exe`. If the line `neural lane` says `the inference
+  process could not be confined` instead, Windows refused to make the
+  sandbox; the host then does not start the program without it, the
+  language model stays off (typing and conversion go on with the
+  dictionary alone) until the host restarts or the model file changes, and
+  `diagnose.ps1` shows the same line. Please report that with the output of
+  `diagnose.ps1`. If it says `restarting the inference process` for more
+  than a minute, with `processes` counting failed starts, or `the inference
+  process cannot be started`, the program failed to start for another
+  reason; that is worth reporting too. The host registers a sandbox
+  profile each time it starts the program and deletes it before the program
+  runs, so `%LOCALAPPDATA%\Packages` should never hold a
+  `tsubame.inference.*` folder for long; one that stays (other than after
+  you ended the host in Task Manager) is worth reporting. The uninstaller
+  removes them.
+* **On Windows 10**, if you have such a machine (version 1709 or later,
+  which the sandbox needs). The automated tests run on Windows Server only,
+  and nobody has started the language model on Windows 10: does the status
+  show the line above, and do conversions get checked?
+* **With antivirus or other security software that is not Microsoft's.**
+  Many such products put DLLs of their own into every program. The sandbox
+  lets only DLLs signed by Microsoft load into `tsubame-infer.exe`, so such
+  a DLL is refused there. What happens then has not been seen by anyone:
+  the program may start without it (the status shows the line above), or
+  fail to start (the status says one of the failures above). Either way,
+  please report it with the product's name, and whether the product
+  reported anything about `tsubame-infer.exe`.
 * **Without the model again**: end `tsubame-host.exe` in Task Manager
   (the inference program ends with it), delete
   `C:\Program Files\tsubame\models` (elevated), and type something: the
@@ -852,8 +883,7 @@ contain any: they are states, counts and timings.
   and their hashes, whether Windows can load them (and Smart App Control's
   state), registration, your keyboard list, whether the host runs
   and what it answers (the state of the neural lane included: counts and
-  times), whether a model is installed and which, whether the firewall
-  rules for the inference program are there, how large your user
+  times), whether a model is installed and which, how large your user
   dictionary, the learning data and the input history are (sizes and
   numbers of entries, never the entries), and whether suggestions are on. No elevation
   needed, and run it without: an elevated PowerShell sees the host of
@@ -944,6 +974,7 @@ keyboard keep a dead entry in their keyboard list, which Windows ignores; it
 can be removed in Settings. If `-AddToLanguageList` had to add Japanese as a
 language, the language stays, with Microsoft's input method. A downloaded
 model is deleted with the rest of `C:\Program Files\tsubame`, and the two
-firewall rules are removed. Your user
+firewall rules that earlier versions added are removed if they are still
+there. Your user
 dictionary and learning data in `%LOCALAPPDATA%\tsubame` stay too; delete
 that directory if you want them gone.

@@ -114,13 +114,6 @@ foreach ($model in $models) {
     $hash = (Get-FileHash -LiteralPath $model.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output ("{0,-22} {1,12} bytes  sha256 {2}" -f ('models\' + $model.Name), $model.Length, $hash)
 }
-try {
-    $rules = @(Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' })
-    Write-Output ("firewall rules that block the inference program: {0} of 2" -f $rules.Count)
-} catch {
-    Write-Output 'firewall rules of the inference program: could not be read'
-}
 
 Section 'Can Windows load it'
 # What keeps a text service from being loaded at all: a policy that refuses
