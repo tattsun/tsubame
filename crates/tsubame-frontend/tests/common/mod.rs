@@ -259,6 +259,10 @@ impl Engine for Spy {
         self.inner.poll_update()
     }
 
+    fn sandboxed(&self) -> bool {
+        self.inner.sandboxed()
+    }
+
     fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
         if name == tsubame_ipc::settings::LIVE {
             self.live_asked += 1;
@@ -339,6 +343,32 @@ impl Rig {
         Rig::started(rig)
     }
 
+    /// The same for a sandboxed process (a Store application): the
+    /// machine's connection is the host's sandboxed endpoint, while
+    /// [`Rig::set_setting`] still changes the user's settings as the
+    /// command-line tool does.
+    #[allow(dead_code)]
+    pub fn sandboxed() -> Rig {
+        let mut rig = Rig::without_host();
+        let mut options = rig.link_options();
+        options.endpoint = rig.endpoint.clone().sandboxed();
+        rig.engine.inner = HostEngine::new(options);
+        rig.start_host();
+        // The host opens its sandboxed endpoint after the ordinary one.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let out = rig.machine.enter(Policy::Normal, &mut rig.engine);
+            assert_eq!(out, Outcome::default());
+            if rig.machine.engine_available() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the sandboxed endpoint opens");
+            rig.wait_for_retry();
+        }
+        rig.engine.calls.clear();
+        rig
+    }
+
     fn started(mut rig: Rig) -> Rig {
         rig.start_host();
         let out = rig.machine.enter(Policy::Normal, &mut rig.engine);
@@ -414,6 +444,7 @@ impl Rig {
         // A user dictionary and learning of its own, so that the tests can
         // see what a commit teaches.
         options.user_data.dir = Some(self.dir.join("user"));
+        options.sandboxed_endpoint = self.engine.inner.link().endpoint().is_sandboxed();
         if let Some(delay) = self.late {
             options.late_source = Some(Arc::new(StubLateSource::new(delay)));
         }

@@ -31,7 +31,9 @@ pub enum EngineError {
     /// Its state is unchanged.
     Refused,
     /// The engine is there and does not know this request: a host that
-    /// speaks an older version of the protocol. Its state is unchanged.
+    /// speaks an older version of the protocol, or one that does not serve
+    /// it to this connection (a sandboxed process; `NotPermitted`). Its
+    /// state is unchanged.
     Unsupported,
 }
 
@@ -98,6 +100,14 @@ pub trait Engine {
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
     fn poll_update(&mut self) -> Option<(u64, Update)>;
+
+    /// Whether the engine serves this process as a sandboxed one (an
+    /// AppContainer or low integrity): conversions, but no live conversion
+    /// and nothing of the user's data ([`tsubame_ipc::transport::Endpoint::sandboxed`]).
+    /// Known without asking.
+    fn sandboxed(&self) -> bool {
+        false
+    }
 
     /// `GET_SETTING` (protocol 5): one of the user's settings
     /// ([`tsubame_ipc::settings`]). An engine without settings, or without
@@ -186,7 +196,9 @@ impl HostEngine {
                 ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
                     EngineError::Unavailable
                 }
-                ClientError::Host(ErrorCode::Unsupported) => EngineError::Unsupported,
+                ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted) => {
+                    EngineError::Unsupported
+                }
                 ClientError::InvalidRequest(_) => EngineError::Refused,
                 error if error.is_fatal() => EngineError::Unavailable,
                 _ => EngineError::Refused,
@@ -285,6 +297,10 @@ impl Engine for HostEngine {
         let connection = self.link.generation();
         let update = self.link.client()?.poll_update()?;
         Some((connection, update))
+    }
+
+    fn sandboxed(&self) -> bool {
+        self.link.endpoint().is_sandboxed()
     }
 
     fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {

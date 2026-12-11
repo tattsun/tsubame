@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Call, Change, Rig, insert};
-use tsubame_frontend::{InputMode, Key, KeyEvent, Phase, Policy, Preset};
+use tsubame_frontend::{Engine, InputMode, Key, KeyEvent, Phase, Policy, Preset};
 use tsubame_ipc::proto::{Display, EnterMode};
 
 /// Converts everything at once, from the dictionary: what is shown after
@@ -433,6 +433,38 @@ fn a_host_without_live_conversion_is_asked_once() {
     assert_eq!(rig.engine.live_asked, 1);
     assert_eq!(rig.document, "ねこねこ");
     assert!(rig.take_calls().contains(&Call::Input("n".to_string())));
+}
+
+/// A sandboxed process (a Store application, the Start menu) has no live
+/// conversion, whatever the user's setting says: the host would refuse it
+/// (`docs/ipc-security.md`), and the machine does not ask. It types as
+/// with live conversion off.
+#[test]
+fn a_sandboxed_process_types_without_live_conversion() {
+    let mut rig = Rig::sandboxed();
+    assert!(rig.engine.sandboxed());
+    rig.live_on(EAGER, EnterMode::Shown);
+    rig.type_keys("nekoga");
+    assert_eq!(rig.preedit(), "ねこが");
+    assert!(!rig.machine.wants_poll());
+    assert!(!rig.poll_until_shown("猫が", Duration::from_millis(300)));
+    rig.key(Key::Space);
+    assert_eq!(rig.preedit(), "[猫が]");
+    rig.key(Key::Enter);
+    rig.type_keys("sakana");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫がさかな");
+    let calls = rig.take_calls();
+    assert!(no_edits(&calls), "{calls:?}");
+    assert!(calls.contains(&Call::Input("n".to_string())));
+    assert_eq!(rig.engine.live_asked, 0);
+    assert_eq!(rig.machine.stats().displays, 0);
+
+    // Next to it, an ordinary process of the same user converts as it types.
+    let mut ordinary = Rig::new();
+    ordinary.live_on(EAGER, EnterMode::Shown);
+    ordinary.type_keys("nekoga");
+    assert_eq!(ordinary.preedit(), "猫|が");
 }
 
 #[test]

@@ -961,6 +961,12 @@ impl Link {
         self.generation
     }
 
+    /// Where the link connects: [`Endpoint::is_sandboxed`] tells whether
+    /// the host serves it as a sandboxed process.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.options.endpoint
+    }
+
     /// Why the last attempt to connect failed, if it did. A fixed
     /// description; never contains user data.
     pub fn last_error(&self) -> Option<&'static str> {

@@ -30,7 +30,9 @@ protocol and none is planned.
 * What the connections of a user share is that user's own data, which the
   host keeps: the user dictionary and what commits have taught it
   (version 2). A word added or a preference learned through one connection
-  is used in the next conversion on every connection.
+  is used in the next conversion on every connection. A *sandboxed*
+  connection uses all of it and changes none of it
+  ([Sandboxed connections](#sandboxed-connections)).
 
 ## Framing
 
@@ -350,6 +352,8 @@ starts. A change applies from the next composition.
 | `live.enter` | `shown`, `convert`, `twice` | `shown` | What Enter does while part of the text is still kana: commit as shown; convert and commit; convert, and commit on a second Enter. The host does not act on it; the frontend does. |
 
 A host that keeps no user data has the defaults, and live conversion off.
+A sandboxed connection has no live conversion at all
+([Sandboxed connections](#sandboxed-connections)).
 
 * **`LIVE_STATUS`** asks what the next composition will get: whether live
   conversion is on, the policy it runs, and what the host has measured
@@ -524,7 +528,8 @@ segment    = reading:string surface:string known:u8
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
-  converts with the dictionary alone, for whatever reason.
+  converts with the dictionary alone, for whatever reason. On a sandboxed
+  connection `connections` and `late_updates_available` are always 0.
 * `NEURAL_STATUS`: numbers and names of things the host was started with;
   nothing about what was typed.
 
@@ -714,9 +719,12 @@ reading, without a model.
 | 9 | `Internal` | The host failed while handling the request | closed |
 | 10 | `UserDataUnavailable` (2) | The host keeps no user data: it was started without, or the data directory could not be trusted | stays open |
 | 11 | `DictionaryFull` (2) | The user dictionary has reached its limit of 100,000 entries | stays open |
+| 12 | `NotPermitted` | A sandboxed connection made a request it may not make ([Sandboxed connections](#sandboxed-connections)) | stays open |
 
 An `ADD_ENTRY` whose reading or word is empty once surrounding white space
-is removed is refused with `InvalidSetting`.
+is removed is refused with `InvalidSetting`, and so is one whose reading
+then starts with `#` or `!`: the host's file would read that line back as
+a comment ([user-data.md](user-data.md)).
 
 Unknown codes must be treated as non-fatal errors of the request.
 
@@ -800,6 +808,58 @@ unconverted and reconnect without making a keystroke wait for it.
 `Supervisor` reconnects on its own thread and can start the host if none
 is running; `Link` reconnects when the frontend next calls it, no more
 often than a growing pause allows, and asks the frontend to start the host.
+
+## Sandboxed connections
+
+On Windows the user's ordinary host has a second endpoint for processes in
+a sandbox (AppContainers: Store applications, the Start menu's search,
+Settings; and low-integrity processes). Who may use it, and why it is
+built this way, is in
+[ipc-security.md](ipc-security.md#sandboxed-processes). The protocol on it
+is the same, every version included; what differs is what the host does:
+
+* **Requests.** `HELLO`, `STATUS`, `INPUT`, `BACKSPACE`, `SET_READING`,
+  `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
+  `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
+  `GET_SETTING` (version 5) for `keys.preset` and `keys.table` only, and
+  `CONFIGURE` with late updates or secure input. Any other request,
+  including any added in a later version (live conversion's, version 6,
+  among them), and `GET_SETTING` for any other name, including a setting
+  added later, is answered with `ERROR NotPermitted` and the connection
+  stays open. In particular
+  nothing reads or changes the user dictionary or the learning, no
+  setting can be changed (`SET_SETTING`), and no romaji table can be set.
+  `RECONVERT` is allowed because the text it sends is the application's
+  own document, which the user is editing: it is part of typing, and its
+  reply tells no more than a conversion of the reading it finds would.
+  The key table's settings are readable so that a text service in a
+  sandbox treats keys as it does everywhere else.
+* **Learning.** Conversions use the user dictionary and what was learned,
+  as on any connection. Commits teach nothing and renew nothing, a commit
+  after `RECONVERT` included; the left context they leave is the
+  connection's own, as always. `UNDO_COMMIT` answers `ACK` and has nothing
+  to unlearn.
+* **Updates.** Late updates can be switched on, and never come: nothing of
+  a sandboxed connection is passed to the neural lane.
+* **No live conversion** (version 6): `LIVE_STATUS`, `EDIT`, `DECIDE` and
+  `CONVERTING` are refused, the live settings cannot be read, and nothing
+  is pushed. A text service there converts on Space, as with live
+  conversion off. Why: [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).
+* **`STATUS`** says 0 connections and no late updates.
+* **Limits**, in addition to those of every connection: a reading of at
+  most 1,536 bytes (`LimitExceeded` beyond, and for a `RECONVERT` whose
+  text reads longer); at most 4 sandboxed
+  connections per application and 32 in all, in a room of their own that
+  ordinary connections do not share (further ones are closed at once
+  without a reply); new ones are accepted at 20 per second on average,
+  the rest wait; and each connection gets a quarter of a second of the
+  host's time per second (saved up to one second). A connection that has
+  used more is not read until it has earned its next request, which a
+  frontend sees as a slower reply.
+
+The error code is new without a new protocol version: frontends treat an
+unknown code as a non-fatal error of the request, and an ordinary
+connection never gets it.
 
 ## Example
 

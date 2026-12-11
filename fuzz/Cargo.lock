@@ -102,6 +102,17 @@ name = "tsubame-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "tsubame-core",
+ "tsubame-host",
+ "tsubame-ipc",
+ "tsubame-neural",
+]
+
+[[package]]
+name = "tsubame-host"
+version = "0.1.0"
+dependencies = [
+ "tsubame-core",
  "tsubame-ipc",
  "tsubame-neural",
 ]

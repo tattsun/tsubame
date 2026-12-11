@@ -175,7 +175,10 @@
 //! change of the setting therefore takes effect from the composition after
 //! the next key released with nothing composed. A host without live
 //! conversion (protocol 5 and older) is not asked again on that
-//! connection.
+//! connection. A sandboxed process ([`Engine::sandboxed`]: a Store
+//! application, the Start menu) is never asked and has no live
+//! conversion, whatever the setting says: the host does not serve it to
+//! sandboxed connections (`docs/ipc-security.md`).
 
 use std::fmt;
 use std::ops::Range;
@@ -2413,7 +2416,14 @@ impl Machine {
         {
             return Some(known);
         }
-        let known = match engine.setting(LIVE) {
+        // A sandboxed process has no live conversion, whatever the user's
+        // setting says, and may not read it: not asked.
+        let asked = if engine.sandboxed() {
+            Err(EngineError::Unsupported)
+        } else {
+            engine.setting(LIVE)
+        };
+        let known = match asked {
             Ok(live) => {
                 let enter = match before {
                     // Nothing has changed since: Enter is as it was.
@@ -2436,7 +2446,7 @@ impl Machine {
                 }
             }
             // A host without settings, or without live conversion
-            // (protocol 5 and older).
+            // (protocol 5 and older), or a sandboxed process.
             Err(EngineError::Unsupported) => LiveKnown {
                 connection,
                 generation: 0,
