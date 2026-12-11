@@ -12,8 +12,8 @@ use tsubame_host::settings::SETTINGS_FILE;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::ClientError;
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::ErrorCode;
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, MAX_KEY_TABLE_BYTES};
+use tsubame_ipc::proto::{ErrorCode, Setting, Want};
+use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, MAX_KEY_TABLE_BYTES, ROMAJI_TABLE};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -178,4 +178,97 @@ fn a_frontend_of_an_older_version_is_refused_the_settings_and_stays_connected() 
     assert!(matches!(error, ClientError::Host(ErrorCode::Unsupported)));
     assert!(old.is_connected());
     assert!(old.user_data().is_ok());
+}
+
+/// A romaji table in Google Japanese Input's format, with a rule nobody
+/// would type by accident, to look for in the log; and `;` for っ, as some
+/// tables have it, which the text service sends as `；`.
+const ROMAJI: &str = "ka\tか\nki\tき\nqx\tマーカー\n;\tっ\nt'i\tてぃ\n";
+
+fn typed(frontend: &mut InlineClient, keys: &str) -> String {
+    let composition = frontend.input(keys, Want::NONE).unwrap();
+    format!("{}{}", composition.kana, composition.pending)
+}
+
+#[test]
+fn the_users_romaji_table_is_typed_with_between_words_and_kept() {
+    let fixture = Fixture::new();
+    let running = host(&fixture);
+    let tool = fixture.client();
+    let mut frontend = inline(&fixture);
+    let mut own = inline(&fixture);
+    own.configure(Setting::RomajiTable("ka\tカ\n".to_string()))
+        .unwrap();
+    // The built-in table, with the keys as the text service sends them.
+    assert_eq!(typed(&mut frontend, "ku"), "く");
+    assert_eq!(typed(&mut frontend, "n’"), "くん");
+
+    // In the middle of a word nothing changes...
+    tool.set_setting(ROMAJI_TABLE, ROMAJI).unwrap();
+    assert_eq!(typed(&mut frontend, "qx"), "くんqx");
+    frontend.cancel().unwrap();
+    // ...and the next word is typed with the user's table.
+    assert_eq!(typed(&mut frontend, "qx"), "マーカー");
+    assert_eq!(typed(&mut frontend, "ku"), "マーカーku");
+    frontend.cancel().unwrap();
+    assert_eq!(typed(&mut frontend, "t’i；"), "てぃっ");
+    frontend.cancel().unwrap();
+    // A connection with a table of its own keeps it.
+    assert_eq!(typed(&mut own, "ka"), "カ");
+
+    // A table that cannot be typed with is refused, and changes nothing.
+    for bad in ["ka\tか\tka\n", "no tab here\n"] {
+        let error = tool.set_setting(ROMAJI_TABLE, bad).unwrap_err();
+        assert!(
+            matches!(error, ClientError::Host(ErrorCode::InvalidSetting)),
+            "{error:?}"
+        );
+    }
+    assert_eq!(tool.setting(ROMAJI_TABLE).unwrap().value, ROMAJI);
+    assert!(wait_for(WAIT, || {
+        file(&fixture, "romaji.tsv").as_deref() == Some(ROMAJI)
+    }));
+    drop((frontend, own, tool));
+    running.shutdown();
+
+    // Loaded again with the user data.
+    let running = host(&fixture);
+    let mut frontend = inline(&fixture);
+    assert_eq!(typed(&mut frontend, "qx"), "マーカー");
+    frontend.cancel().unwrap();
+    // Back to the built-in table.
+    let tool = fixture.client();
+    tool.set_setting(ROMAJI_TABLE, "").unwrap();
+    assert_eq!(typed(&mut frontend, "ka"), "か");
+    assert_eq!(typed(&mut frontend, "qx"), "かqx");
+    assert!(wait_for(WAIT, || file(&fixture, "romaji.tsv").is_none()));
+    drop((frontend, tool));
+    running.shutdown();
+
+    for event in fixture.events() {
+        let line = format!("{event} {event:?}");
+        assert!(!line.contains("マーカー") && !line.contains("qx"), "{line}");
+    }
+}
+
+#[test]
+fn a_romaji_table_file_that_cannot_be_used_leaves_the_built_in_one() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(user_dir(&fixture)).unwrap();
+    // Edited by hand: the rule puts back as much as it takes.
+    std::fs::write(
+        user_dir(&fixture).join("romaji.tsv"),
+        "ka\tか\tka\nqx\tマーカー\n",
+    )
+    .unwrap();
+    let running = host(&fixture);
+    let mut frontend = inline(&fixture);
+    assert_eq!(typed(&mut frontend, "kaqx"), "かqx");
+    drop(frontend);
+    running.shutdown();
+    let reported = fixture.events().iter().any(|event| {
+        let line = format!("{event:?}");
+        line.contains("romaji.tsv") && line.contains("not a romaji table")
+    });
+    assert!(reported);
 }

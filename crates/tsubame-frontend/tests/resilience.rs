@@ -320,11 +320,20 @@ fn random_event(rng: &mut Rng) -> KeyEvent {
     } else {
         KEYS[rng.below(KEYS.len() as u64) as usize]
     };
+    // What a key would type in kana input, the sound marks included; the
+    // machine uses it only when it is in kana input (Alt with ModeOn
+    // switches that, now and then).
+    const KANA: &[char] = &['か', 'は', 'う', 'ね', 'こ', 'ろ', 'ー', '゛', '゜', 'ぁ'];
+    let kana = match key {
+        Key::Char(_) if rng.below(3) == 0 => Some(KANA[rng.below(KANA.len() as u64) as usize]),
+        _ => None,
+    };
     KeyEvent {
         key,
         shift: rng.below(8) == 0,
         ctrl: rng.below(16) == 0,
         alt: rng.below(24) == 0,
+        kana,
     }
 }
 

@@ -23,7 +23,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{ErrorCode, Setting, UserEntry, Want};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, ROMAJI_TABLE};
 use tsubame_ipc::transport::Endpoint;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -295,9 +295,10 @@ fn a_sandboxed_client_may_reconvert_and_teaches_nothing_by_it() {
     assert_eq!(client.input("neko", Want::BEST).unwrap().reading, "ねこ");
 }
 
-/// The key table's settings (protocol 5) can be read, so that a sandboxed
-/// text service treats keys as it does everywhere else. No setting can be
-/// changed: a change holds for every application.
+/// The key table's settings and the input method (protocol 5) can be
+/// read, so that a sandboxed text service treats keys as it does
+/// everywhere else. No setting can be changed: a change holds for every
+/// application.
 #[test]
 fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     const TABLE: &str = "# the user's own keys\nComposition\tCtrl k\tCommit\n";
@@ -306,7 +307,8 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     let tool = fixture.client();
     tool.set_setting(KEYS_PRESET, "atok").unwrap();
     tool.set_setting(KEYS_TABLE, TABLE).unwrap();
-    let before: Vec<_> = [KEYS_PRESET, KEYS_TABLE]
+    tool.set_setting(INPUT_METHOD, "kana").unwrap();
+    let before: Vec<_> = [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD]
         .iter()
         .map(|name| tool.setting(name).unwrap())
         .collect();
@@ -315,7 +317,7 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     let client = sandboxed(&fixture);
     assert!(client.protocol_version() >= 5);
     // Read: what any other connection reads.
-    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].iter().zip(&before) {
         assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
     }
     assert_eq!(client.setting(KEYS_TABLE).unwrap().value, TABLE);
@@ -331,6 +333,9 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
         (KEYS_PRESET, "emacs"),
         (KEYS_TABLE, ""),
         (KEYS_TABLE, "Composition\tCtrl k\tCancel\n"),
+        // What the text service tries when the user presses Alt+ImeOn.
+        (INPUT_METHOD, "romaji"),
+        (INPUT_METHOD, "kana"),
         ("no.such.setting", "x"),
     ] {
         assert!(refused(client.set_setting(name, value)), "{name} {value:?}");
@@ -339,13 +344,45 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     }
 
     // Nothing changed, not even the count of changes.
-    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].iter().zip(&before) {
         assert_eq!(&tool.setting(name).unwrap(), expected, "{name}");
         assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
     }
     // The ordinary connection still may.
     tool.set_setting(KEYS_PRESET, "").unwrap();
     assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
+}
+
+/// The user's romaji table is the host's to apply: a sandboxed connection
+/// types with it like every other, from its next word, and can neither
+/// read it nor set it.
+#[test]
+fn a_sandboxed_client_types_with_the_users_romaji_table() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let tool = fixture.client();
+    let client = sandboxed(&fixture);
+    assert_eq!(client.input("ka", Want::NONE).unwrap().reading, "か");
+    client.cancel().unwrap();
+
+    tool.set_setting(ROMAJI_TABLE, "zq\tねこ\nka\tカ\n")
+        .unwrap();
+    assert_eq!(client.input("zq", Want::NONE).unwrap().reading, "ねこ");
+    assert_eq!(client.input("ka", Want::NONE).unwrap().reading, "ねこカ");
+    client.cancel().unwrap();
+
+    assert!(refused(client.setting(ROMAJI_TABLE)));
+    for value in ["", "ka\tか\n"] {
+        assert!(
+            refused(client.set_setting(ROMAJI_TABLE, value)),
+            "{value:?}"
+        );
+    }
+    assert_eq!(
+        tool.setting(ROMAJI_TABLE).unwrap().value,
+        "zq\tねこ\nka\tカ\n"
+    );
+    assert_eq!(client.input("zq", Want::NONE).unwrap().reading, "ねこ");
 }
 
 #[test]

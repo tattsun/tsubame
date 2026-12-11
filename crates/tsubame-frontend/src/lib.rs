@@ -25,6 +25,7 @@
 
 pub mod engine;
 pub mod kana;
+pub mod kana_input;
 pub mod key;
 pub mod keymap;
 pub mod machine;

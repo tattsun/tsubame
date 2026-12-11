@@ -240,6 +240,10 @@ pub enum Action {
     /// Japanese input on, and the selection, if there is one,
     /// reconverted: 変換 in direct input.
     ImeOnReconvertSelection,
+    /// Kana input if romaji input is in use, romaji input if kana input
+    /// is ([`crate::kana_input`]); a choice the platform layer keeps as
+    /// the user's setting.
+    ToggleKanaInput,
     /// With suggestions shown: select the first. While converting, and in
     /// the list: as [`Action::ConvertNext`].
     PredictAndConvert,
@@ -392,6 +396,7 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
         &[],
         ANY,
     ),
+    (Action::ToggleKanaInput, "ToggleKanaInput", &[], ANY),
     // The list of suggestions: Google Japanese Input's commands, and one
     // of tsubame's for the keys of Microsoft IME that enter the list from
     // its end.
@@ -469,9 +474,12 @@ impl Action {
 /// A character key is named by its character. With Ctrl held a letter is
 /// named in lower case, with Shift as a modifier (`Ctrl Shift r`); any
 /// other character already says whether Shift was held (`@`), so Shift is
-/// not part of its name. 半角/全角 and the ON and OFF keys are bound
-/// without modifiers, as Windows reports them with whatever was held; so is
-/// Katakana, which is what the カタカナ/ひらがな key reports with Shift.
+/// not part of its name. 半角/全角 is bound without modifiers, as Windows
+/// reports it with whatever was held; so are Hiragana, Katakana (what the
+/// カタカナ/ひらがな key reports with Shift) and Eisu. The ON and OFF keys
+/// are bound with their modifiers, as Microsoft's template has them; a
+/// table that never names a modifier with one of them gets what the key
+/// does alone ([`Keymap::action`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Chord {
     /// The key.
@@ -497,13 +505,6 @@ impl Chord {
             Key::ToggleMode => {
                 chord.shift = false;
                 chord.ctrl = false;
-                chord.alt = false;
-            }
-            // Ctrl with the ImeOn key is reconversion in Microsoft's
-            // template; a table that has nothing for Ctrl with one of these
-            // keys gets what the key does alone ([`Keymap::action`]).
-            Key::ModeOn | Key::ModeOff => {
-                chord.shift = false;
                 chord.alt = false;
             }
             // A Japanese layout makes these keys out of a modifier and a
@@ -558,6 +559,7 @@ impl Chord {
             shift: chord.shift,
             ctrl: chord.ctrl,
             alt: chord.alt,
+            kana: None,
         });
         if let Key::Char(_) = normal.key
             && !normal.ctrl
@@ -565,7 +567,9 @@ impl Chord {
         {
             return Err("a key that types a character cannot be bound without Ctrl".to_string());
         }
-        if normal.alt {
+        // Alt with a key is the application's (its menus), except with the
+        // ON key, which Microsoft's template gives Alt+あ.
+        if normal.alt && !matches!(normal.key, Key::ModeOn | Key::ModeOff) {
             return Err("keys with Alt are the application's".to_string());
         }
         Ok(normal)
@@ -748,6 +752,24 @@ pub struct Keymap {
     /// The same bindings laid out by [`place`], so that a key press is
     /// looked up with one read. Built by [`Keymap::index`].
     fast: Vec<Option<Action>>,
+    /// The modifiers the bindings name with the ON key (`[0]`) and the
+    /// OFF key (`[1]`), at any stage: one bit for each combination, as
+    /// [`modifier_bits`] numbers them. Built by [`Keymap::index`].
+    named_with: [u8; 2],
+}
+
+/// The combination of modifiers of a chord, as a number from 0 to 7.
+fn modifier_bits(chord: Chord) -> usize {
+    usize::from(chord.shift) | usize::from(chord.ctrl) << 1 | usize::from(chord.alt) << 2
+}
+
+/// Which entry of [`Keymap::named_with`] a key has.
+fn on_or_off(key: Key) -> Option<usize> {
+    match key {
+        Key::ModeOn => Some(0),
+        Key::ModeOff => Some(1),
+        _ => None,
+    }
 }
 
 impl PartialEq for Keymap {
@@ -808,9 +830,7 @@ fn place(stage: Stage, chord: Chord) -> Option<usize> {
             128 + 25 + number
         }
     };
-    let modifiers =
-        usize::from(chord.shift) | usize::from(chord.ctrl) << 1 | usize::from(chord.alt) << 2;
-    Some(((stage as usize) * 8 + modifiers) * KEY_PLACES + key)
+    Some(((stage as usize) * 8 + modifier_bits(chord)) * KEY_PLACES + key)
 }
 
 impl fmt::Debug for Keymap {
@@ -824,6 +844,13 @@ impl fmt::Debug for Keymap {
 impl Keymap {
     /// The action of a key press at a stage, if it has one there or at
     /// the stage it falls back to.
+    ///
+    /// The ON and OFF keys with modifiers are what the table says they
+    /// are; a table that names no binding of the key with those modifiers,
+    /// at any stage, gets what the key does alone. Microsoft's template
+    /// gives Shift, Ctrl and Alt with them actions of their own; Google
+    /// Japanese Input's tables name none, and Windows reports the keys
+    /// with whatever was held.
     pub fn action(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
         let found = self.action_here(stage, event);
         match stage.falls_back_to() {
@@ -835,14 +862,17 @@ impl Keymap {
     fn action_here(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
         let chord = Chord::of(event);
         let found = self.bound(stage, chord);
-        if found.is_none() && chord.ctrl && matches!(chord.key, Key::ModeOn | Key::ModeOff) {
-            return self.bound(
-                stage,
-                Chord {
-                    ctrl: false,
-                    ..chord
-                },
-            );
+        if found.is_none()
+            && let Some(which) = on_or_off(chord.key)
+            && self.named_with[which] & (1 << modifier_bits(chord)) == 0
+        {
+            let alone = Chord {
+                shift: false,
+                ctrl: false,
+                alt: false,
+                ..chord
+            };
+            return self.bound(stage, alone);
         }
         found
     }
@@ -858,9 +888,13 @@ impl Keymap {
     fn index(&mut self) {
         self.fast.clear();
         self.fast.resize(PLACES, None);
+        self.named_with = [0; 2];
         for (&(stage, chord), &action) in &self.bindings {
             if let Some(slot) = place(stage, chord).and_then(|at| self.fast.get_mut(at)) {
                 *slot = Some(action);
+            }
+            if let Some(which) = on_or_off(chord.key) {
+                self.named_with[which] |= 1 << modifier_bits(chord);
             }
         }
     }
@@ -1017,6 +1051,7 @@ mod tests {
             shift,
             ctrl,
             alt,
+            kana: None,
         }
     }
 
@@ -1120,6 +1155,7 @@ mod tests {
                     shift: chord.shift,
                     ctrl: chord.ctrl,
                     alt: chord.alt,
+                    kana: None,
                 };
                 assert_eq!(keymap.action(stage, &event), Some(action), "{chord:?}");
             }

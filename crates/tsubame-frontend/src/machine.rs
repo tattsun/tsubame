@@ -160,6 +160,7 @@
 //! nothing the user sees is replaced. While typing (before Space) updates
 //! are not looked at: live conversion is not built here.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -174,6 +175,7 @@ use crate::engine::{Engine, EngineError};
 use crate::kana::{
     full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
 };
+use crate::kana_input::{is_sound_mark, with_sound_mark};
 use crate::key::{Key, KeyEvent};
 use crate::keymap::{Action, Keymap, Preset, Stage};
 use crate::mode::InputMode;
@@ -236,8 +238,13 @@ pub struct Outcome {
     /// from before the event. After a commit, a preedit that is there
     /// belongs to a new composition.
     pub changed: bool,
-    /// Whether [`Machine::is_open`] or [`Machine::input_mode`] changed.
+    /// Whether [`Machine::is_open`], [`Machine::input_mode`] or
+    /// [`Machine::kana_input`] changed.
     pub mode_changed: bool,
+    /// The user switched between kana input and romaji input
+    /// ([`Machine::kana_input`]). The platform layer keeps the choice as
+    /// the user's setting.
+    pub kana_input_changed: bool,
     /// The last commit is taken back (Ctrl+Backspace): this is the text
     /// it put into the document. If that text is still right in front of
     /// the cursor, the platform layer makes it the composition again,
@@ -388,6 +395,7 @@ impl fmt::Debug for Outcome {
             .field("commit", &self.commit.as_deref().map(Size))
             .field("changed", &self.changed)
             .field("mode_changed", &self.mode_changed)
+            .field("kana_input_changed", &self.kana_input_changed)
             .field("retract", &self.retract.as_deref().map(Size))
             .field("reconvert", &self.reconvert)
             .field("reconverted", &self.reconverted)
@@ -527,6 +535,31 @@ fn resolved(pending: &str) -> &str {
     }
 }
 
+/// Pending keys as they are shown and, if no host takes them, made kana:
+/// a sound mark joins the kana before it (か ゛ → が), as the host's
+/// composer joins them. Only kana input types sound marks. (One typed
+/// right after the kana is joined to it at once: [`Typing::type_locally`].)
+fn joined(pending: &str) -> Cow<'_, str> {
+    if !pending.chars().any(is_sound_mark) {
+        return Cow::Borrowed(pending);
+    }
+    let mut out = String::with_capacity(pending.len());
+    for c in pending.chars() {
+        match out
+            .chars()
+            .next_back()
+            .and_then(|before| with_sound_mark(before, c))
+        {
+            Some(joined) => {
+                out.pop();
+                out.push(joined);
+            }
+            None => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
 impl Typing {
     fn is_empty(&self) -> bool {
         self.kana.is_empty() && self.pending.is_empty() && self.after.is_empty()
@@ -542,14 +575,14 @@ impl Typing {
         let text = widen_digits(&format!("{}{}", self.kana, self.after));
         let at = count(&self.kana);
         let mut out: String = text.chars().take(at).collect();
-        out.push_str(&self.pending);
+        out.push_str(&joined(&self.pending));
         out.extend(text.chars().skip(at));
         out
     }
 
     /// Where the cursor is in [`Typing::display`], in characters.
     fn caret(&self) -> usize {
-        count(&self.kana) + count(&self.pending)
+        count(&self.kana) + count(&joined(&self.pending))
     }
 
     /// What Enter makes of it.
@@ -573,6 +606,22 @@ impl Typing {
             let keys = slice(&self.loose, 0, used);
             self.loose = slice(&self.loose, used, usize::MAX);
             self.record(before, keys, after - before);
+        } else if after == before {
+            // A key that changed the kana in front of the cursor without
+            // adding one: a sound mark joined it (か ゛ → が). Its keys
+            // belong to that kana. (A key that is still pending changed
+            // nothing yet.) So do those of a mark typed while the host was
+            // away, which it has just been given.
+            if matches!(change, Change::Typed(_) | Change::CaughtUp)
+                && before > 0
+                && count(&self.loose) > pending
+                && composition.kana != self.kana
+            {
+                let used = count(&self.loose) - pending;
+                let keys = slice(&self.loose, 0, used);
+                self.loose = slice(&self.loose, used, usize::MAX);
+                self.extend(before - 1, &keys);
+            }
         } else {
             for at in (after..before).rev() {
                 self.forget(at);
@@ -664,6 +713,23 @@ impl Typing {
 
     /// Records that character `at` of the text is about to be deleted.
     /// The record must cover the text ([`Typing::repair`]).
+    /// Adds `keys` to the keys that made the kana at character `at`, if
+    /// they are known.
+    fn extend(&mut self, at: usize, keys: &str) {
+        self.repair();
+        let mut start = 0;
+        for chunk in &mut self.chunks {
+            let end = start + chunk.kana;
+            if at < end {
+                if !chunk.keys.is_empty() {
+                    chunk.keys.push_str(keys);
+                }
+                return;
+            }
+            start = end;
+        }
+    }
+
     fn forget(&mut self, at: usize) {
         let mut start = 0;
         let mut index = 0;
@@ -688,22 +754,53 @@ impl Typing {
     /// Appends a key the host has not seen: `sent` is what the host would
     /// have been given for it.
     fn type_locally(&mut self, key: char, sent: char) {
+        if self.pending.is_empty()
+            && let Some(last) = self.kana.chars().next_back()
+            && let Some(joined) = with_sound_mark(last, sent)
+        {
+            // A sound mark joins the kana in front of it, as the host's
+            // composer would have joined it; the host is given the joined
+            // kana with the reading when it is back (it joins no mark to a
+            // reading it is given).
+            self.extend(count(&self.kana) - 1, key.encode_utf8(&mut [0; 4]));
+            self.kana.pop();
+            self.kana.push(joined);
+            self.changed_locally();
+            return;
+        }
         self.pending.push(sent);
         self.loose.push(key);
         self.changed_locally();
     }
 
     /// What the host does for a backspace: the last pending key goes, or
-    /// else the last kana.
+    /// else the last kana. A sound mark goes with the kana it is shown
+    /// joined to, as the host deletes が whole.
     fn erase_locally(&mut self) {
-        if self.pending.pop().is_some() {
+        if let Some(last) = self.pending.pop() {
             self.loose.pop();
+            // (A mark right after the kana was joined to it when typed.)
+            if is_sound_mark(last)
+                && self
+                    .pending
+                    .chars()
+                    .next_back()
+                    .is_some_and(|before| with_sound_mark(before, last).is_some())
+            {
+                self.pending.pop();
+                self.loose.pop();
+            }
         } else if !self.kana.is_empty() {
-            self.repair();
-            self.forget(count(&self.kana) - 1);
-            self.kana.pop();
+            self.erase_kana();
         }
         self.changed_locally();
+    }
+
+    /// Deletes the last kana in front of the cursor.
+    fn erase_kana(&mut self) {
+        self.repair();
+        self.forget(count(&self.kana) - 1);
+        self.kana.pop();
     }
 
     /// Brings `reading` up to date after a change the host did not make.
@@ -711,7 +808,7 @@ impl Typing {
         self.drop_suggestions();
         self.revision = None;
         self.reading.clone_from(&self.kana);
-        self.reading.push_str(resolved(&self.pending));
+        self.reading.push_str(&joined(resolved(&self.pending)));
         self.reading.push_str(&self.after);
     }
 
@@ -722,10 +819,10 @@ impl Typing {
             return false;
         }
         let pending = std::mem::take(&mut self.pending);
-        let text = resolved(&pending);
+        let text = joined(resolved(&pending));
         let keys = std::mem::take(&mut self.loose);
-        self.record(count(&self.kana), keys, count(text));
-        self.kana.push_str(text);
+        self.record(count(&self.kana), keys, count(&text));
+        self.kana.push_str(&text);
         self.changed_locally();
         true
     }
@@ -1028,6 +1125,8 @@ pub struct Machine {
     stats: Stats,
     /// What the keys do.
     keymap: Arc<Keymap>,
+    /// Keys type the kana printed on them, not romaji.
+    kana_input: bool,
 }
 
 /// What a key press comes to, decided before anything is done with it.
@@ -1037,8 +1136,9 @@ enum Input {
     Pass,
     /// The key is consumed and does nothing.
     Swallow,
-    /// A character is typed.
-    Type(char),
+    /// A character is typed: the key's character, and its kana in kana
+    /// input.
+    Type(char, Option<char>),
     /// The key table's action.
     Act(Action),
     /// The key table's action at `Prediction` that acts on the list of
@@ -1114,6 +1214,7 @@ impl Machine {
             last: None,
             stats: Stats::default(),
             keymap: Preset::default().keymap(),
+            kana_input: false,
         }
     }
 
@@ -1125,6 +1226,27 @@ impl Machine {
     /// The key table in use.
     pub fn keymap(&self) -> &Arc<Keymap> {
         &self.keymap
+    }
+
+    /// Kana input (true) or romaji input from the next key on: the user's
+    /// setting. Returns whether that is a change.
+    pub fn set_kana_input(&mut self, on: bool) -> bool {
+        let changed = self.kana_input != on;
+        self.kana_input = on;
+        changed
+    }
+
+    /// Whether keys type the kana printed on them (kana input) rather
+    /// than spelling kana in romaji.
+    pub fn kana_input(&self) -> bool {
+        self.kana_input
+    }
+
+    /// Whether the next key press should come with what it types in kana
+    /// input ([`KeyEvent::kana`]): kana input is in use, and the input mode
+    /// types kana. The platform layer asks the keyboard layout only then.
+    pub fn wants_kana(&self) -> bool {
+        self.kana_input && self.typing_japanese() && self.mode.is_kana()
     }
 
     /// The stage keys are looked up at.
@@ -1196,7 +1318,7 @@ impl Machine {
                 // Only if there is an engine to compose with, or one on
                 // its way.
                 Stage::Idle if !self.composes() => Input::Pass,
-                _ => Input::Type(c),
+                _ => Input::Type(c, event.kana.filter(|_| self.wants_kana())),
             },
             // Keys that a table leaves unbound stay the application's (and
             // the system's: Caps Lock), at every stage.
@@ -1395,6 +1517,12 @@ impl Machine {
                 }
             }
             Input::Act(Action::ImeOff) => self.switch_mode(false, engine, &mut out),
+            // What follows is typed the other way; what was typed stays.
+            Input::Act(Action::ToggleKanaInput) => {
+                self.kana_input = !self.kana_input;
+                out.kana_input_changed = true;
+                out.mode_changed = true;
+            }
             Input::Act(Action::CancelAndImeOff) => {
                 if self.state != State::Idle {
                     self.state = State::Idle;
@@ -1785,7 +1913,7 @@ impl Machine {
 
     fn key_idle(&mut self, input: Input, engine: &mut dyn Engine, out: &mut Outcome) -> State {
         match input {
-            Input::Type(c) => self.type_char(Typing::default(), c, engine, out),
+            Input::Type(c, kana) => self.type_char(Typing::default(), c, kana, engine, out),
             Input::Act(Action::InsertSpace) => {
                 out.add_commit(FULL_WIDTH_SPACE);
                 State::Idle
@@ -1943,8 +2071,8 @@ impl Machine {
             return self.key_listed(typing, action, engine, out);
         }
         if typing.chosen.is_some() {
-            if let Input::Type(c) = input {
-                return self.type_listed(typing, c, engine, out);
+            if let Input::Type(c, kana) = input {
+                return self.type_listed(typing, c, kana, engine, out);
             }
             // Any other key leaves the list, then does what it does while
             // typing.
@@ -1952,7 +2080,7 @@ impl Machine {
             out.changed = true;
         }
         let action = match input {
-            Input::Type(c) => return self.type_char(typing, c, engine, out),
+            Input::Type(c, kana) => return self.type_char(typing, c, kana, engine, out),
             Input::Act(action) => action,
             // No shortcuts inside a composition; the key is swallowed so
             // that it does not act on the document underneath.
@@ -2117,12 +2245,14 @@ impl Machine {
     }
 
     /// A character typed while a suggestion is selected: a digit of an
-    /// entry commits that entry; anything else commits the selected one
-    /// and starts the next composition.
+    /// entry commits that entry (in kana input too, as in the candidate
+    /// list); anything else commits the selected one and starts the next
+    /// composition, with the key's kana in kana input.
     fn type_listed(
         &mut self,
         mut typing: Typing,
         c: char,
+        kana: Option<char>,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
@@ -2133,7 +2263,7 @@ impl Machine {
             }
             _ => {
                 self.commit_suggestion(typing, engine, out);
-                self.type_char(Typing::default(), c, engine, out)
+                self.type_char(Typing::default(), c, kana, engine, out)
             }
         }
     }
@@ -2264,9 +2394,17 @@ impl Machine {
         &mut self,
         mut typing: Typing,
         c: char,
+        kana: Option<char>,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
+        if let Some(kana) = kana {
+            // Kana input: the kana goes to the engine, and the key is
+            // what F9 and F10 write for it. Shift types the key's other
+            // kana, never a Latin run.
+            typing.latin = None;
+            return self.send_typed(typing, c, kana, engine, out);
+        }
         // A capital letter starts a Latin run. It lasts until the
         // composition ends or the cursor moves; and after two capitals or
         // more (`PC`, `USB`) the next small letter is kana again. In
@@ -2294,10 +2432,22 @@ impl Machine {
                 return State::Composing(typing);
             }
         }
+        // Symbols are typed in their full-width forms.
+        self.send_typed(typing, c, full_width_symbol(c).unwrap_or(c), engine, out)
+    }
+
+    /// Sends a typed character to the engine: `c` is the key's own
+    /// character, `sent` what it types.
+    fn send_typed(
+        &mut self,
+        mut typing: Typing,
+        c: char,
+        sent: char,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
         let mut buffer = [0u8; 4];
         let keys: &str = c.encode_utf8(&mut buffer);
-        // Symbols are typed in their full-width forms.
-        let sent = full_width_symbol(c).unwrap_or(c);
         let mut buffer = [0u8; 4];
         let sent: &str = sent.encode_utf8(&mut buffer);
         match self.with_engine(&mut typing, engine, |engine| engine.input(sent, Want::NONE)) {
@@ -2402,7 +2552,9 @@ impl Machine {
         out: &mut Outcome,
     ) -> State {
         let action = match input {
-            Input::Type(c) => return self.type_converting(conversion, c, engine, out),
+            Input::Type(c, kana) => {
+                return self.type_converting(conversion, c, kana, engine, out);
+            }
             // Google Japanese Input's Tab while converting.
             Input::Act(Action::PredictAndConvert) => Action::ConvertNext,
             Input::Act(Action::PredictAndConvertPrev) => Action::ConvertPrev,
@@ -2483,6 +2635,7 @@ impl Machine {
         &mut self,
         mut conversion: Conversion,
         c: char,
+        kana: Option<char>,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
@@ -2508,7 +2661,7 @@ impl Machine {
         // Typing on accepts the conversion and starts the next
         // composition.
         self.commit_conversion(conversion, engine, out);
-        self.type_char(Typing::default(), c, engine, out)
+        self.type_char(Typing::default(), c, kana, engine, out)
     }
 
     /// Moves the selection of the focused segment by one, opening the
@@ -3154,7 +3307,7 @@ mod tests {
                 Key::Backspace if ctrl && !shift && stand_in.is_none() && last => {
                     Input::Act(A::Undo)
                 }
-                Key::Char(c) if !ctrl && engine_ok => Input::Type(c),
+                Key::Char(c) if !ctrl && engine_ok => Input::Type(c, None),
                 Key::Space if !ctrl && !shift && engine_ok => Input::Act(A::InsertSpace),
                 // Reconversion of what is selected, or at the caret.
                 Key::Convert if !ctrl && !shift && engine_ok => Input::Act(A::Reconvert),
@@ -3165,7 +3318,7 @@ mod tests {
                     return Input::Swallow;
                 }
                 match key {
-                    Key::Char(c) => Input::Type(c),
+                    Key::Char(c) => Input::Type(c, None),
                     Key::Backspace => Input::Act(A::Backspace),
                     Key::Delete => Input::Act(A::Delete),
                     Key::Left if !shift && !ctrl => Input::Act(A::CursorLeft),
@@ -3199,7 +3352,7 @@ mod tests {
                     Key::Enter => Input::Act(A::Commit),
                     Key::Escape => Input::Act(A::StepBack),
                     Key::Backspace => Input::Act(A::Cancel),
-                    Key::Char(c) => Input::Type(c),
+                    Key::Char(c) => Input::Type(c, None),
                     key => form(key).map_or(Input::Swallow, Input::Act),
                 }
             }
@@ -3288,6 +3441,7 @@ mod tests {
                             shift: bits & 1 != 0,
                             ctrl: bits & 2 != 0,
                             alt: bits & 4 != 0,
+                            kana: None,
                         };
                         // A letter with Ctrl arrives in lower case.
                         let event = match key {
@@ -3307,12 +3461,13 @@ mod tests {
                         {
                             continue;
                         }
-                        // And with reconversion: Ctrl with the ImeOn key
-                        // reconverts with nothing typed, as in Microsoft's
-                        // template (tests/reconversion.rs).
-                        if key == Key::ModeOn
-                            && event.ctrl
-                            && matches!(stage, Stage::Direct | Stage::Idle)
+                        // And with kana input: the ImeOn and ImeOff keys
+                        // with and without modifiers do what Microsoft's
+                        // template says (tests/modes.rs): あ is hiragana
+                        // (it was "on"), Shift, Ctrl and Alt with either
+                        // key have actions of their own.
+                        if matches!(key, Key::ModeOn | Key::ModeOff)
+                            && (key == Key::ModeOn || event.shift || event.ctrl || event.alt)
                         {
                             continue;
                         }

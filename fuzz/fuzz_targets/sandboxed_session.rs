@@ -41,7 +41,7 @@ use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     EngineState, ErrorCode, PROTOCOL_VERSION, Reply, Request, Setting, UserEntry, Want,
 };
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 use tsubame_ipc::transport::{Connection, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -50,8 +50,11 @@ const WAIT: Duration = Duration::from_secs(30);
 /// out again independently of its code.
 fn allowed(request: &Request) -> bool {
     match request {
-        // The key table's settings may be read, and no setting changed.
-        Request::GetSetting { name } => return name == KEYS_PRESET || name == KEYS_TABLE,
+        // The key table's settings and the input method may be read, and
+        // no setting changed.
+        Request::GetSetting { name } => {
+            return name == KEYS_PRESET || name == KEYS_TABLE || name == INPUT_METHOD;
+        }
         Request::SetSetting { .. } => return false,
         _ => {}
     }
@@ -142,7 +145,7 @@ struct World {
     ordinary: Client,
     raw: Option<Raw>,
     before: (bool, u32, u32),
-    settings: [SettingValue; 2],
+    settings: [SettingValue; 3],
     /// Entries in the input history.
     history: u32,
 }
@@ -154,8 +157,9 @@ fn history(client: &Client) -> u32 {
         .history
 }
 
-fn settings(client: &Client) -> [SettingValue; 2] {
-    [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).expect("the setting is read"))
+fn settings(client: &Client) -> [SettingValue; 3] {
+    [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD]
+        .map(|name| client.setting(name).expect("the setting is read"))
 }
 
 const TAUGHT_READING: &str = "ねこ";

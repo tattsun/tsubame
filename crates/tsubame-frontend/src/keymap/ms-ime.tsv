@@ -12,25 +12,40 @@ DirectInput	Hankaku/Zenkaku	IMEOn
 Precomposition	Hankaku/Zenkaku	IMEOff
 Composition	Hankaku/Zenkaku	IMEOff
 Conversion	Hankaku/Zenkaku	IMEOff
-DirectInput	ON	IMEOn
+# The ImeOn (あ) and ImeOff (A) keys of newer keyboards, as Microsoft's
+# template has them: あ hiragana, Shift+あ katakana, Ctrl+あ reconversion
+# (with nothing typed), Alt+あ kana or romaji input; A half-width
+# alphanumeric (direct input), Ctrl+A the kana types in turn (as 無変換),
+# Shift+A the letter cases of the full-width letters (as F9).
+DirectInput	ON	InputModeHiragana
+Precomposition	ON	InputModeHiragana
+Composition	ON	InputModeHiragana
+Conversion	ON	InputModeHiragana
+DirectInput	Shift ON	InputModeFullKatakana
+Precomposition	Shift ON	InputModeFullKatakana
+Composition	Shift ON	InputModeFullKatakana
+Conversion	Shift ON	InputModeFullKatakana
+DirectInput	Ctrl ON	Reconvert
+Precomposition	Ctrl ON	Reconvert
+DirectInput	Alt ON	ToggleKanaInput
+Precomposition	Alt ON	ToggleKanaInput
+Composition	Alt ON	ToggleKanaInput
+Conversion	Alt ON	ToggleKanaInput
 DirectInput	OFF	IMEOff
-Precomposition	ON	IMEOn
 Precomposition	OFF	IMEOff
-Composition	ON	IMEOn
 Composition	OFF	IMEOff
-Conversion	ON	IMEOn
 Conversion	OFF	IMEOff
+Precomposition	Ctrl OFF	InputModeSwitchKanaType
+Composition	Ctrl OFF	SwitchKanaType
+Conversion	Ctrl OFF	SwitchKanaType
+Composition	Shift OFF	ConvertToFullAlphanumeric
+Conversion	Shift OFF	ConvertToFullAlphanumeric
 # 変換: in direct input, Japanese input on and the selection, if any,
 # reconverted; with nothing typed, reconversion of the selection or of the
 # phrase at the caret, as in Microsoft's template.
 DirectInput	Henkan	IMEOnAndReconvertSelection
 DirectInput	Shift Henkan	IMEOnAndReconvertSelection
 Precomposition	Henkan	Reconvert
-# Ctrl with the ImeOn (あ) key of newer keyboards: reconversion, as in
-# Microsoft's template. Ctrl with it while typing, and Ctrl with ImeOff, do
-# what the key does alone.
-DirectInput	Ctrl ON	Reconvert
-Precomposition	Ctrl ON	Reconvert
 Precomposition	Space	InsertSpace
 Precomposition	Ctrl Backspace	Undo
 # Input modes: the keys of Microsoft's "Microsoft IME" key template.

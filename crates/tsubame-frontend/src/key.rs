@@ -98,6 +98,11 @@ pub struct KeyEvent {
     pub ctrl: bool,
     /// Whether Alt is held.
     pub alt: bool,
+    /// What the key types in kana input ([`crate::kana_input`]): a
+    /// hiragana, a punctuation mark or a sound mark. `None` for a key that
+    /// types no kana, and whenever kana input is not in use. The key is
+    /// still named by [`KeyEvent::key`], as the key tables name it.
+    pub kana: Option<char>,
 }
 
 impl KeyEvent {
@@ -108,6 +113,7 @@ impl KeyEvent {
             shift: false,
             ctrl: false,
             alt: false,
+            kana: None,
         }
     }
 
@@ -118,6 +124,19 @@ impl KeyEvent {
             shift: true,
             ctrl: false,
             alt: false,
+            kana: None,
+        }
+    }
+
+    /// A key that types `kana` in kana input; `key` is the character the
+    /// key types otherwise.
+    pub const fn kana(key: char, kana: char, shift: bool) -> KeyEvent {
+        KeyEvent {
+            key: Key::Char(key),
+            shift,
+            ctrl: false,
+            alt: false,
+            kana: Some(kana),
         }
     }
 }
@@ -137,6 +156,10 @@ pub struct RawKey {
     /// current Shift and lock state, computed as if Ctrl and Alt were not
     /// held; `None` if the key types nothing.
     pub character: Option<char>,
+    /// What the key types in kana input ([`crate::kana_input::typed`]),
+    /// if the text service asked: it does when the state machine uses kana
+    /// input ([`crate::Machine::wants_kana`]).
+    pub kana: Option<char>,
 }
 
 /// Windows virtual-key codes used by [`translate`].
@@ -255,16 +278,26 @@ pub fn translate(raw: RawKey) -> KeyEvent {
         letter @ 0x41..=0x5A if raw.ctrl && !raw.alt => {
             Key::Char(char::from(letter as u8).to_ascii_lowercase())
         }
-        _ => match raw.character {
-            Some(c) if is_typed_character(c) => Key::Char(c),
+        _ => match (raw.character, raw.kana) {
+            (Some(c), _) if is_typed_character(c) => Key::Char(c),
+            // A key that has a kana and no character of its own (a
+            // Japanese keyboard's ろ key with a layout that does not know
+            // it) is named by its kana.
+            (_, Some(kana)) => Key::Char(kana),
             _ => Key::Other,
         },
+    };
+    // With Ctrl or Alt a key is a shortcut, never a kana.
+    let kana = match key {
+        Key::Char(_) if !raw.ctrl && !raw.alt => raw.kana,
+        _ => None,
     };
     KeyEvent {
         key,
         shift: raw.shift,
         ctrl: raw.ctrl,
         alt: raw.alt,
+        kana,
     }
 }
 
@@ -287,7 +320,46 @@ mod tests {
             ctrl: false,
             alt: false,
             character,
+            kana: None,
         }
+    }
+
+    #[test]
+    fn a_kana_goes_with_the_key_that_types_it() {
+        let ka = RawKey {
+            kana: Some('か'),
+            ..raw(0x54, Some('t'))
+        };
+        assert_eq!(translate(ka), KeyEvent::kana('t', 'か', false));
+        // The ろ and ¥ keys of a Japanese keyboard type the same character
+        // without kana input and different kana with it.
+        let ro = translate(RawKey {
+            kana: Some('ろ'),
+            ..raw(0xE2, Some('\\'))
+        });
+        let long = translate(RawKey {
+            kana: Some('ー'),
+            ..raw(0xDC, Some('\\'))
+        });
+        assert_eq!((ro.key, ro.kana), (Key::Char('\\'), Some('ろ')));
+        assert_eq!((long.key, long.kana), (Key::Char('\\'), Some('ー')));
+        // A key with only a kana is named by it.
+        let only = translate(RawKey {
+            kana: Some('ろ'),
+            ..raw(0xC1, None)
+        });
+        assert_eq!((only.key, only.kana), (Key::Char('ろ'), Some('ろ')));
+        // With Ctrl, or Alt, it is a shortcut: Ctrl+T, not か.
+        let ctrl = translate(RawKey { ctrl: true, ..ka });
+        assert_eq!((ctrl.key, ctrl.kana), (Key::Char('t'), None));
+        let alt = translate(RawKey { alt: true, ..ka });
+        assert_eq!(alt.kana, None);
+        // Keys that type nothing have no kana.
+        let space = translate(RawKey {
+            kana: Some('x'),
+            ..raw(vk::SPACE, Some(' '))
+        });
+        assert_eq!((space.key, space.kana), (Key::Space, None));
     }
 
     #[test]

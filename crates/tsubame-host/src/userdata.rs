@@ -228,6 +228,12 @@ impl Store {
                 reason: ignored.reason,
             })
         });
+        if shared.romaji.follow(&settings).is_err() {
+            shared.emit(&Event::SettingIgnored {
+                file: crate::romaji::file(),
+                reason: "it is not a romaji table tsubame can type with",
+            });
+        }
         settings.follow_private(shared.private_flag());
 
         shared.emit(&Event::UserDataReady {

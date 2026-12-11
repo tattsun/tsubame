@@ -25,7 +25,7 @@ use tsubame_ipc::proto::{
     ErrorCode, FixedPhrase, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Setting, UserEntry,
     Want,
 };
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, ROMAJI_TABLE};
 use tsubame_ipc::transport::Connection;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -547,17 +547,33 @@ fn random_request(random: &mut Random) -> Request {
     }
 }
 
-/// Names a sandboxed client asks for: the two it may read, and two that
-/// are no setting.
-const SETTING_NAMES: [&str; 4] = [KEYS_PRESET, KEYS_TABLE, "keys", "no.such.setting"];
+/// Names a sandboxed client asks for: the three it may read, one it may
+/// not, and two that are no setting.
+const SETTING_NAMES: [&str; 6] = [
+    KEYS_PRESET,
+    KEYS_TABLE,
+    INPUT_METHOD,
+    ROMAJI_TABLE,
+    "keys",
+    "no.such.setting",
+];
 /// Values it tries to set: valid ones, the default, and an invalid one.
-const SETTING_VALUES: [&str; 4] = ["atok", "", "emacs", "Composition\tCtrl k\tCancel\n"];
+const SETTING_VALUES: [&str; 6] = [
+    "atok",
+    "",
+    "emacs",
+    "kana",
+    "Composition\tCtrl k\tCancel\n",
+    "a\tあ\n",
+];
 
 /// Whether a sandboxed client may make the request (the rule the host
 /// enforces, written out again independently of its code).
 fn allowed(request: &Request) -> bool {
     match request {
-        Request::GetSetting { name } => return name == KEYS_PRESET || name == KEYS_TABLE,
+        Request::GetSetting { name } => {
+            return name == KEYS_PRESET || name == KEYS_TABLE || name == INPUT_METHOD;
+        }
         Request::SetSetting { .. } => return false,
         _ => {}
     }
@@ -601,8 +617,9 @@ fn a_long_random_sandboxed_session_learns_nothing_and_changes_nothing() {
     assert_eq!(best(&ordinary), "ネコ");
     let before = ordinary.user_data().unwrap();
     ordinary.set_setting(KEYS_PRESET, "kotoeri").unwrap();
-    let settings =
-        |client: &Client| [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).unwrap());
+    let settings = |client: &Client| {
+        [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].map(|name| client.setting(name).unwrap())
+    };
     let settings_before = settings(&ordinary);
 
     for seed in [0x5eed_u64, 0x7517_ba3e, 0xdead_beef] {

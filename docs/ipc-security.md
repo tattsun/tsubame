@@ -391,8 +391,9 @@ others:
   `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
   `UNDO_COMMIT`;
 * reconverting: `RECONVERT` (protocol version 4);
-* reading the key table: `GET_SETTING` (protocol version 5) for
-  `keys.preset` and `keys.table`, and no other name;
+* reading the user's keys: `GET_SETTING` (protocol version 5) for
+  `keys.preset`, `keys.table` and `input.method` (romaji or kana), and no
+  other name;
 * its own settings: `CONFIGURE` late updates and secure input.
 
 Everything else is answered with error 12, `NotPermitted`, and the
@@ -400,8 +401,9 @@ connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
 `REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`,
 `SET_SETTING`, `GET_SETTING` for any other name (`private`, whether the
 user has private mode on, among them), `CONFIGURE` romaji
-table (a user's own table is meant to be applied by the host, for every
-application, not sent from inside a sandbox), and everything of
+table (the user's own table, `romaji.table`, is applied by the host to
+every connection, sandboxed ones included; it is not sent from inside a
+sandbox, and a sandbox cannot read it), and everything of
 suggestions (protocol version 6): `CONFIGURE` suggestions,
 `SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`. **A request or a setting
 added later is refused** until someone adds it to the list, with a test:
@@ -661,7 +663,7 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 
 Not tested by anyone: a real Store application, the Start menu's search
 box, Settings, a browser's sandbox (the testing guide asks a person,
-[item 33](windows-testing.md)); LPAC processes; the candidate window over an
+[item 36](windows-testing.md#sandboxed-applications)); LPAC processes; the candidate window over an
 immersive application; another sandbox adding instances to the pipe (the
 client-side check that refuses them is tested with a sandboxed pipe created
 by a low-integrity process); the limits under a real flood on Windows; the

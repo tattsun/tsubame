@@ -54,6 +54,7 @@ The directory holds:
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `settings.tsv` | The settings that are a choice, one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
+| `romaji.tsv` | The user's own romaji table, if they have one ([Settings](#settings)). |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 
 There is no cache and no copy anywhere else. The only record of sentences
@@ -277,6 +278,8 @@ user's own key table only on the command line).
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here (not from a sandboxed application, which may read it but change no setting). |
+| `romaji.table` | a romaji table: text in the format Google Japanese Input's romaji table editor exports, at most 48 KB (49,152 bytes) and 10,000 rules | empty: the built-in table | The table romaji is typed with, in the place of the built-in one ([below](#the-romaji-table)). Kept in `romaji.tsv`. |
 | `private` | `off`, `on` | `off` | Private mode: while it is on, nothing typed in any application is learned or kept, as in a password field ([Private mode](#private-mode)). Kept in the host's memory only, never in a file: back to `off` whenever the host starts. |
 | `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown under what is typed ([suggestions.md](suggestions.md#settings)). `tsubame suggest on` and `off` change it too. |
 | `suggest.count` | `1` to `9` | `5` | How many suggestions are shown at most. |
@@ -288,19 +291,68 @@ user's own key table only on the command line).
 tsubame settings                      # every setting, its value and what it takes
 tsubame settings set keys.preset atok
 tsubame settings reset keys.preset
+tsubame settings set input.method kana
 tsubame keys show                     # the key table in use, preset and the user's lines together
 tsubame keys import keymap.txt        # a keymap exported from Google Japanese Input, over the preset
 tsubame keys import keymap.txt --complete   # ... that says everything: over no preset
 tsubame keys import keymap.txt --dry-run    # only report what the file does
 tsubame keys export                   # the user's own lines
 tsubame keys reset                    # back to Microsoft IME's keys
+tsubame romaji show                   # which romaji table is in use
+tsubame romaji import romaji.txt      # a table exported from Google Japanese Input
+tsubame romaji import romaji.txt --dry-run  # only report what the file does
+tsubame romaji export                 # the table in use (the built-in one if the user has none)
+tsubame romaji reset                  # back to the built-in table
 ```
 
 `keys import` lists the lines it leaves out and why (a command tsubame does
 not have, such as `ConvertWithoutHistory`; a stage it does not have,
 `ZeroQuerySuggestion`), and warns when the result has no key that switches Japanese
-input on or none that commits. A change reaches applications that are
-open when they next get the focus.
+input on or none that commits. A change reaches an application that is
+being typed in within about a second (the text service asks the host after
+a key is released, at most once a second), and one that is not when it
+next gets the focus.
+
+### The romaji table
+
+The `romaji.table` setting is a whole table, as in Google Japanese Input,
+whose romaji table editor exports and imports the same format: one rule per
+line, `input<TAB>output[<TAB>next input]`, UTF-8 (or UTF-16 with a byte
+order mark, which `tsubame romaji import` turns into UTF-8), no header and
+no comments. `ka<TAB>か` is a rule; `kk<TAB>っ<TAB>k` types っ and puts `k`
+back to be typed again. `tsubame romaji export` prints the table in use in
+the same format, the built-in one if the user has none, to start from.
+
+As Google Japanese Input does (its source,
+`gui/config_dialog/roman_table_editor.cc`), an empty line, a line without
+a tab, a field after the third, and a rule with no input or with neither an
+output nor a next input are left out, and an empty table is refused; `import`
+says how many lines it left out. A line that starts with `#` is a rule for
+the `#` key, not a comment (a comment without a tab is left out anyway).
+Unlike there, a table is refused, with the line and the reason, if a rule's
+input is longer than 16 characters, its output longer than 64, or its next
+input not shorter than its input (a key could go round for ever); or if it
+has more than 10,000 rules (Google's limit too) or more than 48 KB.
+
+Symbol keys are written as they are pressed (`;`, `t'i`, as in Google
+Japanese Input's tables), and they work: the text service sends most symbol
+keys in their full-width forms (`；`, `’`), and the host reads the table
+through the same rule. A rule whose input has a capital letter is never
+used, because a capital starts a Latin word in tsubame before the table is
+asked; `import` warns about such rules. (Google Japanese Input gives up its
+own Shift switching for a table with capitals.) Kana typed with kana input
+pass through the table unless it has rules for kana, and the sound marks
+join the kana before them whatever it says.
+
+A program takes a new table at the next word typed in it: the host gives
+each connection the new table at its next key with nothing composed, never
+in the middle of a word. The host refuses a table it could not type with
+when it is set, and reads `romaji.tsv` with the same rules when it loads
+the user's data: one that cannot be used (edited by hand, say) leaves the
+built-in table in use, and the host's log names the file, not what is in
+it. The elevated host has the built-in table.
+
+### Checking
 
 The values are checked where they arrive (the host refuses a value the
 setting does not take, a table that is too long, and control characters)
@@ -310,8 +362,9 @@ The table is untrusted input to the text service, which runs inside every
 application; nothing in it can make a key press slower or fail.
 
 The files can be edited with the host stopped. A line of `settings.tsv`
-that is not a setting with a value it takes is skipped, and a `keys.tsv`
-that is too long, not UTF-8 or has control characters in it is not used:
+that is not a setting with a value it takes is skipped, and a `keys.tsv` or
+`romaji.tsv` that is too long, not UTF-8 or has control characters in it
+is not used:
 the setting has its default, and the host's log says which file (not what
 is in it). Changes are written by the same thread, at the same moments, as
 the rest of the user's data ([Saving](#saving)).
