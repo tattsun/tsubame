@@ -179,9 +179,16 @@ fn postal_codes_are_in_a_dictionary_built_from_fetched_data() {
             "〒999-0001 見本県見本市見本町"
         ]
     );
-    // Without its hyphen the code is a number.
+    // Without its hyphen the code is first a number, with the address after
+    // the number's common forms.
     let list = stdout(&tsubame(&["convert", "-d", &dict, "-n", "9", "9990001"]));
-    assert!(!list.contains("見本"), "{list}");
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines[0], "9990001", "{list}");
+    assert_eq!(
+        lines[6..8],
+        ["見本県見本市見本町", "〒999-0001 見本県見本市見本町"],
+        "{list}"
+    );
 
     // Left out on request; named explicitly; and a file that was named
     // must exist.

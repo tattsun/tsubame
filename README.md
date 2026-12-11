@@ -1263,9 +1263,10 @@ ways to write a number (`100円`, `１００円`, `百円`, `壱百円`), today'
 the time (`きょう`, `あした`, `いま`, `げつようび`; the core is handed a clock
 and never asks the operating system itself), era years, the answer to a
 calculation, symbols, 顔文字 and emoji by reading, and the address for a
-postal code typed with its hyphen (`100-0001`). The stage never changes the first
-candidate and never reorders or drops what the search found; it only decides
-between which two ordinary candidates each addition goes. So that such a
+postal code (`100-0001`, or `1000001` after the number's common forms). The
+stage never changes the first candidate and never drops what the search
+found; apart from moving a user's registered word up to second place, it
+only decides between which two ordinary candidates each addition goes. So that such a
 candidate can be committed and learned like any other, the stage can also
 describe it as words that only a search *for a given text* may use; the
 unconstrained search never sees them. Every trigger, the placement rules and

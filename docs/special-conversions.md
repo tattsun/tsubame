@@ -141,14 +141,27 @@ dictionary contains the codes (see [Data](#data)); in one built with
 ```text
 100-0001    100-0001  東京都千代田区千代田  〒100-0001 東京都千代田区千代田
 452-0961    452-0961  愛知県清須市春日明河原  愛知県清須市春日一番割  …
-1000001     1000001  １０００００１  1,000,001  …
+1000001     1000001  １０００００１  1,000,001  １，０００，００１  百万一  100万1
+            東京都千代田区千代田  〒100-0001 東京都千代田区千代田  一〇〇〇〇〇一  壱百万壱  0xF4241  …
 ```
 
-**Seven digits without a hyphen are a number**, and get a number's forms and
-no address. That is what Google Japanese Input does: Mozc's dictionary build
-writes each code's reading as `XXX-XXXX`
+**Seven digits without a hyphen offer the address too, after the number.**
+Exactly seven digits, half-width or full-width (`1000001`, `１０００００１`),
+that are a code in the table; a trailing particle is left out as for every
+trigger (`1000001は`). Such a reading is usually a number, so its first
+candidate stays the number (rule 1), and the addresses come after the
+number's common forms (`１０００００１`, `1,000,001`, `百万一`, `100万1`) and
+before its rare ones (`一〇〇〇〇〇一`, `壱百万壱`, other bases): seventh and
+eighth for `1000001`, on the first page of the candidate window. A code
+that covers many towns has the first eight there and the rest at the end
+(rule 7). Six or eight digits, or seven that are not a code, get no
+address.
+
+This was the project owner's decision (2026-12-11), made knowing that
+Google Japanese Input does not do it and that what Microsoft IME does is not
+confirmed. Mozc's dictionary build writes each code's reading as `XXX-XXXX`
 (`src/dictionary/gen_zip_code_seed.py`), so only the hyphenated code
-converts. For Microsoft IME no statement by Microsoft was found. Two PC
+converts there. For Microsoft IME no statement by Microsoft was found. Two PC
 makers' support pages only say "type the postal code"
 ([HP](https://jp.ext.hp.com/v-ivr/common/os-howto/faq/116/),
 [Fujitsu](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4003-8683));
@@ -156,10 +169,10 @@ a 2026 [article](https://digital-dive.com/column/4351/) says to type the
 hyphen and that `1000001` "may not be converted to an address"; another
 [2026 article](https://way2se.ringtrees.com/20260114-01/) says to try both.
 An AI model read these pages; nobody on this project has typed a postal code
-into Microsoft IME. So the rule matches Google Japanese Input for certain and
-Microsoft IME as far as those pages go, and it means that a price or a count
-of seven digits is not followed by an address that happens to have that
-code, which mattered more once the codes were in everybody's dictionary.
+into Microsoft IME. Before that decision tsubame offered no address for seven
+digits, so that a price or a count was never followed by an address that
+happens to have its code; placing the address after the number's common
+forms keeps it out of the way of someone who typed a number.
 
 A code that covers several towns offers each. Japan Post's notes in the town
 column (`以下に掲載がない場合`, `（次のビルを除く）`, ranges of 地割) are left
@@ -600,7 +613,6 @@ change it knows where it is thin.
 | Dates anywhere but as a whole reading or phrase (`きょうのよてい` in one list) | Rule 5, for the same reason as rule 4. |
 | Superscript and subscript digits, Roman numerals above 12, circled numbers above 50 | Rare; the characters for some do not exist. |
 | The codes of large offices (大口事業所個別番号) | Japan Post publishes that file in Shift_JIS only; reading it needs a decoder the project does not have. |
-| Seven digits without a hyphen as a postal code (`1000001`) | Deliberate: see [Postal codes](#postal-codes). Google Japanese Input does not convert them either. |
 | The first three or five digits of a code giving the municipality | A [2008 article](https://atmarkit.itmedia.co.jp/fwin2k/win2ktips/1043imezipdic/imezipdic.html) says Microsoft IME's postal dictionary converts three, five and seven digits, and a [2016 question](https://learn.microsoft.com/ja-jp/answers/questions/4928991/ime) on Microsoft's forum describes three digits giving the city. Not checked on a current version, and not written: Japan Post's file has no rows for shorter codes, so they would have to be derived. |
 | Address → postal code | Not written. |
 | Bringing a newer edition of the postal codes to an installed tsubame | No update mechanism exists for any of tsubame's data. See [Data](#data). |
