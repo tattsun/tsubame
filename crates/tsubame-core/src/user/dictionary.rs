@@ -404,7 +404,8 @@ pub(crate) fn parse_line(line: &str) -> Line {
 
 /// tsubame's names for two verb types that Google Japanese Input does not
 /// have, each with the name of the type it conjugates such verbs as.
-/// Mozc's importer drops an entry whose part of speech it does not know.
+/// Mozc's importer drops an entry whose part of speech it does not know
+/// (read in its source; not tried with Google Japanese Input).
 const GOOGLE_NAMES: [(&str, &str); 2] = [
     ("動詞カ行促音便", "動詞カ行五段"),
     ("動詞ワ行ウ音便", "動詞ワ行五段"),
@@ -485,8 +486,10 @@ pub fn format_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> Strin
 /// The format of [`format_entries`], except for `動詞カ行促音便` and
 /// `動詞ワ行ウ音便`, which Google Japanese Input does not have: such an
 /// entry is written under the name of the type it conjugates those verbs
-/// as (`動詞カ行五段`, `動詞ワ行五段`), after a comment line, which Google
-/// skips, that gives tsubame's name back to the line after it.
+/// as (`動詞カ行五段`, `動詞ワ行五段`), after a comment line that gives
+/// tsubame's name back to the line after it. Mozc's importer skips lines
+/// that start with `#` in this format (read in its source; not tried with
+/// Google Japanese Input).
 pub fn export_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
     let mut out = String::from(HEADER);
     out.push('\n');
@@ -665,8 +668,8 @@ mod tests {
             UserEntry::new("つばめ", "燕", "名詞").unwrap(),
         ];
         let text = export_entries(entries.iter());
-        // What Google Japanese Input reads: its own names. Mozc's importer
-        // skips the lines starting with `#`.
+        // What Google Japanese Input would read: its own names. Mozc's
+        // importer skips the lines starting with `#` (in its source).
         let read_by_google: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(
             read_by_google,
