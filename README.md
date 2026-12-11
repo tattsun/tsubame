@@ -869,9 +869,12 @@ the dictionary, so a larger dictionary, or more work in front of the first
 conversion, raises the ratio on a slow runner as on a fast one. The limits
 are a fifth to a quarter above the highest the runners measured; the host
 before the change would have been at about 1.7 (Linux) and 2.1 (Windows). Both checks
-run on every pull request, in a few seconds each;
-[docs/ci.md](docs/ci.md#the-hosts-start-up) has the runs they were set from
-and what they cannot see.
+run on every pull request, in a few seconds each. On Windows a start over the
+limit only warns on a pull request and fails on `main`: the Windows runner
+was sometimes slow to start the host on changes that did not touch it, for a
+reason not known yet. [docs/ci.md](docs/ci.md#the-hosts-start-up) has the
+runs the limits were set from, those slow runs, and what the checks cannot
+see.
 
 The user's data is loaded before the first conversion too. CI starts the
 host with none, so how long a large user dictionary or a full learning file

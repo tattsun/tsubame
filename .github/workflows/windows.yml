@@ -548,14 +548,18 @@ jobs:
           if ($code -or -not $shortcuts) { exit 1 }
       # The installed host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (see `tsubame bench ipc
-      # --help`); fails if the fastest of five starts is over the limit. On
-      # an endpoint of its own, beside the host the text service uses. Higher
-      # than on Linux: starting a process and reading a mapped file cost
-      # more here. When the limit was set the runners measured 1.19 to 1.24
-      # (docs/ci.md, "The host's start-up"); a host that checked the parts
-      # one after the other, about 2.1. If it fails on a change that does
-      # not touch the host's start and passes on a re-run, do not raise the
-      # limit: see docs/ci.md, "If it trips on an unrelated change".
+      # --help`), the fastest of five starts against a limit. On an endpoint
+      # of its own, beside the host the text service uses. Higher than on
+      # Linux: starting a process and reading a mapped file cost more here.
+      # When the limit was set the runners measured 1.19 to 1.24 (docs/ci.md,
+      # "The host's start-up"); a host that checked the parts one after the
+      # other, about 2.1. Over the limit, the step fails on pushes to main
+      # and in runs started by hand; on a pull request it only warns: three
+      # pull-request-time runs of changes that did not touch the host's start
+      # went over it (1.53, 1.58, 1.64), for a reason not known yet. Do not
+      # raise the limit. For the next slow start the step prints what else
+      # used the processor while the host started, and the free memory (the
+      # benchmark prints each start's own parts).
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -563,10 +567,49 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          # Processor time of every process (the protected ones included),
+          # in 100 ns units.
+          function Busy {
+            $table = @{}
+            Get-CimInstance Win32_PerfRawData_PerfProc_Process |
+              Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } |
+              ForEach-Object { $table["$($_.Name) (pid $($_.IDProcess))"] = [double]$_.PercentProcessorTime }
+            $table
+          }
+          $before = $null
+          try { $before = Busy } catch { Write-Host "the processes' processor time could not be read: $_" }
+          $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue).Count
+          $watch = [Diagnostics.Stopwatch]::StartNew()
           & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
               --rounds 2 --starts 5 --start-limit 1.5 |
             Tee-Object -FilePath evidence\start-up.txt
-          if ($LASTEXITCODE) { exit 1 }
+          $code = $LASTEXITCODE
+          $seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1)
+          try {
+            $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+            Write-Host ""
+            Write-Host "beside the benchmark ($seconds s): engine hosts running before it: $hosts; free memory after it: $free MiB"
+            if ($before) {
+              $after = Busy
+              Write-Host "the other processes that used the most processor time meanwhile (the benchmark and its hosts have exited):"
+              $after.GetEnumerator() | ForEach-Object {
+                $earlier = if ($before.ContainsKey($_.Key)) { $before[$_.Key] } else { 0 }
+                [pscustomobject]@{ Process = $_.Key; 'Processor ms' = [math]::Round(($_.Value - $earlier) / 10000) }
+              } | Sort-Object 'Processor ms' -Descending | Select-Object -First 8 |
+                Format-Table -AutoSize | Out-String -Width 120 | Write-Host
+            }
+          } catch { Write-Host "what ran beside the benchmark could not be read: $_" }
+          if ($code) {
+            # The limit is the benchmark's last check: if it says OVER and
+            # got to its last line, nothing else failed.
+            $text = Get-Content -LiteralPath evidence\start-up.txt -Raw
+            $over = [regex]::Match($text, 'fastest start until converting: ([\d.]+) times the reference, limit ([\d.]+): OVER')
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $over.Success -and $text.Contains('with suggestions p95')) {
+              Write-Host "::warning title=Host start-up over its limit::the host's fastest start took $($over.Groups[1].Value) times the reference, over the limit of $($over.Groups[2].Value). On a pull request this is a warning; on main it fails (docs/ci.md, ""The host's start-up"")."
+              exit 0
+            }
+            exit 1
+          }
       # On demand (`compare`): the probe times keys through the text service
       # of the version to compare with (`base`) and through this one
       # (`this`), in the order base, this, this, base, three times, each run
@@ -579,7 +622,9 @@ jobs:
       # the engine hosts its runs started (an ordinary program's), which
       # nothing else stops. Run before the start-up step and leaving that
       # host running, it was followed by start-ups of 1.53 and 1.58 times the
-      # reference on the kind of runner where they measure 1.18 to 1.19.
+      # reference on the kind of runner where they measure 1.18 to 1.19; but
+      # a pull request's run without these steps measured 1.64 on that kind
+      # of runner too, so they were probably not the cause.
       - name: Time keys through both versions of the text service, alternately
         if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare != '' }}
         shell: powershell
