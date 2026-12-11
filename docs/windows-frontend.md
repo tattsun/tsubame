@@ -1046,6 +1046,8 @@ tsubame-settings                       the settings
 tsubame-settings word                  word registration
 tsubame-settings dictionary            the dictionary tool
 tsubame-settings import [FILE]         the import window
+tsubame-settings romaji [FILE]         the user's romaji table (read, write, reset)
+tsubame-settings keys [FILE]           the user's key table (read, write, reset)
 tsubame-settings first-run             the welcome (offers the import, once)
 ```
 
@@ -1053,9 +1055,10 @@ tsubame-settings first-run             the welcome (offers the import, once)
 or operating-system calls (`crates/tsubame-settings`, which forbids
 `unsafe`): the groups and items of the settings, the word form and its
 checks, the dictionary tool's list (search, sort, selection), the steps and
-the report of an import, and every text the user sees (`text.rs`). Its tests
-run on Linux, macOS and Windows, against fakes and against a real engine
-host in the test process. The Win32 layer (`src/win`, about 3,500 lines)
+the report of an import, what a romaji or key table file holds and what
+the engine would make of it (`table.rs`), and every text the user sees
+(`text.rs`). Its tests run on Linux, macOS and Windows, against fakes and
+against a real engine host in the test process. The Win32 layer (`src/win`, about 4,300 lines)
 draws the windows from it and decides nothing the model does not. Everything
 is changed through the engine host, as the command-line tool does it; the
 program never writes the host's files.
@@ -1137,18 +1140,30 @@ program never writes the host's files.
 
 ### The windows
 
-* **Settings**, on four tabs, as Google Japanese Input's properties have
-  tabs. 全般 has the key preset (Microsoft IME, ATOK, Kotoeri or none, the
-  setting `keys.preset`; the user's own key table stays with
-  `tsubame keys`) and private mode. 入力 has live conversion: the switch
+* **Settings**, on six tabs, as Google Japanese Input's properties have
+  tabs. 全般 has the input method (romaji or kana, `input.method`), a
+  button for the user's romaji table, and private mode. キー操作 has the
+  key preset (Microsoft IME, ATOK, Kotoeri or none, the setting
+  `keys.preset`) and a button for the user's own key table. 入力 has live conversion: the switch
   (`live`), when it converts (`live.preset`: steady, eager, calm, and the
   two baselines held and raw, named as such) and what Enter does with
   kana left (`live.enter`). Choosing a preset there drops a policy in full
   (`live.policy`), as `tsubame live preset` does; the policy itself is
-  set with `tsubame live policy`. A program the user types in follows a
+  set with `tsubame live policy`, the one setting of `tsubame settings
+  list` without a control here: a policy is a preset with its parameters
+  changed (`calm,pause=500`), and editing those would need a design of its
+  own. A program the user types in follows a
   change from its next composition ([Live conversion](#live-conversion)). 辞書と学習 has the user dictionary (how
   many words; word registration, the dictionary tool, the import) and
-  learning (on and off; clearing it, after a confirmation). 言語モデル has
+  learning (on and off; clearing it, after a confirmation). サジェスト has
+  the suggestions while typing: on and off (`suggest.show`), how many
+  (`suggest.count`), from how many characters (`suggest.min-chars`), the
+  two sources (`suggest.history` for the input history and the user
+  dictionary, `suggest.dictionary` for the system dictionary), how many
+  entries the input history holds, and forgetting it, after a
+  confirmation (`CLEAR_HISTORY`, protocol version 6, as `tsubame suggest
+  clear`). The settings that only matter while suggestions are on are
+  greyed out while they are off. 言語モデル has
   the language model: the state the host
   reports (ready, resting, no model, the wrong model, and so on) and,
   without a model, how to get one, with the command for `fetch-model.ps1`
@@ -1183,6 +1198,36 @@ program never writes the host's files.
   what was there already and what the engine refused. Reading the file is
   the core's (`tsubame_core::user::import`), with its limits on size, line
   length and number of entries, and its fuzz target.
+* **The romaji table and the key table**: a window each, opened from the
+  buttons on 全般 and キー操作 (or `tsubame-settings romaji|keys [FILE]`),
+  as Google Japanese Input opens its table editors from its General tab.
+  It says what is in use: the built-in romaji table or the user's own, and
+  how many rules; the key preset and how many lines of the user's own key
+  table lie over it. A file chosen in the system's file dialog (UTF-8, or
+  UTF-16 with a byte order mark, as `tsubame romaji import` and `tsubame
+  keys import` read it) is described before anything changes, as `--dry-run`
+  describes it. For a romaji table: its rules, the lines left out as Google
+  Japanese Input leaves them out, rules with a capital letter (never used,
+  since tsubame types a capital as the start of a Latin word), and the
+  lines that make the table unusable and why; a table with such a line
+  cannot be used. For a key table: the lines used, the lines left out and
+  why, whether it lies over the preset or is used alone (a check box; alone
+  sets `keys.preset` to none, as `--complete` does), and a warning when no key
+  turns tsubame on, commits, or commits a conversion. The reading is the
+  one the engine and the text service do (`RomajiTable::from_user_tsv` in
+  the core, `Keymap::overlaid` in `tsubame-frontend`), so the window and
+  the command line say the same; the reasons are shown in Japanese, from
+  the key table's typed reasons (`keymap::Why`) and, for the romaji table,
+  worked out again in the reader's order and tested against the core's
+  messages. Using a table sends its text to the host (`romaji.table`,
+  `keys.table`), which checks it again. 書き出し writes the table in use in
+  the system's save dialog (the built-in romaji table when the user has
+  none), UTF-8 with line feeds, `romantable.txt` and `keymap.txt` by
+  default, as Google Japanese Input exports them. 標準に戻す, after a
+  confirmation, empties the user's table; for the key table it also puts
+  the preset back, as `tsubame keys reset` does. Editing single rules or
+  key lines in the window, as Google Japanese Input's editors do, is not
+  built.
 
 One window of a kind: asking for the settings or the dictionary tool while
 one is open brings that one forward (a named mutex, and the window's
@@ -1610,16 +1655,18 @@ in a way that assumes they will not come:
   or sandboxed text service needs no access to the user's files; today
   they are the key table's preset and the user's own table, the input
   method (romaji or kana), and private mode
-  ([user-data.md](user-data.md#settings)). The settings window changes the
-  preset and private mode
-  ([The settings program](#the-settings-program)); the user's own table
-  and the input method are changed with the command-line tool, and the
-  input method with Alt+ImeOn too. Other choices a setting should cover
+  ([user-data.md](user-data.md#settings)). The settings window changes
+  all of them ([The settings program](#the-settings-program)), as the
+  command-line tool does, and the input method changes with Alt+ImeOn
+  too. Other choices a setting should cover
   are written down where they are made (the starting mode, the space bar's
   full-width space). Apart from the welcome's mark, the DLL reads no
   per-user value of its own.
 * **Editors for the key table and the romaji table** in the settings
-  window; today they are files imported with the command-line tool.
+  window, as Google Japanese Input has: a list of rules or key lines to
+  change one by one. Today the window reads a whole table from a file
+  (describing it first), writes the one in use to a file and goes back to
+  the built-in one ([The windows](#the-windows)).
 * **An installer with a user interface**, and an updater that does not need
   the network from inside the product. Today: two PowerShell scripts.
 * **Code signing.** Without it Smart App Control and some applications will
@@ -1911,8 +1958,11 @@ look at it, both written by the same AI model as the windows.
   start ends without a window); the settings (the language model's state
   is shown, the learning box agrees with the host, the private mode box
   switches the host's private mode on and off, so does the live conversion
-  box with the host's `live` on a tab not shown, the key preset list shows
-  the host's preset and choosing another changes it, then back; each tab,
+  box with the host's `live` on a tab not shown, the key preset list and
+  the input method list show the host's value and choosing another changes
+  it, then back; the suggestion count likewise, the settings under the
+  suggestion switch are greyed out exactly while it is off, and the input
+  history's line says what the host counts; each tab,
   chosen as a click chooses it, shows its own groups and no others; and
   Ctrl+Tab, pressed as keys when the window is in the foreground, moves to
   the next tab, which the log says was skipped otherwise); word
@@ -1921,7 +1971,16 @@ look at it, both written by the same AI model as the windows.
   the word to the host's user dictionary); the dictionary tool (as many
   rows as the host has entries; searching narrows them); the import of a
   made-up Microsoft IME export in UTF-16 (the window describes it, the
-  import runs, the words are in the host). For each window it asks UI
+  import runs, the words are in the host); the romaji table window with a
+  made-up table (it describes the rules, the line left out and the rule
+  with a capital; using it changes the host's table and the line of what
+  is in use; a table with a line the reader refuses says why and cannot be
+  used); the key table window with a made-up table (the lines used and the
+  one left out; used alone, the host's preset becomes none); in both, the
+  file's path shown whole or, too long for its line, shortened in the
+  middle with its name kept (`romaji/path`, `keys/path`; the program does
+  that itself, since Windows' path ellipsis cut off the end of a path only
+  a little too long). For each window it asks UI
   Automation what the controls are and what they are called, through the
   COM interface that screen readers use (`IUIAutomation`; the .NET client
   has proxies of its own for Win32 controls, which called every control a

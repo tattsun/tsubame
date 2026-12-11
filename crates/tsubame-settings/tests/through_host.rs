@@ -5,16 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use tsubame_core::RomajiTable;
 use tsubame_core::{DictionarySource, MozcSource, UserEntry, build_to_file};
+use tsubame_frontend::keymap::Preset;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
 use tsubame_ipc::proto::{EngineState, Want};
-use tsubame_ipc::settings::{KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE};
+use tsubame_ipc::settings::{
+    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
+    ROMAJI_TABLE, SUGGEST_COUNT, SUGGEST_HISTORY, SUGGEST_SHOW,
+};
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
 use tsubame_settings::host::{HostError, UserDataHost, connect};
 use tsubame_settings::import::Import;
 use tsubame_settings::settings::{Action, Choice, Count, Item, Settings, Toggle};
+use tsubame_settings::table::{self, ExportError, InUse, Preview, Report, Table};
 use tsubame_settings::word::{Registered, WordForm};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -216,6 +222,187 @@ fn live_conversion_is_switched_on_and_its_settings_chosen() {
     assert!(!typist.live_status().unwrap().enabled);
 }
 
+/// The input method and the suggestion settings, as `tsubame settings set`
+/// changes them: another connection sees them. The input history is
+/// counted, and forgotten.
+#[test]
+fn the_input_method_and_the_suggestions_are_chosen_and_the_history_forgotten() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let value = |name: &str| typist.setting(name).unwrap().value;
+    let index =
+        |choice: Choice, value: &str| choice.values().iter().position(|v| *v == value).unwrap();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+
+    // Romaji input first; kana input is the host's setting once chosen.
+    assert_eq!(settings.choice(Choice::InputMethod), Some(0));
+    assert_eq!(Choice::InputMethod.values()[0], "romaji");
+    assert!(settings.enabled(Item::Choice(Choice::InputMethod)));
+    let kana = index(Choice::InputMethod, "kana");
+    settings.choose(&host, Choice::InputMethod, kana).unwrap();
+    assert_eq!(settings.choice(Choice::InputMethod), Some(kana));
+    assert_eq!(value(INPUT_METHOD), "kana");
+    settings.choose(&host, Choice::InputMethod, 0).unwrap();
+    assert_eq!(value(INPUT_METHOD), "romaji");
+
+    // The suggestions' defaults: on, five, from the first kana, from both
+    // sources.
+    assert_eq!(settings.toggle(Toggle::Suggest), Some(true));
+    assert_eq!(
+        settings.choice(Choice::SuggestCount),
+        Some(index(Choice::SuggestCount, "5"))
+    );
+    assert_eq!(settings.choice(Choice::SuggestMinChars), Some(0));
+    assert_eq!(settings.toggle(Toggle::SuggestHistory), Some(true));
+    assert_eq!(settings.toggle(Toggle::SuggestDictionary), Some(true));
+    let count = Item::Choice(Choice::SuggestCount);
+    let history = Item::Toggle(Toggle::SuggestHistory);
+    assert!(settings.enabled(count) && settings.enabled(history));
+
+    // Off, what is suggested cannot be chosen; the history can still be
+    // forgotten.
+    settings.set(&host, Toggle::Suggest, false).unwrap();
+    assert_eq!(value(SUGGEST_SHOW), "off");
+    assert!(!settings.enabled(count) && !settings.enabled(history));
+    assert!(settings.enabled(Item::Action(Action::ClearHistory)));
+    settings.set(&host, Toggle::Suggest, true).unwrap();
+    assert_eq!(value(SUGGEST_SHOW), "on");
+
+    let nine = index(Choice::SuggestCount, "9");
+    settings.choose(&host, Choice::SuggestCount, nine).unwrap();
+    assert_eq!(value(SUGGEST_COUNT), "9");
+    settings.set(&host, Toggle::SuggestHistory, false).unwrap();
+    assert_eq!(value(SUGGEST_HISTORY), "off");
+    settings.set(&host, Toggle::SuggestHistory, true).unwrap();
+
+    // What is committed goes into the history, which is counted, never
+    // read; clearing it, after asking, empties it.
+    assert_eq!(settings.count(Count::History), Some(0));
+    let composition = typist.set_reading("かんじ", Want::top(8)).unwrap();
+    typist.commit(&composition.candidates[0].text).unwrap();
+    settings.refresh(&host);
+    assert!(settings.count(Count::History).unwrap() > 0);
+    assert!(Settings::confirmation(Action::ClearHistory).is_some());
+    settings.run(&host, Action::ClearHistory).unwrap();
+    assert_eq!(settings.count(Count::History), Some(0));
+    assert_eq!(typist.suggestion_status().unwrap().history, 0);
+}
+
+/// The romaji table: what is in use, a file described before it is used,
+/// used, written to a file and read back, refused by the host when it
+/// could hang a key, and the built-in table again.
+#[test]
+fn a_romaji_table_is_described_used_written_and_reset() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let builtin = RomajiTable::default_table();
+    assert_eq!(
+        table::in_use(&host, Table::Romaji),
+        Ok(InUse::BuiltInRomaji {
+            rules: builtin.len()
+        })
+    );
+    // With none of the user's, the built-in one is written.
+    assert_eq!(
+        table::export_text(&host, Table::Romaji),
+        Ok(builtin.to_user_tsv())
+    );
+
+    let text = "zq\tねこ\nka\tカ\nno tab here\n";
+    let preview = Preview::romaji(text.to_string());
+    assert!(preview.usable());
+    let Report::Romaji(report) = preview.report() else {
+        panic!("a romaji report")
+    };
+    assert_eq!((report.rules, report.skipped), (2, 1));
+    // Nothing is changed until it is used.
+    assert_eq!(typist.setting(ROMAJI_TABLE).unwrap().value, "");
+    preview.apply(&host).unwrap();
+    assert_eq!(typist.setting(ROMAJI_TABLE).unwrap().value, text);
+    assert_eq!(
+        table::in_use(&host, Table::Romaji),
+        Ok(InUse::OwnRomaji { rules: 2 })
+    );
+    assert_eq!(
+        typist.input("zqka", Want::top(1)).unwrap().reading,
+        "ねこカ"
+    );
+    typist.cancel().unwrap();
+
+    let file = rig.dir.join("romantable.txt");
+    assert_eq!(table::export(&host, Table::Romaji, &file), Ok(3));
+    assert_eq!(table::read(&file, Table::Romaji).as_deref(), Ok(text));
+
+    // A table that could hang a key is not sent; and if it were, the host
+    // would refuse it. The table in use stays.
+    let hanging = "ka\tか\nn\tん\tnn\n";
+    let refused = Preview::romaji(hanging.to_string());
+    assert!(!refused.usable());
+    assert_eq!(refused.apply(&host), Err(HostError::Refused));
+    assert_eq!(
+        UserDataHost::set_setting(&host, ROMAJI_TABLE, hanging),
+        Err(HostError::Refused)
+    );
+    assert_eq!(typist.setting(ROMAJI_TABLE).unwrap().value, text);
+
+    table::reset(&host, Table::Romaji).unwrap();
+    assert_eq!(typist.setting(ROMAJI_TABLE).unwrap().value, "");
+    assert_eq!(typist.input("ka", Want::top(1)).unwrap().reading, "か");
+}
+
+/// The user's key table: laid over the preset chosen, or used alone (the
+/// preset becomes `none`), written to a file, and reset with the preset,
+/// as `tsubame keys reset` does.
+#[test]
+fn a_key_table_is_laid_over_the_preset_or_used_alone() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let value = |name: &str| typist.setting(name).unwrap().value;
+    assert_eq!(
+        table::in_use(&host, Table::Keys),
+        Ok(InUse::Keys {
+            preset: Preset::MsIme,
+            lines: 0
+        })
+    );
+    assert_eq!(
+        table::export_text(&host, Table::Keys),
+        Err(ExportError::Nothing)
+    );
+
+    host.set_setting(KEYS_PRESET, "atok").unwrap();
+    let text = "status\tkey\tcommand\nComposition\tCtrl k\tCommit\nComposition\tCtrl j\tFlyAway\n";
+    let over = Preview::keys(text.to_string(), Preset::Atok, false);
+    let Report::Keys(report) = over.report() else {
+        panic!("a key report")
+    };
+    assert_eq!((report.own, report.left_out.len()), (1, 1));
+    over.apply(&host).unwrap();
+    assert_eq!(value(KEYS_TABLE), text);
+    assert_eq!(value(KEYS_PRESET), "atok");
+    assert_eq!(
+        table::in_use(&host, Table::Keys),
+        Ok(InUse::Keys {
+            preset: Preset::Atok,
+            lines: 3
+        })
+    );
+    assert_eq!(table::export_text(&host, Table::Keys).as_deref(), Ok(text));
+
+    Preview::keys(text.to_string(), Preset::Atok, true)
+        .apply(&host)
+        .unwrap();
+    assert_eq!(value(KEYS_PRESET), "none");
+
+    table::reset(&host, Table::Keys).unwrap();
+    assert_eq!(value(KEYS_TABLE), "");
+    assert_eq!(value(KEYS_PRESET), "ms-ime");
+}
+
 #[test]
 fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     let rig = Rig::with_user_data(false);
@@ -232,6 +419,14 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     )));
     assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
     assert!(!settings.enabled(tsubame_settings::settings::Item::Choice(Choice::KeyPreset)));
+    // Nor are the tables, nor the input history, which it does not keep.
+    assert!(!settings.enabled(Item::Action(Action::RomajiTable)));
+    assert!(!settings.enabled(Item::Action(Action::ClearHistory)));
+    assert_eq!(settings.count(Count::History), None);
+    assert_eq!(
+        Preview::romaji("ka\tか\n".to_string()).apply(&host),
+        Err(HostError::NoUserData)
+    );
     assert_eq!(
         settings.set(&host, Toggle::PrivateMode, true),
         Err(HostError::NoUserData)

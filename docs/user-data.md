@@ -302,8 +302,10 @@ with garbage, through the running host. The history is tested two ways:
 The settings are kept by the host with the rest of the user's data, read
 by the text service over the protocol (`GET_SETTING`, version 5 of
 [the protocol](ipc-protocol.md)) and changed with the command-line tool or,
-on Windows, in the settings window (the key preset and private mode; the
-user's own key table only on the command line).
+on Windows, in the settings window: all of them but `live.policy`, the
+tables read from and written to files (the settings window's ローマ字テーブル
+and 自分のキー設定 windows describe a file before it is used, as `--dry-run`
+does below).
 
 | Name | Values | Default | What it does |
 | --- | --- | --- | --- |
@@ -340,7 +342,7 @@ tsubame romaji export                 # the table in use (the built-in one if th
 tsubame romaji reset                  # back to the built-in table
 ```
 
-`keys import` lists the lines it leaves out and why (a command tsubame does
+`keys import` (and the settings window, in Japanese) lists the lines it leaves out and why (a command tsubame does
 not have, such as `ConvertWithoutHistory`; a stage it does not have,
 `ZeroQuerySuggestion`), and warns when the result has no key that switches Japanese
 input on or none that commits. A change reaches an application that is
@@ -353,10 +355,11 @@ next gets the focus.
 The `romaji.table` setting is a whole table, as in Google Japanese Input,
 whose romaji table editor exports and imports the same format: one rule per
 line, `input<TAB>output[<TAB>next input]`, UTF-8 (or UTF-16 with a byte
-order mark, which `tsubame romaji import` turns into UTF-8), no header and
-no comments. `ka<TAB>か` is a rule; `kk<TAB>っ<TAB>k` types っ and puts `k`
-back to be typed again. `tsubame romaji export` prints the table in use in
-the same format, the built-in one if the user has none, to start from.
+order mark, which `tsubame romaji import` and the settings window turn into
+UTF-8), no header and no comments. `ka<TAB>か` is a rule; `kk<TAB>っ<TAB>k`
+types っ and puts `k` back to be typed again. `tsubame romaji export` prints
+the table in use in the same format, the built-in one if the user has none,
+to start from; the settings window's 書き出し writes the same to a file.
 
 As Google Japanese Input does (its source,
 `gui/config_dialog/roman_table_editor.cc`), an empty line, a line without

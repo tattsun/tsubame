@@ -15,6 +15,7 @@ mod dialog;
 mod dictionary;
 mod import;
 mod settings;
+mod table;
 mod theme;
 mod welcome;
 mod word;
@@ -31,16 +32,18 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::transport::{Endpoint, spawn_host};
 use tsubame_settings::host::{HostError, connect};
-use tsubame_settings::text::{Lang, T};
+use tsubame_settings::table::Table;
+use tsubame_settings::text::{self, Lang, T};
 use tsubame_settings::word::WordForm;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT, SIZE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
     CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
     DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD,
-    FillRect, GdiFlush, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    FillRect, GdiFlush, GetDC, GetTextExtentPoint32W, HGDIOBJ, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
@@ -67,7 +70,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, FindWindowW, GetClientRect, GetDlgItem,
     GetLastActivePopup, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, SM_CXICON, SM_CXSMICON, SW_RESTORE,
-    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WM_SETICON,
+    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WM_GETFONT, WM_SETICON,
 };
 
 use self::dialog::Metrics;
@@ -77,9 +80,14 @@ use self::theme::Theme;
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Settings,
-    Word { selection_on_stdin: bool },
+    Word {
+        selection_on_stdin: bool,
+    },
     Dictionary,
     Import(Option<PathBuf>),
+    /// The window of the romaji table or of the user's key table, with a
+    /// file to read at once.
+    Table(Table, Option<PathBuf>),
     Welcome,
 }
 
@@ -107,6 +115,8 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
         },
         Some("dictionary") => Command::Dictionary,
         Some("import") => Command::Import(words.get(1).map(PathBuf::from)),
+        Some("romaji") => Command::Table(Table::Romaji, words.get(1).map(PathBuf::from)),
+        Some("keys") => Command::Table(Table::Keys, words.get(1).map(PathBuf::from)),
         Some("first-run") => Command::Welcome,
         _ => Command::Settings,
     };
@@ -145,6 +155,7 @@ pub fn main() -> i32 {
         }
         Command::Dictionary => dictionary::show(&ui, null_mut()),
         Command::Import(file) => import::show(&ui, null_mut(), file.as_deref()),
+        Command::Table(which, file) => table::show(&ui, null_mut(), which, file.as_deref()),
         Command::Welcome => welcome::show(&ui),
     }
     0
@@ -388,6 +399,46 @@ pub fn set_text(dialog: HWND, id: u16, text: &str) {
     let text = wide(text);
     // SAFETY: NUL-terminated string.
     unsafe { SetWindowTextW(item(dialog, id), text.as_ptr()) };
+}
+
+/// Puts a file's path in a one-line label, shortened in the middle to the
+/// label's width in the label's font ([`text::shorten_path`]), with room
+/// for a character to spare. Called again when the dialog is rescaled.
+pub fn set_path(dialog: HWND, id: u16, path: &Path) {
+    let control = item(dialog, id);
+    let full = path.display().to_string();
+    let mut rect = RECT::default();
+    // SAFETY: plain GDI on the label's own DC, released before returning;
+    // its font is selected in and out again; every string passed has its
+    // length given.
+    let shown = unsafe {
+        GetClientRect(control, &mut rect);
+        let dc = GetDC(control);
+        if dc.is_null() {
+            full
+        } else {
+            let font = SendMessageW(control, WM_GETFONT, 0, 0) as HGDIOBJ;
+            let old = if font.is_null() {
+                null_mut()
+            } else {
+                SelectObject(dc, font)
+            };
+            let extent = |text: &str| {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let mut size = SIZE::default();
+                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+                size.cx
+            };
+            let room = (rect.right - rect.left) - extent("W");
+            let shown = text::shorten_path(&full, |candidate| extent(candidate) <= room);
+            if !old.is_null() {
+                SelectObject(dc, old);
+            }
+            ReleaseDC(control, dc);
+            shown
+        }
+    };
+    set_text(dialog, id, &shown);
 }
 
 pub fn enable(dialog: HWND, id: u16, on: bool) {
@@ -707,5 +758,10 @@ mod tests {
             Command::Import(Some(PathBuf::from("C:\\x.txt")))
         );
         assert_eq!(parse(&args(&["first-run"])).0, Command::Welcome);
+        assert_eq!(
+            parse(&args(&["romaji", "C:\\romantable.txt"])).0,
+            Command::Table(Table::Romaji, Some(PathBuf::from("C:\\romantable.txt")))
+        );
+        assert_eq!(parse(&args(&["keys"])).0, Command::Table(Table::Keys, None));
     }
 }

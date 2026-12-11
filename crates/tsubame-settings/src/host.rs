@@ -118,6 +118,17 @@ pub trait UserDataHost {
     /// is the default. [`HostError::NoUserData`] from a host that keeps no
     /// user data, which changes none.
     fn set_setting(&self, name: &str, value: &str) -> Result<(), HostError>;
+    /// How many entries the input history has (`SUGGESTION_STATUS`): a
+    /// count, never what is in it. [`HostError::TooOld`] from a host
+    /// before protocol version 6, which has no history; the default says
+    /// the same.
+    fn history(&self) -> Result<u32, HostError> {
+        Err(HostError::TooOld)
+    }
+    /// Forgets the whole input history (`CLEAR_HISTORY`).
+    fn clear_history(&self) -> Result<(), HostError> {
+        Err(HostError::TooOld)
+    }
 }
 
 /// Connects to the user's engine host (or the one of `endpoint`), with
@@ -209,5 +220,23 @@ impl UserDataHost for Client {
             return Err(HostError::TooOld);
         }
         Ok(Client::set_setting(self, name, value)?)
+    }
+
+    fn history(&self) -> Result<u32, HostError> {
+        if self.protocol_version() < 6 {
+            return Err(HostError::TooOld);
+        }
+        let status = self.suggestion_status()?;
+        if !status.stored {
+            return Err(HostError::NoUserData);
+        }
+        Ok(status.history)
+    }
+
+    fn clear_history(&self) -> Result<(), HostError> {
+        if self.protocol_version() < 6 {
+            return Err(HostError::TooOld);
+        }
+        Ok(Client::clear_history(self)?)
     }
 }

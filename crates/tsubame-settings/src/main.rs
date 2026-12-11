@@ -9,6 +9,9 @@
 //!                                       on a pipe, never on the command line
 //! tsubame-settings dictionary           the dictionary tool
 //! tsubame-settings import [FILE]        the import window
+//! tsubame-settings romaji [FILE]        the romaji table: what is in use,
+//!                                       FILE described before it is used
+//! tsubame-settings keys [FILE]          the user's own key table, the same
 //! tsubame-settings first-run            the welcome: offers the import once
 //! ```
 //!
