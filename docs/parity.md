@@ -227,8 +227,8 @@ after the search) and were built as one.
 | Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A9; R4 |
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A7; R4 |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R4 |
-| Import from Microsoft IME | ✅ its own text format (sec.: Shift-JIS or UTF-16) | ✅ the text format, and directly from the installed IME at first run | ❌ not mentioned | ◐ UTF-8 and UTF-16 files are read and `!` comments skipped; Shift-JIS is not read; Microsoft's part-of-speech names become nouns. Never tried with a real export | **P1** | m4, m6; Z `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
-| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
+| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ command line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code page 932, checked against Windows in CI) and UTF-8; the header recognised; Microsoft's part-of-speech names given Google's as Mozc maps them, the rest reported and treated as nouns. No window yet. **Never tried with a real export** | **P1** | m4, m10; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
+| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
 | Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m6; Z `gui/dictionary_tool/dictionary_tool.cc`; A7; R4 |
 | Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A1 |
 | Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M1; G1 (166765); A1 |
@@ -260,8 +260,8 @@ dictionary has to come along in one step.
 |---|---|---|---|---|---|
 | Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R2, R3 |
 | 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R2 |
-| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ❌ the category is not claimed, so Windows does not load tsubame there. What the user gets instead has not been observed | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
-| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ❌ direct input | P2 | Z `base/win32/win_sandbox.cc`; R6 |
+| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion and the user's key table, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else, until its inference process runs in an AppContainer of its own (TSU-31); and live conversion is off there whatever the setting says. Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
+| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ the same second pipe, under the same rules; automation typed through it at low integrity on the CI runner, nobody in a real sandboxed program | P2 | Z `base/win32/win_sandbox.cc`; R6 |
 | Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M21, M10; Z `base/run_level.cc`; R2, R4 |
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
 | Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M14; Z `win32/tip/tip_ui_element_delegate.h`; R2 |
@@ -288,7 +288,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 6), switched on by a setting; the Windows frontend does not use it yet | A5; R1, R10 |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 6), switched on by a setting; the Windows frontend does not use it yet. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A5; R1, R10 |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ | | A18 |
@@ -335,10 +335,10 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 |---|---|---|---|
 | Use the Text Services Framework. Input methods built on IMM32 are blocked. | required | ✅ | P1 (2026-10-02) |
 | "Must be digitally signed"; an input method that does not meet the requirements "is blocked from running". The TSF documentation says providers "should" sign. | required | ❌ unsigned. The unsigned build does load in ordinary and elevated processes on the CI runner, so the block is not universal; where it applies was not established | P2 (2026-10-02), P6 (2025-03-11); R2 |
-| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | relevant to the sandbox decision below | P1, P2 |
+| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | tsubame's way out of AppContainers is a pipe whose access list names application packages, as Mozc's is; nothing is circumvented, but whether Defender agrees is not known | P1, P2 |
 | Categories to register: keyboard; display attribute provider (if it supplies attributes); *immersive support* (Store applications); *systray support* (otherwise the taskbar shows the language abbreviation instead of the input method's icon); *UI element enabled* (UI-less mode); *secure mode* (secure desktop); *COM-less*; *input mode compartment*. | each declares a capability | registers keyboard, display attribute provider and COM-less. Mozc registers all but secure mode; Microsoft's sample registers all eight | P1, P3 (2025-03-13), P4 (2025-07-02), P17; Z `win32/base/tsf_registrar.cc`; R8 `tsubame-tsf/src/register.rs` |
-| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | not claimed | P3 |
-| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅. The engine host cannot be reached from a container. Mozc's shipped practice is a pipe that admits application packages; Microsoft's page neither describes nor forbids that | P1; Z `base/win32/win_sandbox.cc`; R6 |
+| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | claimed since TSU-15 | P3 |
+| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅ (the installer checks the DLLs' access list). The engine host is reached from a container through a pipe that admits application packages, Mozc's shipped practice; Microsoft's page neither describes nor forbids that | P1; Z `base/win32/win_sandbox.cc`; R6 |
 | Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ❌ no icon | P1, P18 (2024-02-22) |
 | The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P1; R2, R8 `tsubame-tsf/src/window.rs` |
 | Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P1 |
@@ -431,8 +431,8 @@ Ranked by how much each item stands between a Microsoft IME or Google
 Japanese Input user and switching, and by what has to exist first. Items
 marked *decision* need a choice by the owner before work can start.
 (State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, item 7
-is built and waits for review, and for item 11 the owner has decided that
-sandboxed applications must be supported.)
+is built and waits for review, and item 11 is built except the candidate
+window and has not been tried on a real machine.)
 
 1. **A person uses the Windows build in real applications** and works
    through the list in [windows-testing.md](windows-testing.md). Everything
@@ -483,24 +483,34 @@ sandboxed applications must be supported.)
    candidates; the rows of §4 that are still ❌.
 9. **Settings screen and dictionary windows**, opened from the indicator's
    menu: options, adding a word, the dictionary tool, learning on/off/clear,
-   private mode; and import of a Microsoft IME export (Shift-JIS, its
-   part-of-speech names), offered at first run. *Depends on:* items 2 and 4;
-   which UI toolkit a project with four dependencies will accept
-   (*decision*).
+   private mode; and import of a Microsoft IME export, offered at first run.
+   Reading Microsoft IME's export (Shift-JIS, UTF-16, its part-of-speech
+   names) is done, on the command line, and so is a model of the windows
+   with no user interface in it; the windows are next. *Depends on:* items
+   2 and 4; which UI toolkit a project with four dependencies will accept
+   (*decision*; plain Win32 for now).
 10. **Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
     an update mechanism as a separate program. *Depends on:* a signing
     identity (*decision*: Microsoft's service takes organisations in Japan,
     not individuals) and an update policy that fits "no network code"
     (*decision*).
-11. **Store applications and the Start menu.** Claim *immersive support*,
-    give sandboxed applications a way to reach an engine, and rebuild the
-    candidate window as an owned window that follows the light-dismiss
-    rules. *Depends on:* the choice among the options in
-    [windows-frontend.md](windows-frontend.md#sandboxed-applications)
-    (*decision*; this document adds that Mozc ships the equivalent of
-    option B and Microsoft's own IME works there); item 10, because
-    unsigned code is the first thing such environments refuse.
+11. **Store applications and the Start menu.** Done in TSU-15: *immersive
+    support* claimed, a second, untrusted way into the user's host for
+    sandboxed processes (option B, as Mozc ships it, with the connections
+    marked untrusted; see
+    [ipc-security.md](ipc-security.md#sandboxed-processes)), tested by
+    automation in an AppContainer and at low integrity. **Not the same
+    conversions yet:** the language model does not check conversions in
+    sandboxed applications, because its inference process would be the
+    way out of the sandbox until it runs in an AppContainer itself
+    (TSU-31, which unblocks it). Left: try it in
+    real Store applications, the Start menu and Settings (item 1), and
+    rebuild the candidate window as an owned window that follows the
+    light-dismiss rules, or support UI-less mode, as those environments
+    need. Item 10 (signing) is not required by Microsoft's current page
+    for loading there; processes that load only Microsoft-signed code
+    refuse tsubame either way.
 12. **Candidate window to Microsoft's requirements:** the UI Automation
     convention for screen readers, UI-less mode for games, mouse clicks,
     dark mode. *Depends on:* the window rebuilt in item 11.
@@ -619,6 +629,7 @@ on 2026-12-10. Secondary sources are in lower case.
 | m7 | Fujitsu support FAQ ([postal codes](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=9507-8134), [prediction](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=6811-3704), [the input mode icon](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4907-4473)) | 2024; the icon page 2022-09-27 |
 | m8 | PC Watch: [Microsoft IME keys](https://pc.watch.impress.co.jp/docs/column/tukaikonashijuku/1009039.html) (the IME before 2020) | 2016-07-09 |
 | m9 | 窓の杜: [reconversion with Windows key + /](https://forest.watch.impress.co.jp/docs/shseri/usefulkeys/2074743.html): with nothing selected Microsoft IME reconverts the phrase at the cursor, Google Japanese Input does nothing | read 2026-12-10 |
+| m10 | maywork.net, a personal blog: [registering words in the Windows 10 IME](https://maywork.net/computer/windows10-ime-add-word/) (the export dialog's "Unicode" box: UTF-16LE when ticked, Shift-JIS when not) | 2023-09-12 |
 
 ### Google Japanese Input and Mozc
 

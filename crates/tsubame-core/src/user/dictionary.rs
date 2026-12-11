@@ -67,6 +67,11 @@ pub enum EntryError {
     ControlCharacter,
     /// The dictionary already holds [`MAX_ENTRIES`] entries.
     Full,
+    /// The reading starts with `#` or `!`. The file format reads a line
+    /// that starts so as a comment, so the entry would be lost the next
+    /// time the file is read. (Typing never produces such a reading: in
+    /// Japanese input those keys give `＃` and `！`.)
+    CommentMarker,
 }
 
 impl fmt::Display for EntryError {
@@ -76,6 +81,7 @@ impl fmt::Display for EntryError {
             EntryError::TooLong => "a field is too long",
             EntryError::ControlCharacter => "a field contains a control character",
             EntryError::Full => "the user dictionary is full",
+            EntryError::CommentMarker => "the reading must not start with # or !",
         })
     }
 }
@@ -120,6 +126,9 @@ impl UserEntry {
         let fields = [&self.reading, &self.word, &self.pos, &self.comment];
         if fields.iter().any(|f| f.chars().any(char::is_control)) {
             return Err(EntryError::ControlCharacter);
+        }
+        if self.reading.starts_with(['#', '!']) {
+            return Err(EntryError::CommentMarker);
         }
         Ok(())
     }
@@ -338,8 +347,10 @@ pub fn parse_entries(text: &str) -> (Vec<UserEntry>, Vec<usize>) {
     (entries, invalid)
 }
 
-/// Writes entries in the format [`parse_line`] reads.
-pub(crate) fn format_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
+/// Writes entries in the format [`parse_entries`] reads, which is also the
+/// one Google Japanese Input imports, with a header line that is a comment
+/// to both.
+pub fn format_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
     let mut out = String::from(HEADER);
     out.push('\n');
     for entry in entries {
@@ -451,6 +462,16 @@ mod tests {
             UserEntry::new("あ", "a", &"名".repeat(30)),
             Err(EntryError::TooLong)
         );
+        // A reading that the file would read back as a comment.
+        assert_eq!(
+            UserEntry::new(" #たぐ", "a", ""),
+            Err(EntryError::CommentMarker)
+        );
+        assert_eq!(
+            UserEntry::new("!!", "a", ""),
+            Err(EntryError::CommentMarker)
+        );
+        assert!(UserEntry::new("＃たぐ", "#tag", "").is_ok());
         // Contents never reach a debug print.
         let printed = format!("{entry:?}");
         assert!(

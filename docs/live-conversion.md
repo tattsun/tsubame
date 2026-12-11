@@ -1243,7 +1243,12 @@ in short:
   live preset calm`, `tsubame live enter twice` and `tsubame live policy
   calm,pause=500` change them ([user-data.md](user-data.md#live-conversion)),
   as `tsubame settings set` does. The host reads them when a composition
-  starts; a host without user data has them at their defaults. Off,
+  starts; a host without user data has them at their defaults. A
+  sandboxed application has no live conversion whatever they say: the
+  requests are refused there, because the policy's timer and pushes run on
+  one thread shared by every connection and outside a sandboxed
+  connection's time budget
+  ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)). Off,
   nothing changes for anybody: the frontends keep converting on Space with
   the requests they used before, and the tests of that path are unchanged.
 * **The keystroke path.** The policy runs on the key's own request, before

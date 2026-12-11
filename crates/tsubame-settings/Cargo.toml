@@ -1,0 +1,27 @@
+[package]
+name = "tsubame-settings"
+description = "What tsubame's settings window, word registration and dictionary tool show and do: a model without windows, tested on every platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not on crates.io yet; the API is still moving.
+publish = false
+
+# The model has no user interface and no operating-system calls: the
+# windows that show it (on Windows, plain Win32 windows in a program of its
+# own) are a thin layer over it, so that a different toolkit, or another
+# platform, replaces only that layer. Everything it changes, it changes
+# through the engine host, as the command-line tool does.
+
+[dependencies]
+tsubame-core = { path = "../tsubame-core" }
+tsubame-ipc = { path = "../tsubame-ipc" }
+
+[dev-dependencies]
+# The tests work through a real engine host running inside the test process.
+tsubame-host = { path = "../tsubame-host" }
+
+[lints]
+workspace = true
