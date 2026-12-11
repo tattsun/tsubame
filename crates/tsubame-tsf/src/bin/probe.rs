@@ -28,6 +28,8 @@
 //! ```text
 //! tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>]
 //!                       [--integrity medium]
+//! tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>]
+//!                       [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! ```
 //!
@@ -35,6 +37,18 @@
 //! an ordinary program runs, and report that run's result. CI needs it: the
 //! runner's account is elevated, and an elevated program uses a different
 //! host and pipe than the programs people type in.
+//!
+//! `sandboxed` checks what a sandboxed application gets. As an ordinary
+//! program it adds a made-up word to the user dictionary and teaches the
+//! user's host one lesson, then starts itself in a sandbox: in an
+//! AppContainer of its own (as Store applications run) or at low integrity
+//! (as some browsers' sandboxes run). In there it talks to the host
+//! through the sandboxed endpoint (the word and the lesson must be there; a
+//! commit must teach nothing; every request that reads or changes the
+//! user's data must be refused) and types through the text service. Back
+//! outside it checks that the user's data is as it left it, then takes the
+//! word and the lesson back. The AppContainer needs the probe to be
+//! installed (in `%ProgramFiles%`, which AppContainers can read).
 
 #[cfg(not(windows))]
 fn main() {
@@ -59,11 +73,11 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use tsubame_frontend::InputMode;
-    use tsubame_ipc::client::{Client, ClientOptions};
+    use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
-    use tsubame_ipc::proto::{EngineState, UserDataStatus};
+    use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
     use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
-    use tsubame_ipc::transport::{Endpoint, spawn_host};
+    use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
@@ -76,7 +90,7 @@ mod probe {
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
     use tsubame_tsf::modes;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_WINDOW,
@@ -86,20 +100,25 @@ mod probe {
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
-        DuplicateTokenEx, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-        GetTokenInformation, PSID, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
-        TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
-        TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+        DuplicateTokenEx, FreeSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+        GetTokenInformation, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+        SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+        TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+        TokenIsAppContainer, TokenPrimary,
     };
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::{
-        GetModuleHandleW, GetProcAddress, LoadLibraryW,
+        GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        LoadLibraryW,
     };
     use windows_sys::Win32::System::Threading::{
-        AttachThreadInput, CreateProcessAsUserW, GetCurrentProcess, GetCurrentThreadId,
-        GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+        AttachThreadInput, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess,
+        INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+        OpenProcessToken, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
         PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-        STARTUPINFOW, WaitForSingleObject,
+        STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject,
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -3417,23 +3436,14 @@ mod probe {
         }
     }
 
-    /// Starts this program again with the same arguments, as a process of
-    /// medium integrity (what a program started from the Start menu is),
-    /// lets it write to the same output, and returns its exit code.
-    fn run_at_medium_integrity(arguments: &[String]) -> i32 {
-        let Ok(exe) = std::env::current_exe() else {
-            return 2;
-        };
-        let mut command = format!("\"{}\" run --integrity is-medium", exe.display());
-        for argument in arguments {
-            // Paths may contain spaces; nothing here contains a quote.
-            command.push_str(&format!(" \"{argument}\""));
-        }
-        let mut command = wide(&command);
+    /// A primary token like this process's, at the integrity level whose
+    /// SID is `level` (`S-1-16-8192` medium, `S-1-16-4096` low). The caller
+    /// closes it.
+    fn lowered_token(level: &str) -> Result<HANDLE, String> {
         // SAFETY: every pointer passed points to a live local of the right
-        // type; handles are checked before use and closed exactly once; the
-        // SID allocated by ConvertStringSidToSidW is freed after its last
-        // use.
+        // type; handles are checked before use and closed exactly once on
+        // every path that does not return them; the SID allocated by
+        // ConvertStringSidToSidW is freed after its last use.
         unsafe {
             let mut token: HANDLE = null_mut();
             if OpenProcessToken(
@@ -3442,8 +3452,7 @@ mod probe {
                 &mut token,
             ) == 0
             {
-                println!("probe: FAILED  could not open the process token");
-                return 1;
+                return Err("could not open the process token".into());
             }
             let mut copy: HANDLE = null_mut();
             let duplicated = DuplicateTokenEx(
@@ -3456,14 +3465,12 @@ mod probe {
             );
             CloseHandle(token);
             if duplicated == 0 {
-                println!("probe: FAILED  could not duplicate the process token");
-                return 1;
+                return Err("could not duplicate the process token".into());
             }
             let mut sid: PSID = null_mut();
-            // The well-known SID of the medium integrity level.
-            if ConvertStringSidToSidW(wide("S-1-16-8192").as_ptr(), &mut sid) == 0 {
+            if ConvertStringSidToSidW(wide(level).as_ptr(), &mut sid) == 0 {
                 CloseHandle(copy);
-                return 1;
+                return Err(format!("not a SID: {level}"));
             }
             let label = TOKEN_MANDATORY_LABEL {
                 Label: SID_AND_ATTRIBUTES {
@@ -3480,10 +3487,37 @@ mod probe {
             );
             LocalFree(sid);
             if lowered == 0 {
-                println!("probe: FAILED  could not lower the integrity level of the token");
                 CloseHandle(copy);
+                return Err("could not lower the integrity level of the token".into());
+            }
+            Ok(copy)
+        }
+    }
+
+    /// Starts this program again as `<subcommand> --integrity is-medium
+    /// <arguments>`, as a process of medium integrity (what a program
+    /// started from the Start menu is), lets it write to the same output,
+    /// and returns its exit code.
+    fn run_at_medium_integrity(subcommand: &str, arguments: &[String]) -> i32 {
+        let Ok(exe) = std::env::current_exe() else {
+            return 2;
+        };
+        let mut command = format!("\"{}\" {subcommand} --integrity is-medium", exe.display());
+        for argument in arguments {
+            // Paths may contain spaces; nothing here contains a quote.
+            command.push_str(&format!(" \"{argument}\""));
+        }
+        let mut command = wide(&command);
+        let copy = match lowered_token("S-1-16-8192") {
+            Ok(token) => token,
+            Err(reason) => {
+                println!("probe: FAILED  {reason}");
                 return 1;
             }
+        };
+        // SAFETY: every pointer passed points to a live local of the right
+        // type; handles are closed exactly once.
+        unsafe {
             let startup = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
                 ..Default::default()
@@ -3597,7 +3631,8 @@ mod probe {
         }
     }
 
-    fn run(host: Option<PathBuf>, screenshot: Option<PathBuf>, expect_medium: bool) -> i32 {
+    /// Initializes COM for this thread and opens the probe's window.
+    fn new_probe(host: Option<PathBuf>, screenshot: Option<PathBuf>) -> Probe {
         // SAFETY: plain initialization and window creation; every pointer
         // passed is valid for the call.
         let frame = unsafe {
@@ -3632,7 +3667,7 @@ mod probe {
             UpdateWindow(frame);
             frame
         };
-        let mut probe = Probe {
+        Probe {
             frame,
             host,
             screenshot,
@@ -3641,7 +3676,12 @@ mod probe {
             learning_was: None,
             failures: Vec::new(),
             notes: Vec::new(),
-        };
+        }
+    }
+
+    fn run(host: Option<PathBuf>, screenshot: Option<PathBuf>, expect_medium: bool) -> i32 {
+        let mut probe = new_probe(host, screenshot);
+        let frame = probe.frame;
         let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
         // SAFETY: a message to our own control.
         unsafe {
@@ -3896,6 +3936,679 @@ mod probe {
         }
     }
 
+    // -----------------------------------------------------------------
+    // Sandboxed processes
+    // -----------------------------------------------------------------
+
+    /// The reading the orchestrator teaches a spelling for before the
+    /// sandboxed process runs: one with several common conversions.
+    const LESSON_READING: &str = "かんじ";
+    /// A made-up word the orchestrator adds to the user dictionary for the
+    /// sandboxed process to find.
+    const SANDBOX_WORD_READING: &str = "つばめすなば";
+    const SANDBOX_WORD: &str = "燕砂場試験語";
+
+    /// UTF-8 bytes as hexadecimal, so that test text passes through a
+    /// command line as ASCII.
+    fn to_hex(text: &str) -> String {
+        text.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn from_hex(text: &str) -> Option<String> {
+        if !text.len().is_multiple_of(2) || !text.is_ascii() {
+            return None;
+        }
+        let bytes: Option<Vec<u8>> = (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+            .collect();
+        String::from_utf8(bytes?).ok()
+    }
+
+    /// Whether this process runs in an AppContainer.
+    fn is_app_container() -> Option<bool> {
+        // SAFETY: the token handle is checked and closed; `value` is valid
+        // for the four bytes passed.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut value = 0u32;
+            let mut used = 0;
+            let read = GetTokenInformation(
+                token,
+                TokenIsAppContainer,
+                (&raw mut value).cast(),
+                4,
+                &mut used,
+            );
+            CloseHandle(token);
+            (read != 0).then_some(value != 0)
+        }
+    }
+
+    /// The candidates for `reading`, best first.
+    fn conversions(client: &Client, reading: &str, n: u8) -> Vec<String> {
+        let found = client
+            .set_reading(reading, Want::top(n))
+            .map(|composition| {
+                composition
+                    .candidates
+                    .into_iter()
+                    .map(|candidate| candidate.text)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let _ = client.cancel();
+        found
+    }
+
+    /// The `userenv.dll` functions that make and remove AppContainer
+    /// profiles, looked up when needed: the package's import check allows
+    /// only a short list of system DLLs, and only this test tool needs them.
+    struct Userenv {
+        create: unsafe extern "system" fn(
+            *const u16,
+            *const u16,
+            *const u16,
+            *const SID_AND_ATTRIBUTES,
+            u32,
+            *mut PSID,
+        ) -> HRESULT,
+        derive: unsafe extern "system" fn(*const u16, *mut PSID) -> HRESULT,
+        delete: unsafe extern "system" fn(*const u16) -> HRESULT,
+    }
+
+    impl Userenv {
+        fn load() -> Option<Userenv> {
+            // SAFETY: the names are NUL-terminated; the library is loaded
+            // from System32 only and never unloaded; the functions have the
+            // signatures documented for them.
+            unsafe {
+                let module = LoadLibraryExW(
+                    wide("userenv.dll").as_ptr(),
+                    null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
+                if module.is_null() {
+                    return None;
+                }
+                let create = GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast())?;
+                let derive = GetProcAddress(
+                    module,
+                    c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast(),
+                )?;
+                let delete = GetProcAddress(module, c"DeleteAppContainerProfile".as_ptr().cast())?;
+                Some(Userenv {
+                    create: core::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(
+                            *const u16,
+                            *const u16,
+                            *const u16,
+                            *const SID_AND_ATTRIBUTES,
+                            u32,
+                            *mut PSID,
+                        ) -> HRESULT,
+                    >(create),
+                    derive: core::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(*const u16, *mut PSID) -> HRESULT,
+                    >(derive),
+                    delete: core::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(*const u16) -> HRESULT,
+                    >(delete),
+                })
+            }
+        }
+    }
+
+    /// The AppContainer profile the sandboxed run uses.
+    const APP_CONTAINER_NAME: &str = "tsubame.probe.sandboxed";
+
+    /// Starts `command` (a full command line) as a sandboxed process of the
+    /// kind `kind` (`low` or `appcontainer`), with this process's standard
+    /// handles, and returns its exit code, or why it could not be run.
+    fn run_sandboxed(kind: &str, command: &str) -> Result<u32, String> {
+        let mut command = wide(command);
+        let mut info = PROCESS_INFORMATION::default();
+        let mut cleanup: Option<(Userenv, PSID)> = None;
+        // SAFETY: every pointer passed points to a live local of the right
+        // type that outlives the call; the attribute list lives in an
+        // 8-byte aligned buffer of the size the system asked for, is
+        // initialized before use and deleted after it; handles and SIDs
+        // are released exactly once.
+        let created = unsafe {
+            match kind {
+                "low" => {
+                    let token = lowered_token("S-1-16-4096")?;
+                    let startup = STARTUPINFOW {
+                        cb: size_of::<STARTUPINFOW>() as u32,
+                        ..Default::default()
+                    };
+                    let created = CreateProcessAsUserW(
+                        token,
+                        null(),
+                        command.as_mut_ptr(),
+                        null(),
+                        null(),
+                        1,
+                        0,
+                        null(),
+                        null(),
+                        &startup,
+                        &mut info,
+                    );
+                    CloseHandle(token);
+                    created
+                }
+                _ => {
+                    let userenv =
+                        Userenv::load().ok_or("the AppContainer functions are not available")?;
+                    let name = wide(APP_CONTAINER_NAME);
+                    let display = wide("tsubame probe (sandboxed)");
+                    let mut sid: PSID = null_mut();
+                    let hr = (userenv.create)(
+                        name.as_ptr(),
+                        display.as_ptr(),
+                        display.as_ptr(),
+                        null(),
+                        0,
+                        &mut sid,
+                    );
+                    // HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS): left over
+                    // from an interrupted run.
+                    if hr == 0x8007_00B7_u32 as i32 {
+                        let hr = (userenv.derive)(name.as_ptr(), &mut sid);
+                        if hr < 0 {
+                            return Err(format!("the AppContainer's SID: {}", hex(hr)));
+                        }
+                    } else if hr < 0 {
+                        return Err(format!("CreateAppContainerProfile: {}", hex(hr)));
+                    }
+                    let capabilities = SECURITY_CAPABILITIES {
+                        AppContainerSid: sid,
+                        Capabilities: null_mut(),
+                        CapabilityCount: 0,
+                        Reserved: 0,
+                    };
+                    let mut size = 0usize;
+                    InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                    let mut buffer = vec![0u64; size.div_ceil(8)];
+                    let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
+                    if InitializeProcThreadAttributeList(list, 1, 0, &mut size) == 0
+                        || UpdateProcThreadAttribute(
+                            list,
+                            0,
+                            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                            (&raw const capabilities).cast(),
+                            size_of::<SECURITY_CAPABILITIES>(),
+                            null_mut(),
+                            null(),
+                        ) == 0
+                    {
+                        FreeSid(sid);
+                        (userenv.delete)(name.as_ptr());
+                        return Err(format!(
+                            "the process attributes: {}",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    let startup = STARTUPINFOEXW {
+                        StartupInfo: STARTUPINFOW {
+                            cb: size_of::<STARTUPINFOEXW>() as u32,
+                            ..Default::default()
+                        },
+                        lpAttributeList: list,
+                    };
+                    let created = CreateProcessW(
+                        null(),
+                        command.as_mut_ptr(),
+                        null(),
+                        null(),
+                        1,
+                        EXTENDED_STARTUPINFO_PRESENT,
+                        null(),
+                        null(),
+                        &startup.StartupInfo,
+                        &mut info,
+                    );
+                    DeleteProcThreadAttributeList(list);
+                    cleanup = Some((userenv, sid));
+                    created
+                }
+            }
+        };
+        let error = std::io::Error::last_os_error();
+        // SAFETY: the process handles are live if the process was created;
+        // the SID came from the profile functions and is freed once.
+        unsafe {
+            let result = if created == 0 {
+                Err(format!("the process could not be started: {error}"))
+            } else {
+                let finished = WaitForSingleObject(info.hProcess, 300_000) == WAIT_OBJECT_0;
+                if !finished {
+                    TerminateProcess(info.hProcess, 1);
+                    WaitForSingleObject(info.hProcess, 10_000);
+                }
+                let mut code = 1u32;
+                GetExitCodeProcess(info.hProcess, &mut code);
+                CloseHandle(info.hThread);
+                CloseHandle(info.hProcess);
+                if finished {
+                    Ok(code)
+                } else {
+                    Err("the sandboxed process did not finish in five minutes".into())
+                }
+            };
+            if let Some((userenv, sid)) = cleanup {
+                FreeSid(sid);
+                (userenv.delete)(wide(APP_CONTAINER_NAME).as_ptr());
+            }
+            result
+        }
+    }
+
+    /// The orchestrator of the sandboxed run, an ordinary process: prepares
+    /// the user's host (a word in the user dictionary, one lesson), runs
+    /// `sandboxed-child` in a sandbox of the kind `kind`, and checks that the
+    /// sandboxed process taught and changed nothing. Takes back what it
+    /// prepared.
+    fn sandboxed(kind: &str, host: Option<PathBuf>, expect_medium: bool) -> i32 {
+        let mut failures: Vec<String> = Vec::new();
+        let mut check = |name: &str, ok: bool, detail: String| {
+            let name = format!("sandboxed-{kind}/{name}");
+            if ok {
+                println!("probe: ok      {name}: {detail}");
+            } else {
+                println!("probe: FAILED  {name}: {detail}");
+                failures.push(name);
+            }
+        };
+        let integrity = integrity_level();
+        check(
+            "setup-integrity",
+            !expect_medium || integrity == Some(0x2000),
+            format!(
+                "the orchestrator runs at integrity level {}",
+                integrity.map_or("unknown".into(), |level| format!("{level:#x}"))
+            ),
+        );
+
+        // The ordinary host. An earlier test may have ended it.
+        let connect = || Client::connect(&Endpoint::new(), ClientOptions::default());
+        if connect().is_err()
+            && let Some(host) = &host
+        {
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+                "--quiet".into(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let _ = spawn_host(host, &arguments);
+        }
+        let until = Instant::now() + Duration::from_secs(90);
+        let client = loop {
+            if let Ok(client) = connect()
+                && client
+                    .status()
+                    .is_ok_and(|status| status.state == EngineState::Ready)
+            {
+                break Some(client);
+            }
+            if Instant::now() >= until {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        check(
+            "setup-host",
+            client.is_some(),
+            "the ordinary host is running and ready".into(),
+        );
+        let Some(client) = client else {
+            return 1;
+        };
+        let Some(before) = client.user_data().ok().filter(|status| status.available) else {
+            check(
+                "setup-user-data",
+                false,
+                "the ordinary host keeps no user data".into(),
+            );
+            return 1;
+        };
+        let on = client.set_learning(true).is_ok();
+        let entry = UserEntry {
+            reading: SANDBOX_WORD_READING.to_string(),
+            word: SANDBOX_WORD.to_string(),
+            pos: "名詞".to_string(),
+            comment: "tsubame-tsf-probe".to_string(),
+        };
+        let added = client.add_entry(&entry).is_ok();
+        // One lesson: the second conversion of the reading, chosen.
+        let offered = conversions(&client, LESSON_READING, 5);
+        let taught = offered.get(1).cloned().unwrap_or_default();
+        let committed = client
+            .set_reading(LESSON_READING, Want::BEST)
+            .and_then(|_| client.commit(&taught))
+            .is_ok();
+        let best = conversions(&client, LESSON_READING, 1);
+        let prepared = on && added && committed && best.first() == Some(&taught);
+        check(
+            "setup-data",
+            prepared,
+            format!(
+                "learning on: {on}; word added: {added}; the second conversion of the \
+                 lesson's reading ({}) chosen: {committed}, and now first: {}",
+                code_points(&taught),
+                best.first() == Some(&taught)
+            ),
+        );
+        let prepared_status = client.user_data().ok();
+
+        if prepared && let Ok(exe) = std::env::current_exe() {
+            let command = format!(
+                "\"{}\" sandboxed-child {kind} {} {} {} {}",
+                exe.display(),
+                to_hex(LESSON_READING),
+                to_hex(&taught),
+                to_hex(SANDBOX_WORD_READING),
+                to_hex(SANDBOX_WORD)
+            );
+            println!("probe: starting the sandboxed process ({kind})");
+            let result = run_sandboxed(kind, &command);
+            check(
+                "child",
+                result == Ok(0),
+                match &result {
+                    Ok(code) => format!("the sandboxed process exited with {code}"),
+                    Err(reason) => reason.clone(),
+                },
+            );
+            // Nothing the sandboxed process did was learned or kept.
+            let after = client.user_data().ok();
+            let unchanged = matches!(
+                (&prepared_status, &after),
+                (Some(a), Some(b)) if a.lessons == b.lessons && a.entries == b.entries
+                    && b.learning
+            );
+            let best = conversions(&client, LESSON_READING, 1);
+            check(
+                "nothing-taught",
+                unchanged && best.first() == Some(&taught),
+                format!(
+                    "lessons and entries before the sandboxed process: {:?}, after: {:?}; \
+                     the taught conversion is still first: {}",
+                    prepared_status.as_ref().map(|s| (s.lessons, s.entries)),
+                    after.as_ref().map(|s| (s.lessons, s.entries)),
+                    best.first() == Some(&taught)
+                ),
+            );
+        }
+
+        // Back to how it was.
+        let undone = committed && client.undo_commit().is_ok();
+        let removed = client
+            .remove_entry(SANDBOX_WORD_READING, SANDBOX_WORD)
+            .is_ok();
+        let restored = client.set_learning(before.learning).is_ok();
+        let now = client.user_data().ok();
+        check(
+            "cleanup",
+            undone
+                && removed
+                && restored
+                && now
+                    .as_ref()
+                    .is_some_and(|s| s.lessons == before.lessons && s.entries == before.entries),
+            format!(
+                "lesson taken back: {undone}; word removed: {removed}; learning as it was: \
+                 {restored}; lessons and entries before: {:?}, now: {:?}",
+                (before.lessons, before.entries),
+                now.map(|s| (s.lessons, s.entries))
+            ),
+        );
+        if failures.is_empty() {
+            println!("probe: all checks passed");
+            0
+        } else {
+            println!(
+                "probe: {} check(s) FAILED: {}",
+                failures.len(),
+                failures.join(", ")
+            );
+            1
+        }
+    }
+
+    /// What runs inside the sandbox: talks to the host the way the text
+    /// service would, tries every request it must not make, and then types
+    /// through the text service.
+    fn sandboxed_child(arguments: &[String]) -> i32 {
+        let kind = arguments[0].as_str();
+        let (Some(lesson), Some(taught), Some(reading), Some(word)) = (
+            from_hex(&arguments[1]),
+            from_hex(&arguments[2]),
+            from_hex(&arguments[3]),
+            from_hex(&arguments[4]),
+        ) else {
+            return usage();
+        };
+        let mut probe = new_probe(None, None);
+        let prefix = format!("sandboxed-{kind}");
+        let integrity = integrity_level();
+        let container = is_app_container();
+        probe.check(
+            &format!("{prefix}/sandbox"),
+            integrity == Some(0x1000) && container == Some(kind == "appcontainer"),
+            format!(
+                "integrity level {}, AppContainer: {container:?}",
+                integrity.map_or("unknown".into(), |level| format!("{level:#x}"))
+            ),
+        );
+        let endpoint = Endpoint::new();
+        let name = pipe_name(&endpoint).unwrap_or_default();
+        probe.check(
+            &format!("{prefix}/endpoint"),
+            name.ends_with("-s"),
+            "the plain endpoint is the sandboxed one in here".into(),
+        );
+
+        match Client::connect(&endpoint, ClientOptions::default()) {
+            Err(e) => probe.check(&format!("{prefix}/connect"), false, e.to_string()),
+            Ok(client) => {
+                probe.check(&format!("{prefix}/connect"), true, "connected".into());
+                let found = conversions(&client, &lesson, 5);
+                probe.check(
+                    &format!("{prefix}/lesson-applies"),
+                    found.first() == Some(&taught),
+                    format!(
+                        "what the user taught elsewhere comes first here too: {}",
+                        code_points(found.first().map_or("", String::as_str))
+                    ),
+                );
+                let words = conversions(&client, &reading, 10);
+                probe.check(
+                    &format!("{prefix}/user-word"),
+                    words.contains(&word),
+                    "the user's own word is offered".into(),
+                );
+                // A correction, which must teach nothing (the orchestrator
+                // checks the host's data afterwards).
+                let other = found.iter().find(|text| **text != taught).cloned();
+                let corrected = other.is_some_and(|other| {
+                    client
+                        .set_reading(&lesson, Want::BEST)
+                        .and_then(|_| client.commit(&other))
+                        .is_ok()
+                });
+                let still = conversions(&client, &lesson, 1);
+                probe.check(
+                    &format!("{prefix}/commit"),
+                    corrected && still.first() == Some(&taught),
+                    "a commit of another conversion is accepted and teaches nothing".into(),
+                );
+                let undone = client.undo_commit().is_ok();
+                probe.check(
+                    &format!("{prefix}/undo"),
+                    undone,
+                    "taking the commit back is allowed".into(),
+                );
+
+                // Reconversion of text in the application's own document
+                // is allowed; a changed commit after it teaches nothing
+                // either (the orchestrator checks the host's data).
+                let length = taught.chars().count() as u16;
+                let reconverted = client.reconvert(&taught, 0, length);
+                let read_back: String = reconverted
+                    .as_ref()
+                    .map(|found| found.phrases.iter().map(|p| p.reading.as_str()).collect())
+                    .unwrap_or_default();
+                let other = found.iter().find(|text| **text != taught).cloned();
+                let recommitted = reconverted.as_ref().is_ok_and(|found| found.found)
+                    && other.is_some_and(|other| client.commit(&other).is_ok());
+                let still = conversions(&client, &lesson, 1);
+                probe.check(
+                    &format!("{prefix}/reconvert"),
+                    recommitted && read_back == lesson && still.first() == Some(&taught),
+                    format!(
+                        "the taught text reconverts to the lesson's reading: {}; a changed \
+                         commit after it is accepted and teaches nothing: {}",
+                        read_back == lesson,
+                        recommitted && still.first() == Some(&taught)
+                    ),
+                );
+
+                let entry = UserEntry {
+                    reading: reading.clone(),
+                    word: "X".to_string(),
+                    pos: "名詞".to_string(),
+                    comment: String::new(),
+                };
+                // The key table's settings can be read, as the text service
+                // reads them; no setting can be changed.
+                let settings = |client: &Client| {
+                    [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).ok())
+                };
+                let settings_before = settings(&client);
+                let attempts: [(&str, Result<(), ClientError>); 10] = [
+                    ("list-entries", client.list_entries(0).map(|_| ())),
+                    ("user-data", client.user_data().map(|_| ())),
+                    ("add-entry", client.add_entry(&entry).map(|_| ())),
+                    (
+                        "remove-entry",
+                        client.remove_entry(&reading, &word).map(|_| ()),
+                    ),
+                    ("learning-off", client.set_learning(false)),
+                    ("clear-learning", client.clear_learning()),
+                    (
+                        "romaji-table",
+                        client.configure(Setting::RomajiTable(String::new())),
+                    ),
+                    ("neural-status", client.neural_status().map(|_| ())),
+                    ("set-key-preset", client.set_setting(KEYS_PRESET, "atok")),
+                    ("set-key-table", client.set_setting(KEYS_TABLE, "")),
+                ];
+                for (name, result) in attempts {
+                    let refused = matches!(result, Err(ClientError::Host(ErrorCode::NotPermitted)));
+                    let usable = conversions(&client, &lesson, 1).first() == Some(&taught);
+                    probe.check(
+                        &format!("{prefix}/refused-{name}"),
+                        refused && usable,
+                        format!("refused: {refused}; the connection still converts: {usable}"),
+                    );
+                }
+                let readable = settings_before.iter().all(Option::is_some);
+                let unchanged = settings(&client) == settings_before;
+                probe.check(
+                    &format!("{prefix}/settings"),
+                    readable && unchanged,
+                    format!(
+                        "the key table's settings are read: {readable}; and are as they were \
+                         after the refused changes: {unchanged}"
+                    ),
+                );
+                let status = client.status();
+                probe.check(
+                    &format!("{prefix}/status"),
+                    status
+                        .as_ref()
+                        .is_ok_and(|s| s.connections == 0 && !s.late_updates_available),
+                    "the status says nothing about other connections or late updates".into(),
+                );
+                let limited = matches!(
+                    client.set_reading(&"あ".repeat(513), Want::BEST),
+                    Err(ClientError::Host(ErrorCode::LimitExceeded))
+                );
+                probe.check(
+                    &format!("{prefix}/reading-limit"),
+                    limited,
+                    "a reading of 513 kana is refused".into(),
+                );
+            }
+        }
+
+        // Typing through the text service, as in a Store application.
+        let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
+        // SAFETY: a message to our own control.
+        unsafe {
+            SendMessageW(rich, EM_SETEDITSTYLE, SES_USECTF as WPARAM, SES_USECTF);
+        }
+        pump(Duration::from_millis(200));
+        let foreground = take_foreground(probe.frame);
+        probe.check(
+            &format!("{prefix}/foreground"),
+            foreground,
+            format!("the window is the foreground window: {foreground}"),
+        );
+        probe.focus(rich);
+        let selected = select_tsubame();
+        probe.check(
+            &format!("{prefix}/select"),
+            selected.is_ok(),
+            selected
+                .err()
+                .unwrap_or_else(|| "tsubame is the active keyboard".into()),
+        );
+        probe.focus(rich);
+        let loaded = wait_for(Duration::from_secs(10), || counter("activations") > 0);
+        probe.check(
+            &format!("{prefix}/activated"),
+            loaded,
+            format!("the text service is loaded and activated in the sandbox: {loaded}"),
+        );
+        if loaded {
+            let ready = probe.wait_for_engine(Duration::from_secs(60));
+            probe.check(
+                &format!("{prefix}/engine"),
+                ready,
+                format!(
+                    "the text service reached the host: {ready}; link `{}`",
+                    diagnostic("link").unwrap_or_default()
+                ),
+            );
+            if ready {
+                probe.japanese();
+                probe.clear(rich);
+                type_text("nihongo");
+                press(VK_SPACE);
+                press(VK_RETURN);
+                probe.expect_text(&format!("{prefix}/typed"), rich, "日本語");
+            }
+            let starts = counter("host_starts");
+            probe.check(
+                &format!("{prefix}/no-host-start"),
+                starts == 0,
+                format!("host starts requested by the text service in the sandbox: {starts}"),
+            );
+        }
+        finish(probe)
+    }
+
     pub fn main() -> i32 {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
         match arguments.first().map(String::as_str) {
@@ -3929,10 +4642,46 @@ mod probe {
                     passed_on.extend([option.clone(), value.clone()]);
                 }
                 if medium {
-                    return run_at_medium_integrity(&passed_on);
+                    return run_at_medium_integrity("run", &passed_on);
                 }
                 run(host, screenshot, expect_medium)
             }
+            Some("sandboxed") => {
+                let mut kind = None;
+                let mut host = None;
+                let mut medium = false;
+                let mut expect_medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--as" if value == "low" || value == "appcontainer" => {
+                            kind = Some(value.clone());
+                        }
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => {
+                            expect_medium = true;
+                            continue;
+                        }
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                let Some(kind) = kind else {
+                    return usage();
+                };
+                if medium {
+                    return run_at_medium_integrity("sandboxed", &passed_on);
+                }
+                sandboxed(&kind, host, expect_medium)
+            }
+            Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
             _ => usage(),
         }
     }
@@ -3940,6 +4689,8 @@ mod probe {
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-tsf-probe run [--host <tsubame-host.exe>] [--screenshot <file.bmp>] \
+             [--integrity medium]\n       \
+             tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>"
         );

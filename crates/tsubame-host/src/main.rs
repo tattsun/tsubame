@@ -81,6 +81,10 @@ serve: listen for frontends of the current user and convert for them
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
                                 dictionary alone, read and write no other file
+        --sandboxed-endpoint    Also serve sandboxed applications, through a
+                                second endpoint where a client may only type
+                                [default: on Windows]
+        --no-sandboxed-endpoint Serve no sandboxed applications
         --hold-warm-up          Tests: listen at once, but load the dictionary
                                 only once a line or the end of standard input
                                 has been read; until then the host is loading
@@ -126,6 +130,7 @@ struct Args {
     neural_ignore_taught: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
+    sandboxed_endpoint: Option<bool>,
     hold_warm_up: bool,
     now: Option<String>,
     quiet: bool,
@@ -179,6 +184,8 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--neural-ignore-taught" => args.neural_ignore_taught = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
+            "--sandboxed-endpoint" => args.sandboxed_endpoint = Some(true),
+            "--no-sandboxed-endpoint" => args.sandboxed_endpoint = Some(false),
             "--hold-warm-up" => args.hold_warm_up = true,
             "--now" => args.now = Some(value(name)?),
             "-q" | "--quiet" => args.quiet = true,
@@ -287,6 +294,9 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     }
     options.neural = neural_options(args);
     options.user_data.dir = user_data_dir(args);
+    // Sandboxed applications exist on Windows; elsewhere the endpoint is
+    // for tests. An elevated host does not open it (it says so in its log).
+    options.sandboxed_endpoint = args.sandboxed_endpoint.unwrap_or(cfg!(windows));
     if args.hold_warm_up {
         // Whoever started the host decides when it may load: a line, or
         // closing the pipe. An error reading counts as the end.
