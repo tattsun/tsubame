@@ -2,7 +2,9 @@
 """Assembles the software bill of materials of a Windows release.
 
     release-sbom.py --version <a.b.c> --output <file.cdx.json>
-                    --installer <tsubame.msi> <crate SBOM>...
+                    --installer <tsubame.msi>
+                    --sbom-tool <cargo-cyclonedx version> <its crate's SHA-256>
+                    [--postal-edition <edition>] <crate SBOM>...
 
 The crate SBOMs are what `cargo cyclonedx` writes for the crates whose
 programs are in the package (their Rust dependencies, with licences and
@@ -117,7 +119,7 @@ def extra_components(postal_edition):
     return components
 
 
-def tools():
+def tools(sbom_tool):
     wix = read("scripts/build-installer.ps1")
     version = re.search(r"^\$WixVersion = '([^']+)'", wix, re.M).group(1)
     digest = re.search(r"^\$WixSha256 = '([0-9a-f]+)'", wix, re.M).group(1)
@@ -129,7 +131,13 @@ def tools():
             "purl": f"pkg:nuget/wix@{version}",
             "hashes": [{"alg": "SHA-256", "content": digest}],
         },
-        {"type": "application", "name": "cargo-cyclonedx", "purl": "pkg:cargo/cargo-cyclonedx"},
+        {
+            "type": "application",
+            "name": "cargo-cyclonedx",
+            "version": sbom_tool[0],
+            "purl": f"pkg:cargo/cargo-cyclonedx@{sbom_tool[0]}",
+            "hashes": [{"alg": "SHA-256", "content": sbom_tool[1]}],
+        },
     ]
 
 
@@ -139,6 +147,13 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--installer", required=True)
     parser.add_argument("--postal-edition", default="unknown")
+    parser.add_argument(
+        "--sbom-tool",
+        nargs=2,
+        metavar=("VERSION", "SHA256"),
+        required=True,
+        help="cargo-cyclonedx's version and its crate's SHA-256",
+    )
     parser.add_argument("crates", nargs="+")
     args = parser.parse_args()
 
@@ -169,7 +184,7 @@ def main():
         "version": 1,
         "metadata": {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "tools": {"components": tools()},
+            "tools": {"components": tools(args.sbom_tool)},
             "component": {
                 "type": "application",
                 "bom-ref": "tsubame-installer",

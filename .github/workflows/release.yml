@@ -16,10 +16,6 @@ name: Release (Windows)
 on:
   push:
     tags: ["v*"]
-    # TEMPORARY, removed before review: GitHub accepts a dispatch of a new
-    # workflow only after it has run once.
-    branches: [release-workflow]
-    paths: [.github/workflows/release.yml]
   workflow_dispatch:
     inputs:
       attest:
@@ -184,18 +180,21 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
+          tool_version=0.5.10
+          tool_sha256=705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7
           temp="$(cygpath -u "$RUNNER_TEMP")"
-          crate="$temp/cargo-cyclonedx-0.5.10.crate"
+          crate="$temp/cargo-cyclonedx-$tool_version.crate"
           curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$crate" \
-            https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-0.5.10.crate
-          echo "705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7  $crate" | sha256sum -c -
+            "https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-$tool_version.crate"
+          echo "$tool_sha256  $crate" | sha256sum -c -
           mkdir -p "$temp/cyclonedx-src"
           tar -xzf "$crate" -C "$temp/cyclonedx-src"
-          cargo install --locked --quiet --path "$temp/cyclonedx-src/cargo-cyclonedx-0.5.10" --root "$temp/cyclonedx"
+          cargo install --locked --quiet --path "$temp/cyclonedx-src/cargo-cyclonedx-$tool_version" --root "$temp/cyclonedx"
           PATH="$temp/cyclonedx/bin:$PATH" cargo cyclonedx --format json --all --spec-version 1.5 \
             --target x86_64-pc-windows-msvc --features tsubame-infer/llama
           edition="$(sed -n "s/^postal codes: Japan Post's edition of //p" release/sign/package/BUILD-INFO.txt)"
           python -I scripts/release-sbom.py --version "$VERSION" \
+            --sbom-tool "$tool_version" "$tool_sha256" \
             --installer "release/out/tsubame-$VERSION-x64.msi" --postal-edition "${edition:-unknown}" \
             --output "release/out/tsubame-$VERSION-x64.cdx.json" \
             crates/tsubame-host/tsubame-host.cdx.json crates/tsubame-tsf/tsubame-tsf.cdx.json \
