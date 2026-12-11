@@ -4,33 +4,55 @@
 //! instruction; a process cannot shed its own token's rights afterwards.
 //! [`Worker::spawn`] does, in this order:
 //!
-//! 1. **A restricted token** made from the host's own
-//!    (`CreateRestrictedToken`): every privilege removed but the one to
-//!    traverse directories; the Administrators group, if the host has it,
-//!    turned into a deny-only group; and a list of *restricting* SIDs
-//!    (Users, Everyone, RESTRICTED). An access check on such a token must
-//!    pass twice, once as the user and once as that list alone. The user's
-//!    own SID is not in the list, so nothing that is granted to the user in
-//!    person can be opened: the profile directory, tsubame's user data, the
-//!    host's pipes, the host process.
-//! 2. **Low integrity** on that token: nothing can be written that is not
-//!    explicitly labelled low, and other processes of the user cannot be
-//!    read or written.
-//! 3. **Only two handles** are inherited, named in an explicit list
+//! 1. **An AppContainer of its own, with no capabilities.** The worker is
+//!    created with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, which makes
+//!    Windows give it a *low-box* token: low integrity (nothing can be
+//!    written that is not explicitly labelled low; other processes of the
+//!    user cannot be read or written), almost no privileges, and a package
+//!    SID. Every access check of such a token must pass twice, once as the
+//!    user and once as the package (its SID, or *all application packages*);
+//!    so only what is explicitly shared with AppContainers can be opened,
+//!    and nothing that is the user's own (the profile, tsubame's data, the
+//!    host's pipes and process, files that every *user* may read). Without
+//!    the network capabilities, Windows' AppContainer network isolation
+//!    refuses every connection, loopback included, in both directions.
+//!    The package SID is made fresh for every worker (below) and is not
+//!    registered anywhere: there is no AppContainer profile, so nothing is
+//!    created in the user's profile or registry, and nothing is left to
+//!    remove when tsubame is uninstalled.
+//! 2. **Mitigation policies**, set at creation
+//!    (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`): no calls into `win32k`
+//!    (the kernel's window and graphics half, which a computing process does
+//!    not need and which is a large attack surface); no dynamic code (no
+//!    memory can be made executable after loading, so code that was not in
+//!    a file on disk cannot run); no legacy extension points (AppInit DLLs
+//!    and the like); no images from remote shares or labelled low; images
+//!    from the system directory preferred; heap corruption ends the process.
+//! 3. **No child processes**, twice: the child-process policy
+//!    (`PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`), and the job below.
+//! 4. **Only two handles** are inherited, named in an explicit list
 //!    (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`): the worker's end of the pipe as
-//!    standard input and the file as standard output.
-//! 4. **A job object**, joined before the first instruction runs (the
-//!    process is created suspended): one process at most, so no children;
-//!    no access to the clipboard, to other programs' window handles, to the
-//!    desktop or to global atoms; killed when the host exits or closes the
-//!    job, and on an unhandled exception without an error dialog.
-//! 5. Below-normal priority, a minimal environment, the system directory as
+//!    standard input and the file as standard output. The worker opens
+//!    nothing by name; it needs no right to anything outside itself.
+//! 5. **A job object**, joined before the first instruction runs (the
+//!    process is created suspended): one process at most; no access to the
+//!    clipboard, to other programs' window handles, to the desktop or to
+//!    global atoms; killed when the host exits or closes the job, and on an
+//!    unhandled exception without an error dialog.
+//! 6. Below-normal priority, a minimal environment, the system directory as
 //!    working directory, no console, and no error dialogs: a program that
 //!    cannot be loaded fails quietly.
 //!
-//! What is left open is said in `docs/ipc-security.md`: files that every
-//! user may read can still be read, and sockets are not blocked by any of
-//! the above (the installer adds a firewall rule for the program instead).
+//! None of this needs a privilege, an administrator or the installer: it is
+//! the same for a host started by the user (medium integrity) and for the
+//! host of elevated applications (high integrity), whose worker is just as
+//! low. If Windows refuses to make the AppContainer, nothing is started and
+//! the error says so ([`super::Unconfinable`]); there is no weaker
+//! fallback.
+//!
+//! What is left open is said in `docs/ipc-security.md`: what Windows shares
+//! with every AppContainer (the system's own files, `Program Files`) can be
+//! read.
 //!
 //! Every `unsafe` block is a call into the Windows API; each says what
 //! makes it sound.
@@ -42,17 +64,21 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_PARAMETER,
+    ERROR_NOT_SUPPORTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
     WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid,
-    GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    AllocateAndInitializeSid, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+    FreeSid, GetLengthSid, GetTokenInformation, PSID, SECURITY_APP_PACKAGE_AUTHORITY,
+    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation,
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary, TokenRestrictedSids,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenCapabilities,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenPrimary, TokenRestrictedSids,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -73,14 +99,20 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    CreateProcessAsUserW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetPriorityClass,
-    InitializeProcThreadAttributeList, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
+    GetPriorityClass, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
+    ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+    ProcessSignaturePolicy, ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-use super::{Inherited, LockdownError, restriction};
+use super::{Inherited, LockdownError, Unconfinable, restriction};
 use crate::transport::Connection;
 use crate::transport::windows::{command_line, last_error, owned, private_pipe_pair, wide};
 
@@ -91,12 +123,87 @@ const LOW_INTEGRITY: &str = "S-1-16-4096";
 const RID_MEDIUM: u32 = 0x2000;
 /// BUILTIN\Administrators.
 const ADMINISTRATORS: &str = "S-1-5-32-544";
-/// BUILTIN\Users, Everyone and RESTRICTED: what the worker's access checks
-/// must pass as, besides passing as the user.
+/// BUILTIN\Users, Everyone and RESTRICTED: the restricting SIDs of the
+/// restricted token (an experiment only, below).
 const RESTRICTING: [&str; 3] = ["S-1-5-32-545", "S-1-1-0", "S-1-5-12"];
 
-/// A SID in memory that the system allocated.
-struct Sid(PSID);
+/// The first three sub-authorities of every worker's package SID, after
+/// `S-1-15-2`: a constant of tsubame's own, drawn at random once, so that
+/// the SID cannot be one that Windows derives for an installed package. The
+/// other four make it unique (see [`fresh_package_sid`]).
+const PACKAGE_TAG: [u32; 3] = [3_822_713_692, 4_150_063_347, 1_951_731_973];
+
+/// Process mitigation policies, as `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`
+/// takes them (`PROCESS_CREATION_MITIGATION_POLICY_*_ALWAYS_ON` in the SDK's
+/// `winbase.h`, which `windows-sys` does not carry): each policy is a
+/// two-bit field, and 1 in it means "always on".
+pub(super) mod mitigation {
+    /// Heap corruption ends the process.
+    pub const HEAP_TERMINATE: u64 = 1 << 12;
+    /// No system calls into `win32k.sys`.
+    pub const WIN32K_SYSTEM_CALL_DISABLE: u64 = 1 << 28;
+    /// No AppInit DLLs, winsock layered providers, shims and the like.
+    pub const EXTENSION_POINT_DISABLE: u64 = 1 << 32;
+    /// No memory made executable after loading (Arbitrary Code Guard).
+    pub const PROHIBIT_DYNAMIC_CODE: u64 = 1 << 36;
+    /// No images from remote shares.
+    pub const IMAGE_LOAD_NO_REMOTE: u64 = 1 << 52;
+    /// No images labelled low integrity.
+    pub const IMAGE_LOAD_NO_LOW_LABEL: u64 = 1 << 56;
+    /// The system directory is searched first for DLLs.
+    pub const IMAGE_LOAD_PREFER_SYSTEM32: u64 = 1 << 60;
+}
+
+/// The mitigation policies every worker gets.
+const MITIGATIONS: u64 = mitigation::HEAP_TERMINATE
+    | mitigation::WIN32K_SYSTEM_CALL_DISABLE
+    | mitigation::EXTENSION_POINT_DISABLE
+    | mitigation::PROHIBIT_DYNAMIC_CODE
+    | mitigation::IMAGE_LOAD_NO_REMOTE
+    | mitigation::IMAGE_LOAD_NO_LOW_LABEL
+    | mitigation::IMAGE_LOAD_PREFER_SYSTEM32;
+
+/// TEMPORARY (TSU-31, first CI round): how a worker is confined, so that
+/// the tests can try variants on the Windows runner. Removed once the
+/// variants are settled; production code only ever uses the default.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Confinement {
+    /// Start the worker in an AppContainer.
+    pub app_container: bool,
+    /// The AppContainer's SID, as a string; `None`: a fresh one.
+    pub sid: Option<String>,
+    /// Start it with the restricted token (as before TSU-31).
+    pub restricted_token: bool,
+    /// A less privileged AppContainer (`ALL APPLICATION PACKAGES` does not
+    /// count for it).
+    pub lpac: bool,
+    /// Bits of [`mitigation`].
+    pub mitigations: u64,
+    /// The child-process policy.
+    pub no_children: bool,
+}
+
+impl Default for Confinement {
+    fn default() -> Self {
+        Confinement {
+            app_container: true,
+            sid: None,
+            restricted_token: false,
+            lpac: false,
+            mitigations: MITIGATIONS,
+            no_children: true,
+        }
+    }
+}
+
+/// A SID in memory that the system allocated, and how to give it back.
+struct Sid {
+    sid: PSID,
+    /// `true`: from `AllocateAndInitializeSid`, freed with `FreeSid`;
+    /// otherwise from `ConvertStringSidToSidW`, freed with `LocalFree`.
+    allocated: bool,
+}
 
 impl Sid {
     fn parse(text: &str) -> io::Result<Sid> {
@@ -107,19 +214,72 @@ impl Sid {
         if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut sid) } == 0 {
             return Err(last_error());
         }
-        Ok(Sid(sid))
+        Ok(Sid {
+            sid,
+            allocated: false,
+        })
     }
 }
 
 impl Drop for Sid {
     fn drop(&mut self) {
-        // SAFETY: the pointer came from ConvertStringSidToSidW, which
-        // allocates with LocalAlloc, and is freed exactly once.
-        unsafe { LocalFree(self.0) };
+        // SAFETY: the pointer came from the function that `allocated` names
+        // and is freed exactly once, the way that function's documentation
+        // asks.
+        unsafe {
+            if self.allocated {
+                FreeSid(self.sid);
+            } else {
+                LocalFree(self.sid);
+            }
+        }
     }
 }
 
-/// The token a worker runs with: see the module documentation.
+/// A package SID that no other process has: `S-1-15-2`, tsubame's tag, the
+/// host's process id, a count of the workers this host started, and the
+/// time. A package SID is an ordinary SID of the application package
+/// authority with eight sub-authorities, the first of them 2; Windows needs
+/// no registration to start a process with it.
+fn fresh_package_sid() -> io::Result<Sid> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    // SAFETY: GetCurrentProcessId has no preconditions.
+    let pid = unsafe { GetCurrentProcessId() };
+    let mut sid: PSID = ptr::null_mut();
+    // SAFETY: the authority is a valid structure that outlives the call;
+    // eight sub-authorities are passed, as the count says; `sid` is a valid
+    // place for the result, which is freed with FreeSid in `drop`.
+    let ok = unsafe {
+        AllocateAndInitializeSid(
+            &SECURITY_APP_PACKAGE_AUTHORITY,
+            8,
+            2,
+            PACKAGE_TAG[0],
+            PACKAGE_TAG[1],
+            PACKAGE_TAG[2],
+            pid,
+            COUNT.fetch_add(1, Ordering::Relaxed),
+            nanos as u32,
+            (nanos >> 32) as u32,
+            &raw mut sid,
+        )
+    };
+    if ok == 0 {
+        return Err(unconfinable(
+            "no SID could be made for the AppContainer",
+            last_error(),
+        ));
+    }
+    Ok(Sid {
+        sid,
+        allocated: true,
+    })
+}
+
+/// The restricted token workers had before TSU-31 (experiments only).
 fn restricted_token() -> io::Result<OwnedHandle> {
     let mut own: HANDLE = ptr::null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo handle that is always
@@ -138,7 +298,7 @@ fn restricted_token() -> io::Result<OwnedHandle> {
 
     let administrators = Sid::parse(ADMINISTRATORS)?;
     let deny = [SID_AND_ATTRIBUTES {
-        Sid: administrators.0,
+        Sid: administrators.sid,
         Attributes: 0,
     }];
     let restricting: Vec<Sid> = RESTRICTING
@@ -148,7 +308,7 @@ fn restricted_token() -> io::Result<OwnedHandle> {
     let restrict: Vec<SID_AND_ATTRIBUTES> = restricting
         .iter()
         .map(|sid| SID_AND_ATTRIBUTES {
-            Sid: sid.0,
+            Sid: sid.sid,
             Attributes: 0,
         })
         .collect();
@@ -174,7 +334,6 @@ fn restricted_token() -> io::Result<OwnedHandle> {
     }
     let restricted = owned(restricted);
 
-    // A handle to it with the rights the next two calls need.
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: `restricted` is a live token; a null attribute pointer is
     // documented as valid; `token` is a valid place for the result.
@@ -196,7 +355,7 @@ fn restricted_token() -> io::Result<OwnedHandle> {
     let low = Sid::parse(LOW_INTEGRITY)?;
     let label = TOKEN_MANDATORY_LABEL {
         Label: SID_AND_ATTRIBUTES {
-            Sid: low.0,
+            Sid: low.sid,
             Attributes: GROUP_INTEGRITY,
         },
     };
@@ -208,7 +367,7 @@ fn restricted_token() -> io::Result<OwnedHandle> {
             token.as_raw_handle(),
             TokenIntegrityLevel,
             (&raw const label).cast(),
-            std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(low.0),
+            std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(low.sid),
         )
     };
     if ok == 0 {
@@ -319,57 +478,134 @@ fn inheritable_file(file: Option<&File>) -> io::Result<OwnedHandle> {
     Ok(owned(handle))
 }
 
-/// The list of handles a new process may inherit.
-struct HandleList {
+/// The attributes a worker is created with. The list points into the
+/// values, which this object keeps, on the heap and unmoved, for as long as
+/// the list exists.
+struct Attributes {
     /// Backing store of the attribute list; the system defines its layout.
     buffer: Vec<u64>,
-    /// The handle values. The attribute list points into this.
     _handles: Box<[HANDLE]>,
+    _capabilities: Box<SECURITY_CAPABILITIES>,
+    _mitigations: Box<u64>,
+    _children: Box<u32>,
+    _lpac: Box<u32>,
 }
 
-impl HandleList {
-    fn new(handles: &[HANDLE]) -> io::Result<HandleList> {
+impl Attributes {
+    /// `sid`: the AppContainer's package SID, if there is to be one; it
+    /// must outlive this object.
+    fn new(
+        handles: &[HANDLE],
+        sid: Option<&Sid>,
+        confinement: &Confinement,
+    ) -> Result<Attributes, AttributeError> {
         let handles: Box<[HANDLE]> = handles.into();
+        let capabilities = Box::new(SECURITY_CAPABILITIES {
+            AppContainerSid: sid.map_or(ptr::null_mut(), |sid| sid.sid),
+            Capabilities: ptr::null_mut(),
+            CapabilityCount: 0,
+            Reserved: 0,
+        });
+        let mitigations = Box::new(confinement.mitigations);
+        let children = Box::new(PROCESS_CREATION_CHILD_PROCESS_RESTRICTED);
+        let lpac = Box::new(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT);
+        let count = 1
+            + u32::from(sid.is_some())
+            + u32::from(confinement.mitigations != 0)
+            + u32::from(confinement.no_children)
+            + u32::from(sid.is_some() && confinement.lpac);
+
         let mut size = 0usize;
         // SAFETY: a null list with a valid `size` is the documented way to
-        // ask how much memory one attribute needs; the call "fails" and
+        // ask how much memory the attributes need; the call "fails" and
         // sets `size`.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &raw mut size) };
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
         if size == 0 {
-            return Err(last_error());
+            return Err(AttributeError::Other(last_error()));
         }
         let mut buffer = vec![0u64; size.div_ceil(8)];
         let list = buffer.as_mut_ptr().cast::<c_void>();
         // SAFETY: `buffer` is writable for at least `size` bytes and
         // aligned for any structure.
-        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) } == 0 {
-            return Err(last_error());
+        if unsafe { InitializeProcThreadAttributeList(list, count, 0, &raw mut size) } == 0 {
+            return Err(AttributeError::Other(last_error()));
         }
-        // SAFETY: `list` was initialised above with room for one
-        // attribute. The value is an array of handles of the byte length
-        // passed; it lives on the heap in `_handles`, which this object
-        // keeps for as long as the list exists and never moves.
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                list,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                std::mem::size_of_val(&*handles),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        };
-        if ok == 0 {
-            let error = last_error();
-            // SAFETY: the list was initialised and is not used again.
-            unsafe { DeleteProcThreadAttributeList(list) };
-            return Err(error);
-        }
-        Ok(HandleList {
+        let mut attributes = Attributes {
             buffer,
             _handles: handles,
-        })
+            _capabilities: capabilities,
+            _mitigations: mitigations,
+            _children: children,
+            _lpac: lpac,
+        };
+        let list = attributes.as_ptr();
+        // (attribute, value, length, whether it confines the worker)
+        let mut wanted: Vec<(u32, *const c_void, usize, bool)> = vec![(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            attributes._handles.as_ptr().cast(),
+            std::mem::size_of_val(&*attributes._handles),
+            false,
+        )];
+        if sid.is_some() {
+            wanted.push((
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                (&raw const *attributes._capabilities).cast(),
+                std::mem::size_of::<SECURITY_CAPABILITIES>(),
+                true,
+            ));
+            if confinement.lpac {
+                wanted.push((
+                    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                    (&raw const *attributes._lpac).cast(),
+                    std::mem::size_of::<u32>(),
+                    true,
+                ));
+            }
+        }
+        if confinement.mitigations != 0 {
+            wanted.push((
+                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                (&raw const *attributes._mitigations).cast(),
+                std::mem::size_of::<u64>(),
+                true,
+            ));
+        }
+        if confinement.no_children {
+            wanted.push((
+                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                (&raw const *attributes._children).cast(),
+                std::mem::size_of::<u32>(),
+                true,
+            ));
+        }
+        for (attribute, value, length, confines) in wanted {
+            // SAFETY: `list` was initialised above with room for `count`
+            // attributes, which is how many are added. Each value is of the
+            // type and the length its attribute is documented to take, and
+            // lives on the heap in `attributes`, which keeps it unmoved for
+            // as long as the list exists.
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    attribute as usize,
+                    value,
+                    length,
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            };
+            if ok == 0 {
+                let error = last_error();
+                // (`attributes` deletes the list when it is dropped.)
+                return Err(if confines {
+                    AttributeError::Confinement(error)
+                } else {
+                    AttributeError::Other(error)
+                });
+            }
+        }
+        Ok(attributes)
     }
 
     fn as_ptr(&mut self) -> *mut c_void {
@@ -377,11 +613,23 @@ impl HandleList {
     }
 }
 
-impl Drop for HandleList {
+impl Drop for Attributes {
     fn drop(&mut self) {
-        // SAFETY: the list was initialised in `new` and is deleted once.
+        // SAFETY: the list was initialised in `new` before this object
+        // existed, and is deleted once.
         unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
     }
+}
+
+/// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
+const PROCESS_CREATION_CHILD_PROCESS_RESTRICTED: u32 = 1;
+/// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`.
+const PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
+
+enum AttributeError {
+    /// Windows does not take one of the attributes that confine the worker.
+    Confinement(io::Error),
+    Other(io::Error),
 }
 
 /// The environment of a worker: what the system libraries need to find
@@ -403,6 +651,18 @@ fn environment() -> Vec<u16> {
     block
 }
 
+/// An error that says the AppContainer or the policies could not be had,
+/// and why Windows said so.
+fn unconfinable(reason: &'static str, cause: io::Error) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        Unconfinable {
+            reason,
+            cause: Some(cause),
+        },
+    )
+}
+
 pub(super) struct Worker {
     process: OwnedHandle,
     /// Closing it kills the process; kept for as long as the worker.
@@ -415,12 +675,35 @@ impl Worker {
         program: &Path,
         args: &[OsString],
         file: Option<File>,
+        confinement: &Confinement,
     ) -> io::Result<(Worker, Connection)> {
+        let sid = if !confinement.app_container {
+            None
+        } else if let Some(text) = &confinement.sid {
+            Some(Sid::parse(text)?)
+        } else {
+            Some(fresh_package_sid()?)
+        };
         let (ours, theirs) = private_pipe_pair()?;
         let file = inheritable_file(file.as_ref())?;
-        let token = restricted_token()?;
+        let token = if confinement.restricted_token {
+            Some(restricted_token()?)
+        } else {
+            None
+        };
         let job = job()?;
-        let mut handles = HandleList::new(&[theirs.as_raw_handle(), file.as_raw_handle()])?;
+        let mut attributes = Attributes::new(
+            &[theirs.as_raw_handle(), file.as_raw_handle()],
+            sid.as_ref(),
+            confinement,
+        )
+        .map_err(|error| match error {
+            AttributeError::Confinement(cause) => unconfinable(
+                "Windows does not take the attributes of an AppContainer process",
+                cause,
+            ),
+            AttributeError::Other(error) => error,
+        })?;
 
         let mut line = command_line(program, args)?;
         let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
@@ -443,7 +726,7 @@ impl Worker {
                 hStdError: ptr::null_mut(),
                 ..Default::default()
             },
-            lpAttributeList: handles.as_ptr(),
+            lpAttributeList: attributes.as_ptr(),
         };
         let mut info = PROCESS_INFORMATION::default();
         // A worker that cannot even be loaded (a DLL it needs is not on
@@ -457,36 +740,67 @@ impl Worker {
             let before = SetErrorMode(quiet);
             SetErrorMode(before | quiet);
         }
-        // SAFETY: `token` is a primary token made from this process's own,
-        // which needs no privilege to assign. Every string is
-        // NUL-terminated and outlives the call; the command line is a
-        // mutable buffer as the API requires; the environment block is
-        // UTF-16 and doubly NUL-terminated, as the flag says. `startup` is
-        // an extended structure, as its `cb` and the flag say, and its
-        // attribute list is alive. Handles are inherited, but only the two
-        // in the list. The program is named by its full path, so nothing is
-        // searched for.
+        let flags = EXTENDED_STARTUPINFO_PRESENT
+            | CREATE_SUSPENDED
+            | CREATE_UNICODE_ENVIRONMENT
+            | DETACHED_PROCESS
+            | BELOW_NORMAL_PRIORITY_CLASS;
+        // SAFETY: every string is NUL-terminated and outlives the call; the
+        // command line is a mutable buffer as the API requires; the
+        // environment block is UTF-16 and doubly NUL-terminated, as the flag
+        // says. `startup` is an extended structure, as its `cb` and the flag
+        // say, and its attribute list is alive, as is every value it points
+        // to. Handles are inherited, but only the two in the list. The
+        // program is named by its full path, so nothing is searched for.
+        // A token, where one is passed, is a primary token made from this
+        // process's own, which needs no privilege to assign.
         let ok = unsafe {
-            CreateProcessAsUserW(
-                token.as_raw_handle(),
-                application.as_ptr(),
-                line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                1,
-                EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_SUSPENDED
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | DETACHED_PROCESS
-                    | BELOW_NORMAL_PRIORITY_CLASS,
-                environment.as_ptr().cast(),
-                directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
-                (&raw const startup).cast(),
-                &raw mut info,
-            )
+            match &token {
+                None => CreateProcessW(
+                    application.as_ptr(),
+                    line.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    1,
+                    flags,
+                    environment.as_ptr().cast(),
+                    directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
+                    (&raw const startup).cast(),
+                    &raw mut info,
+                ),
+                Some(token) => CreateProcessAsUserW(
+                    token.as_raw_handle(),
+                    application.as_ptr(),
+                    line.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    1,
+                    flags,
+                    environment.as_ptr().cast(),
+                    directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
+                    (&raw const startup).cast(),
+                    &raw mut info,
+                ),
+            }
         };
         if ok == 0 {
-            return Err(last_error());
+            let error = last_error();
+            // What Windows answers when it does not know the attributes or
+            // cannot make the low-box token from them.
+            let code = error.raw_os_error().unwrap_or(0) as u32;
+            if [
+                ERROR_NOT_SUPPORTED,
+                ERROR_INVALID_PARAMETER,
+                ERROR_CALL_NOT_IMPLEMENTED,
+            ]
+            .contains(&code)
+            {
+                return Err(unconfinable(
+                    "Windows refused to start a process in an AppContainer",
+                    error,
+                ));
+            }
+            return Err(error);
         }
         let process = owned(info.hProcess);
         let thread = owned(info.hThread);
@@ -504,6 +818,10 @@ impl Worker {
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
             return Err(error);
         }
+        // The list and the SID are no longer referenced once the process
+        // exists.
+        drop(attributes);
+        drop(sid);
         // This process's copy of the worker's end goes now, so that the
         // pipe closes when the worker does.
         drop(theirs);
@@ -533,6 +851,15 @@ impl Worker {
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
+    /// TEMPORARY (TSU-31 experiments): the exit code, once it has ended.
+    pub(super) fn exit_code(&mut self) -> Option<u32> {
+        let mut code = 0u32;
+        // SAFETY: a live process handle; `code` is a valid place for the
+        // result.
+        let ok = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code) };
+        (ok != 0 && code != STILL_ACTIVE as u32).then_some(code)
+    }
+
     pub(super) fn reap(&mut self) {
         // SAFETY: as above. Bounded: termination is asynchronous but
         // prompt, and nothing depends on having seen it.
@@ -554,30 +881,31 @@ pub(super) fn inherit() -> io::Result<Inherited> {
 /// The pseudo handle of this process's own token: `GetCurrentProcessToken`
 /// in the SDK headers, where it is an inline function and so not something
 /// to link to. It is good for queries and needs no access check, which
-/// matters here: the token's own access list names the user, and a
-/// restricted token cannot open what is granted to the user in person,
-/// itself included.
+/// matters here: a low-box token cannot open what is not shared with its
+/// package, its own token included.
 const CURRENT_PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
 
-/// The RID of the token's integrity level.
-fn integrity_rid(token: HANDLE) -> Option<u32> {
-    let mut buffer = [0u64; 16];
+/// Reads a piece of this process's token into an aligned buffer.
+fn token_information(class: TOKEN_INFORMATION_CLASS) -> Option<[u64; 64]> {
+    let mut buffer = [0u64; 64];
     let mut written = 0u32;
     // SAFETY: `buffer` is writable for the length passed and aligned for
-    // any token structure; a handle that is not a token makes the call
-    // fail.
+    // any token structure; the pseudo handle is valid for queries.
     let ok = unsafe {
         GetTokenInformation(
-            token,
-            TokenIntegrityLevel,
+            CURRENT_PROCESS_TOKEN,
+            class,
             buffer.as_mut_ptr().cast(),
             std::mem::size_of_val(&buffer) as u32,
             &raw mut written,
         )
     };
-    if ok == 0 {
-        return None;
-    }
+    (ok != 0).then_some(buffer)
+}
+
+/// The RID of this process's integrity level.
+fn integrity_rid() -> Option<u32> {
+    let buffer = token_information(TokenIntegrityLevel)?;
     // SAFETY: on success the buffer starts with a TOKEN_MANDATORY_LABEL
     // whose SID pointer points into the same buffer. An integrity SID has
     // one sub-authority, which follows the 8-byte SID header.
@@ -590,53 +918,74 @@ fn integrity_rid(token: HANDLE) -> Option<u32> {
     }
 }
 
-/// Whether the token has a list of restricting SIDs.
-fn has_restricting_sids(token: HANDLE) -> Option<bool> {
-    let mut buffer = [0u64; 128];
-    let mut written = 0u32;
-    // SAFETY: as in `integrity_rid`.
+/// The flags of one of this process's mitigation policies (each of the
+/// structures `GetProcessMitigationPolicy` fills in for the policies asked
+/// about here is one 32-bit word of flags).
+fn mitigation_flags(policy: PROCESS_MITIGATION_POLICY) -> Option<u32> {
+    let mut flags = 0u32;
+    // SAFETY: the pseudo handle of this process; `flags` is writable for
+    // the length passed, which is the size of the policy's structure.
     let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenRestrictedSids,
-            buffer.as_mut_ptr().cast(),
-            std::mem::size_of_val(&buffer) as u32,
-            &raw mut written,
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            policy,
+            (&raw mut flags).cast(),
+            std::mem::size_of::<u32>(),
         )
     };
-    if ok == 0 {
-        return None;
-    }
-    // The answer is a TOKEN_GROUPS, which starts with the number of SIDs.
-    Some(buffer[0] as u32 != 0)
+    (ok != 0).then_some(flags)
 }
 
 /// On Windows the worker cannot take anything away from itself that
 /// matters; it checks that its parent did, and refuses to run otherwise
 /// (started by hand, or by something that is not the host).
 pub(super) fn lockdown() -> Result<u16, LockdownError> {
-    // The pseudo handle first; a real one where the system does not know
-    // it (before Windows 8), which a restricted process may be refused.
-    let opened;
-    let token = if integrity_rid(CURRENT_PROCESS_TOKEN).is_some() {
-        CURRENT_PROCESS_TOKEN
-    } else {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: the pseudo handle of this process is always valid;
-        // `token` is a valid place for the result.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
-            return Err(LockdownError("the process token cannot be read"));
-        }
-        opened = owned(token);
-        opened.as_raw_handle()
-    };
-    match has_restricting_sids(token) {
-        Some(true) => {}
-        Some(false) => return Err(LockdownError("the process token is not restricted")),
-        None => return Err(LockdownError("the token's restrictions cannot be read")),
+    match token_information(TokenIsAppContainer) {
+        Some(buffer) if buffer[0] as u32 != 0 => {}
+        Some(_) => return Err(LockdownError("the process is not in an AppContainer")),
+        None => return Err(LockdownError("the process token cannot be read")),
     }
-    if !integrity_rid(token).is_some_and(|rid| rid < RID_MEDIUM) {
+    // A TOKEN_GROUPS, which starts with the number of capabilities.
+    match token_information(TokenCapabilities) {
+        Some(buffer) if buffer[0] as u32 == 0 => {}
+        Some(_) => return Err(LockdownError("the AppContainer has capabilities")),
+        None => return Err(LockdownError("the token's capabilities cannot be read")),
+    }
+    if !integrity_rid().is_some_and(|rid| rid < RID_MEDIUM) {
         return Err(LockdownError("the process is not at low integrity"));
+    }
+    // (policy, the flags that must be set, what is missing otherwise)
+    let policies: [(PROCESS_MITIGATION_POLICY, u32, &str); 5] = [
+        (
+            ProcessSystemCallDisablePolicy,
+            1,
+            "the process may call into win32k",
+        ),
+        (
+            ProcessDynamicCodePolicy,
+            1,
+            "the process may make code at run time",
+        ),
+        (
+            ProcessChildProcessPolicy,
+            1,
+            "the process may start other processes",
+        ),
+        (
+            ProcessExtensionPointDisablePolicy,
+            1,
+            "legacy extension points are not disabled",
+        ),
+        (
+            ProcessImageLoadPolicy,
+            0b11,
+            "images from remote or low-integrity files may be loaded",
+        ),
+    ];
+    for (policy, required, missing) in policies {
+        if !mitigation_flags(policy).is_some_and(|flags| flags & required == required) {
+            return Err(LockdownError(missing));
+        }
     }
 
     let mut in_job = 0;
@@ -662,10 +1011,35 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
     {
         return Err(LockdownError("the process is not in a job of its own"));
     }
-    let mut bits = restriction::FILES | restriction::PROCESSES;
+    let mut bits = restriction::FILES | restriction::SOCKETS | restriction::PROCESSES;
     // SAFETY: the pseudo handle of this process.
     if unsafe { GetPriorityClass(GetCurrentProcess()) } == BELOW_NORMAL_PRIORITY_CLASS {
         bits |= restriction::PRIORITY;
     }
     Ok(bits)
+}
+
+/// TEMPORARY (TSU-31 experiments): what this process's token and policies
+/// are, as text, for the probe to report.
+pub(super) fn describe() -> String {
+    let app_container = token_information(TokenIsAppContainer).map(|b| b[0] as u32);
+    let capabilities = token_information(TokenCapabilities).map(|b| b[0] as u32);
+    let restricted = token_information(TokenRestrictedSids).map(|b| b[0] as u32);
+    let policies = [
+        ("win32k", ProcessSystemCallDisablePolicy),
+        ("dynamic-code", ProcessDynamicCodePolicy),
+        ("children", ProcessChildProcessPolicy),
+        ("extension-points", ProcessExtensionPointDisablePolicy),
+        ("image-load", ProcessImageLoadPolicy),
+        ("strict-handles", ProcessStrictHandleCheckPolicy),
+        ("signature", ProcessSignaturePolicy),
+    ]
+    .iter()
+    .map(|(name, policy)| format!("{name}:{:?}", mitigation_flags(*policy)))
+    .collect::<Vec<_>>()
+    .join(",");
+    format!(
+        "appcontainer:{app_container:?},capabilities:{capabilities:?},restricting:{restricted:?},integrity:{:?},{policies}",
+        integrity_rid()
+    )
 }

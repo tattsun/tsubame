@@ -380,7 +380,8 @@ fn texts(update: &Update) -> Vec<&str> {
 /// of `tsubame-ipc` establish it.
 fn expected_restrictions() -> u16 {
     if cfg!(windows) {
-        restriction::FILES | restriction::PROCESSES | restriction::PRIORITY
+        // A process cannot vouch for leaving no core dump there.
+        restriction::ALL & !restriction::NO_DUMP
     } else {
         restriction::ALL
     }

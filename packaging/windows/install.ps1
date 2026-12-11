@@ -14,8 +14,10 @@
 #      the two DLLs and nothing else of tsubame,
 #   4. registers the text service, 64-bit and 32-bit, with regsvr32,
 #   5. makes the engine host start when a user signs in,
-#   6. tells Windows Firewall to keep the inference program (the process
-#      that runs the optional language model) off the network.
+#   6. removes the Windows Firewall rules that earlier versions added for
+#      the inference program (the process that runs the optional language
+#      model). It runs in an AppContainer now, which keeps it off the
+#      network by itself, wherever it is installed.
 #
 # It downloads nothing. The language model is optional and is fetched by a
 # separate script that you run yourself: fetch-model.ps1.
@@ -46,7 +48,8 @@ $Clsid = '{5D2A4971-57DA-45F1-975C-4A413454E9F7}'
 $ProfileGuid = '{3517F251-76BE-44A2-81E0-D582196CAE09}'
 $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'tsubame-host'
-$FirewallRules = @('tsubame-infer-out', 'tsubame-infer-in')
+# The firewall rules that earlier versions added for the inference program.
+$OldFirewallRules = @('tsubame-infer-out', 'tsubame-infer-in')
 
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
@@ -148,7 +151,7 @@ function Get-Installed {
         $found += "registry value $RunName in $RunKey"
     }
     try {
-        foreach ($rule in @(Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue)) {
+        foreach ($rule in @(Get-NetFirewallRule -Name $OldFirewallRules -ErrorAction SilentlyContinue)) {
             $found += "Windows Firewall rule $($rule.Name)"
         }
     } catch { }
@@ -301,20 +304,19 @@ try {
         Write-Host 'The engine host will start when a user signs in'
     }
 
-    # The inference program only computes. On Windows the restrictions it is
-    # started with do not cover sockets, so the firewall is told instead. A
+    # Earlier versions told Windows Firewall to keep the inference program
+    # off the network. The engine host now starts it in an AppContainer
+    # without network capabilities, which does that by itself (and for a
+    # copy anywhere, not only for the installed file), so the rules go. A
     # failure here is said and is not a reason to take the installation back.
-    if (Test-Path -LiteralPath $infer) {
-        try {
-            Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-            New-NetFirewallRule -Name $FirewallRules[0] -DisplayName 'tsubame inference process (no network)' `
-                -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
-            New-NetFirewallRule -Name $FirewallRules[1] -DisplayName 'tsubame inference process (no network)' `
-                -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
-            Write-Host 'Windows Firewall will keep the inference program off the network'
-        } catch {
-            Write-Host "note: could not add the firewall rules for the inference program: $($_.Exception.Message)"
+    try {
+        $oldRules = @(Get-NetFirewallRule -Name $OldFirewallRules -ErrorAction SilentlyContinue)
+        if ($oldRules.Count) {
+            $oldRules | Remove-NetFirewallRule
+            Write-Host 'Removed the firewall rules an earlier version had added for the inference program'
         }
+    } catch {
+        Write-Host "note: could not remove the firewall rules of an earlier version: $($_.Exception.Message)"
     }
 
     if ($AddToLanguageList) {

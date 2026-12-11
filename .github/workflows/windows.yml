@@ -301,13 +301,26 @@ jobs:
           & .\scripts\ci-installer-failures.ps1 -Package "$PWD\dist\tsubame-windows" `
             -NeedsRuntime "$PWD\target\control\needs-runtime.dll" -NoRegister "$PWD\target\control\no-register.dll"
           exit $LASTEXITCODE
-      - name: Install
+      # Versions before the inference process ran in an AppContainer added
+      # two firewall rules for it. They are made here as such a version made
+      # them, and installing must remove them.
+      - name: Install (over the firewall rules of an earlier version)
         id: install
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
+          $old = @('tsubame-infer-out', 'tsubame-infer-in')
+          $infer = "$env:ProgramFiles\tsubame\tsubame-infer.exe"
+          New-NetFirewallRule -Name $old[0] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Outbound -Program $infer -Action Block -Profile Any | Out-Null
+          New-NetFirewallRule -Name $old[1] -DisplayName 'tsubame inference process (no network)' `
+            -Direction Inbound -Program $infer -Action Block -Profile Any | Out-Null
           & .\dist\tsubame-windows\install.ps1 -AddToLanguageList
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Get-NetFirewallRule -Name $old -ErrorAction SilentlyContinue) {
+            Write-Host 'the firewall rules of the earlier version are still there'
+            exit 1
+          }
       - name: The text service is registered for 64-bit and 32-bit programs
         shell: powershell
         run: |
@@ -445,7 +458,7 @@ jobs:
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
               'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
               'tsubame-infer.exe: the DLLs it needs are here',
-              'no model installed', 'firewall rules that block the inference program: 2 of 2',
+              'no model installed',
               'readable by sandboxed applications: yes', '64-bit usable in sandboxed applications (immersive support): declared',
               '32-bit usable in sandboxed applications (immersive support): declared') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
@@ -505,6 +518,30 @@ jobs:
               --data data\ajimee\evaluation_items.json --items 10 --paced-items 5 --starts 2 --loads 0,4 |
             Tee-Object -FilePath evidence\neural-typing.txt
           if ($LASTEXITCODE) { exit 1 }
+      # The everyday case: the engine host started by a program that is not
+      # elevated (the runner's shell is). The probe runs the benchmark as such
+      # a program (medium integrity, the Administrators group for deny only,
+      # no privileges); the benchmark starts the installed host, and the host
+      # starts the installed inference program in its AppContainer. It must
+      # become ready, verify, and report that it cannot use files, sockets
+      # or new processes.
+      - name: The installed host, started by an ordinary program, verifies with the model
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          & "$dir\tools\tsubame-tsf-probe.exe" ordinary "$dir\tools\tsubame.exe" bench typing --through-host `
+              --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" --model $model `
+              --data "$PWD\data\ajimee\evaluation_items.json" --items 4 --paced-items 2 --starts 1 --loads 0 |
+            Tee-Object -FilePath evidence\neural-typing-ordinary.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $output = Get-Content evidence\neural-typing-ordinary.txt -Raw
+          foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
+            if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
+          }
       - name: Neural lane as installed
         if: ${{ !cancelled() }}
         run: |
@@ -513,6 +550,14 @@ jobs:
               echo '### Neural lane through the installed host (shared CI runner, CPU only, expect noise)'
               echo '```'
               cat evidence/neural-typing.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f evidence/neural-typing-ordinary.txt ]; then
+            {
+              echo '### The same, the host started by an ordinary (not elevated) program'
+              echo '```'
+              cat evidence/neural-typing-ordinary.txt
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -550,7 +595,7 @@ jobs:
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\tsubame-host.exe") { Write-Host 'the host program is still installed'; exit 1 }
           if (Test-Path -LiteralPath "$env:ProgramFiles\tsubame\models") { Write-Host 'the model is still installed'; exit 1 }
           if (Get-Process -Name 'tsubame-infer' -ErrorAction SilentlyContinue) { Write-Host 'an inference process is still running'; exit 1 }
-          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'the firewall rules are still there'; exit 1 }
+          if (Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue) { Write-Host 'firewall rules of an earlier version are there'; exit 1 }
           Write-Host 'uninstalled cleanly'
           exit 0
 

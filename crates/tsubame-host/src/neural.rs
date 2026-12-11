@@ -41,7 +41,7 @@
 //! | | |
 //! |---|---|
 //! | no model file, wrong file, no inference program | the lane is off; `NEURAL_STATUS` says why; the model file is looked at again when it changes |
-//! | the inference process cannot take its rights away | it refuses to load the model; the lane is off |
+//! | the inference process cannot take its rights away, or the system will not confine it (Windows: no AppContainer) | it refuses to load the model, or is not started at all; the lane is off (`NEURAL_STATUS`: no sandbox) |
 //! | the process crashes or is killed | noticed at the next request to it (or the next status request); restarted |
 //! | the process hangs | the request times out, the process is killed and restarted |
 //! | it keeps failing | restarts wait longer each time (and from the second on, until someone types); after a few failed starts in a row the lane is off |
@@ -68,7 +68,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tsubame_core::{Dictionary, Entry, Position, Session};
 use tsubame_ipc::proto::{NeuralState, NeuralStatus};
 use tsubame_ipc::transport::Connection;
-use tsubame_ipc::worker::Worker;
+use tsubame_ipc::worker::{self, Worker};
 use tsubame_neural::wire::StartFailure;
 use tsubame_neural::{
     DEFAULT_MODEL, Fault, Interrupter, Lattice, ModelSpec, RemoteOptions, RemoteScorer, Scorer,
@@ -662,6 +662,12 @@ impl NeuralLane {
                 inner.status.starts = inner.status.starts.saturating_add(1);
                 inner.worker = Some(worker);
                 channel
+            }
+            // This system will not confine the process (Windows: no
+            // AppContainer). Trying again does not help, and nothing is
+            // started without it.
+            Err(error) if worker::unconfinable(&error).is_some() => {
+                return End::Off(NeuralState::NoSandbox);
             }
             Err(_) => {
                 return End::Fault {

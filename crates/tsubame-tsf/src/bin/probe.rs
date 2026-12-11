@@ -31,12 +31,21 @@
 //! tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>]
 //!                       [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
+//! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
 //!
 //! `--integrity medium` makes an elevated probe start itself again the way
 //! an ordinary program runs, and report that run's result. CI needs it: the
 //! runner's account is elevated, and an elevated program uses a different
 //! host and pipe than the programs people type in.
+//!
+//! `ordinary` runs another program the way an ordinary program runs when
+//! the user is an administrator but has not chosen "Run as administrator":
+//! medium integrity, the Administrators group for deny only, no
+//! privileges. CI starts the installed engine host that way to see it start
+//! the inference process as it does on a user's machine (the runner's
+//! shell is elevated). It writes where the probe writes and ends with the
+//! program's exit code.
 //!
 //! `sandboxed` checks what a sandboxed application gets. As an ordinary
 //! program it adds a made-up word to the user dictionary and teaches the
@@ -97,10 +106,11 @@ mod probe {
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
-        DuplicateTokenEx, FreeSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-        GetTokenInformation, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-        SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-        TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, FreeSid, GetLengthSid,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID,
+        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
         TokenIsAppContainer, TokenPrimary,
     };
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -3288,6 +3298,134 @@ mod probe {
         }
     }
 
+    /// Runs `program` with `arguments` as an ordinary program of this user
+    /// runs when the user is an administrator: what UAC gives a program
+    /// that is not run as administrator, as near as a process can make it
+    /// from its own token without any privilege (the Administrators group
+    /// for deny only, every privilege but the one to traverse directories
+    /// removed, medium integrity). It writes where the probe writes.
+    /// Returns its exit code.
+    fn run_as_ordinary_program(program: &str, arguments: &[String]) -> i32 {
+        let mut command = format!("\"{program}\"");
+        for argument in arguments {
+            // Paths may contain spaces; nothing here contains a quote.
+            command.push_str(&format!(" \"{argument}\""));
+        }
+        let mut command = wide(&command);
+        // SAFETY: every pointer passed points to a live local of the right
+        // type; handles are checked before use and closed exactly once; the
+        // SIDs allocated by ConvertStringSidToSidW are freed after their
+        // last use.
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                &mut token,
+            ) == 0
+            {
+                println!("probe: FAILED  could not open the process token");
+                return 1;
+            }
+            let mut administrators: PSID = null_mut();
+            ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut administrators);
+            let deny = [SID_AND_ATTRIBUTES {
+                Sid: administrators,
+                Attributes: 0,
+            }];
+            // Made from this process's own token directly, which Windows
+            // lets a process start another with without any privilege.
+            let mut ordinary: HANDLE = null_mut();
+            let made = CreateRestrictedToken(
+                token,
+                DISABLE_MAX_PRIVILEGE,
+                1,
+                deny.as_ptr(),
+                0,
+                null(),
+                0,
+                null(),
+                &mut ordinary,
+            );
+            LocalFree(administrators);
+            CloseHandle(token);
+            if made == 0 {
+                println!(
+                    "probe: FAILED  could not make the token of an ordinary program: {}",
+                    std::io::Error::last_os_error()
+                );
+                return 1;
+            }
+            let mut medium: PSID = null_mut();
+            ConvertStringSidToSidW(wide("S-1-16-8192").as_ptr(), &mut medium);
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: medium,
+                    // SE_GROUP_INTEGRITY
+                    Attributes: 0x20,
+                },
+            };
+            let lowered = SetTokenInformation(
+                ordinary,
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(medium),
+            );
+            LocalFree(medium);
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut used = 0;
+            let read = GetTokenInformation(
+                ordinary,
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut used,
+            );
+            if lowered == 0 || read == 0 || elevation.TokenIsElevated != 0 {
+                CloseHandle(ordinary);
+                println!("probe: FAILED  the token is not that of an ordinary program");
+                return 1;
+            }
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut info = PROCESS_INFORMATION::default();
+            // Handles are inherited so that the program writes where we do.
+            let created = CreateProcessAsUserW(
+                ordinary,
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                0,
+                null(),
+                null(),
+                &startup,
+                &mut info,
+            );
+            CloseHandle(ordinary);
+            if created == 0 {
+                println!(
+                    "probe: FAILED  could not start {program} as an ordinary program: {}",
+                    std::io::Error::last_os_error()
+                );
+                return 1;
+            }
+            println!(
+                "probe: running {program} as an ordinary program (medium integrity, not \
+                 elevated, Administrators for deny only, no privileges)"
+            );
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let mut code = 1u32;
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+            code as i32
+        }
+    }
+
     /// Selects tsubame as the input method of this process.
     fn select_tsubame() -> Result<(), String> {
         select_tsubame_for(TF_IPPMF_FORPROCESS)
@@ -4406,6 +4544,9 @@ mod probe {
                 sandboxed(&kind, host, expect_medium)
             }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
+            Some("ordinary") if arguments.len() >= 2 => {
+                run_as_ordinary_program(&arguments[1], &arguments[2..])
+            }
             _ => usage(),
         }
     }
@@ -4416,7 +4557,8 @@ mod probe {
              [--integrity medium]\n       \
              tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
-             tsubame-tsf-probe exports <tsubame_tsf.dll>"
+             tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
+             tsubame-tsf-probe ordinary <program> [<argument>...]"
         );
         2
     }

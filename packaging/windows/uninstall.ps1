@@ -3,10 +3,15 @@
 #     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"
 #
 # It unregisters the text service (64-bit and 32-bit), removes the sign-in
-# entry of the engine host and the firewall rules of the inference program,
-# stops the host, removes tsubame from the keyboard list of the user running
-# the script, and deletes the files, a downloaded model included. Files that
-# running programs still have loaded are deleted when Windows restarts.
+# entry of the engine host (and the firewall rules that versions before the
+# inference process ran in an AppContainer added for it), stops the host,
+# removes tsubame from the keyboard list of the user running the script, and
+# deletes the files, a downloaded model included. Files that running
+# programs still have loaded are deleted when Windows restarts.
+#
+# There is nothing to remove for the inference process's AppContainer: the
+# engine host makes a new one for each process it starts, registers it
+# nowhere, and Windows forgets it when the process ends.
 #
 # It is safe to run more than once, and on a machine where the installation
 # is incomplete.
@@ -81,10 +86,11 @@ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame') {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\tsubame' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Added by earlier versions; tsubame adds no firewall rule any more.
 try {
     Get-NetFirewallRule -Name 'tsubame-infer-out', 'tsubame-infer-in' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 } catch {
-    Write-Host "note: could not remove the firewall rules of the inference program: $($_.Exception.Message)"
+    Write-Host "note: could not remove the firewall rules of an earlier version: $($_.Exception.Message)"
 }
 
 Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {

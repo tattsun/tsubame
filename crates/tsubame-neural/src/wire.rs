@@ -83,11 +83,13 @@ pub const MAX_COMPLETION_CHARS: usize = 64;
 /// status can say what is actually in force on this machine.
 pub mod restriction {
     /// It cannot open files: Landlock (Linux), the sandbox profile (macOS),
-    /// a restricted token (Windows).
+    /// an AppContainer (Windows, where what Windows shares with every
+    /// AppContainer, its own files and `Program Files`, stays readable).
     pub const FILES: u16 = 1 << 0;
-    /// It cannot create sockets: seccomp (Linux), the sandbox profile
-    /// (macOS). Never set on Windows, where this is the installer's
-    /// firewall rule and not something the process can vouch for.
+    /// It cannot reach anything through a socket: it cannot create one,
+    /// by seccomp (Linux) or the sandbox profile (macOS); or nothing can
+    /// be connected to or accept a connection, by an AppContainer without
+    /// network capabilities (Windows).
     pub const SOCKETS: u16 = 1 << 1;
     /// It cannot start or inspect other processes.
     pub const PROCESSES: u16 = 1 << 2;

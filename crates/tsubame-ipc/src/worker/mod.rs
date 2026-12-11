@@ -27,14 +27,14 @@
 //!
 //! | | by the host, before the worker runs | by the worker, in [`lockdown`] |
 //! |---|---|---|
-//! | Windows | restricted token (no privileges; only *Users*, *Everyone* and *RESTRICTED* count for access checks, so nothing that is the user's own can be opened), low integrity (nothing can be written), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that the token is restricted, low and in a job, and refuses to run otherwise |
+//! | Windows | an AppContainer of its own with no capabilities (low integrity; only what is shared with every AppContainer can be opened, nothing that is the user's own or merely readable by every user; no network connection of any kind, loopback included), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, no remote or low-labelled images), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in an AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
 //! | macOS | — | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started; lower priority; no core dump |
 //! | Linux | — | no new privileges, not dumpable; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`; lower priority; no core dump |
 //!
 //! What this does *not* do is listed in `docs/ipc-security.md`: on Windows
-//! the worker can still read files that every user may read, and its
-//! network access is blocked by a firewall rule the installer adds, not by
-//! the process itself.
+//! the worker can still read what Windows shares with every AppContainer
+//! (the system's own files, `Program Files`), and a socket can be created
+//! there, though nothing can be reached with it.
 //!
 //! If the worker dies, hangs or lies, the host loses the model and nothing
 //! else; [`Worker::kill`] and dropping the [`Worker`] end the process.
@@ -62,10 +62,12 @@ use crate::transport::Connection;
 /// What [`lockdown`] reports as being in force, as bits. The exact meaning
 /// per operating system is in the module documentation.
 pub mod restriction {
-    /// Files cannot be opened (Windows: the user's own files cannot be
-    /// opened and nothing can be written).
+    /// Files cannot be opened (Windows: only what is shared with every
+    /// AppContainer can be, and nothing can be written).
     pub const FILES: u16 = 1 << 0;
-    /// Sockets cannot be created. Never set on Windows.
+    /// Sockets cannot be used to reach anything: they cannot be created
+    /// (macOS, Linux), or nothing can be connected to or accept a
+    /// connection (Windows: an AppContainer without network capabilities).
     pub const SOCKETS: u16 = 1 << 1;
     /// Other processes cannot be started or inspected.
     pub const PROCESSES: u16 = 1 << 2;
@@ -95,6 +97,11 @@ impl Worker {
     ///
     /// `file` becomes the worker's standard output; without one that is
     /// the null device.
+    ///
+    /// If this system will not confine the worker as the module
+    /// documentation says, nothing is started, and the error carries an
+    /// [`Unconfinable`] ([`unconfinable`] finds it). There is no weaker
+    /// fallback.
     pub fn spawn(
         program: &Path,
         args: &[OsString],
@@ -106,8 +113,32 @@ impl Worker {
                 "the worker program must be given as an absolute path",
             ));
         }
+        #[cfg(windows)]
+        let (inner, channel) = sys::Worker::spawn(program, args, file, &Confinement::default())?;
+        #[cfg(unix)]
         let (inner, channel) = sys::Worker::spawn(program, args, file)?;
         Ok((Worker { inner }, channel))
+    }
+
+    /// TEMPORARY (TSU-31, first CI round): [`Worker::spawn`] with a variant
+    /// of the confinement, for experiments on the Windows runner.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn spawn_confined(
+        program: &Path,
+        args: &[OsString],
+        file: Option<File>,
+        confinement: &Confinement,
+    ) -> io::Result<(Worker, Connection)> {
+        let (inner, channel) = sys::Worker::spawn(program, args, file, confinement)?;
+        Ok((Worker { inner }, channel))
+    }
+
+    /// TEMPORARY (TSU-31 experiments): the exit code, once it has ended.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn exit_code(&mut self) -> Option<u32> {
+        self.inner.exit_code()
     }
 
     /// The worker's process id. For diagnostics only.
@@ -131,6 +162,57 @@ impl Drop for Worker {
         self.inner.kill();
         self.inner.reap();
     }
+}
+
+/// TEMPORARY (TSU-31 experiments).
+#[cfg(windows)]
+#[doc(hidden)]
+pub use sys::Confinement;
+
+/// TEMPORARY (TSU-31 experiments): this process's token and policies, as
+/// text.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn describe() -> String {
+    sys::describe()
+}
+
+/// Why [`Worker::spawn`] could not start a worker: this system would not
+/// confine it as this module requires (Windows: no AppContainer could be
+/// had). Nothing was started, and starting again will not help. It is
+/// carried inside the [`io::Error`] that `spawn` returns; see
+/// [`unconfinable`].
+#[derive(Debug)]
+pub struct Unconfinable {
+    /// What could not be done.
+    pub reason: &'static str,
+    /// What the system said.
+    pub cause: Option<io::Error>,
+}
+
+impl fmt::Display for Unconfinable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.reason)?;
+        if let Some(cause) = &self.cause {
+            write!(f, ": {cause}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Unconfinable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause
+            .as_ref()
+            .map(|cause| cause as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// Whether `error`, from [`Worker::spawn`], says that this system cannot
+/// confine a worker (as opposed to a start that failed for another
+/// reason, such as a missing program).
+pub fn unconfinable(error: &io::Error) -> Option<&Unconfinable> {
+    error.get_ref()?.downcast_ref::<Unconfinable>()
 }
 
 /// What a worker was started with.
