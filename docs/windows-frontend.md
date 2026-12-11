@@ -1487,8 +1487,8 @@ package, so on the files a tester gets):
   program in the package that starts importing `ws2_32.dll` fails the
   same check. Since the security review of 2026-12-12 it also fails a
   file that contains the name of a networking DLL or of Windows' HTTP
-  objects anywhere in its bytes (loading one by name at run time needs no
-  import). The neural job of the *CI* workflow runs the same script on
+  objects, or the class id of WinHTTP's or BITS's, anywhere in its bytes
+  (loading one by name at run time needs no import). The neural job of the *CI* workflow runs the same script on
   the Windows program that contains llama.cpp, for the runtime DLLs only.
 * *The check can fail.* A control DLL built the way the first package was
   (dynamic runtime) is rejected by the script in every run.
