@@ -594,8 +594,9 @@ Please try, in Notepad and in a browser at least:
 52. **Without the model** (no language model installed) and with it: the
     first converts from the dictionary only.
 53. **Killing the host** in the middle of a live composition: nothing typed
-    may be lost; the composition goes on as an ordinary one (kana) and
-    converts with Space.
+    may be lost; the composition goes on as an ordinary one (kana), keeps
+    what you type while the host comes back (Enter waits for it), and
+    converts with Space. The next sentence should be live again.
 54. **Reconversion with live conversion on**: select a word you wrote
     earlier and press 変換, choose another candidate, **wait a few
     seconds**: nothing may change by itself. Esc goes back to the reading

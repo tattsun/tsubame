@@ -146,6 +146,13 @@ const WARM_UP_AFTER_MS: u32 = 200;
 /// host pushes later is shown with the next key.
 const POLL_FOR: Duration = Duration::from_millis(1500);
 
+/// How long it keeps looking for a host that is on its way, while a
+/// composition waits for it (`Machine::waits_for_engine`). The machine
+/// stops waiting by itself three seconds after the link asked for a host
+/// (`Link::host_starting`), unless the host is there and still loading its
+/// dictionary; this bounds that too.
+const WAIT_FOR_HOST: Duration = Duration::from_secs(10);
+
 /// The key left of `1` on a US keyboard.
 const VK_OEM_3: u32 = 0xC0;
 
@@ -1608,7 +1615,8 @@ impl Core {
         }
     }
 
-    /// A tick of the timer: look for a better conversion.
+    /// A tick of the timer: look for a better conversion, or for the host
+    /// a composition waits for.
     fn tick(self: &Rc<Self>) {
         if guard::poisoned() {
             return;
@@ -1700,18 +1708,32 @@ impl Core {
         } else {
             None
         };
-        // A conversion the host may still improve: look for that for a
-        // while. Whatever the key was, a conversion that is no longer
-        // waiting stops the timer at its next tick. A live composition is
-        // looked at for a while after every key and every change: the host
-        // converts on a pause after the last key.
+        // A conversion the host may still improve, or a composition that
+        // waits for a host on its way: look for that for a while. Whatever
+        // the key was, a machine that is no longer waiting stops the timer
+        // at its next tick. A live composition is looked at for a while
+        // after every key and every change: the host converts on a pause
+        // after the last key. One that lost its host, and goes on as a
+        // composition that waits for it, is given the wait's bound.
         if state.machine.wants_poll() {
             if let Some(ticker) = &state.ticker {
-                if state.polling_until.is_none() {
-                    ticker.start(POLL_INTERVAL_MS);
-                    state.polling_until = Some(Instant::now() + POLL_FOR);
-                } else if state.machine.is_live() {
-                    state.polling_until = Some(Instant::now() + POLL_FOR);
+                let now = Instant::now();
+                let waits = state.machine.waits_for_engine();
+                match state.polling_until {
+                    None => {
+                        ticker.start(POLL_INTERVAL_MS);
+                        let bound = if waits { WAIT_FOR_HOST } else { POLL_FOR };
+                        state.polling_until = Some(now + bound);
+                    }
+                    Some(_) if state.machine.is_live() => {
+                        state.polling_until = Some(now + POLL_FOR);
+                    }
+                    // Set for a live composition or a conversion, not for
+                    // the wait.
+                    Some(until) if waits && until < now + POLL_FOR => {
+                        state.polling_until = Some(now + WAIT_FOR_HOST);
+                    }
+                    Some(_) => {}
                 }
             }
         } else if state.polling_until.take().is_some()

@@ -476,6 +476,80 @@ fn a_sandboxed_process_types_without_live_conversion() {
     assert_eq!(ordinary.preedit(), "猫|が");
 }
 
+/// The host restarts with live conversion on (TSU-39's waiting state). A
+/// live composition that loses its host goes on as an ordinary one, which
+/// keeps the keys typed meanwhile as they were typed and makes kana of them
+/// when a host answers; Enter waits for that. A key with nothing composed
+/// while the host is still loading starts such a composition too (not a
+/// live one: the host cannot be asked). The composition after that, on the
+/// new connection, is live again.
+#[test]
+fn keys_typed_while_the_host_restarts_wait_and_live_conversion_comes_back() {
+    let patience = Duration::from_secs(20);
+    let mut rig = Rig::restarting();
+    rig.live_on(EAGER, EnterMode::Shown);
+    rig.type_keys("neko");
+    assert_eq!(rig.preedit(), "猫");
+    assert!(rig.machine.is_live());
+    rig.kill_host();
+
+    // The key finds the host gone: the composition goes on as an ordinary
+    // one, shown as its reading, with the key in it.
+    let out = rig.key(Key::Char('g'));
+    assert!(out.eaten && out.commit.is_none());
+    assert!(!rig.machine.is_live());
+    assert_eq!(rig.preedit(), "ねこg");
+    assert!(rig.machine.waits_for_engine());
+    rig.key(Key::Char('a'));
+    let out = rig.key(Key::Enter);
+    assert!(out.eaten && out.commit.is_none());
+    assert_eq!(rig.document, "");
+
+    // A host listens and is still loading: nothing changes yet. Then it
+    // can convert, and the timer commits the kana, without a key.
+    rig.start_host_held();
+    rig.wait_for_retry();
+    for _ in 0..5 {
+        assert!(!rig.tick().changed);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(rig.document, "");
+    rig.release_host();
+    assert!(rig.tick_until_done(patience));
+    assert_eq!(rig.document, "ねこが");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+
+    // Again, with nothing composed: the host is killed and comes back
+    // loading. The keys stay in a composition (an ordinary one), and are
+    // kana once it can convert.
+    rig.kill_host();
+    rig.key(Key::Char('s'));
+    rig.key(Key::Char('a'));
+    assert_eq!(rig.preedit(), "sa");
+    assert!(!rig.machine.is_live());
+    rig.start_host_held();
+    rig.wait_for_retry();
+    rig.key(Key::Char('k'));
+    assert_eq!(rig.preedit(), "sak");
+    rig.release_host();
+    assert!(rig.tick_until_done(patience));
+    assert_eq!(rig.preedit(), "さk");
+    rig.type_keys("ana");
+    rig.key(Key::Space);
+    assert_eq!(rig.preedit(), "[魚]");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこが魚");
+
+    // The next composition is live again: the setting is asked on the new
+    // connection, which kept it (it is the user's, on disk).
+    // (Not ねこが: committed as kana above, it was learned so.)
+    rig.type_keys("sakanawo");
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.preedit(), "魚|を");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "ねこが魚魚を");
+}
+
 #[test]
 fn the_setting_takes_effect_with_the_next_composition() {
     let mut rig = Rig::new();

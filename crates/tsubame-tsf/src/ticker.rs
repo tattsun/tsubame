@@ -8,8 +8,12 @@
 //! service belongs to, and the tick calls back into the service, which
 //! looks for an update without waiting.
 //!
+//! The same timer looks for a host that is on its way while a composition
+//! holds keys typed without one, so that they become kana as soon as it is
+//! there, without waiting for the next key.
+//!
 //! The timer runs only while there is something to look for (see
-//! `Core::watch`), and it stops by itself after a bounded time: an
+//! `Core::apply`), and it stops by itself after a bounded time: an
 //! application that is idle is not woken up by tsubame.
 
 use std::rc::Rc;

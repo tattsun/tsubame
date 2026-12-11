@@ -85,6 +85,9 @@ serve: listen for frontends of the current user and convert for them
                                 second endpoint where a client may only type
                                 [default: on Windows]
         --no-sandboxed-endpoint Serve no sandboxed applications
+        --hold-warm-up          Tests: listen at once, but load the dictionary
+                                only once a line or the end of standard input
+                                has been read; until then the host is loading
         --now <WHEN>            Tests and measurements: the date and time for
                                 きょう, いま and the like, YYYY-MM-DD or
                                 YYYY-MM-DDTHH:MM[:SS] [default: the system's
@@ -128,6 +131,7 @@ struct Args {
     user_data_dir: Option<String>,
     no_user_data: bool,
     sandboxed_endpoint: Option<bool>,
+    hold_warm_up: bool,
     now: Option<String>,
     quiet: bool,
     help: bool,
@@ -182,6 +186,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--no-user-data" => args.no_user_data = true,
             "--sandboxed-endpoint" => args.sandboxed_endpoint = Some(true),
             "--no-sandboxed-endpoint" => args.sandboxed_endpoint = Some(false),
+            "--hold-warm-up" => args.hold_warm_up = true,
             "--now" => args.now = Some(value(name)?),
             "-q" | "--quiet" => args.quiet = true,
             "-h" | "--help" | "help" => args.help = true,
@@ -292,6 +297,13 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     // Sandboxed applications exist on Windows; elsewhere the endpoint is
     // for tests. An elevated host does not open it (it says so in its log).
     options.sandboxed_endpoint = args.sandboxed_endpoint.unwrap_or(cfg!(windows));
+    if args.hold_warm_up {
+        // Whoever started the host decides when it may load: a line, or
+        // closing the pipe. An error reading counts as the end.
+        options.warm_up_gate = Some(Arc::new(|| {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }));
+    }
     if !args.quiet {
         // A log nobody reads any more (a closed pipe) must not stop the
         // host: the write may fail, and `eprintln!` would panic.
