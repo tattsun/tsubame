@@ -61,9 +61,20 @@ Only the latency figures vary.
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference pass timed on the runner | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
+| User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
+| The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
+| The same: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
+| KNB corpus dev: sentences whose first candidate changes when the made-up user dictionary is loaded | exactly 0 | 0 | none |
 
-The first five are deterministic: a change either moves them or it does
-not. Floors just under the current figure are meant to be raised when the
+The first five and the last four are deterministic: a change either moves
+them or it does not. The last four were set on a development machine when
+the set was added (TSU-48), from the figures of that change; `main` before
+it had 97% among the first ten (`乞うた` was not) and 7 of 13 registered
+words first. The made-up dictionary and its readings
+(`crates/tsubame-cli/benchdata/user-words.tsv` and `user-words.json`) are
+described in [user-data.md](user-data.md), "Where a user's word stands".
+A change to how user words rank is meant to move these figures; a change
+that is not, and does, has a side effect on users with a dictionary. Floors just under the current figure are meant to be raised when the
 figure improves. The held-out floor was set from the figure recorded in the
 README when the set was introduced, not from a later run: its later figures
 were not looked at (see [evaluation.md](evaluation.md)). The start-up limit

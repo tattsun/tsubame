@@ -421,6 +421,7 @@ after the search) and were built as one.
 | A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ✅ [note](#row-dictionary-tool) | — | M-ime-support; Z `gui/dictionary_tool/`; A-user-dictionary; R-windows-frontend, R-user-data |
 | Parts of speech | ✅ old IME source: 名詞, 短縮よみ, 人名, 地名, 顔文字, その他 | ✅ 45 | ◐ none in Text Replacements; a full list in additional dictionaries | ✅ every Mozc name is mapped | — | M-blog-before-2020; Z `protocol/user_dictionary_storage.proto`; A-parts-of-speech; R-user-data |
 | Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ✅ [note](#row-conjugating) | — | Z `data/rules/user_pos.def`, `data/rules/cforms.def`; A-parts-of-speech; R-user-data |
+| Where a registered word stands in the list | ❓ | ✅ directly after the first candidate, which it never replaces; cost from the part of speech | ❓ | ✅ [note](#row-registered-word-place) | — | Z `rewriter/user_dictionary_rewriter.cc`, `dictionary/user_pos.cc`; R-user-data, R-special-conversions |
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A-user-dictionary; R-user-data |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R-user-data |
 | Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ [note](#row-import-microsoft-ime) | **P1** | m-atmarkit-import, m-maywork-blog; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G-help (166752); R-user-data |
@@ -448,9 +449,20 @@ for that form, from Mozc's tables; three of Mozc's choices done otherwise
 (`カ変` forms each with their own class, `イ段` adjectives, and Microsoft
 IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own, exported
 under Google's names with a comment that tsubame reads back). A form
-costs what a user's word costs and can lose to the system dictionary's
-words for its reading. Tested by the test suite and on lists of made-up
-verbs by the AI model that built it; **used by nobody**
+competes with the system dictionary's words for its reading (next note).
+Tested by the test suite and on lists of made-up verbs by the AI model
+that built it; **used by nobody**
+
+<a id="row-registered-word-place"></a>**Where a registered word stands in
+the list**: engine: a registered word or one of its forms, followed only by
+particles and auxiliaries, comes directly after the first candidate, as in
+Mozc, and is searched for when the best few do not have it; the first
+candidate stays the search's. A verb's or adjective's forms cost a little
+less than other entries (`ばえない` gives `映えない` first). Measured on a
+made-up user dictionary in CI (registered words first or second in 13 of
+13 readings, no ordinary sentence's list changed, no KNB first candidate
+changed); the cost is one of two for all entries rather than Mozc's per
+part of speech; **used by nobody**
 
 <a id="row-import-microsoft-ime"></a>**Import from Microsoft IME**: command
 line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code

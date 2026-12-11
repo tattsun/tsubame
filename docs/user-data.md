@@ -601,10 +601,8 @@ such entries. A dictionary built without `cforms.def` (or before tsubame
 read it) has no tables: verbs and adjectives are then converted in the form
 written only.
 
-Every form costs what a user's word costs. A form competes with the system
-dictionary's words for its reading: `ばえない` (`映える`, `動詞一段`) gives
-`ば得ない` first and `映えない` second; committing `映えない` once teaches
-it.
+A form competes with the system dictionary's words for its reading; where
+it stands is the next section.
 
 The forms are entries of the in-memory index, about six readings per verb:
 on the development machine, 10,000 entries take about 22 MiB as nouns and
@@ -614,10 +612,80 @@ takes about 20 µs.
 
 What does not carry over:
 
-* **The cost of a word** is the same for every user entry (a fairly common
-  word), not derived from its part of speech as in Mozc. A user word
-  competes with the system dictionary's words for the same reading; if it
-  is not first, committing it once teaches the converter.
+* **The cost of a word** is one of two for every user entry (below), not
+  derived from its part of speech as in Mozc.
+
+### Where a user's word stands
+
+A user's word competes with the system dictionary's words for the same
+reading, and two things put it ahead:
+
+* **Its cost.** An entry costs 5,000 (a fairly common word); a verb's or
+  adjective's forms, and the entry itself, cost 4,500. Forms are mostly
+  short readings that the system dictionary splits into short words
+  (`ばえない` was `ば得ない`, 155 cheaper than `映えない`), and 4,500 makes
+  `映えない` first. Lowering every user word would make a noun take over
+  readings it was not meant for: at 4,000 the made-up `天機` replaces `天気`
+  in two KNB sentences (`てんきはくもり。`). Lowering only verbs and
+  adjectives changed no first candidate of AJIMEE-Bench or KNB dev with the
+  made-up dictionary even at 3,500.
+* **Its place in the list.** A candidate that is a registered word, or one
+  of its forms, over the start of the reading and followed only by particles
+  and auxiliaries written as typed (`映え|ない`, `乞う|た`, `翼沙|に`), comes
+  directly after the first candidate (rule 10 in
+  [special-conversions.md](special-conversions.md)). When the search's best
+  few have no such candidate, the session searches for one, for up to four
+  registered words that start the reading. `こうた` gives `康太` and then
+  `乞うた`, which was not among the first ten; `いった` gives `逝った`
+  second, not fifth; `つばさに` gives `翼沙に` second, not seventh. The
+  first candidate stays the search's, and a registered word inside a longer
+  reading moves nothing: `えきにいった` stays `駅に行った`, with `逝っ` nowhere
+  near the top.
+
+If it is still not first, committing it once teaches the converter.
+
+Mozc, at the commit tsubame's data comes from, does the same with the list:
+its `UserDictionaryRewriter` (`src/rewriter/user_dictionary_rewriter.cc`)
+moves every user-dictionary candidate from the third place on to directly
+after the first, keeping their order, and never changes the first. Its
+costs come from the part of speech (`src/data/rules/user_pos.def`,
+`src/dictionary/user_pos.cc`): verbs and adjectives get a flat 5,000, the
+cost tsubame gave them before, which put `ば得ない` first; other parts of
+speech start lower (名詞 2,500, 人名 1,500) and rise with the number of
+entries N by 500·ln(N+1), past 5,000 from about 150 entries. This was read
+in the source, not tried; what Google Japanese Input does beyond Mozc's
+source is not known.
+The difference: tsubame moves a registered word up only when it is the
+whole of what was typed apart from particles and auxiliaries, and searches
+for it when it is not among the best few, where Mozc moves only what its
+list already holds.
+
+This is measured with a made-up user dictionary
+(`crates/tsubame-cli/benchdata/user-words.tsv`: 24 words, nine verbs, four
+adjectives and eleven nouns and names, several of them over common
+readings such as `きた`, `そら` and `てんき`) and 33 readings
+(`crates/tsubame-cli/benchdata/user-words.json`): 13 where a registered
+word is meant, and 20 ordinary sentences where it is not (`がっこうにいく`,
+`こうしてみる`, `かれがきた`, `てんきがいい`). On a development machine
+(`tsubame bench accuracy --user-dict`), against `main` before the change:
+
+| | before | after |
+| --- | --- | --- |
+| Registered word meant: first | 7 of 13 | 8 of 13 (`映えない`) |
+| Registered word meant: first or second | 9 of 13 | 13 of 13 |
+| Registered word meant: among the first ten | 12 of 13 | 13 of 13 |
+| Ordinary sentences: first | 17 of 20 | 17 of 20 (the same three wrong, as without the dictionary) |
+| Ordinary sentences whose list changed | | 0 of 20 |
+| KNB corpus dev with the dictionary loaded: first candidates that changed | 0 of 2,167 | 0 of 2,167 |
+| KNB corpus dev with the dictionary loaded: lists that changed | | 5 of 2,167 (`善く`, `画く`, `視れ`, `疾い` higher among the alternatives) |
+
+Without a user dictionary nothing changes: AJIMEE-Bench, KNB corpus dev
+and learning from commits give the same results, item by item, as before.
+CI runs the made-up set on every pull request ([ci.md](ci.md), "Limits").
+The extra searches are made only when a list is asked for (a single
+candidate is the search's best and needs none), only for a reading that
+starts with a registered word, and for at most four words; without
+registered words nothing is searched.
 
 ## What is verified, and what is not
 

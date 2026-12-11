@@ -292,6 +292,16 @@ test of that name in
    are close to the first candidate. All of them stand there, in the order
    of the data; rule 7 does not cut them to eight, since the whole list is
    what a user is looking for there.
+10. **A registered word comes second.** An ordinary candidate that is one of
+    the user's registered words, or a form of one, over the start of the
+    reading and followed only by particles and auxiliaries written as typed
+    (`映え|ない`, `乞う|た`, `翼沙|に`), is put directly after the first
+    candidate, as Mozc's `UserDictionaryRewriter` does; several keep their
+    order. A registered word inside a longer reading moves nothing. When
+    the search's best few have no such candidate, the session searches for
+    one (up to four registered words that start the reading): `こうた` has
+    a dozen names before `乞うた`. See [user-data.md](user-data.md), "Where
+    a user's word stands".
 
 The numbers in these rules (three, six, eight, 5,000) are constants at the
 top of `rewrite/mod.rs`. They were chosen by reading lists, not tuned on data: there
@@ -304,8 +314,8 @@ is no data on which special candidate a person wanted.
 
 ## Learning and the user dictionary
 
-* **User-dictionary words** are ordinary candidates; this stage does not
-  touch them, so they win or lose by cost as before.
+* **User-dictionary words** are ordinary candidates and win or lose by
+  cost, except that rule 10 puts one second when it is what was typed.
 * **A suppressed spelling** (`抑制単語` in the user dictionary) is not offered
   by this stage either, and cannot be committed through it.
 * **A number form or an era year that was chosen is learned as a word.**
