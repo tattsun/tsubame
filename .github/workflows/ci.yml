@@ -155,10 +155,13 @@ jobs:
       # so that the limit holds on a slow runner as on a fast one. Fails if
       # the fastest of five starts is over the limit. The host verifies the
       # whole dictionary before it converts: a larger dictionary, or more
-      # work before the first conversion, shows here.
+      # work before the first conversion, shows here. When the limit was
+      # set the runners measured 1.01 to 1.04 (README, "Host start-up");
+      # the host of the release before, which checked the parts one after
+      # the other, would be at about 1.7.
       - name: Host start-up
         run: |
-          target/release/tsubame bench ipc --rounds 2 --starts 5 --start-limit 1.5 \
+          target/release/tsubame bench ipc --rounds 2 --starts 5 --start-limit 1.3 \
             | tee start-up.txt
       # What a typist would see under each display policy when there is no
       # model (docs/live-conversion.md): simulated typing on a virtual clock,

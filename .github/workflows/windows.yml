@@ -401,7 +401,10 @@ jobs:
       # The installed host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (see `tsubame bench ipc
       # --help`); fails if the fastest of five starts is over the limit. On
-      # an endpoint of its own, beside the host the text service uses.
+      # an endpoint of its own, beside the host the text service uses. Higher
+      # than on Linux: starting a process and reading a mapped file cost
+      # more here. When the limit was set the runner measured 1.19 to 1.25;
+      # a host that checked the parts one after the other, about 2.1.
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
