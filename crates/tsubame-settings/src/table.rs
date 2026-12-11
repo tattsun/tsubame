@@ -318,6 +318,11 @@ impl Preview {
 /// `message`. The reader's reasons are found again from the line itself,
 /// in the order the reader looks for them (`RomajiTable::from_user_tsv`);
 /// the tests check that each comes out as the reader says it.
+///
+/// This repeats the reader's checks because the core gives its reasons only
+/// as English text. Once the core's `TableError` carries a typed reason, as
+/// the key table's problems do (`tsubame_frontend::keymap::Why`), this
+/// function and its tests should go and the window should use that reason.
 fn romaji_why(text: &str, line: usize, message: &str) -> RomajiWhy {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if line == 0 {
