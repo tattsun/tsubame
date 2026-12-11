@@ -99,8 +99,8 @@ fn main() {
             without_an_inference_program_the_host_converts_and_says_so,
         ),
         (
-            "a_machine_too_slow_for_the_model_runs_without_it",
-            a_machine_too_slow_for_the_model_runs_without_it,
+            "a_slow_start_rests_the_lane_until_a_verification_fits",
+            a_slow_start_rests_the_lane_until_a_verification_fits,
         ),
         (
             "verifications_that_run_out_of_time_make_the_lane_rest",
@@ -308,7 +308,6 @@ fn lane(fixture: &Fixture, mode: &str) -> NeuralOptions {
     options.restart_delay = Duration::from_millis(20);
     options.max_restart_delay = Duration::from_millis(100);
     options.recheck = Duration::from_millis(10);
-    options.slow_recheck = Duration::from_millis(10);
     options.shown_after = Duration::from_millis(20);
     options
 }
@@ -871,54 +870,44 @@ fn without_an_inference_program_the_host_converts_and_says_so() {
     assert_eq!(status(&client).starts, 1, "it is not asked again");
 }
 
-fn a_machine_too_slow_for_the_model_runs_without_it() {
+fn a_slow_start_rests_the_lane_until_a_verification_fits() {
+    // The stand-in says that its pass at start-up took 30 s, far over the
+    // time a verification gets; it answers in time after that. A machine
+    // that is busy while the user signs in looks the same.
     let fixture = Fixture::new();
     let mut lane = lane(&fixture, "too-slow");
-    lane.recheck = Duration::from_secs(3600);
-    lane.slow_recheck = Duration::from_secs(3600);
-    let host = host_with_lane(&fixture, lane);
+    lane.pause = Duration::from_millis(300);
+    lane.max_pause = Duration::from_secs(10);
+    let _host = host_with_lane(&fixture, lane);
     let client = listening_client(&fixture);
-    let off = wait_for_state(&client, NeuralState::TooSlow);
-    assert_eq!(off.warm_micros, 30_000_000, "what was measured is reported");
-    assert_eq!(off.worker_pid, 0, "the process does not stay");
-    assert!(!client.status().unwrap().late_updates_available);
+    let resting = wait_for_state(&client, NeuralState::Paused);
+    assert_eq!(
+        resting.warm_micros, 30_000_000,
+        "what was measured is reported"
+    );
+    assert_ne!(resting.worker_pid, 0, "the process stays");
+    assert!(reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralPaused { millis: 300 }
+    )));
+    // Not off: frontends keep asking for updates.
+    assert!(client.status().unwrap().late_updates_available);
+
+    // While it rests the dictionary answers alone.
     assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
     std::thread::sleep(Duration::from_millis(100));
     assert!(client.take_update().is_none());
-    assert_eq!(status(&client).starts, 1);
-    drop(client);
-    host.shutdown();
 
-    // One measurement may have been taken at a bad moment: the machine is
-    // measured again soon, and less and less often while the answer stays
-    // the same. Only while somebody types.
-    let fixture = Fixture::new();
-    let mut lane = self::lane(&fixture, "too-slow");
-    lane.recheck = Duration::from_millis(100);
-    lane.slow_recheck = Duration::from_secs(3600);
-    let _host = host_with_lane(&fixture, lane);
-    let client = listening_client(&fixture);
-    wait_for_state(&client, NeuralState::TooSlow);
-    let began = Instant::now();
+    // After the rest the next key is verified, by the same process, and
+    // the lane is ready again: nothing has to be measured again.
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(status(&client).starts, 1, "nobody typed");
-    assert!(
-        wait_for(WAIT, || {
-            typed(&client, "a");
-            client.cancel().unwrap();
-            status(&client).starts >= 4
-        }),
-        "the machine was not measured again"
-    );
-    // Three more measurements: after 100, 200 and 400 ms of being off.
-    assert!(
-        began.elapsed() >= Duration::from_millis(690),
-        "measured again after {:?}: the waits did not grow",
-        began.elapsed()
-    );
-    // And it is still without the model, whatever was being measured
-    // when the typing stopped.
-    wait_for_state(&client, NeuralState::TooSlow);
+    client.cancel().unwrap();
+    let composition = typed(&client, "neko");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(texts(&update)[0], "ネコ");
+    let after = wait_for_state(&client, NeuralState::Ready);
+    assert_eq!(after.worker_pid, resting.worker_pid);
+    assert_eq!((after.starts, after.faults), (1, 0));
 }
 
 fn verifications_that_run_out_of_time_make_the_lane_rest() {
@@ -927,7 +916,7 @@ fn verifications_that_run_out_of_time_make_the_lane_rest() {
     lane.budget = Some(Duration::from_millis(40));
     lane.slow_after = 2;
     lane.pause = Duration::from_millis(300);
-    lane.max_pause = Duration::from_millis(300);
+    lane.max_pause = Duration::from_millis(600);
     let _host = host_with_lane(&fixture, lane);
     let client = listening_client(&fixture);
     let ready = wait_for_state(&client, NeuralState::Ready);
@@ -969,7 +958,9 @@ fn verifications_that_run_out_of_time_make_the_lane_rest() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(status(&client).timeouts, before);
 
-    // After the rest, the next key starts it again.
+    // After the rest, the next key starts it again. It is a trial: one
+    // more verification out of time, and the lane rests again at once,
+    // twice as long (up to the longest rest).
     std::thread::sleep(Duration::from_millis(300));
     client.set_reading("ねこ", Want::BEST).unwrap();
     assert!(wait_for(WAIT, || reported(&fixture, |e| matches!(
@@ -977,6 +968,11 @@ fn verifications_that_run_out_of_time_make_the_lane_rest() {
         Event::NeuralResumed
     ))));
     assert!(wait_for(WAIT, || status(&client).timeouts > before));
+    wait_for_state(&client, NeuralState::Paused);
+    assert!(wait_for(WAIT, || reported(&fixture, |e| matches!(
+        e,
+        Event::NeuralPaused { millis: 600 }
+    ))));
 }
 
 fn secure_input_sends_nothing_to_the_inference_process() {

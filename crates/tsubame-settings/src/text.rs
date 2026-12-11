@@ -575,7 +575,7 @@ pub fn neural_state(lang: Lang, neural: Option<&Neural>) -> String {
         NeuralState::Ready => "動作中: 変換を確かめています",
         NeuralState::Starting => "起動中: モデルを読み込んでいます",
         NeuralState::Restarting => "休止中: 推論プロセスを起動し直しています",
-        NeuralState::Paused => "休止中: 時間切れが続いたため、しばらく休んでいます",
+        NeuralState::Paused => "休止中: 検証が時間内に終わらないため、数秒ずつ休んでいます",
         NeuralState::NoModel => "停止中: 言語モデルが入っていません",
         NeuralState::Off => "停止中: エンジンが言語モデルなしで起動されています",
         NeuralState::WrongModel => {

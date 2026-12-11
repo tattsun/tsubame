@@ -324,6 +324,13 @@ tsu_context *tsu_context_new(tsu_model *model, int32_t n_ctx, int32_t n_threads,
     return ctx;
 }
 
+void tsu_context_set_threads(tsu_context *ctx, int32_t n_threads) {
+    if (ctx != nullptr) {
+        int32_t n = std::max<int32_t>(n_threads, 1);
+        llama_set_n_threads(ctx->ctx, n, n);
+    }
+}
+
 void tsu_context_free(tsu_context *ctx) {
     if (ctx != nullptr) {
         llama_batch_ext_free(ctx->batch);
@@ -363,11 +370,17 @@ int32_t tsu_context_eval(tsu_context *ctx, int32_t keep, const int32_t *tokens, 
     }
 
     int32_t status = llama_process(ctx->ctx, LLAMA_PROCESS_TYPE_DECODE, ctx->batch);
+    if (status == 2) {
+        // Stopped by the cancel flag. llama.cpp has removed the positions
+        // this batch was writing (from `keep` on, the batch being a single
+        // micro-batch); the `keep` positions before them were not touched
+        // and stay, so that the next request, which usually shares them, does
+        // not evaluate them again. A machine busy enough for requests to be
+        // cancelled one after another is the one that can least afford that.
+        return TSU_EVAL_CANCELLED;
+    }
     if (status != 0) {
         llama_memory_clear(memory, false);
-        if (status == 2) {
-            return TSU_EVAL_CANCELLED;
-        }
         return status == 1 ? TSU_EVAL_NO_ROOM : TSU_EVAL_FAILED;
     }
     for (int32_t i = logits_from; i < n; i++) {

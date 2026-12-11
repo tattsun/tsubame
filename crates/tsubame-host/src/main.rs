@@ -67,7 +67,8 @@ serve: listen for frontends of the current user and convert for them
         --model <FILE>          The model file; the host never downloads one
                                 [default: models/<model>.gguf next to this
                                 program]
-        --neural-threads <N>    Threads the model computes with
+        --neural-threads <N>    Threads the model computes with at most; fewer
+                                while they do not all get to run
                                 [default: half the processors, at most 4]
         --neural-budget-ms <MS> Time one verification may take; 0: no limit
                                 [default: 500]

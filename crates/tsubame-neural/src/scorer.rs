@@ -15,7 +15,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A draft to judge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +187,18 @@ pub trait Scorer {
     /// loop keeps what earlier passes established. Scorers that cannot
     /// interrupt themselves ignore it.
     fn set_deadline(&mut self, _deadline: Option<Instant>) {}
+
+    /// How long the next forward pass is expected to take, judging by the
+    /// last one, for scorers that keep track (the host's, of the inference
+    /// process). A verification does not start a further pass that is
+    /// expected to end after its time budget: on a machine that is busy
+    /// with something else, such a pass would only be abandoned at the
+    /// deadline, after using the processor for nothing. `None`, the
+    /// default: no expectation, and a pass is started whenever the budget
+    /// is not spent.
+    fn expected_pass(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl<S: Scorer + ?Sized> Scorer for Box<S> {
@@ -208,5 +220,9 @@ impl<S: Scorer + ?Sized> Scorer for Box<S> {
 
     fn set_deadline(&mut self, deadline: Option<Instant>) {
         (**self).set_deadline(deadline);
+    }
+
+    fn expected_pass(&self) -> Option<Duration> {
+        (**self).expected_pass()
     }
 }

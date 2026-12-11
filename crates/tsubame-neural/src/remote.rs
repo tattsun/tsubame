@@ -165,6 +165,9 @@ pub struct RemoteScorer<C> {
     next_id: u32,
     deadline: Option<Instant>,
     fault: Option<Fault>,
+    /// How long the last forward pass took, from sending the question to
+    /// its answer, or at least took, if it ran out of time.
+    last_pass: Option<Duration>,
 }
 
 /// How often a waiting call looks at the plain [`Canceller`] flag, for
@@ -187,6 +190,7 @@ impl<C: Channel> RemoteScorer<C> {
             next_id: 1,
             deadline: None,
             fault: None,
+            last_pass: None,
         }
     }
 
@@ -404,7 +408,18 @@ fn completion_fits(request: &CompleteRequest, completion: &Completion) -> bool {
 
 impl<C: Channel> Scorer for RemoteScorer<C> {
     fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
-        match self.exchange(&Request::Score(request.clone()))? {
+        let began = Instant::now();
+        let reply = self.exchange(&Request::Score(request.clone()));
+        let took = began.elapsed();
+        match &reply {
+            Ok(Reply::Scored(_)) => self.last_pass = Some(took),
+            // It would have taken longer than this.
+            Err(ScoreError::TimedOut) => {
+                self.last_pass = Some(self.last_pass.map_or(took, |last| last.max(took)));
+            }
+            _ => {}
+        }
+        match reply? {
             Reply::Scored(score) if score_fits(request, &score) => Ok(score),
             Reply::Error(code) => Err(code.into()),
             _ => Err(Self::broken(self.fail(Fault::Protocol))),
@@ -425,5 +440,9 @@ impl<C: Channel> Scorer for RemoteScorer<C> {
 
     fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
+    }
+
+    fn expected_pass(&self) -> Option<Duration> {
+        self.last_pass
     }
 }

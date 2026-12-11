@@ -1075,12 +1075,17 @@ pub enum NeuralState {
     /// given anything to do.
     NoSandbox,
     /// The model works, but one pass over a short sentence takes longer
-    /// than a verification may; the lane stays off on this machine.
+    /// than a verification may; the lane stays off on this machine. Sent
+    /// only by older hosts: a host now rests the lane instead ([`Paused`]).
+    ///
+    /// [`Paused`]: NeuralState::Paused
     TooSlow,
     /// The inference process ended or stopped answering; the host waits
     /// before it starts another.
     Restarting,
-    /// Verifications kept running out of time; the lane rests for a while.
+    /// Verifications kept running out of time, or the pass at start-up
+    /// did not fit the time one gets; the lane rests for a few seconds and
+    /// then tries again.
     Paused,
     /// The inference process cannot be started at all.
     Failed,
@@ -1114,7 +1119,7 @@ impl NeuralState {
             NeuralState::NoSandbox => "the inference process could not be confined",
             NeuralState::TooSlow => "this machine is too slow for the model",
             NeuralState::Restarting => "restarting the inference process",
-            NeuralState::Paused => "paused after repeated time-outs",
+            NeuralState::Paused => "resting: verifications did not fit their time",
             NeuralState::Failed => "the inference process cannot be started",
             NeuralState::OldProcessor => "this processor is too old for the inference program",
         }
@@ -1131,7 +1136,8 @@ pub struct NeuralStatus {
     /// itself reports it: the bits of `tsubame_ipc::worker::restriction`.
     /// 0 unless it is running.
     pub restrictions: u16,
-    /// Threads the model computes with.
+    /// Threads the model computes with at most; the inference process uses
+    /// fewer while they do not all get to run.
     pub threads: u16,
     /// Process id of the inference process, 0 if there is none.
     pub worker_pid: u32,
