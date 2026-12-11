@@ -145,6 +145,7 @@ if ($removedProfiles -gt 0) {
 
 if (Test-Path -LiteralPath $Dest) {
     $DelayUntilReboot = 4
+    $stamp = Get-Date -Format 'yyyyMMddHHmmss'
     $leftOver = $false
     # Files first, deepest first, then the directories.
     $items = @(Get-ChildItem -LiteralPath $Dest -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)
@@ -154,10 +155,27 @@ if (Test-Path -LiteralPath $Dest) {
             Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
         } catch {
             # Still loaded into a running program (or a directory that
-            # still has such a file in it).
-            # [NullString]::Value: $null would reach the function as an
-            # empty string, and Windows would schedule nothing.
-            [void][Tsubame.Native]::MoveFileEx($item.FullName, [NullString]::Value, $DelayUntilReboot)
+            # still has such a file in it). Windows lets a loaded file be
+            # renamed: set it aside first, as install.ps1 and the MSI
+            # package do, so that the deletion at the next start of Windows
+            # cannot hit a file that a later installation puts at the same
+            # path. A directory is deleted then only if it is empty.
+            $path = $item.FullName
+            if (-not $item.PSIsContainer -and $item.Name -notlike '*.old-*') {
+                $aside = "$path.old-$stamp"
+                try {
+                    Rename-Item -LiteralPath $path -NewName (Split-Path -Leaf $aside) -ErrorAction Stop
+                    $path = $aside
+                } catch {
+                    # Neither deleted nor renamed: left as it is.
+                    $path = $null
+                }
+            }
+            if ($path) {
+                # [NullString]::Value: $null would reach the function as an
+                # empty string, and Windows would schedule nothing.
+                [void][Tsubame.Native]::MoveFileEx($path, [NullString]::Value, $DelayUntilReboot)
+            }
             $leftOver = $true
         }
     }

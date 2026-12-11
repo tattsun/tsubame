@@ -399,6 +399,17 @@ switch ($Step) {
         Check ($code -eq 0) "uninstall.ps1 succeeded (exit code $code)"
         Check (-not (Test-LeftProfile 'tsubame.inference.1.0')) "the running user's profile left behind is gone, folder and registration"
         Test-Canary 'after uninstall.ps1' $links
+        # A file still in use is renamed aside before its deletion is
+        # scheduled: a deletion scheduled under its own name would delete
+        # what the next installation puts there (the MSI's install step
+        # below checks that too).
+        $left = @()
+        if (Test-Path -LiteralPath $Dir) {
+            $left = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File | ForEach-Object { $_.FullName })
+        }
+        $pending = @(Get-PendingDeletes)
+        $wrong = @($left | Where-Object { $_ -notlike '*.old-*' -or $pending -notcontains $_ })
+        Check ($wrong.Count -eq 0) "after uninstall.ps1, every file left is renamed aside and deleted when Windows next starts ($($left.Count) left; not so: $($wrong -join ', '))"
     }
 
     'rollback' {
