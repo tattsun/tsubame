@@ -40,8 +40,11 @@
 //!    not need and which is a large attack surface); no dynamic code (no
 //!    memory can be made executable after loading, so code that was not in
 //!    a file on disk cannot run); no legacy extension points (AppInit DLLs
-//!    and the like); no images from remote shares or labelled low; images
-//!    from the system directory preferred; heap corruption ends the process.
+//!    and the like); no images that Microsoft did not sign (the worker
+//!    loads only Windows' own DLLs), none from remote shares or labelled
+//!    low, and images from the system directory preferred; a handle that is
+//!    not valid raises an exception instead of an error; heap corruption
+//!    ends the process.
 //! 3. **No child processes**, twice: the child-process policy
 //!    (`PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`), and the job below.
 //! 4. **Only two handles** are inherited, named in an explicit list
@@ -91,12 +94,12 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    CLAIM_SECURITY_ATTRIBUTES_INFORMATION, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE,
-    DuplicateTokenEx, FreeSid, GetLengthSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenCapabilities, TokenIntegrityLevel,
-    TokenIsAppContainer, TokenPrimary, TokenRestrictedSids, TokenSecurityAttributes,
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, FreeSid, GetLengthSid,
+    GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenCapabilities, TokenIntegrityLevel, TokenIsAppContainer, TokenPrimary, TokenRestrictedSids,
+    TokenSecurityAttributes,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -160,12 +163,18 @@ const PROFILE_EXISTS: i32 = 0x8007_00B7_u32 as i32;
 pub(super) mod mitigation {
     /// Heap corruption ends the process.
     pub const HEAP_TERMINATE: u64 = 1 << 12;
+    /// Using a handle that is not valid raises an exception instead of
+    /// returning an error.
+    pub const STRICT_HANDLE_CHECKS: u64 = 1 << 24;
     /// No system calls into `win32k.sys`.
     pub const WIN32K_SYSTEM_CALL_DISABLE: u64 = 1 << 28;
     /// No AppInit DLLs, winsock layered providers, shims and the like.
     pub const EXTENSION_POINT_DISABLE: u64 = 1 << 32;
     /// No memory made executable after loading (Arbitrary Code Guard).
     pub const PROHIBIT_DYNAMIC_CODE: u64 = 1 << 36;
+    /// Only images signed by Microsoft are loaded (the program itself, which
+    /// its creator maps, aside).
+    pub const MICROSOFT_SIGNED_ONLY: u64 = 1 << 44;
     /// No images from remote shares.
     pub const IMAGE_LOAD_NO_REMOTE: u64 = 1 << 52;
     /// No images labelled low integrity.
@@ -176,6 +185,8 @@ pub(super) mod mitigation {
 
 /// The mitigation policies every worker gets.
 const MITIGATIONS: u64 = mitigation::HEAP_TERMINATE
+    | mitigation::STRICT_HANDLE_CHECKS
+    | mitigation::MICROSOFT_SIGNED_ONLY
     | mitigation::WIN32K_SYSTEM_CALL_DISABLE
     | mitigation::EXTENSION_POINT_DISABLE
     | mitigation::PROHIBIT_DYNAMIC_CODE
@@ -710,23 +721,14 @@ enum AttributeError {
 }
 
 /// The variables of the host's environment that a worker gets: what the
-/// system libraries need to find themselves, and the places of the user's
-/// profile, which Windows needs to make a process in an AppContainer (with
-/// only the first three, `CreateProcess` fails with "the system could not
-/// find the environment option"). Windows points `LOCALAPPDATA`, `TEMP` and
-/// `TMP` into the AppContainer's profile folder, which is gone by the time
-/// the worker runs. They tell the worker the user's profile directory, and
-/// nothing else of the user's.
-pub(super) const ENVIRONMENT: [&str; 8] = [
-    "SystemRoot",
-    "SystemDrive",
-    "windir",
-    "USERPROFILE",
-    "LOCALAPPDATA",
-    "APPDATA",
-    "TEMP",
-    "TMP",
-];
+/// system libraries need to find themselves, and `LOCALAPPDATA`, which
+/// Windows needs to make a process in an AppContainer (without it,
+/// `CreateProcess` fails with "the system could not find the environment
+/// option"; `USERPROFILE` does not do instead). Windows points it into the
+/// AppContainer's profile folder, which is gone by the time the worker
+/// runs. It tells the worker where the user's profile is, and nothing else
+/// of the user's.
+pub(super) const ENVIRONMENT: [&str; 4] = ["SystemRoot", "SystemDrive", "windir", "LOCALAPPDATA"];
 
 /// The environment block of a worker, with the variables named.
 fn environment(names: &[&str]) -> Vec<u16> {
@@ -1158,8 +1160,31 @@ pub(super) fn describe() -> String {
 }
 
 /// TEMPORARY (TSU-31 experiments): the names of this token's security
-/// attributes (a less privileged AppContainer is marked by one).
+/// attributes (a less privileged AppContainer is marked by one). The query
+/// returns the kernel's form of them, whose names are counted strings.
 fn claim_names() -> Option<Vec<String>> {
+    #[repr(C)]
+    struct CountedString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[repr(C)]
+    struct Attribute {
+        name: CountedString,
+        value_type: u16,
+        reserved: u16,
+        flags: u32,
+        value_count: u32,
+        values: *const c_void,
+    }
+    #[repr(C)]
+    struct Information {
+        version: u16,
+        reserved: u16,
+        attribute_count: u32,
+        attributes: *const Attribute,
+    }
     let mut buffer = vec![0u64; 1024];
     let mut written = 0u32;
     // SAFETY: `buffer` is writable for the length passed and aligned for
@@ -1173,24 +1198,23 @@ fn claim_names() -> Option<Vec<String>> {
             &raw mut written,
         )
     };
-    if ok == 0 {
+    if ok == 0 || (written as usize) < std::mem::size_of::<Information>() {
         return None;
     }
     // SAFETY: on success the buffer starts with the structure, whose array
-    // of attributes and their NUL-terminated names point into the buffer.
+    // of attributes and their names point into the buffer; lengths are in
+    // bytes.
     unsafe {
-        let info = &*buffer
-            .as_ptr()
-            .cast::<CLAIM_SECURITY_ATTRIBUTES_INFORMATION>();
+        let info = &*buffer.as_ptr().cast::<Information>();
         let mut names = Vec::new();
-        for index in 0..info.AttributeCount as usize {
-            let name = (*info.Attribute.pAttributeV1.add(index)).Name;
-            let mut length = 0;
-            while *name.add(length) != 0 {
-                length += 1;
+        for index in 0..info.attribute_count as usize {
+            let name = &(*info.attributes.add(index)).name;
+            if name.buffer.is_null() {
+                continue;
             }
             names.push(String::from_utf16_lossy(std::slice::from_raw_parts(
-                name, length,
+                name.buffer,
+                usize::from(name.length) / 2,
             )));
         }
         Some(names)

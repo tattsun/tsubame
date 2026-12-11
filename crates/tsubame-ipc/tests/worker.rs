@@ -1335,58 +1335,16 @@ mod experiments {
                 },
             ),
             (
-                "strict-handle-checks",
+                "without-strict-handle-checks",
                 Confinement {
-                    mitigations: all.mitigations | 1 << 24,
+                    mitigations: all.mitigations & !(1 << 24),
                     ..all.clone()
                 },
             ),
             (
-                "microsoft-signed-only",
+                "without-microsoft-signed-only",
                 Confinement {
-                    mitigations: all.mitigations | 1 << 44,
-                    ..all.clone()
-                },
-            ),
-            (
-                "environment-system-only",
-                Confinement {
-                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir"]),
-                    ..all.clone()
-                },
-            ),
-            (
-                "environment-localappdata",
-                Confinement {
-                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir", "LOCALAPPDATA"]),
-                    ..all.clone()
-                },
-            ),
-            (
-                "environment-userprofile",
-                Confinement {
-                    environment: Some(vec!["SystemRoot", "SystemDrive", "windir", "USERPROFILE"]),
-                    ..all.clone()
-                },
-            ),
-            (
-                "environment-localappdata-temp",
-                Confinement {
-                    environment: Some(vec![
-                        "SystemRoot",
-                        "SystemDrive",
-                        "windir",
-                        "LOCALAPPDATA",
-                        "TEMP",
-                        "TMP",
-                    ]),
-                    ..all.clone()
-                },
-            ),
-            (
-                "environment-inherited",
-                Confinement {
-                    environment: None,
+                    mitigations: all.mitigations & !(1 << 44),
                     ..all.clone()
                 },
             ),
