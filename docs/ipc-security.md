@@ -388,8 +388,8 @@ others:
 * `HELLO`, and `STATUS` (reduced: `connections` is always 0 and no late
   updates are offered, so it says nothing about other applications);
 * typing and converting: `INPUT`, `BACKSPACE`, `SET_READING`, `CANDIDATES`,
-  `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
-  `UNDO_COMMIT`;
+  `PHRASES`, `PHRASE_CANDIDATES`, `PHRASE_PAGE` (protocol version 8),
+  `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`, `UNDO_COMMIT`;
 * reconverting: `RECONVERT` (protocol version 4);
 * reading the user's keys: `GET_SETTING` (protocol version 5) for
   `keys.preset`, `keys.table` and `input.method` (romaji or kana), and no
@@ -427,6 +427,26 @@ for every application, so `SET_SETTING` is refused whatever its name and
 value (the command-line tool changes settings, outside any sandbox). A
 name that is not readable is refused the same way whether or not such a
 setting exists.
+
+**Paging through a list is allowed.** `PHRASE_PAGE` gives the pages of a
+phrase's candidate list after the first, which `PHRASE_CANDIDATES` gives
+already. It is part of typing: the candidate window is drawn by the text
+service inside the application, so when the user moves past the 64th
+candidate there, the application's process is where the next page has to
+go; refusing it would only leave the single kanji of `こう` out of reach in
+Store applications. It teaches nothing, and what it reveals is of the
+same kind as the first page and no more: the candidates of one reading the
+application chose, from the same dictionaries and lessons, ranked the same
+way, as one longer reply would have them. Nothing in it lists the user
+dictionary or what was learned; a word of the user's or a lesson shows only
+as a candidate of the reading asked for, as on the first page (one ranked
+below the 64th place is now reachable, as it is for the user paging in
+that application). What it costs the host is bounded: one list per
+connection, at most 1,024 candidates and 128 KiB of text, dropped when the
+reading changes; the search behind it looks for at most four times the
+candidates a first page of 64 does, and no more than that first page for
+a phrase of 128 characters or more; and its time is charged to the
+connection's budget like any request's.
 
 **Reconversion is allowed.** `RECONVERT` hands the host text from the
 application's own document (the selection, or the text around the caret)

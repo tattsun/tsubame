@@ -299,7 +299,9 @@ background shows nothing; its output appears when redirected, for example
   ([user-data.md](docs/user-data.md#settings)); version 6 suggestions while
   typing ([suggestions.md](docs/suggestions.md)); version 7 live conversion,
   in which the host runs the display policy and says what to show
-  ([live-conversion.md](docs/live-conversion.md#in-the-engine-host)).
+  ([live-conversion.md](docs/live-conversion.md#in-the-engine-host));
+  version 8 a phrase's candidate list in pages, so that a list goes on
+  past the 64 one reply carries.
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer

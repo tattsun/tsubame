@@ -63,6 +63,18 @@ use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 /// application, so there is none. `SuggestionStatus` tells the history's
 /// size; `ForgetSuggestion` and `ClearHistory` change it.
 ///
+/// `PhrasePage` (protocol 8) is allowed: the pages after the first are the
+/// rest of the list whose first page `PhraseCandidates` already gives, made
+/// from the same dictionaries and lessons for the same reading, in the
+/// order one longer reply would have. The text service in the sandboxed
+/// application draws the candidate window, so they go to that process
+/// whenever the user pages there. It teaches nothing and lists nothing of
+/// the user's data; a word of the user's shows only as a candidate of the
+/// reading asked for. The list it keeps is bounded
+/// ([`tsubame_ipc::proto::MAX_LISTED`] and `conn::MAX_LIST_BYTES`), one per
+/// connection, and the search behind it by the phrase's length; its time is
+/// charged to the [`Budget`] like any request's.
+///
 /// Live conversion (protocol 7: `LiveStatus`, `Edit`, `Decide`,
 /// `Converting`) is refused: a sandboxed text service types as with live
 /// conversion off, converting on Space. Its display policy would run
@@ -87,6 +99,7 @@ pub(crate) fn may(request: &Request) -> bool {
             | Request::Candidates { .. }
             | Request::Phrases { .. }
             | Request::PhraseCandidates { .. }
+            | Request::PhrasePage { .. }
             | Request::Commit { .. }
             | Request::Cancel
             | Request::SetLeftContext { .. }
@@ -297,6 +310,17 @@ mod tests {
                 },
                 true,
             ),
+            (
+                Request::PhrasePage {
+                    fixed: vec![FixedPhrase {
+                        chars: 2,
+                        text: None,
+                    }],
+                    start: 64,
+                    count: 64,
+                },
+                true,
+            ),
             (Request::Commit { text: "亜".into() }, true),
             (Request::Cancel, true),
             (Request::SetLeftContext { text: "前".into() }, true),
@@ -436,9 +460,10 @@ mod tests {
             Request::Edit(_) => 30,
             Request::Decide { .. } => 31,
             Request::Converting { .. } => 32,
+            Request::PhrasePage { .. } => 33,
         }
     }
-    const KINDS: usize = 33;
+    const KINDS: usize = 34;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {

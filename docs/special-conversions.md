@@ -230,15 +230,33 @@ added, after the words (rule 9 below):
 きた   きた  来た  北  着た  キタ  喜多  ⬆️  …  木多  来  阿  鍛  來  釟  期他  …
 ```
 
-**A list stops at 64 candidates** (the protocol's limit for one list).
-Readings with many words in the dictionary fill most of it before rule 9's
-place: `こう` and `しょう` get none of the added kanji (for `こう` that
-leaves out `交`, `構`, `硬`, `降`, among 258), `かん` gets 16 of its 134
-and `き` 26 of 172. Of the 3,724 readings, 661 had all their kanji in the
-list already, 2,732 now get some or all of the missing ones within the
-64, and 331 get none; of the 18,785 kanji the lists lacked, 13,879 now
-come within the 64. Longer lists are a change of the protocol, which
-this stage does not make.
+**A list goes on in pages** (protocol 8). One reply carries at most 64
+candidates, and readings with many words in the dictionary fill the first
+64 before rule 9's place: on the first page `こう` and `しょう` get none of
+the added kanji (for `こう` that leaves out `交`, `構`, `硬`, `降`, among
+259), `かん` gets 15 of its 133 and `き` 24 of 171. The candidate window
+asks for the next 64 when the user moves past the last candidate it has
+([ipc-protocol.md](ipc-protocol.md), `PHRASE_PAGE`), so the rest come on
+the pages after: with them, every kanji of every one of the 3,724 readings
+is in its list (none is left without, against 333 that get none within the
+first 64; all 18,765 kanji the lists lacked, against 13,829 within it).
+The longest list is that of `こう`, 505 candidates, its last kanji at
+place 333; a list may hold 1,024.
+
+The pages after the first are one list with it, as one longer reply would
+have it, rewritten by the same rules (rule 9 places the kanji in the whole
+list). For that the search behind the rest of a list goes further than
+the first page's: up to 256 drafts of the phrase instead of the 64 asked
+for, fewer for a long phrase (8,192 characters of drafts at most, never
+fewer than the first page asked for); `tsubame bench ipc` times the
+pages through the host. The longer search does not
+reorder what the shorter one found: the whole list starts with the 64 a
+single request gets, in their order (checked on all 3,724 readings; the
+reading in hiragana and katakana, which a first page always has, are the
+exception and stay where the first page put them). The host sends the
+first page as a single request would and keeps it; the pages after it are
+the rest of the whole list without what the first page had, so no text
+comes twice and none is skipped.
 
 Microsoft IME has single kanji as a separate system dictionary, off by
 default; Google Japanese Input appends them to every phrase's list, as here
@@ -596,7 +614,6 @@ change it knows where it is thin.
 | Bringing a newer edition of the postal codes to an installed tsubame | No update mechanism exists for any of tsubame's data. See [Data](#data). |
 | Emoji newer than Emoji 16.0; skin tones; an `えもじ` list of all emoji | See [Emoji](#emoji). A list of two thousand candidates is not a usable picker. |
 | Notes beside candidates (`大字`, `令和`, the name of a symbol, `単漢字` and a kanji's readings) | A candidate has no field for a note; the candidate window would need one too. |
-| The added single kanji beyond the 64th candidate (all of them for `こう` and `しょう`) | The protocol's limit of 64 candidates per list. See [Single kanji](#single-kanji). |
 | A setting to switch single kanji off (Microsoft IME has them off by default) | No setting yet. |
 | Katakana word → English spelling, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |
 | Full-width digits in the reading (`１００えん`) | They get forms, but the search itself reads them worse than half-width digits (`１００園` first). Frontends send half-width digits. |

@@ -4,7 +4,8 @@
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
 //! with fallbacks for a host that only has version 1; reconversion from
 //! version 4, the user's settings from version 5, suggestions from version
-//! 6 and live conversion from version 7, where the host has them) the
+//! 6, live conversion from version 7 and lists paged through from version
+//! 8, where the host has them) the
 //! state machine uses. Every call is expected to return quickly whether or
 //! not the host is there: [`HostEngine`] makes them with the thread-free
 //! client of `tsubame-ipc`, whose calls have short deadlines and which
@@ -16,7 +17,7 @@ use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
     CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, PhraseList,
-    Reconversion, Setting, SettingValue, Update, Want,
+    Reconversion, Request, Setting, SettingValue, TextPage, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -91,6 +92,21 @@ pub trait Engine {
         fixed: &[FixedPhrase],
         count: u8,
     ) -> Result<Vec<String>, EngineError>;
+
+    /// `PHRASE_PAGE` (protocol 8): one page of the list of the last phrase
+    /// of `fixed`, from its `start`th candidate on. A page that starts at
+    /// 0 when more was asked for is the first page of a new list. An
+    /// engine that does not page answers [`EngineError::Unsupported`],
+    /// without asking a host.
+    fn phrase_page(
+        &mut self,
+        fixed: &[FixedPhrase],
+        start: u16,
+        count: u8,
+    ) -> Result<TextPage, EngineError> {
+        let _ = (fixed, start, count);
+        Err(EngineError::Unsupported)
+    }
 
     /// `UNDO_COMMIT` (protocol 2): takes the last commit back.
     fn undo_commit(&mut self) -> Result<(), EngineError>;
@@ -310,6 +326,28 @@ impl Engine for HostEngine {
     ) -> Result<Vec<String>, EngineError> {
         self.call(|client| client.phrase_candidates(fixed, count))
             .map(|list| list.texts)
+    }
+
+    fn phrase_page(
+        &mut self,
+        fixed: &[FixedPhrase],
+        start: u16,
+        count: u8,
+    ) -> Result<TextPage, EngineError> {
+        let request = Request::PhrasePage {
+            fixed: Vec::new(),
+            start,
+            count,
+        };
+        // A host of an older protocol is not asked: it would only refuse.
+        if self
+            .link
+            .client()
+            .is_some_and(|client| client.protocol_version() < request.min_version())
+        {
+            return Err(EngineError::Unsupported);
+        }
+        self.call(|client| client.phrase_page(fixed, start, count))
     }
 
     fn undo_commit(&mut self) -> Result<(), EngineError> {

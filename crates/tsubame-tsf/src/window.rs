@@ -99,7 +99,14 @@ impl Listing {
             items: page.items.clone(),
             selected: Some(page.selected),
             numbered: true,
-            footer: Some(format!("{}/{}", page.position, page.total)),
+            // "12/64+": the list goes on after the 64 there are, and
+            // moving past the last brings them.
+            footer: Some(format!(
+                "{}/{}{}",
+                page.position,
+                page.total,
+                if page.more { "+" } else { "" }
+            )),
             suggestions: false,
         }
     }

@@ -157,6 +157,23 @@ pub struct CommitReport {
     pub learned: usize,
 }
 
+/// Ordinary candidates that the search behind a whole list of a phrase
+/// ([`Session::phrase_list`]) looks for at most. With this many, every
+/// single kanji of every reading in Mozc's table is in the list: rule 9 of
+/// the rewriting stage puts them before the first ordinary candidate far
+/// behind the first, or after the last one there is. The longest such list
+/// (`こう`) is 505 long.
+pub const LIST_ORDINARY: usize = 256;
+
+/// Characters of ordinary candidates that the search behind a whole list
+/// looks for at most: [`LIST_ORDINARY`] of a phrase of up to 32
+/// characters, fewer of a longer one, never fewer than its first page has.
+/// The search's work grows with the number of candidates times their
+/// length; so bounded, the search behind a whole list looks for at most
+/// four times the candidates of a first page of 64, and for a phrase of
+/// 128 characters or more for as many as that first page.
+pub const LIST_WORK_CHARS: usize = 8192;
+
 /// Longest reading, in characters, that a [`Session`] converts.
 ///
 /// Compositions are a sentence or two; this bound only keeps time and memory
@@ -1644,6 +1661,43 @@ impl Session {
     /// Empty under the conditions for which [`Session::phrases`] returns
     /// `None`.
     pub fn phrase_candidates(&mut self, fixed: &[FixedPhrase<'_>], n: usize) -> Vec<String> {
+        self.phrase_texts(fixed, n, n)
+    }
+
+    /// The whole list of ways to write the last phrase of `fixed`, of which
+    /// [`Session::phrase_candidates`] with `first` (or fewer) gives the
+    /// start: at most `max` long, from a search for at least `first`
+    /// ordinary candidates, and for up to [`LIST_ORDINARY`] of a short
+    /// phrase ([`LIST_WORK_CHARS`]). This is what a list paged through goes
+    /// on with after its first page.
+    ///
+    /// Without the reading in hiragana and in katakana, the first page is
+    /// the start of this list: the rules of the rewriting stage place the
+    /// candidates by the ordinary candidates in front of them, which a
+    /// longer search does not change. The two forms of the reading come
+    /// last here, unless the search found them earlier.
+    pub fn phrase_list(
+        &mut self,
+        fixed: &[FixedPhrase<'_>],
+        first: usize,
+        max: usize,
+    ) -> Vec<String> {
+        let chars = fixed.last().map_or(1, |phrase| phrase.chars.max(1));
+        let ordinary = (LIST_WORK_CHARS / chars)
+            .min(LIST_ORDINARY)
+            .max(first)
+            .min(max);
+        self.phrase_texts(fixed, max, ordinary)
+    }
+
+    /// Up to `n` ways to write the last phrase of `fixed`, from a search for
+    /// up to `ordinary` ordinary candidates.
+    fn phrase_texts(
+        &mut self,
+        fixed: &[FixedPhrase<'_>],
+        n: usize,
+        ordinary: usize,
+    ) -> Vec<String> {
         let Some((last, earlier)) = fixed.split_last() else {
             return Vec::new();
         };
@@ -1681,9 +1735,9 @@ impl Session {
         // As many as the rules of the rewriting stage look at, so that the
         // list does not depend on how many were asked for.
         let wanted = if self.rewriter.is_on() {
-            n.max(rewrite::LOOKAHEAD)
+            ordinary.max(rewrite::LOOKAHEAD)
         } else {
-            n
+            ordinary
         };
         let mut budget = wanted.saturating_mul(64).saturating_add(256);
         while found.len() < wanted && budget > 0 {
