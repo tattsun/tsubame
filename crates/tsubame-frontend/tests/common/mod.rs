@@ -267,6 +267,9 @@ pub struct Rig {
     /// How long the host's stand-in for the neural lane takes; `None`: the
     /// host pushes nothing.
     late: Option<Duration>,
+    /// The frontend reaches the host through its endpoint for sandboxed
+    /// processes.
+    sandboxed: bool,
     pub engine: Spy,
     pub machine: Machine,
     /// What the application's document holds in front of the cursor (or
@@ -298,6 +301,18 @@ impl Rig {
         rig.late = Some(delay);
         let mut options = rig.link_options();
         options.settings = vec![HostEngine::update_setting()];
+        rig.engine.inner = HostEngine::new(options);
+        Rig::started(rig)
+    }
+
+    /// The same with the frontend in a sandbox: it reaches the host through
+    /// the endpoint for sandboxed processes, as the text service does in a
+    /// Store application.
+    pub fn sandboxed() -> Rig {
+        let mut rig = Rig::without_host();
+        rig.sandboxed = true;
+        let mut options = rig.link_options();
+        options.endpoint = rig.endpoint.clone().sandboxed();
         rig.engine.inner = HostEngine::new(options);
         Rig::started(rig)
     }
@@ -342,6 +357,7 @@ impl Rig {
             starts: Arc::new(AtomicUsize::new(0)),
             starter: false,
             late: None,
+            sandboxed: false,
             engine: Spy {
                 inner: HostEngine::new(LinkOptions::new(endpoint)),
                 calls: Vec::new(),
@@ -471,11 +487,26 @@ impl Rig {
         if let Some(delay) = self.late {
             options.late_source = Some(Arc::new(StubLateSource::new(delay)));
         }
+        options.sandboxed_endpoint = self.sandboxed;
         let host = Host::start(options).expect("the host starts");
         assert_eq!(
             host.wait_until_warm(Duration::from_secs(30)),
             EngineState::Ready
         );
+        if self.sandboxed {
+            // That endpoint opens after the ordinary one.
+            let sandboxed = self.endpoint.clone().sandboxed();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while tsubame_ipc::client::Client::connect(
+                &sandboxed,
+                tsubame_ipc::client::ClientOptions::default(),
+            )
+            .is_err()
+            {
+                assert!(Instant::now() < deadline, "the sandboxed endpoint opens");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         self.host = Some(host);
     }
 

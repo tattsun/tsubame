@@ -195,7 +195,11 @@ What they do:
 * **`INPUT`** appends typed keys to the composition. The host runs the
   romaji composer and converts the resulting reading. This is the request
   sent for a keystroke; several keys may be sent at once (a paste, or keys
-  that queued up).
+  that queued up). Kana the romaji table has no rule for pass through as
+  they are, which is how a frontend with kana input sends them; a voiced or
+  semi-voiced sound mark (`゛` `゜`, or their half-width forms) sent right
+  after a kana that takes it, with no keys pending, joins it (`か` `゛` →
+  `が`), whatever the table says.
 * **`BACKSPACE`** removes the last unit of the composition: a pending key,
   or else the last kana.
 * **`SET_READING`** replaces the composition with a reading in kana, for
@@ -741,7 +745,8 @@ is the same, every version included; what differs is what the host does:
 * **Requests.** `HELLO`, `STATUS`, `INPUT`, `BACKSPACE`, `SET_READING`,
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
   `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
-  `GET_SETTING` (version 5) for `keys.preset` and `keys.table` only, and
+  `GET_SETTING` (version 5) for `keys.preset`, `keys.table` and
+  `input.method` only, and
   `CONFIGURE` with late updates or secure input. Any other request,
   including any added in a later version, and `GET_SETTING` for any other
   name, including a setting added later, is answered with

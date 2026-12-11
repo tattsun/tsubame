@@ -235,6 +235,7 @@ keeps that choice too, and the Windows text service reads it from there:
 ```sh
 target/release/tsubame keys preset atok            # or kotoeri; ms-ime is the default
 target/release/tsubame keys import keymap.txt      # a keymap exported from Google Japanese Input, over the preset
+target/release/tsubame settings set input.method kana   # the kana printed on a Japanese keyboard; romaji is the default
 target/release/tsubame settings                    # every setting, its value and what it takes
 ```
 

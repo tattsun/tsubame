@@ -16,8 +16,14 @@
 //! | 全角英数 | FULLSHAPE, ROMAN | 0x18 |
 //! | 半角英数 | ROMAN | 0x10 |
 //!
-//! `ROMAN` says that kana are typed in romaji. Bits tsubame does not use
-//! (`CHARCODE`, `SOFTKEYBOARD`, `NOCONVERSION`, …) are kept as they are.
+//! `ROMAN` says that kana are typed in romaji: with kana input (the
+//! `input.method` setting) it is cleared, as Google Japanese Input clears
+//! it (`win32/base/conversion_mode_util.cc`). It is written, never read:
+//! whether keys type romaji or kana is the user's setting, and an
+//! application that sets the mode without the bit does not switch it, as
+//! Google Japanese Input ignores the bit ("the same as MS-IME 98 or later",
+//! its source says). Bits tsubame does not use (`CHARCODE`,
+//! `SOFTKEYBOARD`, `NOCONVERSION`, …) are kept as they are.
 //!
 //! Half-width alphanumeric is direct input for tsubame: the compartments
 //! saying "on, half-width alphanumeric" are taken as "off".
@@ -63,9 +69,15 @@ pub fn mode_of_bits(bits: u32) -> InputMode {
     }
 }
 
-/// `current` with the bits of `mode`; the bits tsubame does not use stay.
-pub fn with_mode(current: u32, mode: InputMode) -> u32 {
-    current & !MODE_BITS | bits_of(mode)
+/// `current` with the bits of `mode`, and `ROMAN` cleared for kana input;
+/// the bits tsubame does not use stay.
+pub fn with_mode(current: u32, mode: InputMode, kana_input: bool) -> u32 {
+    let bits = if kana_input {
+        bits_of(mode) & !ROMAN
+    } else {
+        bits_of(mode)
+    };
+    current & !MODE_BITS | bits
 }
 
 /// What the two compartments say: `Some(None)` for direct input,
@@ -100,10 +112,16 @@ mod tests {
         // CHARCODE and NOCONVERSION, set by someone else.
         let other = 0x20 | 0x100;
         assert_eq!(
-            with_mode(other | 0x19, InputMode::FullKatakana),
+            with_mode(other | 0x19, InputMode::FullKatakana, false),
             other | 0x1b
         );
-        assert_eq!(with_mode(0x1b, InputMode::HalfAlphanumeric), 0x10);
+        assert_eq!(with_mode(0x1b, InputMode::HalfAlphanumeric, false), 0x10);
+        // Kana input: the same without ROMAN.
+        assert_eq!(
+            with_mode(other | 0x19, InputMode::FullKatakana, true),
+            other | 0x0b
+        );
+        assert_eq!(with_mode(0x1b, InputMode::Hiragana, true), 0x09);
     }
 
     #[test]

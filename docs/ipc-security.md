@@ -391,8 +391,9 @@ others:
   `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
   `UNDO_COMMIT`;
 * reconverting: `RECONVERT` (protocol version 4);
-* reading the key table: `GET_SETTING` (protocol version 5) for
-  `keys.preset` and `keys.table`, and no other name;
+* reading the user's keys: `GET_SETTING` (protocol version 5) for
+  `keys.preset`, `keys.table` and `input.method` (romaji or kana), and no
+  other name;
 * its own settings: `CONFIGURE` late updates and secure input.
 
 Everything else is answered with error 12, `NotPermitted`, and the
@@ -610,7 +611,7 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 
 Not tested by anyone: a real Store application, the Start menu's search
 box, Settings, a browser's sandbox (the testing guide asks a person,
-[item 33](windows-testing.md)); LPAC processes; the candidate window over an
+[item 35](windows-testing.md#sandboxed-applications)); LPAC processes; the candidate window over an
 immersive application; another sandbox adding instances to the pipe (the
 client-side check that refuses them is tested with a sandboxed pipe created
 by a low-integrity process); the limits under a real flood on Windows; the

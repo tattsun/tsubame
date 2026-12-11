@@ -390,6 +390,16 @@ impl InlineClient {
         }
     }
 
+    /// Changes a setting of the user's, for every connection of the host
+    /// (protocol 5). A frontend does when a key switches something the
+    /// user would otherwise set with the command-line tool (kana input).
+    pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), ClientError> {
+        self.ack(&Request::SetSetting {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
+    }
+
     /// Changes how long the calls made from now on wait for their reply.
     /// [`Link`] shortens it for a connection to a host that has just failed
     /// to answer in time.

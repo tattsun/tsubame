@@ -132,6 +132,38 @@ fn the_list_is_left_with_escape_and_taken_by_typing_on() {
     assert_eq!(listed(&rig), ["日本", "日本語"]);
 }
 
+/// In kana input the list works the same on the kana typed. With nothing
+/// selected a digit key types its kana; with an entry selected it takes
+/// that entry, as in the candidate list; any other key takes the selected
+/// entry and types its kana.
+#[test]
+fn kana_input_types_into_the_list_and_on_from_it() {
+    let kana = |key, kana| KeyEvent::kana(key, kana, false);
+    let mut rig = Rig::with_suggestions();
+    rig.machine.set_kana_input(true);
+    rig.press(kana('i', 'に'));
+    rig.press(kana('-', 'ほ'));
+    assert_eq!(rig.typing(), "にほ^");
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+
+    rig.press(kana('2', 'ふ'));
+    assert_eq!(rig.typing(), "にほふ^");
+    rig.key(Key::Backspace);
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.key(Key::Tab);
+    rig.press(kana('2', 'ふ'));
+    assert_eq!(rig.document, "日本語");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+
+    rig.press(kana('i', 'に'));
+    rig.press(kana('-', 'ほ'));
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["[日本語]", "日本"]);
+    rig.press(kana('u', 'な'));
+    assert_eq!(rig.document, "日本語日本語");
+    assert_eq!(rig.typing(), "な^");
+}
+
 #[test]
 fn ctrl_delete_forgets_what_was_typed_before_but_not_a_dictionary_word() {
     let mut rig = Rig::with_suggestions();

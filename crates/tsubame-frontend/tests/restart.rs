@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{Call, Rig};
-use tsubame_frontend::{Key, Phase};
+use tsubame_frontend::{Key, KeyEvent, Phase};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -202,6 +202,110 @@ fn a_host_that_does_not_come_leaves_what_was_typed_as_it_stands() {
     assert_eq!(rig.document, "ねkoa");
 }
 
+/// A key of a Japanese keyboard in kana input: the character it types
+/// without kana input, and its kana.
+fn kana(key: char, kana: char) -> KeyEvent {
+    KeyEvent::kana(key, kana, false)
+}
+
+/// A machine in kana input whose link asks for a host when it finds none.
+fn kana_rig() -> Rig {
+    let mut rig = Rig::restarting();
+    rig.machine.set_kana_input(true);
+    rig
+}
+
+/// In kana input the keys typed while the host is away are kana: they are
+/// kept as kana (and the keys pressed, for F9 and F10), shown with a sound
+/// mark joined to the kana before it as the host joins them, the host's
+/// own last kana included, and given to the host as kana when it is back.
+#[test]
+fn kana_typed_while_the_host_restarts_are_kept_and_shown_as_kana() {
+    let mut rig = kana_rig();
+    rig.press(kana('t', 'か'));
+    assert_eq!(rig.preedit(), "か");
+    rig.kill_host();
+
+    // 1. The mark finds the connection dead; it joins the host's か, and
+    //    nothing is left for a host to make kana of.
+    let out = rig.press(kana('@', '゛'));
+    assert!(out.eaten && out.commit.is_none());
+    assert_eq!(rig.preedit(), "が");
+    assert!(!rig.machine.wants_poll());
+
+    // 2. Nothing listens yet. A mark joins a kana typed meanwhile; one
+    //    after a kana that takes none stays as it is.
+    rig.wait_for_retry();
+    for (key, typed) in [
+        ('f', 'は'),
+        ('[', '゜'),
+        ('4', 'う'),
+        ('@', '゛'),
+        ('@', '゛'),
+    ] {
+        rig.press(kana(key, typed));
+    }
+    assert_eq!(rig.preedit(), "がぱゔ゛");
+    // Backspace takes the lone mark, then ゔ whole, as the host would.
+    rig.key(Key::Backspace);
+    assert_eq!(rig.preedit(), "がぱゔ");
+    rig.key(Key::Backspace);
+    assert_eq!(rig.preedit(), "がぱ");
+    rig.press(kana('u', 'な'));
+
+    // 3. A host listens and is loading.
+    rig.start_host_held();
+    rig.wait_for_retry();
+    rig.press(kana('i', 'に'));
+    assert_eq!(rig.preedit(), "がぱなに");
+    assert!(rig.machine.wants_poll());
+    assert!(!rig.tick().changed);
+
+    // 4. It can convert: it is given the kana, not the keys (が joined
+    //    already, since it joins no mark to a reading it is given), and
+    //    shows what was on screen.
+    rig.release_host();
+    rig.take_calls();
+    assert!(rig.tick_until_done(PATIENCE));
+    assert_eq!(rig.preedit(), "がぱなに");
+    assert_eq!(
+        rig.take_calls(),
+        [
+            Call::SetReading("が".to_string()),
+            Call::Input("は゜なに".to_string())
+        ]
+    );
+
+    // 5. F10 writes the keys that were pressed, the marks' included;
+    //    F6 puts the kana back.
+    rig.key(Key::HalfAlphanumeric);
+    assert_eq!(rig.preedit(), "[t@f[ui]");
+    rig.key(Key::Hiragana);
+    assert_eq!(rig.preedit(), "[がぱなに]");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "がぱなに");
+    assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
+}
+
+/// Enter in kana input while a host is on its way waits for it; if none
+/// comes, the composition is committed as it stands, its marks joined.
+#[test]
+fn kana_typed_for_a_host_that_does_not_come_are_committed_joined() {
+    let mut rig = kana_rig();
+    rig.kill_host();
+    for (key, typed) in [('t', 'か'), ('@', '゛'), ('-', 'ほ'), ('[', '゜')] {
+        rig.press(kana(key, typed));
+    }
+    assert_eq!(rig.preedit(), "がぽ");
+    let out = rig.key(Key::Enter);
+    assert!(out.eaten && out.commit.is_none());
+    std::thread::sleep(Duration::from_millis(3100));
+    rig.wait_for_retry();
+    let out = rig.tick();
+    assert_eq!(out.commit.as_deref(), Some("がぽ"));
+    assert!(!rig.machine.wants_poll());
+}
+
 /// A small deterministic generator; the tests must not depend on a crate
 /// for randomness.
 struct Rng(u64);
@@ -295,6 +399,113 @@ fn random_restarts_while_typing_lose_no_key() {
             host = Host::Ready;
             assert!(rig.tick_until_done(PATIENCE), "seed {seed} round {round}");
             expected.push_str(kana);
+            assert_eq!(
+                rig.document,
+                expected,
+                "seed {seed} round {round}: {} left composing",
+                rig.preedit()
+            );
+            assert_eq!(rig.machine.phase(), Phase::Idle);
+        }
+    }
+}
+
+/// The random restarts of the test above, in kana input, with words whose
+/// sound marks are typed as keys of their own: every word ends up in the
+/// document in kana, its marks joined, in order.
+#[test]
+fn random_restarts_while_typing_kana_lose_no_key() {
+    // Keys of a Japanese keyboard and their kana, with Shift or not
+    // (Shift+Z is っ), and the word they type.
+    type Keys = &'static [(char, char, bool)];
+    const WORDS: &[(Keys, &str)] = &[
+        (
+            &[
+                ('t', 'か', false),
+                ('@', '゛', false),
+                ('Z', 'っ', true),
+                ('b', 'こ', false),
+                ('4', 'う', false),
+            ],
+            "がっこう",
+        ),
+        (&[(',', 'ね', false), ('b', 'こ', false)], "ねこ"),
+        (
+            &[('f', 'は', false), ('[', '゜', false), ('y', 'ん', false)],
+            "ぱん",
+        ),
+        (
+            &[
+                ('2', 'ふ', false),
+                ('@', '゛', false),
+                ('s', 'と', false),
+                ('@', '゛', false),
+                ('4', 'う', false),
+            ],
+            "ぶどう",
+        ),
+        (
+            &[
+                ('w', 'て', false),
+                ('@', '゛', false),
+                ('y', 'ん', false),
+                ('0', 'わ', false),
+            ],
+            "でんわ",
+        ),
+    ];
+    for seed in 1..=12u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut rig = kana_rig();
+        let mut host = Host::Ready;
+        let mut expected = String::new();
+        for round in 0..8 {
+            let (keys, word) = WORDS[rng.below(WORDS.len() as u64) as usize];
+            for step in 0..=keys.len() {
+                if rng.below(3) == 0 {
+                    host = match (host, rng.below(3)) {
+                        (Host::Ready | Host::Loading, 0) => {
+                            rig.kill_host();
+                            Host::Gone
+                        }
+                        (Host::Gone, 0) => {
+                            rig.start_host_held();
+                            Host::Loading
+                        }
+                        (Host::Gone, 1) => {
+                            rig.start_host();
+                            Host::Ready
+                        }
+                        (Host::Loading, 1) => {
+                            rig.release_host();
+                            Host::Ready
+                        }
+                        (host, _) => host,
+                    };
+                }
+                if rng.below(2) == 0 {
+                    rig.wait_for_retry();
+                }
+                if rng.below(3) == 0 {
+                    rig.tick();
+                }
+                match keys.get(step) {
+                    Some(&(key, typed, shift)) => {
+                        rig.press(KeyEvent::kana(key, typed, shift));
+                    }
+                    None => {
+                        rig.key(Key::Enter);
+                    }
+                }
+            }
+            match host {
+                Host::Gone => rig.start_host(),
+                Host::Loading => rig.release_host(),
+                Host::Ready => {}
+            }
+            host = Host::Ready;
+            assert!(rig.tick_until_done(PATIENCE), "seed {seed} round {round}");
+            expected.push_str(word);
             assert_eq!(
                 rig.document,
                 expected,

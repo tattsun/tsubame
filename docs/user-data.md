@@ -277,6 +277,7 @@ user's own key table only on the command line).
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here (not from a sandboxed application, which may read it but change no setting). |
 | `private` | `off`, `on` | `off` | Private mode: while it is on, nothing typed in any application is learned or kept, as in a password field ([Private mode](#private-mode)). Kept in the host's memory only, never in a file: back to `off` whenever the host starts. |
 | `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown under what is typed ([suggestions.md](suggestions.md#settings)). `tsubame suggest on` and `off` change it too. |
 | `suggest.count` | `1` to `9` | `5` | How many suggestions are shown at most. |
@@ -288,6 +289,7 @@ user's own key table only on the command line).
 tsubame settings                      # every setting, its value and what it takes
 tsubame settings set keys.preset atok
 tsubame settings reset keys.preset
+tsubame settings set input.method kana
 tsubame keys show                     # the key table in use, preset and the user's lines together
 tsubame keys import keymap.txt        # a keymap exported from Google Japanese Input, over the preset
 tsubame keys import keymap.txt --complete   # ... that says everything: over no preset
@@ -299,8 +301,10 @@ tsubame keys reset                    # back to Microsoft IME's keys
 `keys import` lists the lines it leaves out and why (a command tsubame does
 not have, such as `ConvertWithoutHistory`; a stage it does not have,
 `ZeroQuerySuggestion`), and warns when the result has no key that switches Japanese
-input on or none that commits. A change reaches applications that are
-open when they next get the focus.
+input on or none that commits. A change reaches an application that is
+being typed in within about a second (the text service asks the host after
+a key is released, at most once a second), and one that is not when it
+next gets the focus.
 
 The values are checked where they arrive (the host refuses a value the
 setting does not take, a table that is too long, and control characters)

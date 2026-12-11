@@ -12,6 +12,11 @@
 //! * `n → ん`, `nn → ん`, `na → な`: a rule that is also the prefix of a longer
 //!   rule waits for the next key, and resolves on its own only when that key
 //!   cannot continue it (`nk` → `ん` + pending `k`)
+//!
+//! Kana typed as they are (kana input, where a key types `か` and another
+//! the voiced sound mark `゛`) need one rule of their own, which holds
+//! whatever the table: a sound mark typed right after a kana that takes it
+//! joins it (`か` `゛` → `が`, `は` `゜` → `ぱ`).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -190,6 +195,15 @@ impl Composer {
 
     /// Feeds one key.
     pub fn push(&mut self, key: char) {
+        if is_sound_mark(key)
+            && self.pending.is_empty()
+            && let Some(last) = self.kana.chars().next_back()
+            && let Some(joined) = with_sound_mark(last, key)
+        {
+            self.kana.pop();
+            self.kana.push(joined);
+            return;
+        }
         self.pending.push(key);
         // Each pass either stops or strictly shortens `pending` (rules put
         // back less than they consume), so this terminates.
@@ -276,6 +290,32 @@ impl Composer {
         }
         reading
     }
+}
+
+/// Kana that take the voiced sound mark (`゛`), and what they become with
+/// it, in the same order; then the same for the semi-voiced mark (`゜`).
+const UNVOICED: &str = "かきくけこさしすせそたちつてとはひふへほうゝ\
+                        カキクケコサシスセソタチツテトハヒフヘホウヽ";
+const VOICED: &str = "がぎぐげござじずぜぞだぢづでどばびぶべぼゔゞ\
+                      ガギグゲゴザジズゼゾダヂヅデドバビブベボヴヾ";
+const UNSEMI_VOICED: &str = "はひふへほハヒフヘホ";
+const SEMI_VOICED: &str = "ぱぴぷぺぽパピプペポ";
+
+/// Whether `c` is a sound mark (`゛` or `゜`, or their half-width forms).
+fn is_sound_mark(c: char) -> bool {
+    matches!(c, '゛' | '゜' | 'ﾞ' | 'ﾟ')
+}
+
+/// `kana` with the sound mark `mark` (`゛` or `゜`, or their half-width
+/// forms), if it takes it.
+fn with_sound_mark(kana: char, mark: char) -> Option<char> {
+    let (from, to) = match mark {
+        '゛' | 'ﾞ' => (UNVOICED, VOICED),
+        '゜' | 'ﾟ' => (UNSEMI_VOICED, SEMI_VOICED),
+        _ => return None,
+    };
+    let index = from.chars().position(|c| c == kana)?;
+    to.chars().nth(index)
 }
 
 /// Spells a kana string in romaji using `table`, preferring the shortest
@@ -430,6 +470,33 @@ mod tests {
         assert_eq!(kana("konnyaku"), "こんやく");
         assert_eq!(kana("konnnyaku"), "こんにゃく");
         assert_eq!(kana("kinyuu"), "きにゅう");
+    }
+
+    #[test]
+    fn sound_marks_join_the_kana_before_them() {
+        // Kana input: the keys type kana and the marks themselves.
+        assert_eq!(kana("か゛"), "が");
+        assert_eq!(kana("は゜ん"), "ぱん");
+        assert_eq!(kana("う゛"), "ゔ");
+        assert_eq!(kana("ほ゛ほ゜"), "ぼぽ");
+        assert_eq!(kana("カ゛"), "ガ");
+        // Half-width marks, as a keyboard layout produces them.
+        assert_eq!(kana("かﾞ"), "が");
+        // A kana that does not take the mark keeps it beside it, and so
+        // does a kana that has one already.
+        assert_eq!(kana("あ゛"), "あ゛");
+        assert_eq!(kana("か゜"), "か゜");
+        assert_eq!(kana("か゛゛"), "が゛");
+        assert_eq!(kana("゛"), "゛");
+        // After a romaji spelling too: the kana is what counts.
+        assert_eq!(kana("ka゛"), "が");
+        // Not while keys are pending: `k` `゛` is not a kana with a mark.
+        assert_eq!(compose("k゛"), ("k゛".to_string(), "".to_string()));
+        // The joined kana is one character to delete.
+        let mut c = Composer::new();
+        c.push_str("か゛");
+        assert!(c.backspace());
+        assert!(c.is_empty());
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!
 //! * **Requests: an allow-list** ([`may`]). Typing, converting, committing
 //!   and taking a commit back, reconverting, reading the key table's
-//!   settings, plus the handshake and a reduced status. Everything else is
+//!   settings and the input method, plus the handshake and a reduced status. Everything else is
 //!   refused with `NotPermitted`, the connection staying usable: the user
 //!   dictionary and the learning data can be neither read as lists nor
 //!   changed, learning cannot be switched or cleared, no setting can be
@@ -34,7 +34,7 @@
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::proto::{Request, Setting};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 /// Whether a sandboxed connection may make `request`.
 ///
@@ -85,13 +85,13 @@ pub(crate) fn may(request: &Request) -> bool {
     )
 }
 
-/// The user's settings a sandboxed connection may read: the key table's,
-/// which a text service needs to treat keys as it does in every other
-/// application. What they tell is which keys do what for this user. A
-/// setting added later is not readable from a sandbox until it is named
-/// here, with a test. No setting can be changed from a sandbox: a change
-/// holds for every application.
-pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE];
+/// The user's settings a sandboxed connection may read: the key table's
+/// and the input method (romaji or kana), which a text service needs to
+/// treat keys as it does in every other application. What they tell is
+/// which keys do what for this user. A setting added later is not readable
+/// from a sandbox until it is named here, with a test. No setting can be
+/// changed from a sandbox: a change holds for every application.
+pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE, INPUT_METHOD];
 
 /// Most sandboxed connections open at once, in addition to the ordinary
 /// ones (which they cannot take the place of).
@@ -424,6 +424,7 @@ mod tests {
     const SETTINGS: &[(&str, bool)] = &[
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
+        (INPUT_METHOD, true),
         (PRIVATE, false),
         // Suggestions are not shown in a sandbox, so nothing there needs
         // their settings.
