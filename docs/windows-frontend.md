@@ -152,20 +152,51 @@ fuzz targets are unaffected (they cover the codec, which both clients share).
 | Situation | What the user sees | Cost on the application's thread |
 |---|---|---|
 | Host running | conversion | one request per key; see the CI summary for measured times |
-| No host | keys pass through as direct input; the DLL asks the thread pool to start the host; conversion begins a moment later | one failed `CreateFile` per attempt; attempts are spaced out |
+| No host | the DLL asks the thread pool to start the host. For three seconds after that, and for as long as a host that has answered says it is still loading its dictionary, a key starts a composition and stays in it as typed; the composition becomes kana as soon as the host can convert, without another key. With no host on its way (none installed, none came, or the DLL is waiting out the pause between starts of a host that keeps dying), keys pass through as direct input | one failed `CreateFile` per attempt; attempts are spaced out. While a composition waits, a timer looks every 25 ms for at most 10 s: a connection attempt when the link allows one, a status request at most every 40 ms to a host that is loading (each bounded as below) |
 | Host slow or hung | the key that hits the deadline passes through or is kept unconverted in the composition | at most **100 ms** for a request, **50 ms** for connecting, once; then nothing is tried for 1 s, doubling to 60 s, and each attempt after such a pause gets only **30 ms** until the host has answered one call. A host that hangs for good costs one 100 ms stall and then 30 ms at ever longer intervals. `host_stalls` in the diagnostics counts them |
 | Host refuses the connection (wrong owner, failed trust checks) | direct input | retried every 5 s |
 | Sandboxed process (AppContainer, low integrity) | conversion through the host's sandboxed endpoint; if no host is running, direct input until one is (the DLL does not start one from a sandbox) | as "host running" or "no host", without the start |
 | This process may not use a host (restricted token, system account) | direct input | decided once; never retried |
-| Host dies mid-composition | the composition stays on screen; the next keys are added to it unconverted; when a new host is up the composition is sent to it again and conversion continues | as "no host" |
+| Host dies mid-composition | the composition stays on screen; the next keys are added to it unconverted; when a new host is up the composition is sent to it again and becomes kana, without another key. Enter in between waits for that and then commits the kana; if no host comes, it commits the composition as it stands | as "no host" |
 
-The last row is a decision: the frontend keeps its own copy of the reading
-(kana plus pending romaji) and re-sends it to a new host, rather than
-committing or discarding what is on screen. If the host stays away, the
-composition is committed as it stands after 24 more keys, so that it cannot
-grow without bound. The protocol makes the re-send exact (`SET_READING` then
-`INPUT`), and the state machine's tests kill the host at every point of a
-composition.
+The rows "No host" and "Host dies mid-composition" are a decision: the
+frontend keeps its own copy of the reading (kana plus pending romaji) and
+re-sends it to a new host, rather than committing or discarding what is on
+screen, and it does the same with keys typed before the composition began,
+as long as a host is on its way. If the host stays away, the composition is
+committed as it stands after 24 more keys, so that it cannot grow without
+bound. The protocol makes the re-send exact (`SET_READING` then `INPUT`),
+and the state machine's tests kill the host at every point of a composition,
+hold a restarted host in its loading state while keys and Enter arrive, and
+play random sequences of deaths, held starts and keys
+(`crates/tsubame-frontend/tests/restart.rs`).
+
+In [kana input](#kana-input) the keys that wait are kana: they are kept as
+kana (with the keys pressed, for F9 and F10), shown with each sound mark
+joined to the kana before it as the host joins them (か ゛ is shown as が),
+and given to the new host as kana. A mark typed right after a kana the host
+already had is joined to it at once in the frontend's copy, because the
+host joins no mark to a reading it is given with `SET_READING`; without
+that, か ゛ typed across a restart would be committed as か゛ (the random
+test found it). Backspace takes a
+joined kana whole, as the host does. The same tests run in kana input,
+random restarts included.
+
+Before December 2026 a key typed with nothing composed while the host
+restarted went into the document as typed, and Enter committed pending
+romaji as they stood. The probe's `host-death` check failed twice that way
+in the 32-bit run (`ねko` and `ねkお` instead of `ねこ`): the rich edit
+control had ended the composition `ねk` after the focus left the probe's
+window and came back, and the keys after it met an idle text service and a
+host that was not up yet. What took the focus was not found. Two
+experiments on CI did not bring it back: the probe's thread waiting seven
+seconds without handling messages in a composition, once in each of the
+three runs, and the old steps of the check replayed four times in each run
+with a thread of the probe watching the foreground window. Neither changed
+the focus or ended a composition. Since then the probe waits for the
+programs it runs while handling its messages, `host-held` decides itself
+when the new host is ready (`tsubame-host serve --hold-warm-up`), and both
+checks name any window that takes the foreground.
 
 The DLL never creates a thread. The one piece of work that is too slow for a
 key event, starting the host process, is handed to the process's existing
@@ -387,9 +418,18 @@ session**:
    read, after comparing their text once more.
 
 The composition then shows the conversion, which reads the same as the
-document, and the candidate list opens. From here on it is an ordinary
-conversion, and Escape at the reading puts the original text back as final
-text. Because all of it happens inside one session, the application cannot
+document, and the candidate list opens. **Nothing is written** for that:
+the composition is made of the document's own characters (`Doc::in_place`).
+From here on it is an ordinary conversion, and Escape at the reading puts
+the original text back as final text. While it lasts, `edit::render` and
+`edit::finish` write only what differs from what the composition shows, and
+where they can each character over the characters it stands for
+(`diff::pieces`), because the application gives written text a format of
+its own choosing: a rich edit control, that of the first character
+replaced. So formatting survives an unchanged commit, a cancel through the
+reading and the untouched phrases of a change. Typed compositions are
+written whole, as before. Details, the sources, what was tried and does
+not help, and what undo does: [reconversion.md](reconversion.md#formatting-and-undo). Because all of it happens inside one session, the application cannot
 change the document between what the host was given and what becomes the
 composition. If the composition cannot be started, the text stays as it
 was, and the state machine is told that the conversion ended there.
@@ -838,8 +878,8 @@ application loads the 32-bit DLL and talks to the same 64-bit host.
 
 * The installer adds the host to the machine's sign-in programs (`Run` key),
   so it is normally up, with the dictionary verified, before the first key.
-  Starting on demand alone would leave the first key or two of a session
-  unconverted while the host starts.
+  Starting on demand alone would make the first keys of a session wait in
+  the composition, as typed, while the host starts.
 * The DLL also starts the host whenever it finds none: after a crash, after
   the user ended it, and always for elevated applications. Those talk to a
   separate, elevated host (a rule of the IPC layer: an elevated program must
@@ -1559,12 +1599,25 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   * an application's `QueryRange` and `Reconvert` work through tsubame's
     function provider and through the system's, which passes them on;
   * with learning on, a cancelled and an unchanged reconversion teach
-    nothing.
+    nothing;
+  * with bold and italic characters in the selection, an unchanged commit
+    and a cancel through the reading leave every character's format and
+    the control's undo history as they were, and a change of one phrase
+    leaves the other phrase's formatting alone. A change of the same
+    length is not recorded in this control's undo history; one that makes
+    the text longer only in part: one undo removes the added characters
+    alone, and the history before it is gone (reported, the control's
+    decision).
 
   In the plain edit control nothing is reconverted and nothing changes.
   In both password fields 変換 never reaches the reconversion.
 * *The host*: killed in the middle of a composition, the word is finished
-  once a new host is up; a host that pushes a second answer 400 ms late
+  in kana once a new host is up, with the keys after the kill and Enter
+  arriving while the text service starts it (`host-death`), and while a
+  host started by the probe is held in its loading state until the probe
+  lets it go (`host-held`: the keys and Enter wait, and the kana come
+  without another key); neither may change the focus or see the control
+  end the composition. A host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has
   moved in.
 
@@ -1788,6 +1841,22 @@ Stated plainly, for whoever reviews this:
   into those three is gone.
 * **A dead host is noticed at the next key**, which then waits up to
   100 ms once. An idle connection is not watched.
+* **Waiting for a restarted host has edges.** The keys wait for a host
+  that the DLL asked for less than three seconds ago (or, after a lost
+  connection, will ask for within three seconds), or that says it is
+  loading; one that takes longer to appear finds the keys typed by then
+  in the document as they were typed, and so does a host that keeps dying
+  young, which the DLL starts again only after a pause that doubles up to
+  a minute. Another program's text service may start a host meanwhile;
+  this one does not know that and does not wait for it. The timer gives up after ten
+  seconds; a composition still waiting then stays as typed until the next
+  key. Moving the cursor, or the focus, while a composition waits settles
+  it as it stands, romaji included. A key typed after Enter but
+  before the kana came joins the composition instead of starting a new
+  one. And whatever ended the composition in the two old failures of
+  `host-death` (see "No unbounded wait") is not known, so it may happen
+  again; it would now show as a failed check that names the windows that
+  took the foreground.
 * **The input modes were built from documents, not from watching
   Microsoft IME.** What a mode does mid-composition, that half-width
   alphanumeric is the same as off, and that commits in the katakana and
@@ -1836,9 +1905,12 @@ Stated plainly, for whoever reviews this:
 * **A reconversion asks the host inside an edit session**, so the
   application's document is locked while the host answers: under a
   millisecond normally, up to the call deadline (100 ms) for a host that
-  hangs. And the composition rewrites the selected text with itself when
-  it starts, which may cost formatting in a rich editor and adds an entry
-  to the application's undo history even if nothing is changed.
+  hangs. Formatting survives where tsubame does not write, and where a
+  character is written over the one it stands for in an application that
+  keeps the replaced character's format (the probe's rich edit control);
+  other editors are untried, and in that control a changed reconversion
+  cannot be undone (one that makes the text longer only partly, leaving
+  text that was never there).
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
   which further threads get direct input. Idle connections should be

@@ -394,7 +394,9 @@ milestone; nobody has seen any of it on a real machine.
     kana, and the text is back as it was. Is anything lost, doubled, or
     moved? In a rich editor (WordPad, Word, a webmail editor) select
     **bold or coloured** text: does it keep its formatting when you Escape
-    or commit it unchanged?
+    or commit it unchanged? For a comparison with Microsoft IME and Google
+    Japanese Input, step by step, see
+    [Formatting after a reconversion](#formatting-after-a-reconversion).
 23. **Only the cursor.** Put the cursor inside a word and press 変換: that
     phrase alone should be taken. Then put it between two phrases: tsubame
     takes the one before. Which does Microsoft IME take? And Windows key +
@@ -574,6 +576,72 @@ An exported keymap says every key: import it with `--complete` so that
 nothing of tsubame's preset is left under it. A program you are typing in
 takes the new keys within about a second; one that is open in the
 background when you switch to it.
+
+## Formatting after a reconversion
+
+What a reconversion does to bold or italic text is measured by CI for
+tsubame only, in a test program's rich edit control
+([reconversion.md](reconversion.md#on-windows)). What Microsoft IME and
+Google Japanese Input do in the same case has to be seen by a person. This
+takes about ten minutes for each input method.
+
+You need:
+
+* an editor: **WordPad** (Windows 10, and Windows 11 before version 24H2,
+  which removed it) or **Microsoft Word**. Both are worth doing if you
+  have them; say which one (and which version) you used;
+* the input methods to compare: tsubame, Microsoft IME (part of Windows),
+  and Google Japanese Input if it is installed. Win+Space switches between
+  them;
+* a keyboard with the 変換 key (a Japanese 106/109 layout). Microsoft IME
+  also reconverts with Windows key + /; the other two need 変換. tsubame
+  takes 変換 with its first key table (Microsoft IME's); with the ATOK
+  table it is Shift+変換, with Kotoeri's Ctrl+Shift+R
+  ([Other key tables](#other-key-tables)).
+
+**Prepare the text** (again before each of the four cases below):
+
+1. In a new document, type `日本語を話す` with any input method and commit
+   it. Switch to direct input (半角/全角) and type `x` right after it. The
+   line is now `日本語を話すx`.
+2. Select `本` alone (click before it, Shift+→ once) and press Ctrl+B.
+   Select `語` alone and press Ctrl+I. Now `本` is bold, `語` italic, and
+   everything else plain.
+3. Select `日本語を話す` without the `x`: click before `日`, then Shift+→
+   six times.
+4. Switch to the input method under test and to Japanese input (the
+   indicator shows あ).
+5. Press 変換 once. A conversion with a candidate list should appear.
+
+**Case 1, unchanged.** Press Enter at once. Look at the six characters:
+is `本` still bold, `語` still italic, and nothing else bold or italic? Then
+press Ctrl+Z once and note what it changes. (If the reconversion left
+nothing in the editor's undo history, Ctrl+Z removes the `x`, and nothing
+else.)
+
+**Case 2, cancelled.** Prepare again, press 変換, then press Escape once at
+a time until the underlined text is gone, and note what each press showed
+(the list closing, the reading in kana, the original text). Look at the
+formatting of the six characters again, then press Ctrl+Z once and note
+what it changes.
+
+**Case 3, changed.** Prepare again, press 変換, press → so that `話す` is the
+phrase being converted, press Space or ↓ until another word is chosen
+(`離す`, `放す`), and press Enter. Is `日本語を` formatted as before, and the
+`x`? What formatting does the new word have? Press Ctrl+Z once and note
+what comes back (the text, and its formatting); then once more.
+
+**Case 4, changed to something longer.** Prepare again, press 変換, press →,
+press F7 (`話す` becomes `ハナス`), and press Enter. Press Ctrl+Z once and
+note the text and its formatting, then once more. (In the CI probe's rich
+edit control with tsubame, the first Ctrl+Z removed the `ス` alone, and the
+second did nothing.)
+
+**What to report**, for each input method and editor: in each case the
+formatting of the characters afterwards (for example "`本` bold, `語`
+italic, the rest plain", or "all six plain"), how many Escapes the cancel
+took and what each one showed, and what each Ctrl+Z did. A screenshot of
+each result helps.
 
 ## Your own words
 

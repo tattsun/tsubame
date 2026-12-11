@@ -146,6 +146,13 @@ const WARM_UP_AFTER_MS: u32 = 200;
 /// a while; it is dropped instead.
 const POLL_FOR: Duration = Duration::from_millis(1500);
 
+/// How long it keeps looking for a host that is on its way, while a
+/// composition waits for it (`Machine::waits_for_engine`). The machine
+/// stops waiting by itself three seconds after the link asked for a host
+/// (`Link::host_starting`), unless the host is there and still loading its
+/// dictionary; this bounds that too.
+const WAIT_FOR_HOST: Duration = Duration::from_secs(10);
+
 /// The key left of `1` on a US keyboard.
 const VK_OEM_3: u32 = 0xC0;
 /// The key that turns Japanese input on (あ on some keyboards).
@@ -1704,7 +1711,8 @@ impl Core {
         }
     }
 
-    /// A tick of the timer: look for a better conversion.
+    /// A tick of the timer: look for a better conversion, or for the host
+    /// a composition waits for.
     fn tick(self: &Rc<Self>) {
         if guard::poisoned() {
             return;
@@ -1805,15 +1813,21 @@ impl Core {
         } else {
             None
         };
-        // A conversion the host may still improve: look for that for a
-        // while. Whatever the key was, a conversion that is no longer
-        // waiting stops the timer at its next tick.
+        // A conversion the host may still improve, or a composition that
+        // waits for a host on its way: look for that for a while. Whatever
+        // the key was, a machine that is no longer waiting stops the timer
+        // at its next tick.
         if state.machine.wants_poll() {
             if state.polling_until.is_none()
                 && let Some(ticker) = &state.ticker
             {
                 ticker.start(POLL_INTERVAL_MS);
-                state.polling_until = Some(Instant::now() + POLL_FOR);
+                let bound = if state.machine.waits_for_engine() {
+                    WAIT_FOR_HOST
+                } else {
+                    POLL_FOR
+                };
+                state.polling_until = Some(Instant::now() + bound);
             }
         } else if state.polling_until.take().is_some()
             && let Some(ticker) = &state.ticker
@@ -2089,6 +2103,7 @@ impl Core {
                 let doc = Doc {
                     context: context.clone(),
                     composition,
+                    in_place: false,
                 };
                 // Recorded at once: from here on the application can end
                 // the composition, and the sink must recognize it.
@@ -2115,6 +2130,7 @@ impl Core {
         let doc = Doc {
             context: context.clone(),
             composition: started.ok()?,
+            in_place: false,
         };
         trace::count(Counter::CompositionsStarted);
         self.borrow()?.doc = Some(doc.clone());
@@ -2251,9 +2267,12 @@ impl Core {
             }
         };
         trace::count(Counter::CompositionsStarted);
+        // Its text is the document's: written only where the user changes
+        // it, so that the rest keeps its formatting.
         let doc = Doc {
             context: context.clone(),
             composition,
+            in_place: true,
         };
         match self.borrow() {
             Some(mut state) => {

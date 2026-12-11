@@ -74,10 +74,13 @@ mod probe {
     use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
+    use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
     use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, ROMAJI_TABLE};
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
@@ -119,8 +122,9 @@ mod probe {
     use windows_sys::Win32::System::Threading::{
         AttachThreadInput, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess,
-        INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
         OpenProcessToken, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
         WaitForSingleObject,
     };
@@ -143,12 +147,13 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
-        DispatchMessageW, DrawIconEx, FindWindowExW, FindWindowW, GUITHREADINFO, GetClientRect,
-        GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsWindowVisible, MSG, PM_REMOVE,
-        PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos,
-        SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_KEYDOWN,
-        WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        DispatchMessageW, DrawIconEx, FindWindowExW, FindWindowW, GUITHREADINFO, GetClassNameW,
+        GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetIconInfo, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO,
+        IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW,
+        SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowTextW, ShowWindow,
+        TranslateMessage, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD,
+        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetDlgItem, GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, KillTimer,
@@ -216,6 +221,20 @@ mod probe {
     const EM_SETEDITSTYLE: u32 = 0x0400 + 204;
     /// Makes a rich edit control use the Text Services Framework.
     const SES_USECTF: isize = 0x0001_0000;
+    // Character formats and the undo history of a rich edit control
+    // (richedit.h, winuser.h; values as in Microsoft's `windows` crate).
+    const EM_GETCHARFORMAT: u32 = 0x0400 + 58;
+    const EM_SETCHARFORMAT: u32 = 0x0400 + 68;
+    const EM_CANUNDO: u32 = 0x00C6;
+    const EM_UNDO: u32 = 0x00C7;
+    const EM_REPLACESEL: u32 = 0x00C2;
+    const EM_EMPTYUNDOBUFFER: u32 = 0x00CD;
+    const EM_STOPGROUPTYPING: u32 = 0x0400 + 88;
+    const SCF_SELECTION: WPARAM = 0x0001;
+    const CFM_BOLD: u32 = 0x0001;
+    const CFM_ITALIC: u32 = 0x0002;
+    const CFE_BOLD: u32 = CFM_BOLD;
+    const CFE_ITALIC: u32 = CFM_ITALIC;
     /// The input scope of a password field.
     const IS_PASSWORD: i32 = 31;
     /// The input scope of a field whose text must not be kept (a private
@@ -471,6 +490,116 @@ mod probe {
         pump(Duration::from_millis(100));
     }
 
+    /// `CHARFORMATW` of richedit.h, which the bindings used do not have:
+    /// as far as the probe sets and reads it (bold and italic).
+    #[repr(C)]
+    struct CharFormat {
+        size: u32,
+        mask: u32,
+        effects: u32,
+        height: i32,
+        offset: i32,
+        color: u32,
+        charset: u8,
+        pitch_and_family: u8,
+        face: [u16; 32],
+    }
+
+    impl CharFormat {
+        fn new(mask: u32, effects: u32) -> Self {
+            CharFormat {
+                size: size_of::<CharFormat>() as u32,
+                mask,
+                effects,
+                height: 0,
+                offset: 0,
+                color: 0,
+                charset: 0,
+                pitch_and_family: 0,
+                face: [0; 32],
+            }
+        }
+    }
+
+    /// Makes `from..to` (UTF-16 units) of a rich edit control plain,
+    /// bold or italic.
+    fn set_effects(control: HWND, from: isize, to: isize, effects: u32) {
+        let format = CharFormat::new(CFM_BOLD | CFM_ITALIC, effects);
+        // SAFETY: messages to our own control; the structure is
+        // initialized with its size and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
+            SendMessageW(
+                control,
+                EM_SETCHARFORMAT,
+                SCF_SELECTION,
+                &format as *const CharFormat as LPARAM,
+            );
+        }
+    }
+
+    /// The bold and italic of each UTF-16 unit of a rich edit control:
+    /// `.` plain, `b` bold, `i` italic, `B` both. Moves the selection.
+    fn effects_of(control: HWND) -> String {
+        let units = text_of(control).encode_utf16().count();
+        (0..units)
+            .map(|at| {
+                let mut format = CharFormat::new(0, 0);
+                // SAFETY: messages to our own control; the structure is
+                // initialized with its size and valid for writes.
+                unsafe {
+                    SendMessageW(control, EM_SETSEL, at as WPARAM, (at + 1) as LPARAM);
+                    SendMessageW(
+                        control,
+                        EM_GETCHARFORMAT,
+                        SCF_SELECTION,
+                        &mut format as *mut CharFormat as LPARAM,
+                    );
+                }
+                match (
+                    format.effects & CFE_BOLD != 0,
+                    format.effects & CFE_ITALIC != 0,
+                ) {
+                    (false, false) => '.',
+                    (true, false) => 'b',
+                    (false, true) => 'i',
+                    (true, true) => 'B',
+                }
+            })
+            .collect()
+    }
+
+    /// Types `letter` at the end of a rich edit control as an edit the
+    /// control can undo, and closes it, so that nothing that comes after
+    /// is merged into it: the history that a reconversion must leave
+    /// alone.
+    fn type_undoable(control: HWND, letter: &str) {
+        let units = text_of(control).encode_utf16().count();
+        // SAFETY: messages to our own control; the string is
+        // NUL-terminated and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_SETSEL, units as WPARAM, units as LPARAM);
+            SendMessageW(control, EM_REPLACESEL, 1, wide(letter).as_ptr() as LPARAM);
+            SendMessageW(control, EM_STOPGROUPTYPING, 0, 0);
+        }
+        pump(Duration::from_millis(50));
+    }
+
+    /// Whether the control has something to undo, then what undoing
+    /// once leaves: its text and its formatting.
+    fn undo_once(control: HWND) -> (bool, String, String) {
+        // SAFETY: messages to our own control.
+        let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+        if undoable {
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_UNDO, 0, 0);
+            }
+            pump(Duration::from_millis(100));
+        }
+        (undoable, text_of(control), effects_of(control))
+    }
+
     /// Whether the candidate window comes up within a few seconds.
     fn list_shown() -> bool {
         let class = wide(CANDIDATE_WINDOW_CLASS);
@@ -609,6 +738,74 @@ mod probe {
         }
         grab.done.set(true);
         0
+    }
+
+    /// What an [`Experiment`] does with the selection, given the edit
+    /// cookie; it says what happened.
+    type Work = Box<dyn Fn(u32, &ITfRange) -> String>;
+
+    /// A read-write edit session of the probe's own that does `work` with
+    /// the selection of a document, as another text service could: to see
+    /// what the control itself does with what a text service writes.
+    struct Experiment {
+        context: ITfContext,
+        work: Work,
+        result: Cell<Option<String>>,
+        done: Cell<bool>,
+    }
+
+    impl ComClass for Experiment {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Experiment>,
+                AddRef: object_add_ref::<Experiment>,
+                Release: object_release::<Experiment>,
+            },
+            DoEditSession: experiment_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn experiment_session(this: *mut c_void, ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let experiment = unsafe { object_data::<Experiment>(this) };
+        let mut selection = TF_SELECTION::default();
+        let mut fetched = 0;
+        // SAFETY: there is room for the one selection asked for; a
+        // returned range comes with a reference for us.
+        let said = unsafe {
+            let hr = experiment.context.GetSelection(
+                ec,
+                TF_DEFAULT_SELECTION,
+                1,
+                &mut selection,
+                &mut fetched,
+            );
+            match ITfRange::from_raw(selection.range) {
+                Some(range) if hr >= 0 && fetched == 1 => (experiment.work)(ec, &range),
+                _ => format!("the selection could not be read: {}", hex(hr)),
+            }
+        };
+        experiment.result.set(Some(said));
+        experiment.done.set(true);
+        0
+    }
+
+    /// The text of `range`, as code points.
+    fn range_text(ec: u32, range: &ITfRange) -> String {
+        let mut text = [0u16; 64];
+        let mut got = 0u32;
+        // SAFETY: the buffer is valid for the length passed; flags 0 do
+        // not move the range.
+        let hr = unsafe { range.GetText(ec, 0, text.as_mut_ptr(), text.len() as u32, &mut got) };
+        if hr < 0 {
+            return format!("unreadable ({})", hex(hr));
+        }
+        code_points(&String::from_utf16_lossy(
+            &text[..(got as usize).min(text.len())],
+        ))
     }
 
     /// Types `neko` and Enter, and says how many edit sessions the text
@@ -802,6 +999,42 @@ mod probe {
                 let result = busy.result.get();
                 object_release::<Busy>(session);
                 result
+            }
+        }
+
+        /// Runs `work` on the selection of `context` in a read-write edit
+        /// session of the probe's own ([`Experiment`]); what it says, or
+        /// why it did not run.
+        fn experiment(
+            &self,
+            context: &ITfContext,
+            work: impl Fn(u32, &ITfRange) -> String + 'static,
+        ) -> String {
+            let session = new_object(Experiment {
+                context: context.clone(),
+                work: Box::new(work),
+                result: Cell::new(None),
+                done: Cell::new(false),
+            });
+            let mut granted = -1;
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below; `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(
+                    self.client,
+                    session,
+                    TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+                    &mut granted,
+                );
+                if hr < 0 || granted < 0 {
+                    object_release::<Experiment>(session);
+                    return format!("no edit session: {}, {}", hex(hr), hex(granted));
+                }
+                let experiment = object_data::<Experiment>(session);
+                wait_for(Duration::from_secs(5), || experiment.done.get());
+                let said = experiment.result.take();
+                object_release::<Experiment>(session);
+                said.unwrap_or_else(|| "the session did not run".to_string())
             }
         }
 
@@ -1086,13 +1319,166 @@ mod probe {
             .find(|path| path.is_file())
     }
 
-    fn kill_host() -> bool {
-        std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "tsubame-host.exe"])
+    thread_local! {
+        /// The program the probe waited longest for, and how long.
+        static SLOWEST: Cell<(Duration, &'static str)> =
+            const { Cell::new((Duration::ZERO, "")) };
+    }
+
+    /// Runs a program to its end while this thread goes on handling the
+    /// messages of its windows, and says how long it took: the probe's
+    /// window stays the window of an application that is responding, which
+    /// is what the text service is written for.
+    fn run_pumping(
+        name: &'static str,
+        command: &mut std::process::Command,
+    ) -> (Option<std::process::ExitStatus>, Duration) {
+        let started = Instant::now();
+        let status = match command.spawn() {
+            Ok(mut child) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => pump(Duration::from_millis(5)),
+                    Err(_) => break None,
+                }
+            },
+            Err(_) => None,
+        };
+        let took = started.elapsed();
+        SLOWEST.with(|slowest| {
+            if took > slowest.get().0 {
+                slowest.set((took, name));
+            }
+        });
+        (status, took)
+    }
+
+    /// Runs a program quietly to its end, handling messages meanwhile.
+    /// Whether it succeeded.
+    fn succeeds(name: &'static str, command: &mut std::process::Command) -> bool {
+        let command = command
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .stderr(std::process::Stdio::null());
+        run_pumping(name, command)
+            .0
+            .is_some_and(|status| status.success())
+    }
+
+    /// Ends every engine host this process may end. Whether that worked,
+    /// and how long it took.
+    fn kill_host() -> (bool, Duration) {
+        let (status, took) = run_pumping(
+            "taskkill",
+            std::process::Command::new("taskkill")
+                .args(["/F", "/IM", "tsubame-host.exe"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
+        (status.is_some_and(|status| status.success()), took)
+    }
+
+    /// What a connection of the probe's own finds at the host's endpoint:
+    /// the state of the host that listens there, or `None` if none does.
+    fn host_listening() -> Option<EngineState> {
+        let options = InlineOptions {
+            call_timeout: Duration::from_millis(500),
+            connect_timeout: Duration::from_millis(500),
+        };
+        InlineClient::connect(&Endpoint::new(), options)
+            .ok()
+            .map(|client| client.engine_state())
+    }
+
+    /// A thread of the probe's own that looks at the foreground window
+    /// every few milliseconds and writes down each change, with the class
+    /// of the window and the program it belongs to, while that window still
+    /// exists. It sees what happens while the probe's own thread is busy.
+    struct ForegroundWatch {
+        stop: Arc<AtomicBool>,
+        thread: std::thread::JoinHandle<Vec<String>>,
+    }
+
+    impl ForegroundWatch {
+        fn start(probe: HWND) -> Self {
+            let stop = Arc::new(AtomicBool::new(false));
+            let probe = probe as usize;
+            let thread = {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let mut seen = Vec::new();
+                    // SAFETY: a plain call.
+                    let mut last = unsafe { GetForegroundWindow() } as usize;
+                    while !stop.load(Ordering::Relaxed) {
+                        // SAFETY: a plain call.
+                        let now = unsafe { GetForegroundWindow() } as usize;
+                        if now != last {
+                            let what = if now == probe {
+                                "the probe".to_string()
+                            } else {
+                                describe_window(now as HWND)
+                            };
+                            seen.push(format!("+{} ms {what}", started.elapsed().as_millis()));
+                            last = now;
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    seen
+                })
+            };
+            ForegroundWatch { stop, thread }
+        }
+
+        /// What was seen, or that the foreground never changed.
+        fn stop(self) -> String {
+            self.stop.store(true, Ordering::Relaxed);
+            let seen = self.thread.join().unwrap_or_default();
+            if seen.is_empty() {
+                "never changed".to_string()
+            } else {
+                seen.join(", ")
+            }
+        }
+    }
+
+    /// The class of a window and the file name of its program; never its
+    /// title.
+    fn describe_window(window: HWND) -> String {
+        if window.is_null() {
+            return "no window".to_string();
+        }
+        let mut class = [0u16; 128];
+        // SAFETY: the buffer is valid for its length; a window that is gone
+        // gives 0.
+        let class_len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        let class = String::from_utf16_lossy(&class[..class_len.max(0) as usize]);
+        let mut pid = 0u32;
+        // SAFETY: `pid` is valid for writes.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut pid);
+        }
+        let mut program = String::from("?");
+        // SAFETY: the handle is checked and closed; the buffer is valid for
+        // the length given.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !process.is_null() {
+                let mut path = [0u16; 520];
+                let mut len = path.len() as u32;
+                if QueryFullProcessImageNameW(
+                    process,
+                    PROCESS_NAME_WIN32,
+                    path.as_mut_ptr(),
+                    &mut len,
+                ) != 0
+                {
+                    let path = String::from_utf16_lossy(&path[..len as usize]);
+                    program = path.rsplit('\\').next().unwrap_or("?").to_string();
+                }
+                CloseHandle(process);
+            }
+        }
+        format!("`{class}` of {program}")
     }
 
     struct Probe {
@@ -1295,13 +1681,10 @@ mod probe {
 
         fn host_status(&self) -> Option<bool> {
             let host = self.host.as_ref()?;
-            std::process::Command::new(host)
-                .arg("status")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .ok()
-                .map(|status| status.success())
+            Some(succeeds(
+                "tsubame-host status",
+                std::process::Command::new(host).arg("status"),
+            ))
         }
 
         /// The typing tests that every kind of control must pass.
@@ -2367,12 +2750,7 @@ mod probe {
                 return;
             };
             let run = |arguments: &[&std::ffi::OsStr]| {
-                std::process::Command::new(&tool)
-                    .args(arguments)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
+                succeeds("tsubame", std::process::Command::new(&tool).args(arguments))
             };
             let typed = |probe: &mut Probe| {
                 probe.focus(control);
@@ -2987,6 +3365,357 @@ mod probe {
             self.clear(control);
         }
 
+        /// Puts `日本語を話す` into a rich edit control with `effects` (bold
+        /// or italic, by UTF-16 unit) and nothing to undo, and selects
+        /// `0..select` of it. Returns the formatting: `.` plain, `b` bold,
+        /// `i` italic, `B` both.
+        fn lay_out(&self, control: HWND, effects: &[(isize, u32)], select: isize) -> String {
+            self.clear(control);
+            put_text(control, "日本語を話す", 0, 0);
+            set_effects(control, 0, -1, 0);
+            for &(at, effect) in effects {
+                set_effects(control, at, at + 1, effect);
+            }
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            let before = effects_of(control);
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, select as LPARAM);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// [`Probe::lay_out`], then a letter typed after the text that the
+        /// control can undo (the history a reconversion must keep), and
+        /// all of `日本語を話す` selected: two phrases, 日本語を | 話す.
+        fn formatted(&self, control: HWND, effects: &[(isize, u32)]) -> String {
+            self.lay_out(control, effects, 0);
+            type_undoable(control, "x");
+            let before = effects_of(control);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, 6);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// After a reconversion of [`Probe::formatted`] text that left the
+        /// text as it was: the reconversion added nothing to the control's
+        /// undo history, and took nothing out. One undo takes back the
+        /// letter typed before it and changes nothing else: the text and
+        /// its formatting are as they were just before the undo, without
+        /// the letter.
+        fn check_undo_history(&mut self, name: &str, control: HWND) {
+            let now = effects_of(control);
+            let (undoable, text, effects) = undo_once(control);
+            let ok = undoable && text == "日本語を話す" && now.get(..6) == Some(effects.as_str());
+            self.check(
+                name,
+                ok,
+                format!(
+                    "the control could undo: {undoable}; one undo left {} formatted {effects} \
+                     (before the undo: {now})",
+                    code_points(&text)
+                ),
+            );
+        }
+
+        /// What a reconversion does to the formatting of the text it takes,
+        /// and to the control's undo history: committed unchanged,
+        /// cancelled (Escape back through the reading to the original),
+        /// and committed with one phrase changed. The text is
+        /// `日本語を話す` and a letter typed after it that the control can
+        /// undo; the reconversion takes `日本語を話す`, whose first phrase is
+        /// formatted in one of two ways.
+        fn reconversion_formatting(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            // The first character plain (本 bold, 語 italic, and 話 of the
+            // second phrase bold), and bold (日 bold, 本 italic). Text
+            // written over itself takes the format of its first character
+            // in this control, so each layout shows a rewrite in its own
+            // way.
+            let layouts: [(&str, &[(isize, u32)]); 2] = [
+                (
+                    "first-plain",
+                    &[(1, CFE_BOLD), (2, CFE_ITALIC), (4, CFE_BOLD)],
+                ),
+                ("first-bold", &[(0, CFE_BOLD), (1, CFE_ITALIC)]),
+            ];
+            for (layout, effects) in layouts {
+                // Committed unchanged: nothing may have been written.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let phase = self.phase();
+                press(VK_RETURN);
+                let back = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "日本語を話すx" && self.phase() == "idle"
+                });
+                let after = effects_of(control);
+                self.check(
+                    &format!("richedit/reconvert-unchanged-keeps-formatting-{layout}"),
+                    made == 1 && phase == "converting" && back && after == before,
+                    format!(
+                        "reconverted: {made}, the text service was `{phase}`; after Enter the \
+                         text is as it was: {back}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-unchanged-leaves-undo-history-{layout}"),
+                    control,
+                );
+
+                // Cancelled: the reading is written over the text, and the
+                // original over the reading.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let (read, restored) =
+                    self.escape_back(control, "にほんごをはなすx", "日本語を話すx");
+                let after = effects_of(control);
+                self.check(
+                    &format!("richedit/reconvert-cancelled-keeps-formatting-{layout}"),
+                    made == 1 && read && restored && after == before,
+                    format!(
+                        "reconverted: {made}; Escape showed the reading: {read}, then the \
+                         original: {restored}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-cancelled-leaves-undo-history-{layout}"),
+                    control,
+                );
+
+                // Changed: another candidate for the second phrase. Only
+                // that phrase is written; the first, which has the
+                // formatting, and the letter after are not touched.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                press(VK_RIGHT);
+                press(VK_DOWN);
+                press(VK_RETURN);
+                let settled = wait_for(TEXT_TIMEOUT, || {
+                    self.phase() == "idle" && text_of(control) != "日本語を話すx"
+                });
+                let got = text_of(control);
+                let after = effects_of(control);
+                let kept = got.starts_with("日本語を")
+                    && got.ends_with('x')
+                    && after.get(..4) == before.get(..4)
+                    && after.chars().last() == before.chars().last();
+                self.check(
+                    &format!("richedit/reconvert-changed-keeps-the-rest-{layout}"),
+                    made == 1 && settled && kept,
+                    format!(
+                        "reconverted: {made}; after →, ↓ and Enter the control has {}, \
+                         formatted {after} (before: {before})",
+                        code_points(&got)
+                    ),
+                );
+                // Undo: the control may record the change as one step that
+                // brings the original back, or not record it at all; either
+                // way the letter typed before must still be undoable, and
+                // nothing may come back in parts.
+                let (once, text_once, effects_once) = undo_once(control);
+                let (twice, text_twice, effects_twice) = undo_once(control);
+                let changed = got.strip_suffix('x').unwrap_or_default();
+                let unrecorded = once && text_once == changed && !twice;
+                let one_step =
+                    once && text_once == "日本語を話すx" && twice && text_twice == "日本語を話す";
+                self.check(
+                    &format!("richedit/reconvert-changed-undo-{layout}"),
+                    made == 1 && settled && (unrecorded || one_step),
+                    format!(
+                        "could undo: {once}, which left {} formatted {effects_once}; could undo \
+                         again: {twice}, which left {} formatted {effects_twice} (before the \
+                         reconversion: {} formatted {before}); {}",
+                        code_points(&text_once),
+                        code_points(&text_twice),
+                        code_points("日本語を話すx"),
+                        if one_step {
+                            "the change was one undo step"
+                        } else if unrecorded {
+                            "the control did not record the change, and kept what it had"
+                        } else {
+                            "neither one step nor left out"
+                        }
+                    ),
+                );
+            }
+            // A change that makes the text longer (F7 writes the second
+            // phrase in katakana): whether the control records that as an
+            // undo step. Reported.
+            let before = self.formatted(control, layouts[0].1);
+            press(VK_CONVERT);
+            press(VK_RIGHT);
+            press(VK_F7);
+            press(VK_RETURN);
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                self.phase() == "idle" && text_of(control) != "日本語を話すx"
+            });
+            let got = text_of(control);
+            let after = effects_of(control);
+            let (once, text_once, effects_once) = undo_once(control);
+            let (twice, text_twice, effects_twice) = undo_once(control);
+            self.note(
+                "richedit/reconvert-changed-longer-undo",
+                format!(
+                    "settled: {settled}; the control has {} formatted {after} (before: {before}); \
+                     could undo: {once}, which left {} formatted {effects_once}; could undo \
+                     again: {twice}, which left {} formatted {effects_twice}",
+                    code_points(&got),
+                    code_points(&text_once),
+                    code_points(&text_twice)
+                ),
+            );
+            self.formatting_experiments(control);
+            // Plain again, nothing to undo, for the checks that follow.
+            set_effects(control, 0, -1, 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            self.clear(control);
+        }
+
+        /// What this control does when a text service writes, outside any
+        /// composition, through an edit session of the probe's own: the
+        /// facts behind what a reconversion can keep. `日本語を話す` with
+        /// `本` bold and `語` italic, `日本語` selected. Reported, not
+        /// judged.
+        fn formatting_experiments(&mut self, control: HWND) {
+            use windows_sys::Win32::UI::TextServices::{TF_IE_CORRECTION, TF_ST_CORRECTION};
+            let effects = [(1, CFE_BOLD), (2, CFE_ITALIC)];
+            let Some(context) = self
+                .framework
+                .as_ref()
+                .and_then(|framework| framework.focused_document())
+            else {
+                self.note(
+                    "richedit/control-experiments",
+                    "the framework would not say which document has the focus".to_string(),
+                );
+                return;
+            };
+            // The same text over itself, plainly and as a correction.
+            for (name, flags) in [
+                ("settext-same", 0),
+                ("settext-same-correction", TF_ST_CORRECTION),
+            ] {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let text: Vec<u16> = "日本語".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length.
+                            let hr = unsafe {
+                                range.SetText(ec, flags, text.as_ptr(), text.len() as i32)
+                            };
+                            format!("SetText: {}", hex(hr))
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    &format!("richedit/control-{name}"),
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
+            // The formatted text taken out as a data object, the reading
+            // written over it, and the data object put back over the
+            // reading: whether the formatting can be restored this way.
+            {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let mut raw = null_mut();
+                            // SAFETY: the out-pointer is valid; a data object
+                            // comes with a reference for us.
+                            let (got, data) = unsafe {
+                                let got = range.GetFormattedText(ec, &mut raw);
+                                (got, IUnknown::from_raw(raw))
+                            };
+                            let Some(data) = data.filter(|_| got >= 0) else {
+                                return format!("GetFormattedText: {}, no data object", hex(got));
+                            };
+                            let reading: Vec<u16> = "にほんご".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length; the data
+                            // object is live.
+                            unsafe {
+                                let set =
+                                    range.SetText(ec, 0, reading.as_ptr(), reading.len() as i32);
+                                let between = range_text(ec, range);
+                                let inserted =
+                                    range.InsertEmbedded(ec, TF_IE_CORRECTION, data.as_raw());
+                                format!(
+                                    "GetFormattedText: {}; the reading written: {}, the range \
+                                 holds {between}; InsertEmbedded: {}, the range holds {}",
+                                    hex(got),
+                                    hex(set),
+                                    hex(inserted),
+                                    range_text(ec, range)
+                                )
+                            }
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    "richedit/control-embedded",
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
+            // Whether this control can undo a composition at all: a word
+            // typed and converted as usual, then undone.
+            self.lay_out(control, &[], 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 6, 6);
+            }
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let typed = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == "日本語を話す日本語" && self.phase() == "idle"
+            });
+            let (undoable, undone, _) = undo_once(control);
+            self.note(
+                "richedit/control-undo-of-a-typed-word",
+                format!(
+                    "a word typed, converted and committed after the text: {typed}; the control \
+                     can undo: {undoable}, and one undo leaves {}",
+                    code_points(&undone)
+                ),
+            );
+        }
+
         /// An application that is busy with its document when the keys
         /// arrive: the text service is not let in until it is done. The
         /// probe is that application here: it holds the document's lock
@@ -3185,11 +3914,15 @@ mod probe {
                 }
             }
             pump(Duration::from_millis(500));
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &child.id().to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            succeeds(
+                "taskkill",
+                std::process::Command::new("taskkill").args([
+                    "/F",
+                    "/T",
+                    "/PID",
+                    &child.id().to_string(),
+                ]),
+            );
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&profile);
             // Back to this process alone, and to its window.
@@ -3324,12 +4057,7 @@ mod probe {
                 return;
             }
             let run = |arguments: &[&std::ffi::OsStr]| {
-                std::process::Command::new(&tool)
-                    .args(arguments)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
+                succeeds("tsubame", std::process::Command::new(&tool).args(arguments))
             };
             let entries = || user_data().map_or(u32::MAX, |status| status.entries);
             let dry = run(&[
@@ -3399,7 +4127,7 @@ mod probe {
             // is started here with the stand-in the host has for tests,
             // which answers again after a delay with the conversion that
             // starts like the second-best candidate.
-            let killed = kill_host();
+            let (killed, _) = kill_host();
             pump(Duration::from_millis(300));
             let mut arguments: Vec<OsString> = vec![
                 "serve".into(),
@@ -3499,51 +4227,169 @@ mod probe {
             );
         }
 
-        /// A composition must survive the host being killed under it.
-        fn host_death(&mut self, kind: &str, control: HWND) {
+        /// Starts the installed host the way the text service does, but
+        /// held: it listens and answers at once and loads its dictionary
+        /// only once its standard input is closed.
+        fn start_held_host(&self) -> Option<std::process::Child> {
+            let host = self.host.as_ref()?;
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+                "--quiet".into(),
+                "--hold-warm-up".into(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let mut command = std::process::Command::new(host);
+            if let Some(dir) = host.parent() {
+                command.current_dir(dir);
+            }
+            command
+                .args(&arguments)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()
+        }
+
+        /// Counts of what happens to the window and its compositions behind
+        /// a check's back.
+        fn disturbances() -> (u64, u64) {
+            (counter("focus_changes"), counter("compositions_terminated"))
+        }
+
+        /// The host dies in the middle of a composition and the next one
+        /// takes long to load, as long as the probe wants: what is typed
+        /// meanwhile, and Enter, wait for it, and become kana once it is
+        /// there, without another key.
+        fn host_held(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/host-held");
             if self.host.is_none() {
-                self.note(
-                    &format!("{kind}/host-death"),
-                    "skipped: no --host given".into(),
-                );
+                self.note(&name, "skipped: no --host given".into());
                 return;
             }
             self.focus(control);
             self.japanese();
             self.clear(control);
+            let before = Self::disturbances();
+            let watch = ForegroundWatch::start(self.frame);
             type_text("ne");
-            let killed = kill_host();
+            let (killed, kill_took) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            let starts = counter("host_starts");
+            let mut held = self.start_held_host();
+            let loading = held.is_some()
+                && wait_for(Duration::from_secs(30), || {
+                    host_listening() == Some(EngineState::Warming)
+                });
+            // The text service finds its connection dead and the new host
+            // loading: the keys stay in the composition as typed, and so
+            // does Enter.
+            type_text("ko");
+            let typed = text_of(control);
+            press(VK_RETURN);
             pump(Duration::from_millis(300));
-            // The host is gone: this key cannot be converted now. It must
-            // neither be lost nor hang the application.
-            let before = Instant::now();
-            type_text("k");
-            let stall = before.elapsed();
-            // The text service starts a new host; wait until that one is
-            // ready. The Shift presses make the service look for it.
-            let until = Instant::now() + Duration::from_secs(60);
-            let mut back = false;
-            while Instant::now() < until {
-                press(VK_SHIFT);
-                pump(Duration::from_millis(250));
-                if self.host_status() == Some(true) {
-                    back = true;
-                    break;
-                }
+            let waiting = text_of(control);
+            let waiting_phase = self.phase();
+            let released = Instant::now();
+            if let Some(child) = &mut held {
+                drop(child.stdin.take());
             }
+            let done = wait_for(Duration::from_secs(30), || {
+                self.phase() == "idle" && text_of(control) == "ねこ"
+            });
+            let took = released.elapsed();
+            let after = Self::disturbances();
+            let seen = watch.stop();
+            let got = text_of(control);
+            let started_by_service = counter("host_starts") - starts;
             self.check(
-                &format!("{kind}/host-restarted"),
-                killed && back,
+                &name,
+                killed
+                    && gone
+                    && loading
+                    && typed == "ねko"
+                    && waiting == "ねko"
+                    && waiting_phase == "composing"
+                    && done
+                    && started_by_service == 0
+                    && after == before,
                 format!(
-                    "killed={killed}, a new host became ready={back}, the key typed while it \
-                     was gone took {} ms, host starts by this process: {}",
-                    stall.as_millis(),
-                    counter("host_starts")
+                    "killed={killed} in {} ms, gone={gone}, a held host was loading={loading}; \
+                     while it loaded the control had {} and after Enter {} with the text \
+                     service `{waiting_phase}`; {} ms after the host was let go it had {}; \
+                     hosts the text service started: {started_by_service}; focus changes {}, \
+                     compositions ended by the control {}; the foreground: {seen}",
+                    kill_took.as_millis(),
+                    code_points(&typed),
+                    code_points(&waiting),
+                    took.as_millis(),
+                    code_points(&got),
+                    after.0 - before.0,
+                    after.1 - before.1,
                 ),
             );
+            // The held host is an ordinary one now; it serves on.
+            drop(held);
+        }
+
+        /// The host dies in the middle of a composition and the text
+        /// service starts the next one itself. The keys typed after it is
+        /// gone and Enter come at whatever point of its start they come
+        /// to; whichever it is, the word ends up in kana.
+        fn host_death(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/host-death");
+            if self.host.is_none() {
+                self.note(&name, "skipped: no --host given".into());
+                return;
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let before = Self::disturbances();
+            let watch = ForegroundWatch::start(self.frame);
+            let starts = counter("host_starts");
+            type_text("ne");
+            let (killed, kill_took) = kill_host();
+            let gone = wait_for(Duration::from_secs(10), || host_listening().is_none());
+            // The host is gone: this key cannot be converted now. It must
+            // neither be lost nor hang the application.
+            let typed = Instant::now();
+            type_text("k");
+            let stall = typed.elapsed();
             type_text("o");
             press(VK_RETURN);
-            self.expect_text(&format!("{kind}/host-death"), control, "ねこ");
+            let done = wait_for(Duration::from_secs(30), || {
+                self.phase() == "idle" && !text_of(control).is_empty()
+            });
+            let took = typed.elapsed();
+            let after = Self::disturbances();
+            let seen = watch.stop();
+            let started = counter("host_starts") - starts;
+            self.check(
+                &format!("{kind}/host-restarted"),
+                killed && gone && started == 1 && self.wait_for_engine(Duration::from_secs(30)),
+                format!(
+                    "killed={killed} in {} ms, gone={gone}, hosts the text service started: \
+                     {started}, the key typed while it was gone took {} ms",
+                    kill_took.as_millis(),
+                    stall.as_millis(),
+                ),
+            );
+            let got = text_of(control);
+            self.check(
+                &name,
+                done && got == "ねこ" && after == before,
+                format!(
+                    "the control has {} {} ms after the first key without a host; focus \
+                     changes {}, compositions ended by the control {}; the foreground: {seen}",
+                    code_points(&got),
+                    took.as_millis(),
+                    after.0 - before.0,
+                    after.1 - before.1,
+                ),
+            );
         }
 
         fn secrets(&mut self) {
@@ -4213,6 +5059,7 @@ mod probe {
         probe.keys("richedit", rich);
         probe.editing("richedit", rich);
         probe.reconversion("richedit", rich);
+        probe.reconversion_formatting(rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.modes("edit", plain);
@@ -4230,8 +5077,11 @@ mod probe {
         probe.kana_input(rich);
         probe.romaji_table(rich);
         probe.secrets();
-        probe.tools(rich, expect_medium);
+        // Before the tools, whose windows take the foreground: these two
+        // require that it never moves while they run.
+        probe.host_held("richedit", rich);
         probe.host_death("richedit", rich);
+        probe.tools(rich, expect_medium);
         probe.updates("richedit", rich);
         if expect_medium {
             // Once is enough, and as an ordinary program.
@@ -4253,6 +5103,14 @@ mod probe {
                 ),
             );
         }
+        let (took, program) = SLOWEST.with(Cell::get);
+        probe.note(
+            "probe/slowest-program",
+            format!(
+                "the program the probe waited longest for: `{program}`, {} ms",
+                took.as_millis()
+            ),
+        );
         let report = diagnostics();
         if let Some(report) = &report {
             println!("probe: diagnostics of the text service in this process:");

@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Checks the limits of CI's measurements and says plainly which one failed.
+
+Run by the "Thresholds" step of a job in .github/workflows/ci.yml, in the
+directory where that job's measurements wrote their output (the `tee` files):
+
+    python3 -I scripts/ci-thresholds.py benchmarks|neural|neural-host
+    python3 -I scripts/ci-thresholds.py --list      # every limit, as Markdown
+
+For each limit whose output file exists it reads the figure, compares it with
+the limit, and writes a table to the job's summary that starts with one line
+saying whether every limit was met. Each limit that failed also becomes an
+error annotation (shown at the top of the run's page and returned by the
+checks API) that names the measurement, the figure, the limit and the
+distance between them. A file that is missing means the step did not run
+(the held-out set off `main`, or a step after one that failed): reported,
+not failed. A file without the figure (a step that stopped half-way, or
+output whose format changed) fails.
+
+Some limits are also given to `tsubame bench` itself (`--fail-under`), which
+makes the measuring step fail where it happens; they are repeated here so
+that the failure is reported in words. Change both together. docs/ci.md
+explains every limit, its margin, and the runs it was set from.
+"""
+
+import os
+import re
+import sys
+
+ACCURACY = r"^top-1 accuracy\s+([\d.]+)%\s+\((\d+/\d+)\)"
+
+
+def accuracy(file, what, floor, recorded):
+    return {
+        "file": file,
+        "what": what,
+        "pattern": ACCURACY,
+        "kind": "min",
+        "limit": floor,
+        "unit": "%",
+        "recorded": recorded,
+    }
+
+
+# Per job: (output file, what is measured, pattern whose first group is the
+# figure, "min" / "max" / "equal", limit, unit, what CI recorded before).
+CHECKS = {
+    "benchmarks": [
+        accuracy("accuracy.txt", "AJIMEE-Bench, dictionary lane", 53, "54.0%"),
+        accuracy("accuracy-knbc-dev.txt", "KNB corpus dev, dictionary lane", 46, "46.5%"),
+        accuracy("accuracy-knbc-heldout.txt", "KNB corpus held-out, dictionary lane (main only)",
+                 48, "49.9% (README)"),
+        {
+            "file": "learning-knbc-dev.txt",
+            "what": "Learning from commits, KNB corpus dev: gain of learning + class",
+            "pattern": r"^learning \+ class\s+[\d.]+% \(\d+/\d+\)\s+\d+\s+\d+\s+([+-][\d.]+)",
+            "kind": "min",
+            "limit": 2.5,
+            "unit": " points",
+            "recorded": "+3.14 points",
+        },
+        {
+            "file": "reverse-knbc-dev.txt",
+            "what": "Reverse lookup, KNB corpus dev: readings exactly right",
+            "pattern": r"^\s*exact reading\s+([\d.]+)%",
+            "kind": "min",
+            "limit": 82,
+            "unit": "%",
+            "recorded": "85.3%",
+        },
+    ],
+    "neural": [
+        accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
+        accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.4%"),
+        accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
+                 57, "61.1% (README)"),
+        accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",
+                 98, "99.0%"),
+        accuracy("neural-oracle-knbc-dev.txt", "KNB corpus dev, oracle for a model (what the lattice allows)",
+                 98.5, "99.1%"),
+        {
+            "file": "neural-typing.txt",
+            "what": "Typing in one process: key to verified result, p95 of all keys",
+            "pattern": r"time from a key to its verified result.*?\n\s+all\s+\d+\s+\S+ \S+\s+(\S+ \S+)",
+            "kind": "max",
+            "limit": 120,
+            "unit": " ms",
+            "recorded": "41.8 to 83.4 ms",
+        },
+        {
+            "file": "neural-typing.txt",
+            "what": "Typing in one process, one key every 120 ms: results that arrived while current",
+            "pattern": r"verified results: \d+ requested, \d+ arrived while still current \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 95,
+            "unit": "%",
+            "recorded": "98.1 to 100%",
+        },
+    ],
+    "neural-host": [
+        {
+            "file": "host-typing.txt",
+            "what": "Typing through the host (its defaults): key to verified result, p95 of all keys",
+            "pattern": r"key to verified result, through the host.*?\n\s+all\s+\d+\s+\S+ \S+\s+(\S+ \S+)",
+            "kind": "max",
+            "limit": 120,
+            "unit": " ms",
+            "recorded": "40.8 to 78.6 ms",
+        },
+        {
+            "file": "host-typing.txt",
+            "what": "Typing through the host, each key waiting: verified results that arrived",
+            "pattern": r"verified results that arrived: \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 99,
+            "unit": "%",
+            "recorded": "100%",
+        },
+        {
+            "file": "host-typing.txt",
+            "what": "Typing through the host, one key every 120 ms, nothing else running: verified while current",
+            "pattern": r"one key every 120 ms, nothing else running\n.*?verified while still current: \d+ \(([\d.]+)%\)",
+            "kind": "min",
+            "limit": 95,
+            "unit": "%",
+            "recorded": "99.7 to 100%",
+        },
+        accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "86.5%"),
+        accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.4%"),
+        {
+            "file": "host-accuracy-ajimee.txt",
+            "what": "AJIMEE-Bench: items whose first candidate differs, host against one process",
+            "pattern": r"^items whose first candidate differs between the two: (\d+)",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+        {
+            "file": "host-accuracy-dev.txt",
+            "what": "KNB corpus dev: items whose first candidate differs, host against one process",
+            "pattern": r"^items whose first candidate differs between the two: (\d+)",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+        {
+            "file": "host-accuracy-special.txt",
+            "what": "Special conversions: readings whose candidate list differs, host against one process",
+            "pattern": r"^readings whose list of candidates differs between the two: (\d+)",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+        {
+            "file": "host-accuracy-special.txt",
+            "what": "Special conversions through the host: the expected candidate among the first ten",
+            "pattern": r"^top-10 accuracy\s+([\d.]+)%",
+            "kind": "min",
+            "limit": 100,
+            "unit": "%",
+            "recorded": "100%",
+        },
+        {
+            "file": "host-learning.txt",
+            "what": "Learning through the host, KNB corpus dev: gain of learning added to verification",
+            "pattern": r"^learning added to verification\s+\d+\s+\d+\s+([+-][\d.]+)",
+            "kind": "min",
+            "limit": 0.5,
+            "unit": " points",
+            "recorded": "+1.25 points",
+        },
+        {
+            "file": "host-learning.txt",
+            "what": "Learning through the host, lane off: answers that differ from one process (without learning)",
+            "pattern": r"lane off: (\d+) of \d+ differ without learning, \d+ with",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+        {
+            "file": "host-learning.txt",
+            "what": "Learning through the host, lane off: answers that differ from one process (with learning)",
+            "pattern": r"lane off: \d+ of \d+ differ without learning, (\d+) with",
+            "kind": "equal",
+            "limit": 0,
+            "unit": "",
+            "recorded": "0",
+        },
+    ],
+}
+
+UNITS = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1000.0}
+
+
+def number(text, unit):
+    """A figure as printed; durations are converted to `unit`."""
+    parts = text.split()
+    if len(parts) == 2:
+        value, printed = parts
+        return float(value) * UNITS[printed] / UNITS[unit.strip()]
+    return float(text)
+
+
+def fmt(value, unit):
+    if unit.strip() == "ms":
+        return f"{value:.1f}{unit}"
+    if unit == "%":
+        return f"{value:g}%"
+    if unit == " points":
+        return f"{value:+.2f}{unit}"
+    return f"{value:g}{unit}"
+
+
+def check(c):
+    """(status, figure, message): status is ok, FAILED or not run."""
+    if not os.path.exists(c["file"]):
+        return "not run", "", f"{c['file']} was not written: the step did not run"
+    with open(c["file"], encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    m = re.search(c["pattern"], text, re.M | re.S)
+    if not m:
+        return ("FAILED", "unreadable",
+                f"no figure in {c['file']}: the step stopped before printing it, "
+                f"or what it prints has changed (scripts/ci-thresholds.py)")
+    try:
+        value = number(m.group(1), c["unit"])
+    except (ValueError, KeyError):
+        return "FAILED", m.group(1), f"cannot read '{m.group(1)}' in {c['file']} as a number"
+    limit, unit = c["limit"], c["unit"]
+    figure = fmt(value, unit)
+    if c["kind"] == "min" and value < limit:
+        gap = limit - value
+        return "FAILED", figure, (
+            f"{figure}, below the floor of {fmt(limit, unit)} by {gap:.2f}{' points' if unit == '%' else unit}")
+    if c["kind"] == "max" and value > limit:
+        gap = value - limit
+        return "FAILED", figure, (
+            f"{figure}, over the limit of {fmt(limit, unit)} by {fmt(gap, unit)} ({100 * gap / limit:.0f}%)")
+    if c["kind"] == "equal" and value != limit:
+        return "FAILED", figure, f"{figure}, where {fmt(limit, unit)} is required"
+    return "ok", figure, ""
+
+
+def limit_text(c):
+    sign = {"min": "at least", "max": "at most", "equal": "exactly"}[c["kind"]]
+    return f"{sign} {fmt(c['limit'], c['unit'])}"
+
+
+def escape(text, prop=False):
+    """For an annotation's message, or with `prop` its title (workflow command syntax)."""
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+
+def main(argv):
+    if argv[1:] == ["--list"]:
+        for job, checks in CHECKS.items():
+            print(f"\n{job}\n\n| Measurement | Limit | Recorded |\n| --- | --- | --- |")
+            for c in checks:
+                print(f"| {c['what']} | {limit_text(c)} | {c['recorded']} |")
+        return 0
+    if len(argv) != 2 or argv[1] not in CHECKS:
+        print(f"usage: {argv[0]} {'|'.join(CHECKS)} | --list", file=sys.stderr)
+        return 2
+    rows = [(c, *check(c)) for c in CHECKS[argv[1]]]
+    failed = [r for r in rows if r[1] == "FAILED"]
+    checked = [r for r in rows if r[1] != "not run"]
+    for c, status, figure, message in rows:
+        print(f"{status:8} {c['what']}: {figure or '-'} (limit: {limit_text(c)})")
+        if status == "FAILED":
+            print(f"::error title={escape('Threshold failed: ' + c['what'], True)}::{escape(message)}")
+    if failed:
+        head = f"**{len(failed)} of {len(checked)} thresholds FAILED**"
+        lines = [head, ""] + [f"* **{c['what']}**: {message}" for c, _, _, message in failed]
+    else:
+        lines = [f"**All {len(checked)} thresholds met** ({len(rows) - len(checked)} not run)"]
+    lines += ["", "| | Measurement | Figure | Limit |", "| --- | --- | --- | --- |"]
+    for c, status, figure, _ in rows:
+        lines.append(f"| {status} | {c['what']} | {figure or '-'} | {limit_text(c)} |")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("### Thresholds\n\n" + "\n".join(lines) + "\n\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
