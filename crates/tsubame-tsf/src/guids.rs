@@ -46,5 +46,9 @@ pub const PRESERVED_KANJI: GUID = GUID::from_u128(0x6d014601_9219_4beb_996b_7f6a
 /// a 半角/全角 key: `{6C71D07D-744E-406D-BD35-C092013BBE54}`.
 pub const PRESERVED_ALT_GRAVE: GUID = GUID::from_u128(0x6c71d07d_744e_406d_bd35_c092013bbe54);
 
+/// The preserved key that opens word registration, Ctrl+F7 as in
+/// Microsoft IME: `{03FDE4CF-10D6-4696-8924-25B362EBD2F5}`.
+pub const PRESERVED_ADD_WORD: GUID = GUID::from_u128(0x03fde4cf_10d6_4696_8924_25b362ebd2f5);
+
 /// The file name of the DLL, for looking the loaded module up by name.
 pub const DLL_NAME: &str = "tsubame_tsf.dll";

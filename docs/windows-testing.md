@@ -258,6 +258,7 @@ while kana are being typed (dotted underline), "converting" after Space
 | Shift+無変換 | full-width ↔ half-width alphanumeric (direct input) | | |
 | Ctrl+Caps Lock | hiragana mode | | |
 | Ctrl+あ (the ImeOn key, newer Japanese keyboards only) | reconvert, as 変換 does; also from direct input | | |
+| Ctrl+F7, in Japanese input | word registration, with the selected text as the word (in direct input, and while typing, the key is the program's) | | |
 | Ctrl+Z, or Backspace over all of it, right after a commit | the application undoes or deletes it, and tsubame unlearns what the commit taught | | |
 
 Please try, and note what happens in each. The first group is new in this
@@ -454,35 +455,82 @@ milestone; nobody has seen any of it on a real machine.
     window is open. What was on screen should stay where it was typed.
 37. Sign out and in: is `tsubame-host.exe` running (Task Manager → Details)?
 
+**Settings, word registration, the dictionary tool** (new; only automation
+has opened these windows)
+
+38. **The welcome.** The first time you type in a program after installing,
+    a window 「tsubame へようこそ」 should appear without taking the
+    keyboard from you (it flashes in the taskbar), and only if your user
+    dictionary is empty. It should never appear again, whatever you choose.
+39. **The menu.** Right-click the あ / A next to the clock: 単語の登録,
+    辞書ツール, 設定. Does the menu appear at all, next to the icon? In an
+    elevated program (an administrator PowerShell) the three should be
+    greyed with a line saying why.
+40. **Ctrl+F7.** Select a word in Notepad or a browser, Japanese input on,
+    Ctrl+F7: word registration should open with the word filled in (and the
+    reading, if what you selected was kana). Does the window come to the
+    front, or only flash in the taskbar? In direct input Ctrl+F7 should do
+    what the program does with it.
+41. **Registering a word.** Fill in a reading, register, close, and type the
+    reading in Notepad: the word should be a candidate at once.
+42. **The settings window.** Its three tabs (with the mouse, with Ctrl+Tab
+    and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
+    and convert while it is on: nothing should be learned; restart the host
+    and it is off again); the key preset (choose ATOK, then try ATOK's keys
+    in a program you switch to); the language model's line, and the command
+    shown when there is no model. Change something with `tools\tsubame.exe` while
+    the window is open: the window should follow within two seconds.
+43. **The dictionary tool.** Search, sort by clicking a column, change a word
+    (double-click or Enter), delete several, export, import the exported file
+    again ("already registered").
+44. **Importing your Microsoft IME or Google Japanese Input dictionary**
+    with the import window (see [Your own words](#your-own-words) for how to
+    export it). What does the window say about the file before you start?
+45. **How they look and work**: at 150% and 200% scaling, on a second monitor
+    with a different scaling (drag a window across), in dark mode (Settings →
+    Personalization → Colors → Choose your mode: Dark) and with a contrast
+    theme. Is any text cut off or overlapping? With the keyboard only: Tab
+    through every window, use the underlined letters (Alt+letter). With
+    Narrator (Ctrl+Win+Enter): does it say what each field is?
+
+To see a window in the other colour scheme without changing Windows, start
+it with `--theme dark` or `--theme light`, e.g.
+`& "$env:ProgramFiles\tsubame\tsubame-settings.exe" dictionary --theme dark`.
+The Start menu has the settings, the dictionary tool and word registration
+under *tsubame*.
+
 **Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
 they work and how they differ from Microsoft IME's)
 
-38. **The list.** In Notepad, type `arigatou` without pressing Space. A
+46. **The list.** In Notepad, type `arigatou` without pressing Space. A
     list should appear under the text. Is it in the right place, readable,
     and out of the way of what you type? Microsoft IME shows its list from
     the first character, with five entries: does tsubame's feel the same?
-39. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+47. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
     on: the suggestion should be committed and the new letter start the
     next word. Shift+Tab or ↑ to start from the bottom. Space inside the
     list. Esc and Backspace inside the list: you should be back to what you
     typed. Which of these differ from what your hands expect?
-40. **Your own phrases.** Commit a phrase you often type, say
+48. **Your own phrases.** Commit a phrase you often type, say
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-41. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+49. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
     next key there should be no list, in every program. `suggest on`
     brings it back. Also try `settings set suggest.count 3`, `settings set
     suggest.min-chars 2`, and `suggest status`.
-42. **Private places.** In an InPrivate window, nothing should be suggested
+50. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
-    later. A password field should show no list.
-43. **Learning off and cleared.** After `learning off`, your own phrases
+    later. A password field should show no list. With private mode on (the
+    settings window, or `settings set private on`) no list should appear in
+    any program, and nothing you commit then should be suggested after you
+    switch it off.
+51. **Learning off and cleared.** After `learning off`, your own phrases
     should no longer be suggested, though dictionary words still are.
     After `learning clear`, `suggest status` should show an empty history.
-44. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+52. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
     you feel any difference?
-45. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
+53. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
     enters the list, ↓ and ↑ walk it, Shift+Enter or Ctrl+Enter commits the
     first suggestion without entering the list, Ctrl+Delete removes an
     entry. With `keys preset kotoeri`: ↓, Tab or Ctrl+N enters it, and
@@ -491,16 +539,18 @@ they work and how they differ from Microsoft IME's)
 
 Not in the build yet, so not worth reporting: the conversion appearing while
 you type (live conversion), kana-layout input (typing with the kana printed
-on a Japanese keyboard), your own romaji table, a menu on the mode
-indicator, clicking in the candidate window or the suggestion list, an ×
-button on a suggestion, the suggestion list growing past its setting when
-entered, a settings window.
+on a Japanese keyboard), your own romaji table, modes and private mode in
+the indicator's menu, a key for private mode, clicking in the candidate
+window or the suggestion list, an × button on a suggestion, the suggestion
+list growing past its setting when entered, the suggestion settings in the
+settings window (they are on the command line).
 
 ### Other key tables
 
 tsubame starts with Microsoft IME's keys. ATOK's and Kotoeri's (the macOS
-input method's) can be chosen instead, and you can lay keys of your own
-over any of them. With tsubame installed, in a PowerShell window:
+input method's) can be chosen instead, in the settings window (キー設定) or
+on the command line, and you can lay keys of your own over any of them on
+the command line. With tsubame installed, in a PowerShell window:
 
 ```powershell
 & "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys preset atok    # or kotoeri, ms-ime
@@ -536,6 +586,10 @@ cd "$env:ProgramFiles\tsubame\tools"
 .\tsubame.exe userdict list                                                        # everything, in the same format
 ```
 
+The same can be done with windows: *設定 → ほかの IME の辞書を取り込む*, or
+*取り込み* in the dictionary tool (both from the indicator's right-click
+menu or the Start menu). The command line is below.
+
 The words work from the next key on, in every program, without a restart.
 `import` says which encoding and program it found, how many entries it
 added, which lines it could not read, which of Microsoft IME's
@@ -563,7 +617,11 @@ your account only:
 
 * `tsubame.exe learning off` / `on`: stop and resume learning (off also stops
   using what was learned). `tsubame.exe learning clear`: forget what was
-  learned, in memory and on disk.
+  learned, in memory and on disk. The settings window does the same.
+* `tsubame.exe settings set private on` / `off` (`settings get private`
+  says which): private mode, for every program at once, until it is
+  switched off or the host restarts; nothing is learned and nothing of what
+  is typed is kept while it is on. Also in the settings window.
 * To delete everything: end `tsubame-host.exe` in Task Manager and delete
   the directory. tsubame starts again without it.
 * `uninstall.ps1` does **not** delete this directory.

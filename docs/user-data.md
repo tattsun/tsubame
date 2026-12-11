@@ -177,6 +177,31 @@ text, and more strictly:
   it, and then only the phrases they changed
   ([suggestions.md](suggestions.md#the-input-history)).
 
+## Private mode
+
+When the user, rather than the field, decides that nothing should be kept
+(typing something they would rather not have learned, lending the
+computer), they switch *private mode* on: in the settings window
+(「プライベート モード」), or with `tsubame settings set private on`
+(`off`; `tsubame settings get private` says which). It is one of the
+user's [settings](#settings), `private`, for the whole host, and the one
+that is not saved: it is never written to `settings.tsv`, and a line for
+it there is ignored. While it is on, every
+connection is served as if it had secure input on: nothing is learned,
+no context is kept, nothing typed reaches the disk, and the neural lane
+is not asked. No suggestions are shown and nothing is recorded in the
+input history ([suggestions.md](suggestions.md#what-tsubame-does)); the
+history kept before is offered again once private mode is off. Conversions still use the user dictionary and what was
+learned before, and the user dictionary can still be edited.
+
+It is kept in the host's memory only and is off when the host starts: a
+restart of the host, or signing out, ends it. That is deliberate (a switch
+that survives forgotten would quietly stop learning for good) and it is a
+weakness too: the host can be restarted behind the user's back (it is
+restarted when it fails), and then private mode is off without the user
+having said so. The settings window shows the state the host reports
+whenever it is opened.
+
 ## Sandboxed applications
 
 On Windows, applications in a sandbox (Store applications, the Start
@@ -244,14 +269,15 @@ with garbage, through the running host. The history is tested two ways:
 
 The settings are kept by the host with the rest of the user's data, read
 by the text service over the protocol (`GET_SETTING`, version 5 of
-[the protocol](ipc-protocol.md)) and changed with the command-line tool.
-There is no settings window yet; one is planned, and will change the same
-settings the same way.
+[the protocol](ipc-protocol.md)) and changed with the command-line tool or,
+on Windows, in the settings window (the key preset and private mode; the
+user's own key table only on the command line).
 
 | Name | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `private` | `off`, `on` | `off` | Private mode: while it is on, nothing typed in any application is learned or kept, as in a password field ([Private mode](#private-mode)). Kept in the host's memory only, never in a file: back to `off` whenever the host starts. |
 | `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown under what is typed ([suggestions.md](suggestions.md#settings)). `tsubame suggest on` and `off` change it too. |
 | `suggest.count` | `1` to `9` | `5` | How many suggestions are shown at most. |
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |

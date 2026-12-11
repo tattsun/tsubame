@@ -402,6 +402,7 @@ impl Conn {
             if self.closed.load(Ordering::SeqCst)
                 || state.generation != generation
                 || state.secure
+                || shared.private_mode()
                 || state.lane_reading != reading
             {
                 return false;
@@ -545,11 +546,17 @@ impl State {
         self.touch(conn);
     }
 
+    /// Whether nothing of this connection may be kept: it is in secure
+    /// input, or the user has private mode on.
+    fn keeps_nothing(&self, shared: &Shared) -> bool {
+        self.secure || shared.private_mode()
+    }
+
     /// What the neural lane should look at in the connection's current
     /// state, if anything: a reading, of a frontend that wants updates and
-    /// is not in secure input.
-    fn neural_request(&self) -> Option<NeuralRequest> {
-        if self.late.candidates == 0 || self.secure || self.lane_reading.is_empty() {
+    /// is not in secure input (or private mode).
+    fn neural_request(&self, shared: &Shared) -> Option<NeuralRequest> {
+        if self.late.candidates == 0 || self.keeps_nothing(shared) || self.lane_reading.is_empty() {
             return None;
         }
         Some(NeuralRequest {
@@ -583,7 +590,7 @@ impl State {
                 Engine::Warming => return Err(ErrorCode::NotReady),
                 Engine::Failed => return Err(ErrorCode::EngineUnavailable),
             };
-            session.set_private(self.secure);
+            session.set_private(self.keeps_nothing(shared));
             // A sandboxed client converts with what the user taught but
             // teaches nothing (see `crate::sandbox`).
             session.set_teaching(!conn.sandboxed);
@@ -688,10 +695,12 @@ impl State {
     /// Suggestions for what the user has typed (`kana`, then keys that are
     /// not a kana yet), as the frontend can show them and the user's
     /// settings allow, and remembers them for the commit. None in secure
-    /// input.
+    /// input, and none while the user has private mode on: the same promise
+    /// (nothing kept, nothing of the history shown), so not even the system
+    /// dictionary's.
     fn suggestions(&mut self, shared: &Shared, kana: &str, pending: &str) -> Vec<Suggestion> {
         self.offered.clear();
-        if self.suggest == 0 || self.secure || kana.is_empty() {
+        if self.suggest == 0 || self.keeps_nothing(shared) || kana.is_empty() {
             return Vec::new();
         }
         let settings = self.suggest_settings(shared);
@@ -755,6 +764,12 @@ impl State {
         if request.min_version() > version {
             // Not part of the version this connection agreed on.
             return Outcome::error(ErrorCode::Unsupported);
+        }
+        // Private mode may have been switched by another connection since
+        // the last request: the session follows before it does anything.
+        let keeps_nothing = self.keeps_nothing(shared);
+        if let Some(core) = &mut self.core {
+            core.session.set_private(keeps_nothing);
         }
 
         match request {
@@ -916,7 +931,7 @@ impl State {
                         self.left_context.push_str(core.session.left_context());
                     }
                     // Nothing was converted on this connection yet.
-                    None if self.secure => self.left_context.clear(),
+                    None if keeps_nothing => self.left_context.clear(),
                     None => {
                         let context = format!("{}{text}", self.left_context);
                         self.left_context = tail(&context, MAX_CONTEXT_BYTES).to_string();
@@ -1133,8 +1148,9 @@ impl State {
                     self.secure = on;
                     self.touch(conn);
                 }
+                let keeps_nothing = self.keeps_nothing(shared);
                 if let Some(core) = &mut self.core {
-                    core.session.set_private(on);
+                    core.session.set_private(keeps_nothing);
                 }
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
@@ -1275,6 +1291,12 @@ impl State {
                 };
                 match store.settings.set(&name, &value) {
                     Ok(()) => {
+                        // Private mode applies to this connection at once;
+                        // the others follow at their next request.
+                        let keeps_nothing = self.keeps_nothing(shared);
+                        if let Some(core) = &mut self.core {
+                            core.session.set_private(keeps_nothing);
+                        }
                         // On disk now rather than at the next turn.
                         store.save_soon();
                         Outcome::reply(Reply::Ack {
@@ -1378,7 +1400,7 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
             && shared.neural.is_some()
             && !conn.sandboxed
             && state.generation != before)
-            .then(|| (state.generation, state.neural_request()));
+            .then(|| (state.generation, state.neural_request(shared)));
         (outcome, neural)
     };
     let Ok(outcome) = outcome else {

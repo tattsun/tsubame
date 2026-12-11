@@ -112,7 +112,8 @@ nothing learned is applied: conversions are those of the system and user
 dictionaries alone. What was learned is kept until it is cleared, and
 clearing forgets everything, in memory and on disk. In a secure-input
 context (a password field) nothing is learned and the commit leaves no
-trace; see [user-data.md](user-data.md).
+trace, and so it is everywhere while the user has private mode on; see
+[user-data.md](user-data.md).
 
 **Sandboxed applications teach nothing.** On Windows, a commit from a
 sandboxed application (a Store application, the Start menu's search box,

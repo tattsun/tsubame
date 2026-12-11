@@ -17,6 +17,14 @@
 //! is what Microsoft's guidelines for mode icons describe, at the size the
 //! system uses for small icons in the calling process.
 //!
+//! The right button opens a menu of the settings program's windows (word
+//! registration, the dictionary tool, the settings), as Microsoft IME's and
+//! Mozc's buttons do. Mozc shows it the same way: `OnClick` with the right
+//! button, and a popup menu on the application's thread that returns the
+//! chosen item (`TPM_RETURNCMD`), owned by the window that has the focus.
+//! Where the program may not be started (`crate::tools`), the items are
+//! greyed and a last line says why.
+//!
 //! The button knows nothing about the state machine. It is told the mode
 //! ([`ModeButton::show`]) and reports clicks through a callback.
 
@@ -35,12 +43,15 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, GdiFlush,
     SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
 use windows_sys::Win32::UI::TextServices::{
-    GUID_LBI_INPUTMODE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_ICON, TF_LBI_STYLE_BTN_BUTTON,
-    TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
+    GUID_LBI_INPUTMODE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON,
+    TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics,
+    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx,
 };
 
 use tsubame_frontend::InputMode;
@@ -53,6 +64,7 @@ use crate::com::{
 };
 use crate::guard;
 use crate::guids::CLSID_TSUBAME;
+use crate::tools::{self, Tool, Unavailable};
 use crate::trace::{self, Timer};
 
 /// `CONNECT_E_NOCONNECTION`: the cookie is not that of an advised sink.
@@ -67,6 +79,36 @@ const SINK_COOKIE: u32 = 1;
 
 /// The name of the item, as the system lists it. At most 31 characters.
 const DESCRIPTION: &str = "tsubame input mode";
+
+/// What the user asked for with the button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// A left click: the other mode.
+    ToggleMode,
+    /// An item of the menu: a window of the settings program.
+    Open(Tool),
+}
+
+/// What a click is reported to.
+pub type Callback = Rc<dyn Fn(Action)>;
+
+/// The menu: identifier (never 0, which means nothing was chosen), text,
+/// and the window it opens. The texts follow tsubame-settings' window
+/// titles.
+pub const MENU: [(usize, &str, Tool); 3] = [
+    (1, "単語の登録(&W)...", Tool::Word),
+    (2, "辞書ツール(&T)...", Tool::Dictionary),
+    (3, "設定(&S)...", Tool::Settings),
+];
+
+/// The last, greyed line of the menu where its items cannot be used.
+pub fn unavailable_text(reason: Unavailable) -> &'static str {
+    match reason {
+        Unavailable::Elevated => "管理者として実行中のアプリからは開けません",
+        Unavailable::Sandboxed => "このアプリからは開けません",
+        Unavailable::Missing => "設定プログラムが見つかりません",
+    }
+}
 
 /// What the button shows in each mode (`None`: direct input): the glyph
 /// of the icon, and the text and tooltip.
@@ -106,7 +148,7 @@ struct Button {
     /// Where the system wants to hear that the icon changed.
     sink: RefCell<Option<ITfLangBarItemSink>>,
     /// Called for a click; `None` once the service is deactivated.
-    click: RefCell<Option<Rc<dyn Fn()>>>,
+    click: RefCell<Option<Callback>>,
 }
 
 static ITEM_VTBL: ITfLangBarItemButtonVtbl = ITfLangBarItemButtonVtbl {
@@ -342,27 +384,80 @@ unsafe extern "system" fn item_text(this: *mut c_void, out: *mut BSTR) -> HRESUL
 unsafe extern "system" fn item_click(
     this: *mut c_void,
     click: i32,
-    _point: POINT,
+    point: POINT,
     _area: *const RECT,
 ) -> HRESULT {
     // SAFETY: COM's contract for `this`.
     unsafe { Button::from_item(this) }.guarded(|button| {
-        if click != TF_LBI_CLK_LEFT {
-            // There is no menu yet for the right button to open.
+        let action = if click == TF_LBI_CLK_LEFT {
+            Some(Action::ToggleMode)
+        } else if click == TF_LBI_CLK_RIGHT {
+            menu(point)
+        } else {
+            None
+        };
+        let Some(action) = action else {
             return S_OK;
-        }
+        };
         // Taken out of the cell before it is called: the callback changes
-        // the mode, which comes back here through `set_open`.
+        // the mode, which comes back here through `show`.
         let callback = button
             .click
             .try_borrow()
             .ok()
             .and_then(|click| click.clone());
         if let Some(callback) = callback {
-            callback();
+            callback(action);
         }
         S_OK
     })
+}
+
+/// Shows the menu at `point` (screen coordinates) and waits for the user
+/// to choose, as menus do. Nothing of the service is borrowed meanwhile:
+/// the menu's loop lets the application's messages, and the framework's
+/// calls, through.
+fn menu(point: POINT) -> Option<Action> {
+    let available = tools::availability();
+    // SAFETY: plain menu calls on a menu created and destroyed here; the
+    // strings outlive the calls that copy them. The owner window is one of
+    // this thread's, as the call requires.
+    unsafe {
+        let owner = match GetFocus() {
+            window if !window.is_null() => window,
+            _ => GetActiveWindow(),
+        };
+        if owner.is_null() {
+            return None;
+        }
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        let state = if available.is_ok() { 0 } else { MF_GRAYED };
+        for (id, text, _) in MENU {
+            let text = wide(text);
+            AppendMenuW(menu, MF_STRING | state, id, text.as_ptr());
+        }
+        if let Err(reason) = available {
+            let text = wide(unavailable_text(reason));
+            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, text.as_ptr());
+        }
+        let chosen = TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            owner,
+            ptr::null(),
+        );
+        DestroyMenu(menu);
+        let chosen = usize::try_from(chosen).ok()?;
+        MENU.iter()
+            .find(|(id, _, _)| *id == chosen)
+            .map(|(_, _, tool)| Action::Open(*tool))
+    }
 }
 
 unsafe extern "system" fn item_init_menu(_this: *mut c_void, _menu: *mut c_void) -> HRESULT {
@@ -463,8 +558,8 @@ impl core::fmt::Debug for Button {
 
 impl ModeButton {
     /// A button that shows `shown` (`None`: direct input) and calls
-    /// `click` when it is clicked.
-    pub fn create(shown: Option<InputMode>, click: Rc<dyn Fn()>) -> ModeButton {
+    /// `click` with what the user asked for.
+    pub fn create(shown: Option<InputMode>, click: Callback) -> ModeButton {
         let button = Box::new(Button {
             item: &ITEM_VTBL,
             source: &SOURCE_VTBL,
@@ -721,5 +816,23 @@ mod tests {
     #[test]
     fn the_description_fits_the_structure() {
         assert!(DESCRIPTION.encode_utf16().count() <= 31);
+    }
+
+    #[test]
+    fn menu_items_have_distinct_identifiers_and_access_keys() {
+        let mut ids: Vec<usize> = MENU.iter().map(|(id, _, _)| *id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), MENU.len());
+        assert!(!ids.contains(&0));
+        let mut keys: Vec<char> = MENU
+            .iter()
+            .map(|(_, text, _)| {
+                let at = text.find('&').expect("an access key");
+                text[at + 1..].chars().next().unwrap()
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), MENU.len());
     }
 }

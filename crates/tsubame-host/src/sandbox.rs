@@ -224,7 +224,8 @@ mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
     use tsubame_ipc::settings::{
-        SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
+        PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
+        SUGGEST_SHOW,
     };
     use tsubame_ipc::transport::PeerInfo;
 
@@ -416,9 +417,14 @@ mod tests {
     /// Every setting there is, with whether a sandboxed connection may
     /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
     /// test below until it is listed here.
+    ///
+    /// `private` is not readable: whether the user has private mode on is
+    /// nothing an application needs, and a sandboxed connection keeps
+    /// nothing either way.
     const SETTINGS: &[(&str, bool)] = &[
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
+        (PRIVATE, false),
         // Suggestions are not shown in a sandbox, so nothing there needs
         // their settings.
         (SUGGEST_SHOW, false),

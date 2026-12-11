@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! tsubame\tsubame-host.exe      the engine host (64-bit)
+//! tsubame\tsubame-settings.exe  the settings program (64-bit; `crate::tools`)
 //! tsubame\tsubame.dic           the dictionary
 //! tsubame\x64\tsubame_tsf.dll   this DLL, for 64-bit applications
 //! tsubame\x86\tsubame_tsf.dll   this DLL, for 32-bit applications
@@ -68,6 +69,8 @@ pub struct Install {
     pub host: PathBuf,
     /// The dictionary.
     pub dictionary: PathBuf,
+    /// The settings program.
+    pub settings: PathBuf,
 }
 
 /// The file this DLL was loaded from.
@@ -106,6 +109,7 @@ pub fn install() -> Option<&'static Install> {
             Some(Install {
                 host: root.join("tsubame-host.exe"),
                 dictionary: root.join("tsubame.dic"),
+                settings: root.join("tsubame-settings.exe"),
             })
         })
         .as_ref()

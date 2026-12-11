@@ -68,11 +68,12 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_KANJI;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F7, VK_KANJI};
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_MOD_ALT, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
+    TF_ES_SYNC, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_IGNORE_ALL_MODIFIER, TF_PRESERVEDKEY,
+    TF_TMAE_SECUREMODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
@@ -93,11 +94,12 @@ use crate::com::{
 };
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
-    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ALT_GRAVE,
-    PRESERVED_KANJI,
+    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ADD_WORD,
+    PRESERVED_ALT_GRAVE, PRESERVED_KANJI,
 };
-use crate::modebar::{self, ModeButton};
+use crate::modebar::{self, Action, ModeButton};
 use crate::ticker::Ticker;
+use crate::tools::{self, Tool};
 use crate::trace::{self, Counter, Gauges, Timer};
 use crate::window::CandidateWindow;
 use crate::{guard, host, keys, modes};
@@ -165,6 +167,16 @@ const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
         },
     ),
 ];
+
+/// The key that opens word registration, as in Microsoft IME: Ctrl+F7.
+/// Preserved like the mode keys, but separately: it is not a mode key.
+const ADD_WORD_KEY: (GUID, TF_PRESERVEDKEY) = (
+    PRESERVED_ADD_WORD,
+    TF_PRESERVEDKEY {
+        uVKey: VK_F7 as u32,
+        uModifiers: TF_MOD_CONTROL,
+    },
+);
 
 /// The mode the service starts in on a thread.
 ///
@@ -453,6 +465,8 @@ enum Purpose {
     Place,
     /// Make text of the document a composition again (read-write).
     Reconvert(Reach),
+    /// Read the selection and open word registration with it (read-only).
+    AddWord,
 }
 
 /// The answer given when a key was tested.
@@ -937,6 +951,26 @@ impl Core {
                 trace::note("a mode key could not be preserved", i64::from(hr));
             }
         }
+        {
+            let (id, key) = &ADD_WORD_KEY;
+            let description = crate::com::wide("tsubame: add a word");
+            // SAFETY: as above.
+            let hr = unsafe {
+                keystrokes.PreserveKey(
+                    client,
+                    id,
+                    key,
+                    description.as_ptr(),
+                    description.len() as u32 - 1,
+                )
+            };
+            if hr < 0 {
+                trace::note(
+                    "the word registration key could not be preserved",
+                    i64::from(hr),
+                );
+            }
+        }
 
         // Japanese or direct input is kept in compartments of the thread,
         // where the system and other components can see and change it.
@@ -979,9 +1013,9 @@ impl Core {
         let weak = Rc::downgrade(self);
         let button = ModeButton::create(
             start,
-            Rc::new(move || {
+            Rc::new(move |action| {
                 if let Some(core) = weak.upgrade() {
-                    core.mode_clicked();
+                    core.mode_button(action);
                 }
             }),
         );
@@ -1054,6 +1088,13 @@ impl Core {
             }
         };
         self.focus_document(document);
+
+        // Right after installation: the welcome, which offers to bring in
+        // the dictionary of the input method used before. Once per process,
+        // and the settings program shows it once per user.
+        if flags & TF_TMAE_SECUREMODE == 0 {
+            tools::offer_welcome();
+        }
         S_OK
     }
 
@@ -1109,7 +1150,7 @@ impl Core {
                 source.UnadviseSink(cookie);
             }
             if let Some(keystrokes) = &keystrokes {
-                for (id, key) in &PRESERVED_KEYS {
+                for (id, key) in PRESERVED_KEYS.iter().chain([&ADD_WORD_KEY]) {
                     keystrokes.UnpreserveKey(id, key);
                 }
                 keystrokes.UnadviseKeyEventSink(client);
@@ -1449,6 +1490,9 @@ impl Core {
         if guard::poisoned() {
             return false;
         }
+        if same_guid(id, &ADD_WORD_KEY.0) {
+            return self.add_word_key(context);
+        }
         if !PRESERVED_KEYS.iter().any(|(known, _)| same_guid(known, id)) {
             return false;
         }
@@ -1475,6 +1519,59 @@ impl Core {
         trace::count(Counter::KeysEaten);
         self.apply(guard, out);
         true
+    }
+
+    /// Ctrl+F7: word registration, with the selected text, in Japanese
+    /// input while nothing is being composed. Anywhere else, and where the
+    /// settings program may not be started (`tools`), the key is the
+    /// application's.
+    fn add_word_key(self: &Rc<Self>, context: *mut c_void) -> bool {
+        if tools::availability().is_err() {
+            return false;
+        }
+        self.follow(context);
+        let focus = {
+            let Some(state) = self.active() else {
+                return false;
+            };
+            if state.secure
+                || !state.machine.is_open()
+                || state.machine.preedit().is_some()
+                || state.machine.policy() == Policy::Disabled
+            {
+                return false;
+            }
+            state.focus.clone()
+        };
+        trace::count(Counter::Keys);
+        trace::count(Counter::KeysEaten);
+        // While a key is handled the document can be read at once.
+        match focus {
+            Some(focus) if self.request_now(&focus, Purpose::AddWord) => {}
+            _ => tools::open(Tool::Word, None),
+        }
+        true
+    }
+
+    /// The mode button: a left click switches the mode, its menu opens a
+    /// window of the settings program.
+    fn mode_button(self: &Rc<Self>, action: Action) {
+        match action {
+            Action::ToggleMode => self.mode_clicked(),
+            Action::Open(Tool::Word) => {
+                // The selection, if the application lets it be read soon.
+                let focus = self.active().and_then(|state| {
+                    (!state.secure && state.machine.policy() != Policy::Disabled)
+                        .then(|| state.focus.clone())
+                        .flatten()
+                });
+                match focus {
+                    Some(focus) if self.request(&focus, Purpose::AddWord) => {}
+                    _ => tools::open(Tool::Word, None),
+                }
+            }
+            Action::Open(tool) => tools::open(tool, None),
+        }
     }
 
     /// The mode button was clicked: the other mode.
@@ -1730,7 +1827,9 @@ impl Core {
     fn request(self: &Rc<Self>, context: &ITfContext, purpose: Purpose) -> bool {
         let flags = match purpose {
             Purpose::Sync | Purpose::Reconvert(_) => TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
-            Purpose::Inspect | Purpose::Place => TF_ES_ASYNCDONTCARE | TF_ES_READ,
+            Purpose::Inspect | Purpose::Place | Purpose::AddWord => {
+                TF_ES_ASYNCDONTCARE | TF_ES_READ
+            }
         };
         let granted = self.request_with(context, purpose, flags, None);
         if !granted {
@@ -1860,6 +1959,17 @@ impl Core {
                     None => return,
                 };
                 self.place_window(ec, context, doc.as_ref(), focused);
+            }
+            Purpose::AddWord => {
+                // Never the contents of a password field, whatever was
+                // known when the session was asked for.
+                let selection = match edit::policy(ec, context) {
+                    Policy::Disabled => None,
+                    Policy::Normal | Policy::Private => {
+                        edit::selected_text(ec, context, tools::MAX_SELECTION_UNITS)
+                    }
+                };
+                tools::open(Tool::Word, selection);
             }
         }
         trace::time(Timer::Edit, started.elapsed());

@@ -175,6 +175,17 @@ dictionary words in secret mode. The list is a window drawn over the
 field, and a password field should show nothing. Microsoft IME's
 behaviour here is not confirmed.
 
+**Private mode.** The user can switch on private mode for the whole host:
+the setting `private`, in the settings window or with `tsubame settings
+set private on` ([user-data.md](user-data.md#private-mode)). It makes the
+same promise as secure input, so it gets the same rule: no list in any
+application, not even the system dictionary's, and nothing committed
+while it is on is recorded in the history. The history kept before stays,
+and is offered again once private mode is off. Microsoft IME's private
+mode keeps nothing typed in it. Whether it still shows older history is
+not confirmed, as the table above says. Mozc's secret mode keeps showing
+dictionary words.
+
 **With learning off.** The system dictionary still suggests. The history
 and the user dictionary do not, and nothing is recorded.
 
@@ -567,7 +578,9 @@ Verified:
 * **Engine host** (`crates/tsubame-host/tests/suggest.rs`). Tests run a
   real host process and check:
   * that suggestions come with each composition only when asked for;
-  * that none come under secure input;
+  * that none come under secure input, nor while private mode is on,
+    and that nothing committed in private mode is recorded, in memory or
+    in the file;
   * that a committed suggestion is learned and recorded;
   * the settings, forgetting one entry, clearing, and that clearing
     learning clears the history;
@@ -593,7 +606,11 @@ Verified:
   * Tab enters the list;
   * Enter commits a suggestion that differs from what was typed;
   * the list closes;
-  * in a field with the private input scope, nothing is suggested.
+  * in a field with the private input scope, nothing is suggested;
+  * with private mode switched on through the host, as the settings
+    window does, typing shows no list. Where the host keeps no user data
+    (the elevated runs) private mode cannot be switched, and the check is
+    noted as skipped.
 
   It also takes a screenshot of the list. In an AppContainer and at low
   integrity, it checks that the suggestion requests are refused, that

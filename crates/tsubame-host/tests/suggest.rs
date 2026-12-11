@@ -16,7 +16,7 @@ use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{Composition, ErrorCode, Setting, SuggestionSource, Want};
 use tsubame_ipc::settings::{
-    SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_MIN_CHARS, SUGGEST_SHOW, Suggest,
+    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_MIN_CHARS, SUGGEST_SHOW, Suggest,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -479,4 +479,62 @@ fn a_host_without_user_data_suggests_from_the_dictionary_only() {
     assert!(refused(client.set_setting(SUGGEST_COUNT, "1")));
     drop(client);
     host.shutdown();
+}
+
+/// Private mode (the setting `private`, for the whole host) makes the
+/// promise secure input makes: nothing of the history shown, not even the
+/// system dictionary's suggestions, and nothing recorded. It covers every
+/// connection, one that asked for suggestions before it was switched on
+/// included, and ends when it is switched off.
+#[test]
+fn private_mode_shows_no_suggestions_and_records_none() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let typing = suggesting(&fixture, 5);
+    let settings = fixture.client();
+    typing.set_reading("ねこ", Want::BEST).unwrap();
+    typing.commit("猫").unwrap();
+    let before = typing.suggestion_status().unwrap().history;
+    assert!(before > 0);
+    // From the history after one kana, from the system dictionary after two.
+    let composition = type_keys(&typing, "ne");
+    assert!(texts(&composition).contains(&"猫"));
+    typing.cancel().unwrap();
+    assert!(!type_keys(&typing, "saka").suggestions.is_empty());
+    typing.cancel().unwrap();
+
+    settings.set_setting(PRIVATE, "on").unwrap();
+    assert!(type_keys(&typing, "ne").suggestions.is_empty());
+    typing.cancel().unwrap();
+    assert!(type_keys(&typing, "saka").suggestions.is_empty());
+    typing.cancel().unwrap();
+    // Commits in private mode: of a reading, and of typed keys.
+    typing.set_reading("さかな", Want::BEST).unwrap();
+    typing.commit("肴").unwrap();
+    type_keys(&typing, "nihongo");
+    typing.commit("日本語").unwrap();
+    let status = typing.suggestion_status().unwrap();
+    assert_eq!(status.history, before);
+    // It is not secure input, which stays each connection's own.
+    assert!(!status.secure_input);
+
+    settings.set_setting(PRIVATE, "off").unwrap();
+    let composition = type_keys(&typing, "ne");
+    assert!(texts(&composition).contains(&"猫"));
+    typing.cancel().unwrap();
+    for keys in ["sa", "ni"] {
+        let composition = type_keys(&typing, keys);
+        let offered = texts(&composition);
+        assert!(
+            !offered.contains(&"肴") && !offered.contains(&"日本語"),
+            "{keys}: {offered:?}"
+        );
+        typing.cancel().unwrap();
+    }
+    // Nor on disk.
+    assert!(wait_for(WAIT, || file(&fixture, HISTORY_FILE)
+        .is_some_and(|text| text.contains('猫'))));
+    std::thread::sleep(Duration::from_millis(200));
+    let kept = file(&fixture, HISTORY_FILE).unwrap();
+    assert!(!kept.contains('肴') && !kept.contains("日本語"), "{kept}");
 }

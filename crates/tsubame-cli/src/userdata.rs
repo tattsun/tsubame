@@ -370,6 +370,13 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
             let status = client.suggestion_status().map_err(explain)?;
             if status.stored {
                 println!("{:<20}{}", "history entries", status.history);
+                // Private mode makes the promise secure input makes.
+                let private = client.setting(settings::PRIVATE).map_err(explain)?;
+                if private.value == "on" {
+                    println!(
+                        "private mode is on: nothing is suggested or recorded until it is off"
+                    );
+                }
             } else {
                 println!(
                     "the running tsubame-host keeps no user data: no input history, and the \
