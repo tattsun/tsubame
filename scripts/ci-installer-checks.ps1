@@ -234,8 +234,11 @@ Start-Sleep -Seconds 900
         -PassThru -WindowStyle Hidden
 }
 
+# Up to two minutes: the 32-bit Windows PowerShell takes 20 to 30 seconds on
+# the runner to start and compile the holder (seen 2026-12-11), and 30 were
+# not always enough.
 function Wait-Marker([string]$Marker) {
-    for ($i = 0; $i -lt 60; $i++) {
+    for ($i = 0; $i -lt 240; $i++) {
         if (Test-Path -LiteralPath $Marker) {
             $text = "$(Get-Content -LiteralPath $Marker -ErrorAction SilentlyContinue)".Trim()
             if ($text) { return $text }
@@ -454,8 +457,10 @@ switch ($Step) {
                 (Join-Path $Dir 'x64\tsubame_tsf.dll') $marker64
             $holders += Start-Holder (Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') `
                 (Join-Path $Dir 'x86\tsubame_tsf.dll') $marker32
-            Check ((Wait-Marker $marker64) -eq 'loaded') 'a 64-bit program has the text service loaded'
-            Check ((Wait-Marker $marker32) -eq 'loaded') 'a 32-bit program has the text service loaded'
+            $answer64 = Wait-Marker $marker64
+            Check ($answer64 -eq 'loaded') "a 64-bit program has the text service loaded ($answer64)"
+            $answer32 = Wait-Marker $marker32
+            Check ($answer32 -eq 'loaded') "a 32-bit program has the text service loaded ($answer32)"
             $engine = Start-Process -FilePath (Join-Path $Dir 'tsubame-host.exe') -PassThru -WindowStyle Hidden `
                 -ArgumentList @('serve', '--dict', ('"' + (Join-Path $Dir 'tsubame.dic') + '"'), '--quiet')
             Start-Sleep -Seconds 3
