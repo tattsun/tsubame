@@ -248,6 +248,11 @@ bench ipc: only the part of `bench latency` that goes through the engine host
         --data <FILE>     AJIMEE-Bench evaluation_items.json [default: built-in readings]
         --rounds <N>      Passes over the readings [default: 20]
         --host <FILE>     Engine host [default: tsubame-host next to this program]
+        --starts <N>      Times to start the host; the fastest is judged [default: 3]
+        --start-limit <X> Exit with an error if the fastest start, until the host
+                          converts, took more than X times the reference: one
+                          pass of the dictionary's checksum over 64 MiB, timed in
+                          this process
 
 bench derive: build the dev and held-out evaluation sets from the KNB corpus
         --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
@@ -726,10 +731,28 @@ fn dict_info(raw: &[String]) -> Result<(), String> {
         println!("    {line}");
     }
     if args.flag("verify") {
-        dict.verify().map_err(|e| format!("{path}: {e}"))?;
+        let started = Instant::now();
+        let mut last = started;
+        let mut parts = Vec::new();
+        dict.verify_by_part(|part| {
+            let now = Instant::now();
+            parts.push(format!("{} {}", part.name(), format_ms(now - last)));
+            last = now;
+        })
+        .map_err(|e| format!("{path}: {e}"))?;
         println!("  verified: checksum and internal references are consistent");
+        println!(
+            "  verified in     {} ({})",
+            format_ms(started.elapsed()),
+            parts.join(", ")
+        );
     }
     Ok(())
+}
+
+/// A duration in milliseconds with one decimal.
+fn format_ms(duration: std::time::Duration) -> String {
+    format!("{:.1} ms", duration.as_secs_f64() * 1000.0)
 }
 
 /// Options of the commands that can run through the engine host.
@@ -1203,7 +1226,13 @@ fn bench_latency(raw: &[String]) -> Result<(), String> {
     match bench::ipc::find_host(args.get("host")) {
         Ok(host) => {
             let readings: Vec<String> = items.into_iter().map(|item| item.reading).collect();
-            bench::ipc::run(&dict_path(&args), &readings, rounds, &host)
+            bench::ipc::run(
+                &dict_path(&args),
+                &readings,
+                rounds,
+                &host,
+                bench::ipc::StartUp::default(),
+            )
         }
         // Not asked for by name: say so and leave the rest of the report.
         Err(why) if args.get("host").is_none() => {
@@ -1222,8 +1251,23 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
             value("data", None),
             value("rounds", None),
             value("host", None),
+            value("starts", None),
+            value("start-limit", None),
         ],
     )?;
+    let start_limit = match args.get("start-limit") {
+        Some(text) => Some(
+            text.parse::<f64>()
+                .ok()
+                .filter(|limit| *limit > 0.0)
+                .ok_or_else(|| format!("--start-limit takes a positive number, not `{text}`"))?,
+        ),
+        None => None,
+    };
+    let start_up = bench::ipc::StartUp {
+        starts: args.number("starts", 3)?,
+        limit: start_limit,
+    };
     let readings: Vec<String> = match args.get("data") {
         Some(data) => bench::load_items(data)?
             .into_iter()
@@ -1235,7 +1279,7 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
     let host = bench::ipc::find_host(args.get("host"))?;
     let dict = dict_path(&args);
     bench::ipc::print_preamble(&dict, &readings, rounds)?;
-    bench::ipc::run(&dict, &readings, rounds, &host)
+    bench::ipc::run(&dict, &readings, rounds, &host, start_up)
 }
 
 fn bench_typing(raw: &[String]) -> Result<(), String> {
