@@ -245,6 +245,33 @@ jobs:
         run: |
           target/release/tsubame bench suggest --data data/eval/knbc-dev.json \
             --fail-under 22 | tee suggest-knbc-dev.txt
+      # A user dictionary (docs/user-data.md, "Where a user's word stands"):
+      # 24 made-up words (verbs, adjectives, nouns, names) and 33 readings,
+      # 13 where one of them is meant (`ばえない`, `こうた`) and 20 ordinary
+      # sentences where it is not (`いく`, `こう`, `きた`). Fails if an
+      # expected output is not among the first ten, if fewer of either kind
+      # come out first than the floors, or if loading the dictionary changes
+      # the first candidate of any KNB dev sentence. Prints every reading of
+      # the set with the expected output's place, and every KNB sentence
+      # that changed: when a limit trips, look at those (docs/ci.md).
+      - name: Accuracy with a user dictionary (made-up words)
+        run: |
+          d=crates/tsubame-cli/benchdata
+          target/release/tsubame bench accuracy --data "$d/user-words.json" \
+            --user-dict "$d/user-words.tsv" --dump user-words-items.tsv | tee user-words.txt
+          awk -F'\t' 'NR > 1 { printf "%s  %s -> %s  [%s]  place %s, first: %s\n", $1, $7, $9, $10, ($3 == 0 ? "not in the list" : $3), $8 }' \
+            user-words-items.tsv
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --summary --dump knbc-dev-plain.tsv > /dev/null
+          target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
+            --user-dict "$d/user-words.tsv" --summary --dump knbc-dev-user.tsv \
+            | tee user-words-knbc-dev.txt
+          differing="$(paste <(cut -f1,8 knbc-dev-plain.tsv) <(cut -f1,8 knbc-dev-user.tsv) \
+            | awk -F'\t' 'NR > 1 && ($1 != $3 || $2 != $4)' | wc -l)"
+          echo "sentences whose first candidate differs with the user dictionary: $differing" \
+            | tee -a user-words-knbc-dev.txt
+          paste <(cut -f1,7,8 knbc-dev-plain.tsv) <(cut -f8 knbc-dev-user.tsv) \
+            | awk -F'\t' 'NR > 1 && $3 != $4 { print "differs: " $2 "\n  without: " $3 "\n  with:    " $4 }'
       - name: Summary
         if: always()
         run: |
@@ -290,6 +317,10 @@ jobs:
             echo '### Suggestions while typing, KNB corpus dev set'
             echo '```'
             cat suggest-knbc-dev.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### A user dictionary of made-up words'
+            echo '```'
+            cat user-words.txt user-words-knbc-dev.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       # The limits above, checked again from what was printed, so that a

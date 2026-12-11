@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use super::Item;
 use super::stats::{cluster_bootstrap, sign_test, wilson};
-use tsubame_core::{Candidate, Dictionary, Request, Segment, Session};
+use tsubame_core::{Candidate, Dictionary, Request, Segment, Session, UserData};
 
 /// Upper bounds (inclusive, in characters of the reading) of the length
 /// buckets; the same ones the latency report uses.
@@ -415,9 +415,19 @@ pub fn classify(session: &mut Session, item: &Item, best: &Candidate) -> (ErrorK
     found.unwrap_or((ErrorKind::Other, String::new()))
 }
 
-/// Runs every item through a fresh conversion.
-pub fn evaluate(dict: &Arc<Dictionary>, items: &[Item], options: Options) -> Report {
-    let mut session = Session::new(Arc::clone(dict));
+/// Runs every item through a fresh conversion, with the user's data `user`
+/// if there is one (a user dictionary; nothing is committed, so nothing is
+/// learned).
+pub fn evaluate(
+    dict: &Arc<Dictionary>,
+    user: Option<&Arc<UserData>>,
+    items: &[Item],
+    options: Options,
+) -> Report {
+    let mut session = match user {
+        Some(user) => Session::with_user_data(Arc::clone(user)),
+        None => Session::new(Arc::clone(dict)),
+    };
     let n_best = options.n_best.max(1);
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {

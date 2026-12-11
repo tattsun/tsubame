@@ -173,6 +173,9 @@ const ANCHOR_CHARS: usize = 8;
 const SENTENCE_ENDS: [char; 7] = ['。', '．', '！', '？', '!', '?', '\n'];
 /// Longest stretch of kana, in characters, that is learned as a word.
 const MAX_LEARNED_WORD_CHARS: usize = 32;
+/// Most registered words searched for when a list is made
+/// ([`Session::registered_drafts`]): each is one more search of the reading.
+const MAX_REGISTERED_SEARCHES: usize = 4;
 /// Word cost of a special word (see [`crate::rewrite`]). No search for the
 /// best conversion uses such a word, so the cost only decides between the
 /// conversions that a constraint allows.
@@ -687,7 +690,10 @@ impl Session {
     /// The first is always the search's best conversion. From the second on,
     /// the list also holds what the candidate-rewriting stage adds (other
     /// forms of a number, a date, a symbol; see [`crate::rewrite`] for what
-    /// goes where), unless the stage is off.
+    /// goes where), unless the stage is off. With the stage on, a reading
+    /// that starts with one of the user's registered words is also searched
+    /// for a conversion that starts with that word, when the best few do not
+    /// have one, so that the stage's rule 10 can put it second.
     pub fn candidates(&self, n: usize) -> Vec<Candidate> {
         if self.lattice.len() == 0 {
             return Vec::new();
@@ -702,10 +708,11 @@ impl Session {
                 // At least as many as the rules look at, so that the list
                 // does not depend on how many were asked for.
                 let found = self.n_best_words(&self.tableau, n.max(rewrite::LOOKAHEAD));
-                let drafts: Vec<Draft> = found
+                let mut drafts: Vec<Draft> = found
                     .iter()
                     .map(|(cost, words)| self.draft(*cost, words))
                     .collect();
+                drafts.extend(self.registered_drafts(&drafts));
                 let scene = self.scene();
                 self.rewriter
                     .list(&scene, &drafts, (0, self.lattice.len()), n)
@@ -714,6 +721,55 @@ impl Session {
                     .collect()
             }
         }
+    }
+
+    /// Candidates for rule 10 of the rewriting stage that the search's best
+    /// few do not include: for each of the user's registered words whose
+    /// reading starts the reading (longest first, [`MAX_REGISTERED_SEARCHES`]
+    /// of them), the best path that starts with it, if that path is the word
+    /// followed by particles and auxiliaries only. `乞うた` for `こうた` comes
+    /// after a dozen names. Nothing without registered words.
+    fn registered_drafts(&self, drafts: &[Draft]) -> Vec<Draft> {
+        let Some(user) = &self.user else {
+            return Vec::new();
+        };
+        let end = self.lattice.len();
+        let mut out: Vec<Draft> = Vec::new();
+        let mut scratch = None;
+        for (len, surface) in user
+            .registered_prefixes(&self.lattice.chars)
+            .into_iter()
+            .rev()
+            .take(MAX_REGISTERED_SEARCHES)
+        {
+            let there = |draft: &Draft| {
+                draft
+                    .pieces
+                    .first()
+                    .is_some_and(|piece| piece.end == len && piece.surface == surface)
+            };
+            if drafts.iter().chain(&out).any(there) {
+                continue;
+            }
+            let scratch = scratch.get_or_insert_with(|| Scratch::new(self.dict.num_classes()));
+            let mut tableau =
+                Tableau::limited(self.start_right_id(), surface.as_bytes(), false, Vec::new());
+            for _ in 0..end {
+                tableau.extend(&self.dict, &self.lattice, scratch);
+            }
+            let Some((cost, path)) = tableau.best_path(&self.dict) else {
+                continue;
+            };
+            let draft = self.draft(cost, &self.words(&tableau, &path));
+            let text = draft.text();
+            if there(&draft)
+                && rewrite::is_registered_word(&self.lattice.chars, &draft, 0, end)
+                && !drafts.iter().chain(&out).any(|d| d.text() == text)
+            {
+                out.push(draft);
+            }
+        }
+        out
     }
 
     /// What the candidate-rewriting stage is told about the reading.
@@ -733,13 +789,20 @@ impl Session {
             .map(|(index, word)| {
                 let flags = self.dict.class_flags(word.left_id);
                 let fallback = is_fallback(word.id);
+                let surface = self.surface_of(word);
+                let registered = !fallback
+                    && self
+                        .user
+                        .as_ref()
+                        .is_some_and(|user| user.registers(&self.reading_of(word), &surface));
                 Piece {
                     start: word.start,
                     end: word.end,
-                    surface: self.surface_of(word),
+                    surface,
                     number: !fallback && flags & class::NUMBER != 0,
                     function: !fallback && flags & class::FUNCTION != 0,
                     listed: word.id < EXTRA_BASE || word.id >= USER_BASE,
+                    registered,
                     starts_phrase: index > 0 && self.starts_phrase(&words[index - 1], word),
                 }
             })

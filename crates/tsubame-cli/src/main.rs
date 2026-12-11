@@ -82,6 +82,8 @@ convert: convert readings given as arguments, or one per line on standard input
                           forms, dates, symbols, ...; see docs/special-conversions.md)
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
+        --user-dict <FILE>  Also convert with this user dictionary (the
+                          format `userdict import` reads)
         --suggest         Show what would be suggested while typing TEXT, from
                           the system dictionary (the history is the host's)
         --neural          Put the model-verified conversion first (see below)
@@ -185,6 +187,8 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
         --now <WHEN>      Convert as if it were this date and time (as for
                           `convert`), so that きょう offers a date; without
                           it the benchmark has no clock and offers none
+        --user-dict <FILE>  Convert with this user dictionary (the format
+                          `userdict import` reads), dictionary lane only
         --neural          Verify every draft with the model and report what is left
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
@@ -420,6 +424,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
             flag("no-rewrite"),
             flag("segments"),
             flag("suggest"),
+            value("user-dict", None),
         ]
         .into_iter()
         .chain(neural::OPTIONS)
@@ -436,7 +441,10 @@ fn convert(raw: &[String]) -> Result<(), String> {
     let count = args.number("count", 5)?;
     let prefix = args.get("prefix").unwrap_or("");
     let context = args.get("context").unwrap_or("");
-    let mut session = Session::new(dict);
+    let mut session = match args.get("user-dict") {
+        Some(path) => Session::with_user_data(load_user_dict(&dict, path)?),
+        None => Session::new(dict),
+    };
     session.set_rewriter(if args.flag("no-rewrite") {
         Rewriter::off()
     } else {
@@ -840,6 +848,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         value("now", None),
         flag("oracle"),
         flag("model-alone"),
+        value("user-dict", None),
     ];
     spec.extend(neural::OPTIONS);
     spec.extend(HOSTED);
@@ -847,6 +856,15 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
     let Some(data) = args.get("data") else {
         return Err("`bench accuracy` needs --data <evaluation_items.json>".to_string());
     };
+    let user_dict = args.get("user-dict");
+    if user_dict.is_some()
+        && (args.flag("through-host")
+            || args.flag("neural")
+            || args.flag("oracle")
+            || args.flag("model-alone"))
+    {
+        return Err("`--user-dict` goes with the dictionary lane only".to_string());
+    }
     // One moment for every session of this run, and for the host's if the
     // run goes through one.
     if let Some(now) = args.get("now") {
@@ -949,8 +967,17 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             run.verified
         }
     } else {
-        let report = bench::accuracy::evaluate(&dict, &items, options);
-        println!("tsubame accuracy benchmark: {data}, dictionary lane only");
+        let user = match user_dict {
+            None => None,
+            Some(path) => Some(load_user_dict(&dict, path)?),
+        };
+        let report = bench::accuracy::evaluate(&dict, user.as_ref(), &items, options);
+        match user_dict {
+            None => println!("tsubame accuracy benchmark: {data}, dictionary lane only"),
+            Some(path) => println!(
+                "tsubame accuracy benchmark: {data}, dictionary lane only, user dictionary {path}"
+            ),
+        }
         print!("{}", report.render(&items, !summary));
         if args.flag("failures") {
             failures = report.render_failures(&items);
@@ -975,6 +1002,25 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// User data with the entries of a user-dictionary file (in the format
+/// `tsubame userdict import` reads) and nothing learned. Every line must be
+/// an entry: a benchmark's dictionary has no reason for a bad line.
+fn load_user_dict(
+    dict: &Arc<Dictionary>,
+    path: &str,
+) -> Result<Arc<tsubame_core::UserData>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let user = tsubame_core::UserData::new(Arc::clone(dict));
+    let report = user.import_entries(&text);
+    if report.invalid_lines > 0 || report.over_limit > 0 {
+        return Err(format!(
+            "{path}: {} lines are not entries, {} entries over the limit",
+            report.invalid_lines, report.over_limit
+        ));
+    }
+    Ok(user)
 }
 
 fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> {

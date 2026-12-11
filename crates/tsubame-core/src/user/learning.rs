@@ -104,6 +104,12 @@ pub struct LearningParams {
     pub learned_word_cost: i32,
     /// Cost of a user-dictionary word before any lesson about it.
     pub user_word_cost: i32,
+    /// Cost of a user-dictionary verb or adjective that conjugates, and of
+    /// each of its forms, before any lesson about it. Lower than
+    /// `user_word_cost`: a form is a short reading with a common ending, and
+    /// a split of the reading into dictionary pieces is often a little
+    /// cheaper (`ば得ない` against `映えない`, by 155; TSU-48).
+    pub user_verb_cost: i32,
 }
 
 impl Default for LearningParams {
@@ -120,6 +126,7 @@ impl Default for LearningParams {
             max_steps: 4,
             learned_word_cost: 6000,
             user_word_cost: 5000,
+            user_verb_cost: 4500,
         }
     }
 }

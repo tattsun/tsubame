@@ -75,7 +75,11 @@ fn model(dict: &Dictionary, user: &UserData) -> Model {
             entry.reading.clone(),
             entry.word.clone(),
             class,
-            params.user_word_cost + weight(&entry.reading, &entry.word),
+            if entry.conjugation().is_some() {
+                params.user_verb_cost
+            } else {
+                params.user_word_cost
+            } + weight(&entry.reading, &entry.word),
         ));
     }
     for (reading, surface, weight, word) in &lessons {
@@ -527,7 +531,11 @@ fn conversions_with_user_data_match_brute_force() {
     let dict = mini_dict();
     let user = UserData::with_params(Arc::clone(&dict), no_fading());
     let mut session = Session::with_user_data(Arc::clone(&user));
+    // The search against the model: rule 10 of the rewriting stage puts a
+    // registered word second whatever its cost, which is tested on its own.
+    session.set_rewriter(crate::rewrite::Rewriter::off());
     let mut typist = Session::with_user_data(Arc::clone(&user));
+    let mut whole = Session::with_user_data(Arc::clone(&user));
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let words = [
         ("きょう", "杏", "名詞"),
@@ -576,15 +584,17 @@ fn conversions_with_user_data_match_brute_force() {
         }
         let check = short[rng.next(short.len())];
         assert_matches_model(&dict, &user, &mut session, check);
-        // A second session, typing key by key, agrees.
+        // A session typing key by key agrees with one given the whole
+        // reading, both with the rewriting stage.
         typist.set_left_context("");
         let chars: Vec<char> = check.chars().collect();
         for end in 1..=chars.len() {
             let partial: String = chars[..end].iter().collect();
             typist.set_reading(&partial);
         }
-        session.set_reading(check);
-        assert_eq!(typist.candidates(4), session.candidates(4), "step {step}");
+        whole.set_left_context("");
+        whole.set_reading(check);
+        assert_eq!(typist.candidates(4), whole.candidates(4), "step {step}");
     }
     assert!(user.lesson_count() > 0);
 }
