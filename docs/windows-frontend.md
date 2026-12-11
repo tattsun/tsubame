@@ -729,7 +729,7 @@ identifier is `GUID_LBI_INPUTMODE`. `modebar.rs` implements that button
 (`ITfLangBarItemButton` and `ITfSource`) and adds it to the thread's language
 bar when the service is activated. Its icon is the mode's glyph (あ, カ, ｶ,
 Ａ, and A for direct input, the glyphs Microsoft IME shows according to a PC
-maker's support page, [parity.md](parity.md) source m7), and its tooltip
+maker's support page, [parity.md](parity.md) source m-fujitsu-faq), and its tooltip
 names the mode (`tsubame: 全角カタカナ`). The icon is drawn at run time
 with GDI in the size Windows asks for, white with a thin dark outline as
 Microsoft's guidance for these icons says, so the DLL carries no icon
@@ -756,7 +756,7 @@ Everything else, the mode keys included, is in the key table
 | 変換, nothing typed | reconversion (再変換) | Microsoft IME template |
 | ImeOn (the あ key of newer keyboards) | hiragana, switching Japanese input on | Microsoft IME template |
 | Shift+ImeOn | full-width katakana, switching Japanese input on | Microsoft IME template |
-| Ctrl+ImeOn, nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M5) |
+| Ctrl+ImeOn, nothing typed or in direct input | reconversion | Microsoft IME template; Microsoft's keyboard guide (M-keyboard-japan) |
 | Ctrl+ImeOn, typing or converting | nothing (the key is kept from the application) | tsubame's choice: the template gives no stage |
 | Alt+ImeOn | kana input ↔ romaji input ([below](#kana-input)) | Microsoft IME template |
 | ImeOff (the A key) | direct input (half-width alphanumeric) | Microsoft IME template |
@@ -772,7 +772,7 @@ Everything else, the mode keys included, is in the key table
 | Caps Lock alone | the system's: letters in capitals in direct input | — |
 
 "Microsoft IME template" is Microsoft's support page on its Japanese IME
-([parity.md](parity.md) source M1), which lists the keys of its two key
+([parity.md](parity.md) source M-ime-support), which lists the keys of its two key
 templates; it was read by the AI model that wrote this, and nobody has
 pressed these keys on Microsoft IME to compare. The ImeOn and ImeOff rows
 are the same in both of Microsoft's templates, and the ATOK preset has the
@@ -1063,7 +1063,7 @@ program never writes the host's files.
 
 * **The menu.** A right click on the あ / A item of the taskbar's input
   indicator opens 単語の登録, 辞書ツール and 設定. Microsoft IME's menu has
-  Settings and Add Word among others (Microsoft's support page, M1 in
+  Settings and Add Word among others (Microsoft's support page, M-ime-support in
   [parity.md](parity.md#sources)). Mozc opens its menu the same way tsubame
   does: `OnClick` with the right button, `TrackPopupMenu` on the
   application's thread, owned by the window that has the focus, the chosen
@@ -1071,7 +1071,7 @@ program never writes the host's files.
   (`win32/tip/tip_lang_bar_menu.cc`). The menu has no mode items: there are
   two modes, and the left click switches them.
 * **Ctrl+F7** opens word registration, as in Microsoft IME (a 2016 article
-  about the IME before 2020 lists it, m8 in parity.md; whether today's
+  about the IME before 2020 lists it, m-pcwatch-keys in parity.md; whether today's
   Microsoft IME still has it is not confirmed, and Mozc's Microsoft IME key
   map does not have it). The selected text becomes the word, and the
   reading too if it is kana. It is a preserved key like 半角/全角, and is
@@ -1131,7 +1131,7 @@ program never writes the host's files.
   it appears and flashes in the taskbar. A named mutex keeps it to one window when several programs start
   it at once. This is the only per-user value the DLL reads, and it only
   decides whether to start a program that checks again. Google Japanese
-  Input offers its import at first run as well (G1 in parity.md); it reads
+  Input offers its import at first run as well (G-help in parity.md); it reads
   Microsoft IME's dictionary directly, tsubame needs an exported file.
 
 ### The windows

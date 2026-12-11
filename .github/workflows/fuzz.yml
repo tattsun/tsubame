@@ -51,8 +51,41 @@ env:
   CARGO_FUZZ_VERSION: "0.13.2"
 
 jobs:
+  # The targets are the files in fuzz/fuzz_targets: adding a target means
+  # adding its file (and its [[bin]] in fuzz/Cargo.toml), not editing a list
+  # here that every other new target edits too.
+  targets:
+    name: list the targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List fuzz/fuzz_targets
+        id: list
+        run: |
+          list=""
+          for file in fuzz/fuzz_targets/*.rs; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file" .rs)
+            case "$name" in
+              ''|*[!a-z0-9_]*) echo "error: unexpected file name: $file" >&2; exit 1 ;;
+            esac
+            list="$list${list:+,}\"$name\""
+          done
+          if [ -z "$list" ]; then
+            echo "error: no fuzz targets in fuzz/fuzz_targets" >&2
+            exit 1
+          fi
+          echo "targets: [$list]"
+          echo "targets=[$list]" >> "$GITHUB_OUTPUT"
+
   fuzz:
     name: ${{ matrix.target }}
+    needs: targets
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -61,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [decode_request, decode_reply, frames, wire_request, wire_reply, wire_frames, sandboxed_session, import_file]
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.SELECTED == 'true'

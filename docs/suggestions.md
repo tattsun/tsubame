@@ -26,10 +26,11 @@ The research was done on 2026-12-10. Mozc facts come from the source at
 commit [`2b9916d`](https://github.com/google/mozc/tree/2b9916deb8204f121a91e6ddad7bf88f0567d706).
 Sources:
 
-* **M1**: Microsoft's support page
+* **M-ime-support**: Microsoft's support page
   [Microsoft Japanese IME](https://support.microsoft.com/ja-jp/windows/microsoft-japanese-ime-da40471d-6b91-4042-ae8b-713a96476916).
-* **m5, m6, m7**: press articles and PC makers' FAQs (Mynavi, HP, Fujitsu),
-  listed in [parity.md](parity.md#sources). *sec.* marks a fact that only
+* **m-mynavi-series, m-hp-faq, m-fujitsu-faq**: press articles and PC
+  makers' FAQs (Mynavi, HP, Fujitsu), listed in
+  [parity.md](parity.md#sources). *sec.* marks a fact that only
   such a secondary source gives.
 * **Z**: files in the Mozc source.
 * **G**: Google Japanese Input help pages:
@@ -38,19 +39,19 @@ Sources:
 
 | | Microsoft IME | Google Japanese Input / Mozc |
 |---|---|---|
-| On by default, and from when | On. Sec.: from the first character. The choices are オフ, 1文字, 2文字 and 3文字 (m5, m7) | On (`use_history_suggest`, `use_dictionary_suggest`, Z `protocol/config.proto`). The history suggests from the first character; dictionary words need three characters before Tab (`min_key_len`, Z `prediction/dictionary_decoder.cc`) |
-| Sources | Switches for the input history, the system dictionary and an online service that is off by default and sends what is typed to Microsoft (M1) | The input history and the system dictionary; the history comes first and the dictionary only fills what is left (Z `prediction/predictor.cc`). Nothing is sent anywhere (G FAQ) |
-| How many | Sec.: 5 at first, up to 9 after ↓ or Tab (m5). Not confirmed by Microsoft, nor whether the number can be changed | 3 by default, 1–9 (`suggestions_size`, Z `config.proto`, `predictor.cc`) |
-| Entering the list | Tab, Shift+Tab, ↓, ↑ (M1) | Tab or ↓ (Z `data/keymap/ms-ime.tsv`, the default keymap on Windows) |
-| In the list | Tab and ↓ move down; Shift+Tab and ↑ move up; a digit picks; Enter commits the selected entry (M1) | The same keymap. Typing on commits the selected entry (G) |
+| On by default, and from when | On. Sec.: from the first character. The choices are オフ, 1文字, 2文字 and 3文字 (m-mynavi-series, m-fujitsu-faq) | On (`use_history_suggest`, `use_dictionary_suggest`, Z `protocol/config.proto`). The history suggests from the first character; dictionary words need three characters before Tab (`min_key_len`, Z `prediction/dictionary_decoder.cc`) |
+| Sources | Switches for the input history, the system dictionary and an online service that is off by default and sends what is typed to Microsoft (M-ime-support) | The input history and the system dictionary; the history comes first and the dictionary only fills what is left (Z `prediction/predictor.cc`). Nothing is sent anywhere (G FAQ) |
+| How many | Sec.: 5 at first, up to 9 after ↓ or Tab (m-mynavi-series). Not confirmed by Microsoft, nor whether the number can be changed | 3 by default, 1–9 (`suggestions_size`, Z `config.proto`, `predictor.cc`) |
+| Entering the list | Tab, Shift+Tab, ↓, ↑ (M-ime-support) | Tab or ↓ (Z `data/keymap/ms-ime.tsv`, the default keymap on Windows) |
+| In the list | Tab and ↓ move down; Shift+Tab and ↑ move up; a digit picks; Enter commits the selected entry (M-ime-support) | The same keymap. Typing on commits the selected entry (G) |
 | Enter before entering the list | ❓ | Commits what was typed, not a suggestion (`Composition Enter Commit`); Shift+Enter commits the first suggestion |
 | Esc | ❓ | Throws the composition away (`EditCancel`) |
-| Forgetting one entry | Ctrl+Delete or an × button. Some entries, such as dates, cannot be removed (M1) | Ctrl+Delete, in the list opened with Tab only, and only on history entries (Z `converter/converter.cc`) |
-| Space | Converts. The conversion list holds candidates for exactly what was typed, without predictions (M1) | Converts. The conversion list adds history entries for exactly the same reading only |
+| Forgetting one entry | Ctrl+Delete or an × button. Some entries, such as dates, cannot be removed (M-ime-support) | Ctrl+Delete, in the list opened with Tab only, and only on history entries (Z `converter/converter.cc`) |
+| Space | Converts. The conversion list holds candidates for exactly what was typed, without predictions (M-ime-support) | Converts. The conversion list adds history entries for exactly the same reading only |
 | Password fields | ❓ Microsoft's rule for all text services: "All passwords fields should have text services disabled" | Nothing is suggested. On Windows the password scope switches to direct input (Z `engine/engine_converter.cc`, `win32/tip/tip_input_mode_manager.cc`) |
-| Private mode | Ctrl+Shift+F10. Nothing typed in it is kept. Whether older history is still shown is ❓: two secondary sources contradict each other (m6 and a 2016 press article) | Secret mode: no history suggestions and nothing learned. Dictionary suggestions continue |
+| Private mode | Ctrl+Shift+F10. Nothing typed in it is kept. Whether older history is still shown is ❓: two secondary sources contradict each other (m-hp-faq and a 2016 press article) | Secret mode: no history suggestions and nothing learned. Dictionary suggestions continue |
 | History size, ranking | ❓ | 10,000 entries (Z `prediction/user_history_storage.cc`), ranked by last use, with shorter entries and bigrams boosted |
-| Clearing | 入力履歴の消去. Sec.: it clears the predictions too (m5) | One button that clears both the learning and the history |
+| Clearing | 入力履歴の消去. Sec.: it clears the predictions too (m-mynavi-series) | One button that clears both the learning and the history |
 | Suggestions with nothing typed | ❓ | Android only (`zero_query_suggestion`) |
 
 Not confirmed for Microsoft IME:
@@ -143,7 +144,7 @@ What the presets bind (`crates/tsubame-frontend/src/keymap/`):
 The lines of ATOK and Kotoeri are Google Japanese Input's keymaps of the
 same name, as they are (Mozc's `src/data/keymap/atok.tsv` and
 `kotoeri.tsv`). The Microsoft IME preset follows Microsoft's page for
-Tab, Shift+Tab, ↓, ↑ and Ctrl+Delete (M1). Microsoft's page does not say
+Tab, Shift+Tab, ↓, ↑ and Ctrl+Delete (M-ime-support). Microsoft's page does not say
 what the other keys do, so they are tsubame's choices:
 
 * Enter and Shift+Enter before the list is entered commit what was typed,

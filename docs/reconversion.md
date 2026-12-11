@@ -63,9 +63,9 @@ What could be found, with sources (the keys are those of
 
 | | Microsoft IME | Google Japanese Input / Mozc | tsubame |
 |---|---|---|---|
-| Key | 変換; Ctrl+あ; Windows key + / (M1, M15) | 変換 in direct input and with nothing composed (`data/keymap/ms-ime.tsv`); Ctrl+Shift+R and かな twice on macOS | 変換 in the same states; Windows key + / not tried |
-| A selection | "reconversion"; the pages name the key and say nothing about what it takes (M1, M15) | reconverted as it is, nothing added around it (`win32/tip/tip_surrounding_text.cc`) | reconverted as it is |
-| Only a caret | the phrase at the caret, according to a press article (m9); nothing official found | nothing is reconverted; the input method is switched on ("people expect IME will be turned on even when the reconversion does nothing", `win32/tip/tip_edit_session.cc`) | the phrase at the caret |
+| Key | 変換; Ctrl+あ; Windows key + / (M-ime-support, M-shortcuts) | 変換 in direct input and with nothing composed (`data/keymap/ms-ime.tsv`); Ctrl+Shift+R and かな twice on macOS | 変換 in the same states; Windows key + / not tried |
+| A selection | "reconversion"; the pages name the key and say nothing about what it takes (M-ime-support, M-shortcuts) | reconverted as it is, nothing added around it (`win32/tip/tip_surrounding_text.cc`) | reconverted as it is |
+| Only a caret | the phrase at the caret, according to a press article (m-madonomori-reconversion); nothing official found | nothing is reconverted; the input method is switched on ("people expect IME will be turned on even when the reconversion does nothing", `win32/tip/tip_edit_session.cc`) | the phrase at the caret |
 | Escape | ❓ not documented | first Escape: back to the reading; second: the original text is committed again (`session/session.cc`, `TryCancelConvertReverse`) | first: the list closes (as in any tsubame conversion); second: the reading; third: the original text |
 | An application asks (`ITfFnReconversion`) | ❓ | `QueryRange` returns the range unchanged, or "no" if it has a composition or an embedded object; `GetReconversion` returns the candidates; `Reconvert` reconverts (`win32/tip/tip_reconvert_function.cc`) | `QueryRange` returns the range unchanged, or "no" while composing, outside the focused document, in a program behind the compatibility layer, or where nothing may be composed (a password field); `GetReconversion` is not implemented; `Reconvert` reconverts, a caret included. On the CI runner the system's function provider passed both calls on to tsubame |
 | Programs that use the older input method interface (IMM32) | ❓ | sends the program the older interface's reconversion request itself (`win32/base/imm_reconvert_string.cc`) | not done |
@@ -92,7 +92,7 @@ Where tsubame differs, and why:
   [On Windows](#on-windows)).
 
 What remains unconfirmed: everything in the Microsoft IME column beyond
-"変換 and Windows key + / reconvert" (M1 and M15 say no more, and the
+"変換 and Windows key + / reconvert" (M-ime-support and M-shortcuts say no more, and the
 caret behaviour rests on one press article); how Windows key + / reaches an
 input method; whether Windows' compatibility layer turns an IMM32
 program's reconversion request into a call to the text service's
@@ -242,7 +242,7 @@ character where it can, so that the text keeps its formatting (see
   object.
 * **The reconversion function** (`ITfFnReconversion`) is registered with
   the framework through a function provider (`ITfSourceSingle`), as the
-  documentation says a text service does (P19) and as Mozc does.
+  documentation says a text service does (P-itffnreconversion) and as Mozc does.
   * `QueryRange` answers without reading the document. It returns the
     range it was given, or "no" while something is composed, outside the
     focused document, in a transitory document (a program behind the
@@ -256,7 +256,7 @@ character where it can, so that the text keeps its formatting (see
 When a text service writes text, the application decides which format it
 gets; the framework has no way for a text service to write formatting. A
 rich edit control gives replacement text the format of the first character
-it replaces (Microsoft documents this for `EM_REPLACESEL`, P20, and the CI
+it replaces (Microsoft documents this for `EM_REPLACESEL`, P-writing-over-text, and the CI
 probe sees the same for what a text service writes). Until this was
 changed, the composition wrote the whole selection over itself as soon as
 it started, so the selection took the format of its first character even
@@ -269,7 +269,7 @@ What tsubame does now:
   Starting it, the candidate list, moving between phrases, committing it
   unchanged: none of these writes anything. The framework allows a
   composition over existing text: its range "specifies the text that the
-  composition initially covers" (P20).
+  composition initially covers" (P-writing-over-text).
 * **Only what changes is written.** Another candidate for one phrase writes
   only the characters that differ (`日本語を話す` to `日本語を離す` writes `離`
   over `話`); the rest keeps its format.
@@ -291,14 +291,14 @@ probe's own, and of no help:
 
 * `ITfRange::GetFormattedText`, to keep the formatted text as a data object
   and put it back later: `E_NOTIMPL`, which the documentation allows ("The
-  context owner does not support exporting formatted text", P20).
+  context owner does not support exporting formatted text", P-writing-over-text).
 * `ITfRange::InsertEmbedded`, to put it back: it inserts an *embedded
   object* (a U+FFFC placeholder with a data object), not formatted text, and
   a rich edit control takes embedded objects from a text service only with
-  an option that is off by default (`SES_CTFALLOWEMBED`, P20). There was
+  an option that is off by default (`SES_CTFALLOWEMBED`, P-writing-over-text). There was
   nothing to put back anyway.
 * `TF_ST_CORRECTION` on `SetText`, which the documentation says keeps
-  "original text properties" (the framework's, P20): the text still took
+  "original text properties" (the framework's, P-writing-over-text): the text still took
   the format of its first character.
 
 **Undo.** The framework gives a text service no way to make an undo step;
@@ -336,8 +336,8 @@ it. What others do, from their sources, **not tried**:
   `TryCancelConvertReverse`). Read this way, Google Japanese Input writes
   the reconverted text when it shows it; what that does to formatting
   nobody has looked at.
-* Microsoft's sample input method (SampleIME, P17) has no reconversion; it
-  writes composition text with no flags, without comparing first (P20).
+* Microsoft's sample input method (SampleIME, P-sampleime) has no reconversion; it
+  writes composition text with no flags, without comparing first (P-writing-over-text).
 * Microsoft IME: unknown. How a person can compare the three in WordPad or
   Word is in [windows-testing.md](windows-testing.md#formatting-after-a-reconversion).
 
