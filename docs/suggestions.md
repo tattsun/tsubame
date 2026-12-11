@@ -513,9 +513,61 @@ The price is that the list appears a moment after the composition: one
 tick of Windows' timer, which is 10 ms at least and about 16 ms at Windows'
 default timer resolution. Under typing faster than the application handles
 keys, it appears when the keys stop. The DLL measures the delay
-(`list_wait`).
+(`list_wait`): 16.6 ms on average in the runs below.
 
-@@MEASURED@@
+**Measured.** The probe timed keys from outside the DLL through main's text
+service (`base`, at 9f493f8) and this one (`this`), alternately on one
+runner (AMD family 25 model 1, CI run 48724425633): twelve runs in the
+order base, this, this, base, three times over, each typing twelve words
+into a rich edit and a plain edit control twice, at one key every 40 ms and
+as bursts ([ci.md](ci.md#key-handling-in-the-windows-text-service) says
+how). In the rich edit control the time is the framework handing the key
+down (`ITfKeystrokeMgr`); in the plain edit control, which takes its keys
+through IMM32, it is from putting the key into the input queue until it has
+been handled. Microseconds, single keys pooled over the six runs of each
+build; "blocks" is `this` minus `base` within each group of four
+neighbouring runs:
+
+| Keys | `base` p50 | p95 | `this` p50 | p95 | blocks, p50 |
+|---|---:|---:|---:|---:|---|
+| rich edit, letters with the list on screen | 2,344 | 4,023 | 1,706 | 2,820 | −527, −516, −780 |
+| rich edit, letters without a list | 1,610 | 2,710 | 1,612 | 2,652 | +22, +14, +9 |
+| rich edit, Enter | 2,318 | 4,023 | 2,339 | 3,832 | +42, −10, −53 |
+| rich edit, letters in a burst | 1,844 | 3,276 | 1,478 | 2,441 | −188, −214, −342 |
+| plain edit, letters with the list on screen | 1,107 | 1,860 | 619 | 980 | −501, −454, −558 |
+| plain edit, letters without a list | 712 | 3,412 | 692 | 3,433 | −12, −12, −6 |
+| plain edit, Enter | 4,859 | 8,315 | 4,945 | 8,584 | −16, +52, −56 |
+| plain edit, letters in a burst | 2,837 | 6,617 | 374 | 2,640 | −2,284, −2,460, −3,404 |
+
+What the numbers show, on that runner:
+
+* A key that shows the list is handled 0.5 to 0.6 ms sooner at the median
+  and about 1 ms sooner at the 95th percentile, in both controls. Every
+  block agrees, and in the plain edit control even the slowest run of
+  `this` is faster than the fastest of `base`. Keys that show the list now
+  take about what keys without one take.
+* Keys without a list and Enter: no difference. The blocks differ by tens
+  of microseconds either way, where the runs of one build spread over 166
+  to 1,941 µs at the median.
+* Bursts gain most in the plain edit control (2.8 ms → 0.4 ms at the
+  median), where `base` moved and repainted the window at every key with
+  nothing painted in between.
+* The work moved; it did not go away. Counting the time the thread was
+  busy until the next key (painting, and now the list's timer), a letter
+  with the list costs 2,984 µs (`base`) against 3,063 µs (`this`) in the
+  rich edit control and 3,262 against 2,760 µs in the plain one, at the
+  median. The timer's own work took 657 µs on average, its edit session
+  included. The list was drawn 6,996 times in `base` and 1,691 times in
+  `this` (773 of them a repaint in place), with 9,954 against 7,518 edit
+  sessions. No key had to draw the list because the timer was late
+  (`lists_late` 0).
+
+What they cannot show: a difference smaller than the spread between runs
+(both builds drifted by about a third from the first runs to the last);
+other processors, displays and applications; the framework's path from a
+real key press to the keystroke manager (in the rich edit control the probe
+calls it directly); and whether anyone can see the list come about 16 ms
+after the text, or feel any of this. No person has typed with it.
 
 ### Quality: is what the user wants in the list?
 

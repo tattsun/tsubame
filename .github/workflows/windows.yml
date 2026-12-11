@@ -480,60 +480,6 @@ jobs:
               fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      # On demand (`compare`): the probe times keys through the text service
-      # of the version to compare with (`base`) and through this one
-      # (`this`), in the order base, this, this, base, three times, each run
-      # a process of its own at medium integrity (docs/ci.md says what the
-      # numbers can and cannot show). The installed DLL is swapped between
-      # runs by renaming (Windows lets a DLL that is loaded somewhere be
-      # renamed, not overwritten); this version's own file, with the access
-      # the installer gave it, is renamed back at the end.
-      - name: Time keys through both versions of the text service, alternately
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare != '' }}
-        shell: powershell
-        run: |
-          $env:PATH = $env:BARE_PATH
-          $dir = "$env:ProgramFiles\tsubame"
-          $dll = "$dir\x64\tsubame_tsf.dll"
-          $kept = "$dir\x64\tsubame_tsf.dll.this"
-          $work = "$PWD\evidence\keys"
-          New-Item -ItemType Directory -Force -Path $work | Out-Null
-          $current = 'this'
-          $n = 0
-          $failed = 0
-          foreach ($round in 1..3) {
-            foreach ($label in 'base', 'this', 'this', 'base') {
-              $n++
-              if ($label -ne $current) {
-                if ($current -eq 'this') {
-                  Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.this'
-                  Copy-Item -LiteralPath "$env:RUNNER_TEMP\compare.dll" -Destination $dll
-                } else {
-                  Rename-Item -LiteralPath $dll -NewName "tsubame_tsf.dll.$n.old"
-                  Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
-                }
-                $current = $label
-              }
-              $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
-              & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label |
-                Out-File -Encoding utf8 -FilePath $out
-              if ($LASTEXITCODE) { Write-Host "run $n ($label) failed"; $failed++ }
-              Select-String -LiteralPath $out -Pattern '^timing: (setup|summary)|^probe: FAILED' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
-            }
-          }
-          if ($current -ne 'this') {
-            Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.last.old'
-            Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
-          }
-          Get-ChildItem -LiteralPath "$dir\x64" -Filter '*.old' | ForEach-Object {
-            Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue
-          }
-          Get-ChildItem -LiteralPath "$dir\x64" | Format-Table Name, Length, LastWriteTime
-          if ($failed) { exit 1 }
-      - name: Key timing, both versions
-        if: ${{ !cancelled() && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
-        run: |
-          python -I scripts/key-timing.py evidence/keys/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics script
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -612,6 +558,72 @@ jobs:
               --rounds 2 --starts 5 --start-limit 1.5 |
             Tee-Object -FilePath evidence\start-up.txt
           if ($LASTEXITCODE) { exit 1 }
+      # On demand (`compare`): the probe times keys through the text service
+      # of the version to compare with (`base`) and through this one
+      # (`this`), in the order base, this, this, base, three times, each run
+      # a process of its own at medium integrity (docs/ci.md says what the
+      # numbers can and cannot show). The installed DLL is swapped between
+      # runs by renaming (Windows lets a DLL that is loaded somewhere be
+      # renamed, not overwritten); this version's own file, with the access
+      # the installer gave it, is renamed back at the end. It comes after the
+      # host's start-up is timed and before a model is installed, and stops
+      # the engine hosts its runs started (an ordinary program's), which
+      # nothing else stops. Run before the start-up step and leaving that
+      # host running, it was followed by start-ups of 1.53 and 1.58 times the
+      # reference on the kind of runner where they measure 1.18 to 1.19.
+      - name: Time keys through both versions of the text service, alternately
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare != '' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          $dll = "$dir\x64\tsubame_tsf.dll"
+          $kept = "$dir\x64\tsubame_tsf.dll.this"
+          $work = "$PWD\evidence\keys"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $current = 'this'
+          $n = 0
+          $failed = 0
+          $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+          foreach ($round in 1..3) {
+            foreach ($label in 'base', 'this', 'this', 'base') {
+              $n++
+              if ($label -ne $current) {
+                if ($current -eq 'this') {
+                  Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.this'
+                  Copy-Item -LiteralPath "$env:RUNNER_TEMP\compare.dll" -Destination $dll
+                } else {
+                  Rename-Item -LiteralPath $dll -NewName "tsubame_tsf.dll.$n.old"
+                  Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
+                }
+                $current = $label
+              }
+              $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
+              & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label |
+                Out-File -Encoding utf8 -FilePath $out
+              if ($LASTEXITCODE) { Write-Host "run $n ($label) failed"; $failed++ }
+              Select-String -LiteralPath $out -Pattern '^timing: (setup|summary)|^probe: FAILED' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
+            }
+          }
+          if ($current -ne 'this') {
+            Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.last.old'
+            Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
+          }
+          Get-ChildItem -LiteralPath "$dir\x64" -Filter '*.old' | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+          }
+          Get-ChildItem -LiteralPath "$dir\x64" | Format-Table Name, Length, LastWriteTime
+          $started = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | Where-Object { $hosts -notcontains $_.Id })
+          foreach ($process in $started) {
+            Write-Host "stopping the engine host the runs started: pid $($process.Id)"
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            $process.WaitForExit(10000) | Out-Null
+          }
+          if ($failed) { exit 1 }
+      - name: Key timing, both versions
+        if: ${{ !cancelled() && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
+        run: |
+          python -I scripts/key-timing.py evidence/keys/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       # The neural lane as installed: no model at first (checked above), then
       # the model fetched by the script a tester runs, then typing through
       # the installed host, which starts the installed inference program
