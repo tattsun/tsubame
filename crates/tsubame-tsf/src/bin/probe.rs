@@ -4766,17 +4766,18 @@ mod probe {
             self.focus(control);
         }
 
-        /// A program from somebody else: Microsoft Edge with one text box
-        /// on a page. The DLL is loaded into the browser, where the probe
-        /// cannot ask it anything; what arrives in the text box is all
-        /// there is to see (the page puts it into the window's title).
-        /// A machine without the browser, or one where its window does
-        /// not come up, is noted; once the page takes plain letters, the
-        /// conversion must arrive.
-        fn browser(&mut self) {
-            const NAME: &str = "browser/edge";
+        /// EXPERIMENT (TSU-55, not for merging): Microsoft Edge typed into
+        /// six times, each with a host of the probe's own that logs its
+        /// connections, rounds 4 to 6 with four threads keeping the
+        /// processors busy. Everything is a note.
+        fn browser(&mut self, control: HWND) {
+            const NAME: &str = "edge-experiment";
             let Some(edge) = edge() else {
                 self.note(NAME, "Microsoft Edge is not installed here".into());
+                return;
+            };
+            let Some(host) = self.host.clone() else {
+                self.note(NAME, "skipped: no --host given".into());
                 return;
             };
             if let Err(error) = select_tsubame_for(TF_IPPMF_FORSESSION) {
@@ -4786,11 +4787,147 @@ mod probe {
                 );
                 return;
             }
-            let profile =
-                std::env::temp_dir().join(format!("tsubame-probe-edge-{}", std::process::id()));
+            let mut converted = 0;
+            for round in 1..=6 {
+                if self.edge_round(&edge, &host, round, round > 3) {
+                    converted += 1;
+                }
+            }
+            self.note(
+                &format!("{NAME}/summary"),
+                format!("rounds in which Enter committed 日本語 at once: {converted} of 6"),
+            );
+            if let Err(error) = select_tsubame() {
+                self.note(
+                    NAME,
+                    format!("tsubame could not be selected again: {error}"),
+                );
+            }
+            take_foreground(self.frame);
+            // Back to a host as the text service starts it, as `updates`
+            // does.
+            kill_host();
+            pump(Duration::from_millis(300));
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("a");
+            let until = Instant::now() + Duration::from_secs(60);
+            let mut back = false;
+            while Instant::now() < until {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(250));
+                if self.host_status() == Some(true) && self.engine_ready() {
+                    back = true;
+                    break;
+                }
+            }
+            self.clear(control);
+            self.note(NAME, format!("an ordinary host again: {back}"));
+        }
+
+        fn edge_round(
+            &mut self,
+            edge: &std::path::Path,
+            host: &std::path::Path,
+            round: usize,
+            load: bool,
+        ) -> bool {
+            use std::io::Read as _;
+            use std::sync::Mutex;
+            let name = format!(
+                "edge-experiment/round-{round}{}",
+                if load { "-loaded" } else { "" }
+            );
+            let log_path = std::env::temp_dir().join(format!(
+                "tsubame-edge-host-{}-{round}.log",
+                std::process::id()
+            ));
+            let (killed, _) = kill_host();
+            pump(Duration::from_millis(300));
+            let mut arguments: Vec<OsString> = vec![
+                "serve".into(),
+                "--dict".into(),
+                host.with_file_name("tsubame.dic").into_os_string(),
+            ];
+            arguments.extend(Endpoint::new().host_args());
+            let spawned = std::fs::File::create(&log_path).and_then(|file| {
+                let mut command = std::process::Command::new(host);
+                command
+                    .args(&arguments)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(file);
+                if let Some(dir) = host.parent() {
+                    command.current_dir(dir);
+                }
+                command.spawn()
+            });
+            let up = spawned.is_ok()
+                && wait_for(Duration::from_secs(60), || {
+                    pump(Duration::from_millis(100));
+                    self.host_status() == Some(true)
+                });
+            if !up {
+                self.note(
+                    &name,
+                    format!(
+                        "no logging host: killed {killed}, spawned {}",
+                        spawned.is_ok()
+                    ),
+                );
+                return false;
+            }
+            let t0 = Instant::now();
+            let stop = Arc::new(AtomicBool::new(false));
+            let lines: Arc<Mutex<Vec<(u128, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let tail = {
+                let (stop, lines, path) = (stop.clone(), lines.clone(), log_path.clone());
+                std::thread::spawn(move || {
+                    let mut read = 0usize;
+                    let mut pending = String::new();
+                    loop {
+                        let done = stop.load(Ordering::Relaxed);
+                        if let Ok(mut file) = std::fs::File::open(&path) {
+                            let mut text = String::new();
+                            if file.read_to_string(&mut text).is_ok() && text.len() > read {
+                                pending.push_str(&text[read..]);
+                                read = text.len();
+                                while let Some(end) = pending.find('\n') {
+                                    let line: String = pending.drain(..=end).collect();
+                                    lines.lock().unwrap().push((
+                                        t0.elapsed().as_millis(),
+                                        line.trim_end().replace("tsubame-host: ", ""),
+                                    ));
+                                }
+                            }
+                        }
+                        if done {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                })
+            };
+            let spinners: Vec<_> = (0..if load { 4 } else { 0 })
+                .map(|_| {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || {
+                        let mut x = 0u64;
+                        while !stop.load(Ordering::Relaxed) {
+                            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                            std::hint::black_box(x);
+                        }
+                    })
+                })
+                .collect();
+            let mut events: Vec<(u128, String)> = Vec::new();
+            let mut mark = |what: &str| events.push((t0.elapsed().as_millis(), what.to_string()));
+            let profile = std::env::temp_dir()
+                .join(format!("tsubame-probe-edge-{}-{round}", std::process::id()));
             let page = "data:text/html,<title>ready</title><textarea autofocus \
                         oninput=document.title=this.value></textarea>";
-            let started = std::process::Command::new(&edge)
+            let started = std::process::Command::new(edge)
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .args([
                     "--no-first-run",
@@ -4806,82 +4943,112 @@ mod probe {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
-            let Ok(mut child) = started else {
-                self.note(NAME, "Microsoft Edge could not be started".into());
-                let _ = select_tsubame();
-                return;
-            };
-            let mut window = None;
-            wait_for(Duration::from_secs(30), || {
-                window = find_window("Chrome_WidgetWin_1", "ready");
-                window.is_some()
-            });
-            match window {
-                None => self.note(NAME, "its window did not appear within 30 s".into()),
-                Some(window) => {
+            mark("edge started");
+            let mut outcome = String::from("Edge could not be started");
+            let mut at_once = false;
+            if let Ok(mut child) = started {
+                outcome = format!("edge pid {}", child.id());
+                let mut window = None;
+                wait_for(Duration::from_secs(30), || {
+                    window = find_window("Chrome_WidgetWin_1", "ready");
+                    window.is_some()
+                });
+                if let Some(window) = window {
+                    mark("window");
                     let foreground = take_foreground(window);
                     pump(Duration::from_millis(500));
-                    // Direct input first: the page works and the keys
-                    // arrive.
+                    mark("typing ab");
                     type_text("ab");
                     let direct =
                         wait_for(Duration::from_secs(5), || text_of(window).starts_with("ab"));
-                    let first = text_of(window);
-                    // Japanese input on, a word, converted and committed.
+                    mark("ab seen (or 5 s)");
                     press(VK_KANJI);
+                    mark("kanji pressed");
                     type_text("nihongo");
                     press(VK_SPACE);
                     press(VK_RETURN);
-                    let converted = wait_for(Duration::from_secs(5), || {
+                    mark("enter pressed");
+                    at_once = wait_for(Duration::from_secs(5), || {
                         text_of(window).starts_with("ab日本語")
                     });
-                    let second = text_of(window);
-                    // The title has the browser's name after the page's.
-                    let shown = |title: &str| {
-                        let text: String = title.chars().take(12).collect();
-                        code_points(&text)
-                    };
+                    mark("result");
+                    let first = text_of(window);
+                    let shown =
+                        |title: &str| code_points(&title.chars().take(16).collect::<String>());
+                    outcome += &format!(
+                        "; foreground {foreground}; letters {direct}; converted at once \
+                         {at_once} (title {})",
+                        shown(&first)
+                    );
+                    if !at_once {
+                        pump(Duration::from_secs(3));
+                        mark("again, no toggle");
+                        type_text("nihongo");
+                        press(VK_SPACE);
+                        press(VK_RETURN);
+                        let again = wait_for(Duration::from_secs(5), || {
+                            text_of(window).contains("日本語")
+                        });
+                        mark("again result");
+                        outcome += &format!(
+                            "; 3 s later without 半角/全角: {again} (title {})",
+                            shown(&text_of(window))
+                        );
+                        if !again {
+                            press(VK_KANJI);
+                            pump(Duration::from_secs(1));
+                            mark("again after toggle");
+                            type_text("nihongo");
+                            press(VK_SPACE);
+                            press(VK_RETURN);
+                            let toggled = wait_for(Duration::from_secs(5), || {
+                                text_of(window).contains("日本語")
+                            });
+                            mark("toggle result");
+                            outcome += &format!(
+                                "; after 半角/全角 again: {toggled} (title {})",
+                                shown(&text_of(window))
+                            );
+                        }
+                    }
                     // SAFETY: a message with no pointers to a window of
                     // another program.
                     unsafe {
                         PostMessageW(window, WM_CLOSE, 0, 0);
                     }
-                    let outcome = format!(
-                        "in the foreground: {foreground}; plain letters arrived: {direct} (title \
-                         starts {}); after 半角/全角, `nihongo`, Space, Enter the page has \
-                         日本語: {converted} (title starts {})",
-                        shown(&first),
-                        shown(&second)
-                    );
-                    if direct {
-                        self.check(NAME, converted, outcome);
-                    } else {
-                        // The page never had the keyboard: nothing was
-                        // learned about the text service.
-                        self.note(NAME, outcome);
-                    }
+                } else {
+                    outcome += "; its window did not appear within 30 s";
                 }
-            }
-            pump(Duration::from_millis(500));
-            succeeds(
-                "taskkill",
-                std::process::Command::new("taskkill").args([
-                    "/F",
-                    "/T",
-                    "/PID",
-                    &child.id().to_string(),
-                ]),
-            );
-            let _ = child.wait();
-            let _ = std::fs::remove_dir_all(&profile);
-            // Back to this process alone, and to its window.
-            if let Err(error) = select_tsubame() {
-                self.note(
-                    NAME,
-                    format!("tsubame could not be selected again: {error}"),
+                pump(Duration::from_millis(500));
+                succeeds(
+                    "taskkill",
+                    std::process::Command::new("taskkill").args([
+                        "/F",
+                        "/T",
+                        "/PID",
+                        &child.id().to_string(),
+                    ]),
                 );
+                let _ = child.wait();
             }
-            take_foreground(self.frame);
+            stop.store(true, Ordering::Relaxed);
+            for spinner in spinners {
+                let _ = spinner.join();
+            }
+            let _ = tail.join();
+            let _ = std::fs::remove_dir_all(&profile);
+            let mut timeline: Vec<(u128, String)> = events;
+            timeline.extend(lines.lock().unwrap().iter().cloned());
+            timeline.sort_by_key(|(at, _)| *at);
+            let timeline: Vec<String> = timeline
+                .iter()
+                .map(|(at, what)| format!("+{at} {what}"))
+                .collect();
+            self.note(
+                &name,
+                format!("{outcome}; timeline: {}", timeline.join(" | ")),
+            );
+            at_once
         }
 
         /// The focus goes elsewhere in the middle of a composition: what
@@ -6706,7 +6873,7 @@ mod probe {
         probe.updates("richedit", rich);
         if expect_medium {
             // Once is enough, and as an ordinary program.
-            probe.browser();
+            probe.browser(rich);
         }
         probe.restore_live(live_was);
         finish(probe)
