@@ -86,20 +86,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_SUPPORTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
-    WAIT_OBJECT_0,
+    ERROR_NOT_SUPPORTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, FreeSid, GetLengthSid,
-    GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TokenCapabilities, TokenIntegrityLevel, TokenIsAppContainer, TokenPrimary, TokenRestrictedSids,
-    TokenSecurityAttributes,
+    FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TokenCapabilities, TokenIntegrityLevel,
+    TokenIsAppContainer, TokenSecurityAttributes,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -119,11 +114,10 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
-    GetPriorityClass, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
-    OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetCurrentProcessId, GetPriorityClass, GetProcessMitigationPolicy,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
@@ -137,16 +131,11 @@ use super::{Inherited, LockdownError, Unconfinable, restriction};
 use crate::transport::Connection;
 use crate::transport::windows::{command_line, last_error, owned, private_pipe_pair, wide};
 
-/// `SE_GROUP_INTEGRITY`.
-const GROUP_INTEGRITY: u32 = 0x20;
-/// The low integrity level, and the first level that is not low.
-const LOW_INTEGRITY: &str = "S-1-16-4096";
+/// The first integrity level that is not low.
 const RID_MEDIUM: u32 = 0x2000;
-/// BUILTIN\Administrators.
-const ADMINISTRATORS: &str = "S-1-5-32-544";
-/// BUILTIN\Users, Everyone and RESTRICTED: the restricting SIDs of the
-/// restricted token (an experiment only, below).
-const RESTRICTING: [&str; 3] = ["S-1-5-32-545", "S-1-1-0", "S-1-5-12"];
+/// The security attribute (claim) that marks the token of a less
+/// privileged AppContainer.
+const LESS_PRIVILEGED_CLAIM: &str = "WIN://NOALLAPPPKG";
 
 /// The start of the name of every worker's AppContainer profile; the
 /// host's process id and a count follow. The uninstaller removes the
@@ -194,66 +183,9 @@ const MITIGATIONS: u64 = mitigation::HEAP_TERMINATE
     | mitigation::IMAGE_LOAD_NO_LOW_LABEL
     | mitigation::IMAGE_LOAD_PREFER_SYSTEM32;
 
-/// TEMPORARY (TSU-31, CI rounds): how a worker is confined, so that the
-/// tests can try variants on the Windows runner. Removed once the variants
-/// are settled; production code only ever uses the default.
-#[doc(hidden)]
-#[derive(Debug, Clone)]
-pub struct Confinement {
-    /// Start it with the restricted token (as before TSU-31), in the
-    /// AppContainer.
-    pub restricted_token: bool,
-    /// A less privileged AppContainer (`ALL APPLICATION PACKAGES` does not
-    /// count for it).
-    pub lpac: bool,
-    /// Keep the profile until the worker has ended, instead of deleting it
-    /// before the worker runs.
-    pub keep_profile: bool,
-    /// Bits of [`mitigation`].
-    pub mitigations: u64,
-    /// The child-process policy.
-    pub no_children: bool,
-    /// The names of the variables of the host's environment the worker
-    /// gets; `None`: all of them.
-    pub environment: Option<Vec<&'static str>>,
-}
-
-impl Default for Confinement {
-    fn default() -> Self {
-        Confinement {
-            restricted_token: false,
-            lpac: true,
-            keep_profile: false,
-            mitigations: MITIGATIONS,
-            no_children: true,
-            environment: Some(ENVIRONMENT.to_vec()),
-        }
-    }
-}
-
-/// A SID in memory that the system allocated, and how to give it back.
-struct Sid {
-    sid: PSID,
-    /// `true`: from `AllocateAndInitializeSid`, freed with `FreeSid`;
-    /// otherwise from `ConvertStringSidToSidW`, freed with `LocalFree`.
-    allocated: bool,
-}
-
-impl Sid {
-    fn parse(text: &str) -> io::Result<Sid> {
-        let text = wide(text);
-        let mut sid: PSID = ptr::null_mut();
-        // SAFETY: `text` is NUL-terminated; `sid` is a valid place for the
-        // result, which is freed in `drop`.
-        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut sid) } == 0 {
-            return Err(last_error());
-        }
-        Ok(Sid {
-            sid,
-            allocated: false,
-        })
-    }
-}
+/// A SID that `CreateAppContainerProfile` allocated, freed with `FreeSid`
+/// as its documentation asks.
+struct Sid(PSID);
 
 // SAFETY: a SID is plain memory that this object alone owns and frees, and
 // the functions that read or free it may be called on any thread.
@@ -261,16 +193,9 @@ unsafe impl Send for Sid {}
 
 impl Drop for Sid {
     fn drop(&mut self) {
-        // SAFETY: the pointer came from the function that `allocated` names
-        // and is freed exactly once, the way that function's documentation
-        // asks.
-        unsafe {
-            if self.allocated {
-                FreeSid(self.sid);
-            } else {
-                LocalFree(self.sid);
-            }
-        }
+        // SAFETY: the pointer came from CreateAppContainerProfile and is
+        // freed exactly once.
+        unsafe { FreeSid(self.0) };
     }
 }
 
@@ -323,10 +248,7 @@ impl Profile {
             if hr >= 0 {
                 return Ok(Profile {
                     name,
-                    sid: Sid {
-                        sid,
-                        allocated: true,
-                    },
+                    sid: Sid(sid),
                     registered: true,
                 });
             }
@@ -367,103 +289,6 @@ impl Drop for Profile {
         // where it matters and is acted on.
         let _ = self.delete();
     }
-}
-
-/// The restricted token workers had before TSU-31 (experiments only).
-fn restricted_token() -> io::Result<OwnedHandle> {
-    let mut own: HANDLE = ptr::null_mut();
-    // SAFETY: GetCurrentProcess returns a pseudo handle that is always
-    // valid; `own` is a valid place for the result.
-    let ok = unsafe {
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-            &raw mut own,
-        )
-    };
-    if ok == 0 {
-        return Err(last_error());
-    }
-    let own = owned(own);
-
-    let administrators = Sid::parse(ADMINISTRATORS)?;
-    let deny = [SID_AND_ATTRIBUTES {
-        Sid: administrators.sid,
-        Attributes: 0,
-    }];
-    let restricting: Vec<Sid> = RESTRICTING
-        .iter()
-        .map(|sid| Sid::parse(sid))
-        .collect::<io::Result<_>>()?;
-    let restrict: Vec<SID_AND_ATTRIBUTES> = restricting
-        .iter()
-        .map(|sid| SID_AND_ATTRIBUTES {
-            Sid: sid.sid,
-            Attributes: 0,
-        })
-        .collect();
-    let mut restricted: HANDLE = ptr::null_mut();
-    // SAFETY: `own` is a live token opened with TOKEN_DUPLICATE; the two
-    // arrays hold valid SIDs that outlive the call and their lengths are
-    // the counts passed; `restricted` is a valid place for the result.
-    let ok = unsafe {
-        CreateRestrictedToken(
-            own.as_raw_handle(),
-            DISABLE_MAX_PRIVILEGE,
-            deny.len() as u32,
-            deny.as_ptr(),
-            0,
-            ptr::null(),
-            restrict.len() as u32,
-            restrict.as_ptr(),
-            &raw mut restricted,
-        )
-    };
-    if ok == 0 {
-        return Err(last_error());
-    }
-    let restricted = owned(restricted);
-
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: `restricted` is a live token; a null attribute pointer is
-    // documented as valid; `token` is a valid place for the result.
-    let ok = unsafe {
-        DuplicateTokenEx(
-            restricted.as_raw_handle(),
-            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-            ptr::null(),
-            SecurityImpersonation,
-            TokenPrimary,
-            &raw mut token,
-        )
-    };
-    if ok == 0 {
-        return Err(last_error());
-    }
-    let token = owned(token);
-
-    let low = Sid::parse(LOW_INTEGRITY)?;
-    let label = TOKEN_MANDATORY_LABEL {
-        Label: SID_AND_ATTRIBUTES {
-            Sid: low.sid,
-            Attributes: GROUP_INTEGRITY,
-        },
-    };
-    // SAFETY: `token` is a live token opened with TOKEN_ADJUST_DEFAULT;
-    // `label` is a valid structure whose SID outlives the call; the length
-    // is the structure's plus the SID's, as the API asks.
-    let ok = unsafe {
-        SetTokenInformation(
-            token.as_raw_handle(),
-            TokenIntegrityLevel,
-            (&raw const label).cast(),
-            std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(low.sid),
-        )
-    };
-    if ok == 0 {
-        return Err(last_error());
-    }
-    Ok(token)
 }
 
 /// A job that holds one process, which dies with the job and can touch
@@ -583,25 +408,18 @@ struct Attributes {
 
 impl Attributes {
     /// `sid`: the AppContainer's SID; it must outlive this object.
-    fn new(
-        handles: &[HANDLE],
-        sid: &Sid,
-        confinement: &Confinement,
-    ) -> Result<Attributes, AttributeError> {
+    fn new(handles: &[HANDLE], sid: &Sid) -> Result<Attributes, AttributeError> {
         let handles: Box<[HANDLE]> = handles.into();
         let capabilities = Box::new(SECURITY_CAPABILITIES {
-            AppContainerSid: sid.sid,
+            AppContainerSid: sid.0,
             Capabilities: ptr::null_mut(),
             CapabilityCount: 0,
             Reserved: 0,
         });
-        let mitigations = Box::new(confinement.mitigations);
+        let mitigations = Box::new(MITIGATIONS);
         let children = Box::new(PROCESS_CREATION_CHILD_PROCESS_RESTRICTED);
         let lpac = Box::new(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT);
-        let count = 2
-            + u32::from(confinement.mitigations != 0)
-            + u32::from(confinement.no_children)
-            + u32::from(confinement.lpac);
+        let count = 5;
 
         let mut size = 0usize;
         // SAFETY: a null list with a valid `size` is the documented way to
@@ -628,7 +446,7 @@ impl Attributes {
         };
         let list = attributes.as_ptr();
         // (attribute, value, length, whether it confines the worker)
-        let mut wanted: Vec<(u32, *const c_void, usize, bool)> = vec![
+        let wanted: [(u32, *const c_void, usize, bool); 5] = [
             (
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                 attributes._handles.as_ptr().cast(),
@@ -641,31 +459,25 @@ impl Attributes {
                 std::mem::size_of::<SECURITY_CAPABILITIES>(),
                 true,
             ),
-        ];
-        if confinement.lpac {
-            wanted.push((
+            (
                 PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
                 (&raw const *attributes._lpac).cast(),
                 std::mem::size_of::<u32>(),
                 true,
-            ));
-        }
-        if confinement.mitigations != 0 {
-            wanted.push((
+            ),
+            (
                 PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
                 (&raw const *attributes._mitigations).cast(),
                 std::mem::size_of::<u64>(),
                 true,
-            ));
-        }
-        if confinement.no_children {
-            wanted.push((
+            ),
+            (
                 PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
                 (&raw const *attributes._children).cast(),
                 std::mem::size_of::<u32>(),
                 true,
-            ));
-        }
+            ),
+        ];
         for (attribute, value, length, confines) in wanted {
             // SAFETY: `list` was initialised above with room for `count`
             // attributes, which is how many are added. Each value is of the
@@ -730,10 +542,11 @@ enum AttributeError {
 /// of the user's.
 pub(super) const ENVIRONMENT: [&str; 4] = ["SystemRoot", "SystemDrive", "windir", "LOCALAPPDATA"];
 
-/// The environment block of a worker, with the variables named.
-fn environment(names: &[&str]) -> Vec<u16> {
+/// The environment block of a worker: the variables of [`ENVIRONMENT`] that
+/// the host has.
+fn environment() -> Vec<u16> {
     let mut block = Vec::new();
-    for &name in names {
+    for name in ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
             block.extend(name.encode_utf16());
             block.push(b'=' as u16);
@@ -765,9 +578,6 @@ pub(super) struct Worker {
     /// Closing it kills the process; kept for as long as the worker.
     _job: OwnedHandle,
     pid: u32,
-    /// TEMPORARY (TSU-31 experiments): a profile kept until the worker is
-    /// dropped.
-    _profile: Option<Profile>,
 }
 
 impl Worker {
@@ -775,21 +585,14 @@ impl Worker {
         program: &Path,
         args: &[OsString],
         file: Option<File>,
-        confinement: &Confinement,
     ) -> io::Result<(Worker, Connection)> {
         let mut profile = Profile::register()?;
         let (ours, theirs) = private_pipe_pair()?;
         let file = inheritable_file(file.as_ref())?;
-        let token = if confinement.restricted_token {
-            Some(restricted_token()?)
-        } else {
-            None
-        };
         let job = job()?;
         let mut attributes = Attributes::new(
             &[theirs.as_raw_handle(), file.as_raw_handle()],
             &profile.sid,
-            confinement,
         )
         .map_err(|error| match error {
             AttributeError::Confinement(cause) => unconfinable(
@@ -801,10 +604,7 @@ impl Worker {
 
         let mut line = command_line(program, args)?;
         let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
-        let environment = confinement.environment.as_deref().map(environment);
-        let environment_ptr: *const c_void = environment
-            .as_ref()
-            .map_or(ptr::null(), |block| block.as_ptr().cast());
+        let environment = environment();
         // Somewhere every process may be, and not the host's directory.
         let directory: Option<Vec<u16>> = std::env::var_os("SystemRoot").map(|root| {
             Path::new(&root)
@@ -844,41 +644,24 @@ impl Worker {
             | BELOW_NORMAL_PRIORITY_CLASS;
         // SAFETY: every string is NUL-terminated and outlives the call; the
         // command line is a mutable buffer as the API requires; the
-        // environment block, where one is passed (null: this process's), is
-        // UTF-16 and doubly NUL-terminated, as the flag says. `startup` is an extended structure, as its `cb` and the flag
+        // environment block is UTF-16 and doubly NUL-terminated, as the flag
+        // says. `startup` is an extended structure, as its `cb` and the flag
         // say, and its attribute list is alive, as is every value it points
         // to. Handles are inherited, but only the two in the list. The
         // program is named by its full path, so nothing is searched for.
-        // A token, where one is passed, is a primary token made from this
-        // process's own, which needs no privilege to assign.
         let ok = unsafe {
-            match &token {
-                None => CreateProcessW(
-                    application.as_ptr(),
-                    line.as_mut_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    1,
-                    flags,
-                    environment_ptr,
-                    directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
-                    (&raw const startup).cast(),
-                    &raw mut info,
-                ),
-                Some(token) => CreateProcessAsUserW(
-                    token.as_raw_handle(),
-                    application.as_ptr(),
-                    line.as_mut_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    1,
-                    flags,
-                    environment_ptr,
-                    directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
-                    (&raw const startup).cast(),
-                    &raw mut info,
-                ),
-            }
+            CreateProcessW(
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                flags,
+                environment.as_ptr().cast(),
+                directory.as_ref().map_or(ptr::null(), |dir| dir.as_ptr()),
+                (&raw const startup).cast(),
+                &raw mut info,
+            )
         };
         if ok == 0 {
             let error = last_error();
@@ -905,20 +688,15 @@ impl Worker {
         // now. Deleted before the worker runs anything, it leaves the worker
         // no folder or registry key of its own to write to; a worker that
         // would have one is not started.
-        let kept = if confinement.keep_profile {
-            Some(profile)
-        } else {
-            if let Err(error) = profile.delete() {
-                // SAFETY: `process` is a live process handle with the right
-                // to terminate; the process has run nothing yet.
-                unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-                return Err(unconfinable(
-                    "the AppContainer profile could not be deleted before the worker ran",
-                    error,
-                ));
-            }
-            None
-        };
+        if let Err(error) = profile.delete() {
+            // SAFETY: `process` is a live process handle with the right to
+            // terminate; the process has run nothing yet.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+            return Err(unconfinable(
+                "the AppContainer profile could not be deleted before the worker ran",
+                error,
+            ));
+        }
         // Into the job before it runs anything, or not at all.
         // SAFETY: both are live handles this function owns; the process was
         // created suspended and has run nothing yet.
@@ -944,7 +722,6 @@ impl Worker {
                 process,
                 _job: job,
                 pid: info.dwProcessId,
-                _profile: kept,
             },
             channel,
         ))
@@ -963,15 +740,6 @@ impl Worker {
     pub(super) fn has_exited(&mut self) -> bool {
         // SAFETY: a live process handle; a zero timeout does not wait.
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
-    }
-
-    /// TEMPORARY (TSU-31 experiments): the exit code, once it has ended.
-    pub(super) fn exit_code(&mut self) -> Option<u32> {
-        let mut code = 0u32;
-        // SAFETY: a live process handle; `code` is a valid place for the
-        // result.
-        let ok = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code) };
-        (ok != 0 && code != STILL_ACTIVE as u32).then_some(code)
     }
 
     pub(super) fn reap(&mut self) {
@@ -1065,11 +833,16 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
         Some(_) => return Err(LockdownError("the AppContainer has capabilities")),
         None => return Err(LockdownError("the token's capabilities cannot be read")),
     }
+    if !claims().is_some_and(|claims| claims.iter().any(|claim| claim == LESS_PRIVILEGED_CLAIM)) {
+        return Err(LockdownError(
+            "the AppContainer is not a less privileged one",
+        ));
+    }
     if !integrity_rid().is_some_and(|rid| rid < RID_MEDIUM) {
         return Err(LockdownError("the process is not at low integrity"));
     }
     // (policy, the flags that must be set, what is missing otherwise)
-    let policies: [(PROCESS_MITIGATION_POLICY, u32, &str); 5] = [
+    let policies: [(PROCESS_MITIGATION_POLICY, u32, &str); 7] = [
         (
             ProcessSystemCallDisablePolicy,
             1,
@@ -1092,8 +865,19 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
         ),
         (
             ProcessImageLoadPolicy,
-            0b11,
+            0b111,
             "images from remote or low-integrity files may be loaded",
+        ),
+        (
+            ProcessSignaturePolicy,
+            1,
+            "images that Microsoft did not sign may be loaded",
+        ),
+        // Raise an exception on a handle that is not valid, permanently.
+        (
+            ProcessStrictHandleCheckPolicy,
+            0b11,
+            "handles are not checked strictly",
         ),
     ];
     for (policy, required, missing) in policies {
@@ -1133,36 +917,11 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
     Ok(bits)
 }
 
-/// TEMPORARY (TSU-31 experiments): what this process's token and policies
-/// are, as text, for the probe to report.
-pub(super) fn describe() -> String {
-    let app_container = token_information(TokenIsAppContainer).map(|b| b[0] as u32);
-    let capabilities = token_information(TokenCapabilities).map(|b| b[0] as u32);
-    let restricted = token_information(TokenRestrictedSids).map(|b| b[0] as u32);
-    let policies = [
-        ("win32k", ProcessSystemCallDisablePolicy),
-        ("dynamic-code", ProcessDynamicCodePolicy),
-        ("children", ProcessChildProcessPolicy),
-        ("extension-points", ProcessExtensionPointDisablePolicy),
-        ("image-load", ProcessImageLoadPolicy),
-        ("strict-handles", ProcessStrictHandleCheckPolicy),
-        ("signature", ProcessSignaturePolicy),
-    ]
-    .iter()
-    .map(|(name, policy)| format!("{name}:{:?}", mitigation_flags(*policy)))
-    .collect::<Vec<_>>()
-    .join(",");
-    format!(
-        "appcontainer:{app_container:?},capabilities:{capabilities:?},restricting:{restricted:?},integrity:{:?},{policies},claims:{:?}",
-        integrity_rid(),
-        claim_names()
-    )
-}
-
-/// TEMPORARY (TSU-31 experiments): the names of this token's security
-/// attributes (a less privileged AppContainer is marked by one). The query
-/// returns the kernel's form of them, whose names are counted strings.
-fn claim_names() -> Option<Vec<String>> {
+/// The names of this process's token's security attributes (claims); a less
+/// privileged AppContainer is marked by one. The query returns the kernel's
+/// form of them (`TOKEN_SECURITY_ATTRIBUTES_INFORMATION`, which
+/// `windows-sys` does not carry), whose names are counted strings.
+fn claims() -> Option<Vec<String>> {
     #[repr(C)]
     struct CountedString {
         length: u16,

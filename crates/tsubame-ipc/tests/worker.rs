@@ -26,8 +26,7 @@
 //! Probe arguments: `<mode> <readable file> <writable directory> <tcp
 //! port> <world-readable file> <udp port> <pipe name>`. Modes: `locked` (the normal
 //! sequence), `open` (no lockdown), `stall` (locked, then sleeps), `none`
-//! (exits at once), `experiment` (the lockdown's verdict is reported, and
-//! the probes run whatever it was). The report is lines of `name=value`,
+//! (exits at once). The report is lines of `name=value`,
 //! ended by `end=`; after it the probe echoes what it is sent until the
 //! pipe closes.
 
@@ -75,8 +74,6 @@ fn main() {
             "an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given",
             ordinary::an_ordinary_program_starts_a_worker_that_has_only_what_it_was_given,
         ),
-        #[cfg(windows)]
-        ("experiments", experiments::run),
         (
             "a_killed_worker_is_noticed_at_once",
             a_killed_worker_is_noticed_at_once,
@@ -134,7 +131,6 @@ fn probe(args: &[String]) {
     if mode != "open" {
         match worker::lockdown() {
             Ok(bits) => say(channel, "restrictions", &format!("{bits:#x}")),
-            Err(error) if mode == "experiment" => say(channel, "lockdown", error.0),
             Err(error) => {
                 say(channel, "lockdown", error.0);
                 say(channel, "end", "");
@@ -142,9 +138,6 @@ fn probe(args: &[String]) {
             }
         }
     }
-    // TEMPORARY (TSU-31 CI rounds): what the token is, in every report.
-    #[cfg(windows)]
-    say(channel, "token", &worker::describe());
     if mode == "stall" {
         say(channel, "end", "");
         loop {
@@ -204,32 +197,6 @@ fn probe(args: &[String]) {
                 Path::new(directory).join("written-by-worker"),
                 b"x",
             )),
-        );
-        say(
-            channel,
-            "tcp-connect",
-            &outcome(std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                Duration::from_secs(2),
-            )),
-        );
-        say(
-            channel,
-            "tcp-listen",
-            &outcome(TcpListener::bind(("127.0.0.1", 0))),
-        );
-        say(
-            channel,
-            "udp-socket",
-            &outcome(UdpSocket::bind(("127.0.0.1", 0))),
-        );
-        say(
-            channel,
-            "udp-send",
-            &outcome(
-                UdpSocket::bind(("127.0.0.1", 0))
-                    .and_then(|socket| socket.send_to(b"worker", ("127.0.0.1", udp_port))),
-            ),
         );
         let program = std::env::current_exe().unwrap_or_default();
         // Without `--probe`, the child would run the tests; it never gets
@@ -311,23 +278,9 @@ fn probe(args: &[String]) {
             "environment",
             &std::env::vars_os().count().to_string(),
         );
-        // TEMPORARY (TSU-31 CI rounds): which variables, and whether Windows
-        // pointed the temporary directory into the AppContainer's profile.
-        #[cfg(windows)]
-        {
-            let mut names: Vec<String> = std::env::vars_os()
-                .map(|(name, _)| name.to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            say(channel, "environment-names", &names.join(","));
-            say(
-                channel,
-                "temp-in-packages",
-                &std::env::var_os("TEMP")
-                    .is_some_and(|temp| temp.to_string_lossy().contains("\\Packages\\"))
-                    .to_string(),
-            );
-        }
+        // Last, because on Windows the first attempt is where a confined
+        // process can fail in ways that end more than the attempt.
+        network(channel, port, udp_port);
     }
     say(channel, "end", "");
     let mut buffer = [0u8; 256];
@@ -339,6 +292,81 @@ fn probe(args: &[String]) {
                     return;
                 }
             }
+        }
+    }
+}
+
+/// Runs one attempt on a thread of its own, so that a panic inside the
+/// standard library (which panics when Windows will not start its
+/// sockets library) is reported as a denial rather than ending the probe.
+fn guarded(attempt: impl FnOnce() -> String + Send + 'static) -> String {
+    match std::thread::spawn(attempt).join() {
+        Ok(outcome) => outcome,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("?");
+            format!("denied:Panic({})", message.replace('\n', " "))
+        }
+    }
+}
+
+/// The network, loopback included: connecting, listening, datagrams.
+fn network(channel: &Connection, port: u16, udp_port: u16) {
+    #[cfg(windows)]
+    say(channel, "winsock", &winsock::start());
+    say(
+        channel,
+        "tcp-connect",
+        &guarded(move || {
+            outcome(std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                Duration::from_secs(2),
+            ))
+        }),
+    );
+    say(
+        channel,
+        "tcp-listen",
+        &guarded(|| outcome(TcpListener::bind(("127.0.0.1", 0)))),
+    );
+    say(
+        channel,
+        "udp-socket",
+        &guarded(|| outcome(UdpSocket::bind(("127.0.0.1", 0)))),
+    );
+    say(
+        channel,
+        "udp-send",
+        &guarded(move || {
+            outcome(
+                UdpSocket::bind(("127.0.0.1", 0))
+                    .and_then(|socket| socket.send_to(b"worker", ("127.0.0.1", udp_port))),
+            )
+        }),
+    );
+}
+
+/// Starting Windows's sockets library, as the standard library does
+/// before its first socket.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod winsock {
+    use windows_sys::Win32::Networking::WinSock::{WSADATA, WSAStartup};
+
+    /// "ok", or "denied:<error code>".
+    pub fn start() -> String {
+        // SAFETY: WSADATA is plain data, for which all zeroes is a value.
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        // SAFETY: `data` is a valid place for the result. The library
+        // stays started for the rest of this short-lived process.
+        let started = unsafe { WSAStartup(0x202, &raw mut data) };
+        if started == 0 {
+            "ok".to_string()
+        } else {
+            format!("denied:{started}")
         }
     }
 }
@@ -779,81 +807,32 @@ impl Probe {
     }
 }
 
-fn probe_args(
-    mode: &str,
-    scratch: &Scratch,
-    port: u16,
-    udp_port: u16,
-    pipe: &str,
-) -> Vec<OsString> {
-    vec![
-        "--probe".into(),
-        mode.into(),
-        scratch.file.clone().into_os_string(),
-        scratch.dir.clone().into_os_string(),
-        port.to_string().into(),
-        scratch.world_readable.clone().into_os_string(),
-        udp_port.to_string().into(),
-        pipe.into(),
-    ]
-}
-
-fn sockets() -> (TcpListener, UdpSocket) {
+fn start(mode: &str, name: &str) -> Probe {
+    let scratch = Scratch::new(name);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let datagrams = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     datagrams.set_nonblocking(true).unwrap();
-    (listener, datagrams)
-}
-
-fn start(mode: &str, name: &str) -> Probe {
-    try_start(mode, name, |program, args, given| {
-        Worker::spawn(program, args, given)
-    })
-    .unwrap()
-}
-
-type Spawn<'a> =
-    dyn FnOnce(&Path, &[OsString], Option<File>) -> std::io::Result<(Worker, Connection)> + 'a;
-
-/// Starts this program as a probe in `mode`, with `spawn`.
-fn try_start(
-    mode: &str,
-    name: &str,
-    spawn: impl FnOnce(&Path, &[OsString], Option<File>) -> std::io::Result<(Worker, Connection)>,
-) -> std::io::Result<Probe> {
-    try_start_program(
-        mode,
-        name,
-        &std::env::current_exe().unwrap(),
-        Box::new(spawn),
-    )
-}
-
-fn try_start_program(
-    mode: &str,
-    name: &str,
-    program: &Path,
-    spawn: Box<Spawn<'_>>,
-) -> std::io::Result<Probe> {
-    let scratch = Scratch::new(name);
-    let (listener, datagrams) = sockets();
     #[cfg(windows)]
     let pipe = app_container_pipe::create(name);
     #[cfg(windows)]
     let pipe_name = pipe.name.clone();
     #[cfg(unix)]
     let pipe_name = "-".to_string();
-    let args = probe_args(
-        mode,
-        &scratch,
-        listener.local_addr().unwrap().port(),
-        datagrams.local_addr().unwrap().port(),
-        &pipe_name,
-    );
+    let args: Vec<OsString> = vec![
+        "--probe".into(),
+        mode.into(),
+        scratch.file.clone().into_os_string(),
+        scratch.dir.clone().into_os_string(),
+        listener.local_addr().unwrap().port().to_string().into(),
+        scratch.world_readable.clone().into_os_string(),
+        datagrams.local_addr().unwrap().port().to_string().into(),
+        pipe_name.into(),
+    ];
     let given = File::open(&scratch.file).unwrap();
-    let (worker, channel) = spawn(program, &args, Some(given))?;
-    Ok(Probe {
+    let (worker, channel) =
+        Worker::spawn(&std::env::current_exe().unwrap(), &args, Some(given)).unwrap();
+    Probe {
         worker,
         channel,
         listener,
@@ -861,7 +840,7 @@ fn try_start_program(
         scratch,
         #[cfg(windows)]
         _pipe: pipe,
-    })
+    }
 }
 
 fn wait_for_exit(worker: &mut Worker) {
@@ -897,7 +876,7 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
 
     // What it was not given, on every system: the user's files, a file
     // that every user may read, writing anything, the network (loopback
-    // included), other processes.
+    // included; not even a socket can be made), other processes.
     assert!(bits & restriction::PRIORITY != 0, "{bits:#x}");
     assert!(bits & restriction::FILES != 0, "{bits:#x}");
     assert!(bits & restriction::SOCKETS != 0, "{bits:#x}");
@@ -908,6 +887,9 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         "list-directory",
         "write-file",
         "tcp-connect",
+        "tcp-listen",
+        "udp-socket",
+        "udp-send",
         "start-process",
     ] {
         assert!(denied(&report, what), "{what}: {report:?}");
@@ -919,9 +901,6 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     #[cfg(unix)]
     {
         assert_eq!(bits, restriction::ALL, "{bits:#x}");
-        for what in ["tcp-listen", "udp-socket", "udp-send"] {
-            assert!(denied(&report, what), "{what}: {report:?}");
-        }
         assert_eq!(report["environment"], "0");
     }
     #[cfg(target_os = "macos")]
@@ -938,6 +917,16 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         );
         // No folder of its own: the profile is gone before it runs.
         assert!(denied(&report, "write-own-storage"), "{report:?}");
+        // Not its own program by name, nor the user's part of the registry.
+        for what in [
+            "read-own-program",
+            "registry-user",
+            "registry-user-environment",
+        ] {
+            assert!(denied(&report, what), "{what}: {report:?}");
+        }
+        // What it loads, it can read.
+        assert_eq!(report["read-system-library"], "ok", "{report:?}");
         assert_eq!(leftover_profiles(), Vec::<String>::new());
     }
 
@@ -1238,152 +1227,5 @@ mod ordinary {
         }
         let code = run_as_ordinary_program(&["a_locked_down_worker_has_only_what_it_was_given"]);
         assert_eq!(code, 0, "the copy that runs as an ordinary program failed");
-    }
-}
-
-/// TEMPORARY (TSU-31, CI rounds): variants of the confinement, tried on
-/// the Windows runner and reported, never failed. They settle what can only
-/// be found out there; this goes once they have.
-#[cfg(windows)]
-mod experiments {
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
-    use tsubame_ipc::worker::{Confinement, Worker};
-
-    use super::{leftover_profiles, try_report, try_start_program};
-
-    fn try_one(name: &str, program: &Path, confinement: &Confinement) {
-        let confinement = confinement.clone();
-        let started = try_start_program(
-            "experiment",
-            &format!("x-{name}"),
-            program,
-            Box::new(move |program, args, given| {
-                Worker::spawn_confined(program, args, given, &confinement)
-            }),
-        );
-        let line = match started {
-            Err(error) => format!(
-                "not started: {error} (unconfinable: {})",
-                tsubame_ipc::worker::unconfinable(&error).is_some()
-            ),
-            Ok(mut probe) => {
-                let result = try_report(&probe.channel, Duration::from_secs(20));
-                let leftovers = leftover_profiles();
-                probe.channel.shutdown();
-                std::thread::sleep(Duration::from_millis(300));
-                let code = probe.worker.exit_code();
-                let reached = probe.reached();
-                match result {
-                    Ok(report) => format!(
-                        "ran; reached the sockets: {reached}; profiles while it ran: {leftovers:?}; {:?}",
-                        report.into_iter().collect::<BTreeMap<_, _>>()
-                    ),
-                    Err(failure) => format!("{failure}; exit code {code:x?}"),
-                }
-            }
-        };
-        println!("experiment {name}: {line}");
-        println!(
-            "experiment {name}: profiles afterwards: {:?}",
-            leftover_profiles()
-        );
-    }
-
-    pub fn run() {
-        let exe = std::env::current_exe().unwrap();
-        let all = Confinement::default();
-        let variants: Vec<(&str, Confinement)> = vec![
-            ("default", all.clone()),
-            (
-                "not-lpac",
-                Confinement {
-                    lpac: false,
-                    ..all.clone()
-                },
-            ),
-            (
-                "profile-kept",
-                Confinement {
-                    keep_profile: true,
-                    ..all.clone()
-                },
-            ),
-            (
-                "profile-kept-not-lpac",
-                Confinement {
-                    keep_profile: true,
-                    lpac: false,
-                    ..all.clone()
-                },
-            ),
-            (
-                "restricted-token-and-appcontainer",
-                Confinement {
-                    restricted_token: true,
-                    ..all.clone()
-                },
-            ),
-            (
-                "no-mitigations",
-                Confinement {
-                    mitigations: 0,
-                    no_children: false,
-                    ..all.clone()
-                },
-            ),
-            (
-                "without-strict-handle-checks",
-                Confinement {
-                    mitigations: all.mitigations & !(1 << 24),
-                    ..all.clone()
-                },
-            ),
-            (
-                "without-microsoft-signed-only",
-                Confinement {
-                    mitigations: all.mitigations & !(1 << 44),
-                    ..all.clone()
-                },
-            ),
-        ];
-        for (name, confinement) in &variants {
-            try_one(name, &exe, confinement);
-        }
-
-        // The program where no AppContainer may read it: the user's
-        // temporary directory.
-        let dir: PathBuf =
-            std::env::temp_dir().join(format!("tsubame-worker-{}-copy", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let copy = dir.join("worker-copy.exe");
-        std::fs::copy(&exe, &copy).unwrap();
-        try_one("program-in-user-temp", &copy, &all);
-        let granted = std::process::Command::new("icacls")
-            .arg(&copy)
-            .args(["/grant", "*S-1-15-2-2:(RX)"])
-            .output();
-        println!(
-            "experiment program-in-user-temp: icacls {:?}",
-            granted.map(|output| output.status)
-        );
-        try_one(
-            "program-in-user-temp-readable-by-restricted-appcontainers",
-            &copy,
-            &all,
-        );
-        for path in [exe.parent().unwrap(), &exe] {
-            if let Ok(output) = std::process::Command::new("icacls").arg(path).output() {
-                println!(
-                    "experiment acl {}: {}",
-                    path.display(),
-                    String::from_utf8_lossy(&output.stdout).replace(['\r', '\n'], " ")
-                );
-            }
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -123,32 +123,8 @@ impl Worker {
                 "the worker program must be given as an absolute path",
             ));
         }
-        #[cfg(windows)]
-        let (inner, channel) = sys::Worker::spawn(program, args, file, &Confinement::default())?;
-        #[cfg(unix)]
         let (inner, channel) = sys::Worker::spawn(program, args, file)?;
         Ok((Worker { inner }, channel))
-    }
-
-    /// TEMPORARY (TSU-31, first CI round): [`Worker::spawn`] with a variant
-    /// of the confinement, for experiments on the Windows runner.
-    #[cfg(windows)]
-    #[doc(hidden)]
-    pub fn spawn_confined(
-        program: &Path,
-        args: &[OsString],
-        file: Option<File>,
-        confinement: &Confinement,
-    ) -> io::Result<(Worker, Connection)> {
-        let (inner, channel) = sys::Worker::spawn(program, args, file, confinement)?;
-        Ok((Worker { inner }, channel))
-    }
-
-    /// TEMPORARY (TSU-31 experiments): the exit code, once it has ended.
-    #[cfg(windows)]
-    #[doc(hidden)]
-    pub fn exit_code(&mut self) -> Option<u32> {
-        self.inner.exit_code()
     }
 
     /// The worker's process id. For diagnostics only.
@@ -172,19 +148,6 @@ impl Drop for Worker {
         self.inner.kill();
         self.inner.reap();
     }
-}
-
-/// TEMPORARY (TSU-31 experiments).
-#[cfg(windows)]
-#[doc(hidden)]
-pub use sys::Confinement;
-
-/// TEMPORARY (TSU-31 experiments): this process's token and policies, as
-/// text.
-#[cfg(windows)]
-#[doc(hidden)]
-pub fn describe() -> String {
-    sys::describe()
 }
 
 /// Why [`Worker::spawn`] could not start a worker: this system would not

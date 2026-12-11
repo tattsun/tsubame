@@ -24,7 +24,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
-    # TEMPORARY (TSU-31 experiments): AppContainer profiles, in a test.
+    # The AppContainer profile each worker is started in.
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
     # One call: no error dialog for a worker that cannot be loaded.
@@ -39,6 +39,11 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The worker test starts Windows's sockets library itself, to report what a
+# confined process gets when it asks.
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
 
 # Both the tests and the worker process they start; see the file.
 [[test]]
