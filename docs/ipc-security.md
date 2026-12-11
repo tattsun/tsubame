@@ -1058,12 +1058,11 @@ system account must not act in a user's profile, where the user could
 steer it ([installer.md](installer.md#what-runs-elevated)). Other users'
 left-overs stay (a folder and two registry keys each) until their host
 deals with them; that the host removes its own user's at start is
-proposed there. `uninstall.ps1`, the development script, still removes
-every user's: the folder in each user's profile directory, and the
-registration in each user's registry that is loaded at the time. CI leaves
+proposed there. `uninstall.ps1`, the development script, keeps to the
+same rule: it removes the profiles of the user running it, through
+`DeleteAppContainerProfile`, and deletes no folder itself. CI leaves
 profiles behind on purpose and checks that both uninstallers remove them,
-and that the MSI package leaves a canary planted in other users' profiles
-alone.
+and that both leave a canary planted in other users' profiles alone.
 
 **Less privileged than an ordinary AppContainer.** The worker is a *less
 privileged AppContainer* (`PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`):

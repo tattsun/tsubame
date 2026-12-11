@@ -17,9 +17,11 @@
 # The inference process's AppContainer leaves nothing behind as a rule: the
 # engine host registers a profile for each start of the inference process
 # and deletes it before that process runs. A profile is left only if the host
-# was killed in between; the script removes such profiles for every user of
-# the machine (their folders, and their registrations where the user's
-# registry is loaded: the user running the script, and users signed in).
+# was killed in between; the script removes such profiles of the user running
+# it, through Windows (DeleteAppContainerProfile), as the MSI package does.
+# Other users' stay: an elevated script that deleted folders in other users'
+# profiles would follow the junctions any user can plant there, and delete
+# what only an administrator may (docs/installer.md, "What runs elevated").
 #
 # It is safe to run more than once, and on a machine where the installation
 # is incomplete.
@@ -112,47 +114,38 @@ Get-Process -Name 'tsubame-host', 'tsubame-infer', 'tsubame-settings' -ErrorActi
 }
 Start-Sleep -Milliseconds 300
 
-# AppContainer profiles that an engine host left behind (see the top). Named
-# "tsubame.inference.<the host's process id>.<count>"; a profile has a folder
-# under the user's AppData\Local\Packages and two registry keys in the
-# user's classes hive.
+# AppContainer profiles that an engine host of this user left behind (see
+# the top). Named "tsubame.inference.<the host's process id>.<count>" and
+# registered in the user's own registry; Windows removes a profile of the
+# user it runs as by name, its folder included, and touches nothing else.
+# No folder is deleted here: one named like a profile but not registered may
+# be a junction.
+Add-Type -Namespace Tsubame -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool MoveFileEx(string existing, string replacement, int flags);
+[DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+public static extern int DeleteAppContainerProfile(string name);
+'@
 $ProfilePrefix = 'tsubame.inference.'
-$removedProfiles = @{}
-$profileList = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
-foreach ($entry in @(Get-ChildItem -LiteralPath $profileList -ErrorAction SilentlyContinue)) {
-    $profilePath = $entry.GetValue('ProfileImagePath')
-    if (-not $profilePath) { continue }
-    $packages = Join-Path ([Environment]::ExpandEnvironmentVariables($profilePath)) 'AppData\Local\Packages'
-    foreach ($folder in @(Get-ChildItem -LiteralPath $packages -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$ProfilePrefix*" })) {
-        Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
-        $removedProfiles[$folder.Name.ToLowerInvariant()] = $true
+$Mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+$removedProfiles = 0
+foreach ($mapping in @(Get-ChildItem -LiteralPath $Mappings -ErrorAction SilentlyContinue)) {
+    $moniker = "$($mapping.GetValue('Moniker'))"
+    if (-not $moniker.StartsWith($ProfilePrefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $hr = [Tsubame.Native]::DeleteAppContainerProfile($moniker)
+    if ($hr -ge 0) {
+        $removedProfiles += 1
+    } else {
+        Write-Host ('note: the AppContainer profile {0} could not be removed (0x{1:x8})' -f $moniker, $hr)
     }
 }
-$appContainers = 'Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer'
-foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*_Classes' })) {
-    $root = "Registry::HKEY_USERS\$($hive.PSChildName)\$appContainers"
-    foreach ($mapping in @(Get-ChildItem -LiteralPath "$root\Mappings" -ErrorAction SilentlyContinue)) {
-        $moniker = $mapping.GetValue('Moniker')
-        if ($moniker -and $moniker.StartsWith($ProfilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
-            Remove-Item -LiteralPath $mapping.PSPath -Recurse -Force -ErrorAction SilentlyContinue
-            $removedProfiles[$moniker.ToLowerInvariant()] = $true
-        }
-    }
-    foreach ($storage in @(Get-ChildItem -LiteralPath "$root\Storage" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "$ProfilePrefix*" })) {
-        Remove-Item -LiteralPath $storage.PSPath -Recurse -Force -ErrorAction SilentlyContinue
-        $removedProfiles[$storage.PSChildName.ToLowerInvariant()] = $true
-    }
-}
-if ($removedProfiles.Count -gt 0) {
-    Write-Host "Removed $($removedProfiles.Count) AppContainer profile(s) of the inference process that an engine host had left behind"
+if ($removedProfiles -gt 0) {
+    Write-Host "Removed $removedProfiles AppContainer profile(s) of the inference process that an engine host had left behind"
 }
 
 if (Test-Path -LiteralPath $Dest) {
-    Add-Type -Namespace Tsubame -Name Native -MemberDefinition @'
-[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-public static extern bool MoveFileEx(string existing, string replacement, int flags);
-'@
     $DelayUntilReboot = 4
+    $stamp = Get-Date -Format 'yyyyMMddHHmmss'
     $leftOver = $false
     # Files first, deepest first, then the directories.
     $items = @(Get-ChildItem -LiteralPath $Dest -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)
@@ -162,8 +155,27 @@ public static extern bool MoveFileEx(string existing, string replacement, int fl
             Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
         } catch {
             # Still loaded into a running program (or a directory that
-            # still has such a file in it).
-            [void][Tsubame.Native]::MoveFileEx($item.FullName, $null, $DelayUntilReboot)
+            # still has such a file in it). Windows lets a loaded file be
+            # renamed: set it aside first, as install.ps1 and the MSI
+            # package do, so that the deletion at the next start of Windows
+            # cannot hit a file that a later installation puts at the same
+            # path. A directory is deleted then only if it is empty.
+            $path = $item.FullName
+            if (-not $item.PSIsContainer -and $item.Name -notlike '*.old-*') {
+                $aside = "$path.old-$stamp"
+                try {
+                    Rename-Item -LiteralPath $path -NewName (Split-Path -Leaf $aside) -ErrorAction Stop
+                    $path = $aside
+                } catch {
+                    # Neither deleted nor renamed: left as it is.
+                    $path = $null
+                }
+            }
+            if ($path) {
+                # [NullString]::Value: $null would reach the function as an
+                # empty string, and Windows would schedule nothing.
+                [void][Tsubame.Native]::MoveFileEx($path, [NullString]::Value, $DelayUntilReboot)
+            }
             $leftOver = $true
         }
     }

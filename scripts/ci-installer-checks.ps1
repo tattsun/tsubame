@@ -1,9 +1,14 @@
 # CI checks of tsubame's Windows installer (the MSI package, see
 # docs/installer.md), run on the Windows runner by windows.yml after the
-# package's installation by install.ps1 has been tested and uninstalled, in
-# the same simulated fresh Windows (no Visual C++ runtime, a search path of
-# Windows' own directories).
+# package's installation by install.ps1 has been tested, in the same
+# simulated fresh Windows (no Visual C++ runtime, a search path of Windows'
+# own directories).
 #
+#   -Step script-uninstall          uninstall.ps1 removes install.ps1's
+#                                   installation (windows.yml checks the
+#                                   rest): the running user's AppContainer
+#                                   profile left behind goes, the canary
+#                                   (below) stays intact
 #   -Step rollback  -Msi <package>  an installation that fails (its text
 #                                   service cannot be loaded) fails with
 #                                   Windows Installer's error and leaves
@@ -35,7 +40,7 @@
 #                                   leave (the same checks), and no
 #                                   directory, no keyboard, no entry
 #
-# Around install, upgrade, repair and uninstall: the AppContainer profiles
+# Around install, upgrade, repair and uninstall (and uninstall.ps1): the AppContainer profiles
 # that the installing user's engine hosts left behind go (installing,
 # upgrading, uninstalling) or stay (repairing, or while their host runs),
 # and a canary planted in other users' profiles, where only an installer
@@ -51,7 +56,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('rollback', 'install', 'upgrade', 'repair', 'installed', 'type', 'uninstall')]
+    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'type', 'uninstall')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Package = ''
@@ -382,6 +387,31 @@ function Start-OtherHost {
 }
 
 switch ($Step) {
+    'script-uninstall' {
+        # The development script runs elevated, as the MSI package's
+        # custom actions do, and must keep to the same rule: the running
+        # user's own profiles left behind go, through Windows; nothing in
+        # another user's profile is touched, and no junction is followed.
+        $links = Set-Canary
+        New-LeftProfile 'tsubame.inference.1.0'
+        & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'uninstall.ps1')
+        $code = $LASTEXITCODE
+        Check ($code -eq 0) "uninstall.ps1 succeeded (exit code $code)"
+        Check (-not (Test-LeftProfile 'tsubame.inference.1.0')) "the running user's profile left behind is gone, folder and registration"
+        Test-Canary 'after uninstall.ps1' $links
+        # A file still in use is renamed aside before its deletion is
+        # scheduled: a deletion scheduled under its own name would delete
+        # what the next installation puts there (the MSI's install step
+        # below checks that too).
+        $left = @()
+        if (Test-Path -LiteralPath $Dir) {
+            $left = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File | ForEach-Object { $_.FullName })
+        }
+        $pending = @(Get-PendingDeletes)
+        $wrong = @($left | Where-Object { $_ -notlike '*.old-*' -or $pending -notcontains $_ })
+        Check ($wrong.Count -eq 0) "after uninstall.ps1, every file left is renamed aside and deleted when Windows next starts ($($left.Count) left; not so: $($wrong -join ', '))"
+    }
+
     'rollback' {
         $before = @()
         if (Test-Path -LiteralPath $Dir) {
