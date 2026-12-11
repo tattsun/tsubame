@@ -5,7 +5,7 @@
 //!
 //! * how long the host takes to accept connections and to become ready
 //!   (dictionary opened and fully verified), against a fixed piece of work
-//!   timed in this process ([`reference`]), and what the host itself says
+//!   timed in this process ([`reference_pass`]), and what the host itself says
 //!   each part of its start took;
 //! * connecting and the handshake;
 //! * an empty round trip, which is the cost of the IPC alone;
@@ -137,7 +137,7 @@ pub struct StartUp {
     /// machine does not count against the host.
     pub starts: usize,
     /// Fail if the fastest start, from launch until the host converts, took
-    /// longer than this many times [`reference`].
+    /// longer than this many times [`reference_pass`].
     pub limit: Option<f64>,
 }
 
@@ -150,7 +150,7 @@ impl Default for StartUp {
     }
 }
 
-/// Size of the buffer [`reference`] reads.
+/// Size of the buffer [`reference_pass`] reads.
 const REFERENCE_BYTES: usize = 64 << 20;
 
 /// A fixed piece of work timed in this process, so that the host's start
@@ -161,7 +161,7 @@ const REFERENCE_BYTES: usize = 64 << 20;
 /// multiplications that runs at the speed of one core), but of a size that
 /// does not grow with the dictionary, so a dictionary that grows shows. The
 /// fastest of five passes.
-pub fn reference() -> Duration {
+pub fn reference_pass() -> Duration {
     let buffer: Vec<u8> = (0..REFERENCE_BYTES)
         .map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8)
         .collect();
@@ -308,7 +308,7 @@ pub fn run(
         "Unix domain socket"
     };
     println!("\nengine host in its own process, reached over a {transport}");
-    let reference = reference();
+    let reference = reference_pass();
     println!(
         "  reference: one pass of FNV-1a over 64 MiB in this process, fastest of 5  {}",
         format_ns(reference.as_nanos() as u64)

@@ -491,14 +491,17 @@ fn the_host_waits_for_every_part_of_the_check_and_says_how_long_each_took() {
         host.wait_until_warm(Duration::from_secs(30)),
         EngineState::Ready
     );
+    // The event follows the state.
+    let ready = |e: &Event| matches!(e, Event::DictionaryReady { .. });
+    assert!(wait_for(Duration::from_secs(10), || {
+        fixture.events().iter().any(ready)
+    }));
     let events = fixture.events();
     let Some(Event::DictionaryReady {
         verify_micros,
         parts,
         ..
-    }) = events
-        .iter()
-        .find(|e| matches!(e, Event::DictionaryReady { .. }))
+    }) = events.iter().find(|e| ready(e))
     else {
         panic!("{events:?}");
     };
@@ -532,12 +535,15 @@ fn the_host_waits_for_every_part_of_the_check_and_says_how_long_each_took() {
             EngineState::Failed,
             "{tag:?}"
         );
-        let events = fixture.events();
+        let failed =
+            |e: &Event| matches!(e, Event::DictionaryFailed { error } if error.contains(problem));
         assert!(
-            events
+            wait_for(Duration::from_secs(10), || fixture
+                .events()
                 .iter()
-                .any(|e| matches!(e, Event::DictionaryFailed { error } if error.contains(problem))),
-            "{tag:?}: {events:?}"
+                .any(failed)),
+            "{tag:?}: {:?}",
+            fixture.events()
         );
     }
 }
