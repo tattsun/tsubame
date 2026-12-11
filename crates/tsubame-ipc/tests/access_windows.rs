@@ -8,8 +8,14 @@
 //! the test itself is elevated, as it is on the CI runners; elsewhere they
 //! say that they were skipped.
 //!
+//! Restricted tokens are made the same way, with `CreateRestrictedToken`.
+//!
+//! The user's data directory is tried here too: a low-integrity process
+//! must not read the files the host keeps there.
+//!
 //! What cannot be tested here: another user, another session, a real
-//! AppContainer.
+//! AppContainer (the probe starts one in CI, from the installed package,
+//! which an AppContainer can read; this test binary it could not).
 #![cfg(windows)]
 
 mod common;
@@ -23,6 +29,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use common::TestEndpoint;
+use tsubame_ipc::store::PrivateDir;
 use tsubame_ipc::transport::{
     Connection, Endpoint, IntegrityClass, Listener, TransportError, integrity_class, pipe_name,
 };
@@ -34,9 +41,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    DuplicateTokenEx, GetLengthSid, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
-    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+    CreateRestrictedToken, DuplicateTokenEx, GetLengthSid, PSID, SECURITY_ATTRIBUTES,
+    SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    TokenPrimary,
 };
 use windows_sys::Win32::Storage::FileSystem::{PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS};
 use windows_sys::Win32::System::Pipes::{
@@ -156,6 +164,19 @@ fn own_sid(endpoint: &Endpoint) -> String {
     parts.next().unwrap().to_string()
 }
 
+/// The name of the sandboxed endpoint's pipe, derived from the name of the
+/// ordinary or elevated one (this process may not ask for it if elevated).
+fn sandboxed_pipe_name(endpoint: &Endpoint) -> String {
+    let name = pipe_name(endpoint).unwrap();
+    let instance = endpoint.instance().unwrap();
+    for class in ["m", "h"] {
+        if let Some(stem) = name.strip_suffix(&format!("-{class}-{instance}")) {
+            return format!("{stem}-s-{instance}");
+        }
+    }
+    panic!("unexpected pipe name {name}");
+}
+
 /// The name of the ordinary (medium-integrity) host's pipe for an endpoint,
 /// derived from the name an elevated process uses.
 fn ordinary_pipe_name(endpoint: &Endpoint) -> String {
@@ -185,10 +206,17 @@ fn helper() {
     let Some(role) = argument("role=") else {
         return;
     };
+    // `kind=sandboxed`: the sandboxed endpoint, asked for explicitly. (A
+    // sandboxed process gets it from the plain endpoint too.)
     let endpoint = || {
-        Endpoint::new()
+        let endpoint = Endpoint::new()
             .with_instance(&argument("instance=").unwrap())
-            .unwrap()
+            .unwrap();
+        if argument("kind=").as_deref() == Some("sandboxed") {
+            endpoint.sandboxed()
+        } else {
+            endpoint
+        }
     };
     let name = || argument("name=").unwrap();
     let code = match role.as_str() {
@@ -197,6 +225,19 @@ fn helper() {
             Ok(_) => EXIT_OK,
             Err(e) => exit_code_of(&e),
         },
+        // The same, for a pipe that may not be there yet.
+        "connect-patient" => {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match Connection::connect(&endpoint(), TIMEOUT) {
+                    Ok(_) => break EXIT_OK,
+                    Err(TransportError::NotRunning) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => break exit_code_of(&e),
+                }
+            }
+        }
         // Like a frontend that arrives while the host is starting: wait for
         // it, then say something.
         "talk" => {
@@ -221,6 +262,19 @@ fn helper() {
             }
         }
         // Like a second host.
+        // Reads the file whose path is in `file=`, as hexadecimal UTF-8.
+        "read-file" => {
+            let hex = argument("file=").unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            match std::fs::read(String::from_utf8(bytes).unwrap()) {
+                Ok(_) => EXIT_OK,
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => EXIT_ACCESS_DENIED,
+                Err(_) => EXIT_OTHER,
+            }
+        }
         "bind" => match Listener::bind(&endpoint()) {
             Ok(_) => EXIT_OK,
             Err(e) => exit_code_of(&e),
@@ -233,6 +287,27 @@ fn helper() {
             Err(ERROR_FILE_NOT_FOUND) => EXIT_NOT_RUNNING,
             Err(_) => EXIT_OTHER,
         },
+        // The same, then say something and wait for the host to judge.
+        "raw-talk" => {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match raw_open(&name(), true, None) {
+                    Ok(mut pipe) => {
+                        if pipe.write_all(b"hello").is_err() {
+                            break EXIT_OTHER;
+                        }
+                        let mut buf = [0u8; 8];
+                        let _ = pipe.read(&mut buf);
+                        break EXIT_OK;
+                    }
+                    Err(ERROR_FILE_NOT_FOUND) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(ERROR_ACCESS_DENIED) => break EXIT_ACCESS_DENIED,
+                    Err(_) => break EXIT_OTHER,
+                }
+            }
+        }
         // Take the name before the real host does, then hold it.
         "squat" => match raw_pipe(&name(), None) {
             Ok(_pipe) => {
@@ -292,6 +367,17 @@ impl Drop for Helper {
 /// Starts this test binary again as the helper, with this process's token
 /// lowered to the integrity level `level`.
 fn spawn_at(level: &str, role: &str, parameters: &[String]) -> Helper {
+    spawn_with(level, None, role, parameters)
+}
+
+/// [`spawn_at`], with a restricted token whose restricting SIDs are
+/// `restricting` (as strings) besides.
+fn spawn_with(
+    level: &str,
+    restricting: Option<&[&str]>,
+    role: &str,
+    parameters: &[String],
+) -> Helper {
     let exe = std::env::current_exe().unwrap();
     let mut command = format!(
         "\"{}\" --ignored --exact helper --nocapture role={role}",
@@ -323,21 +409,66 @@ fn spawn_at(level: &str, role: &str, parameters: &[String]) -> Helper {
         );
         let token = OwnedHandle::from_raw_handle(token);
 
-        let mut copy: HANDLE = ptr::null_mut();
-        assert_ne!(
-            DuplicateTokenEx(
-                token.as_raw_handle(),
-                0,
-                ptr::null(),
-                SecurityImpersonation,
-                TokenPrimary,
-                &raw mut copy,
-            ),
-            0,
-            "DuplicateTokenEx: {}",
-            std::io::Error::last_os_error()
-        );
-        let copy = OwnedHandle::from_raw_handle(copy);
+        // The new token is made from this process's own token directly: a
+        // copy (DuplicateTokenEx) or a restricted token of it. Windows lets
+        // a process start another with such a token without any privilege;
+        // a restricted token made from a copy is neither, and would need
+        // SeAssignPrimaryTokenPrivilege (error 1314).
+        let copy = match restricting {
+            None => {
+                let mut copy: HANDLE = ptr::null_mut();
+                assert_ne!(
+                    DuplicateTokenEx(
+                        token.as_raw_handle(),
+                        0,
+                        ptr::null(),
+                        SecurityImpersonation,
+                        TokenPrimary,
+                        &raw mut copy,
+                    ),
+                    0,
+                    "DuplicateTokenEx: {}",
+                    std::io::Error::last_os_error()
+                );
+                OwnedHandle::from_raw_handle(copy)
+            }
+            Some(restricting) => {
+                let sids: Vec<PSID> = restricting
+                    .iter()
+                    .map(|text| {
+                        let text = wide(text);
+                        let mut sid: PSID = ptr::null_mut();
+                        assert_ne!(ConvertStringSidToSidW(text.as_ptr(), &raw mut sid), 0);
+                        sid
+                    })
+                    .collect();
+                let entries: Vec<SID_AND_ATTRIBUTES> = sids
+                    .iter()
+                    .map(|&sid| SID_AND_ATTRIBUTES {
+                        Sid: sid,
+                        Attributes: 0,
+                    })
+                    .collect();
+                let mut restricted: HANDLE = ptr::null_mut();
+                let ok = CreateRestrictedToken(
+                    token.as_raw_handle(),
+                    0,
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    entries.len() as u32,
+                    entries.as_ptr(),
+                    &raw mut restricted,
+                );
+                let error = std::io::Error::last_os_error();
+                for sid in sids {
+                    LocalFree(sid);
+                }
+                assert_ne!(ok, 0, "CreateRestrictedToken: {error}");
+                OwnedHandle::from_raw_handle(restricted)
+            }
+        };
 
         let mut sid: PSID = ptr::null_mut();
         assert_ne!(ConvertStringSidToSidW(level.as_ptr(), &raw mut sid), 0);
@@ -391,8 +522,21 @@ fn instance_parameter(endpoint: &Endpoint) -> String {
     format!("instance={}", endpoint.instance().unwrap())
 }
 
+const SANDBOXED: &str = "kind=sandboxed";
+
 fn name_parameter(name: &str) -> String {
     format!("name={name}")
+}
+
+/// A path as a helper parameter: hexadecimal, since paths may hold spaces.
+fn file_parameter(path: &std::path::Path) -> String {
+    let hex: String = path
+        .to_str()
+        .unwrap()
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("file={hex}")
 }
 
 fn elevated(test: &str) -> bool {
@@ -494,7 +638,7 @@ fn a_frontend_of_the_same_user_connects_and_a_second_host_is_detected() {
 }
 
 #[test]
-fn a_low_integrity_process_is_kept_out() {
+fn a_low_integrity_process_is_kept_out_of_the_ordinary_pipe() {
     let test = TestEndpoint::new();
     let _listener = Listener::bind(&test.endpoint).unwrap();
     let name = pipe_name(&test.endpoint).unwrap();
@@ -508,15 +652,170 @@ fn a_low_integrity_process_is_kept_out() {
             "{role}"
         );
     }
-    // And this crate, inside such a process, does not even try: neither as
-    // a frontend nor as a host.
-    for role in ["connect", "bind"] {
-        assert_eq!(
-            spawn_at(LOW, role, &[instance_parameter(&test.endpoint)]).finish(),
-            EXIT_FORBIDDEN,
-            "{role}"
+    // This crate, inside such a process, looks for the sandboxed endpoint
+    // instead, which nobody serves here ...
+    assert_eq!(
+        spawn_at(LOW, "connect", &[instance_parameter(&test.endpoint)]).finish(),
+        EXIT_NOT_RUNNING
+    );
+    // ... and does not try to be a host.
+    assert_eq!(
+        spawn_at(LOW, "bind", &[instance_parameter(&test.endpoint)]).finish(),
+        EXIT_FORBIDDEN
+    );
+}
+
+#[test]
+fn a_low_integrity_process_cannot_read_the_user_data() {
+    let root = std::env::temp_dir().join(format!("tsubame-access-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // A file of the user without the data directory's label: a
+    // low-integrity process reads it, so the refusal below is the label's.
+    let plain = root.join("plain.txt");
+    std::fs::write(&plain, b"x").unwrap();
+    let dir = PrivateDir::open(root.join("data")).unwrap();
+    dir.write("learning.tsv", b"x").unwrap();
+    let private = dir.path().join("learning.tsv");
+
+    assert_eq!(
+        spawn_at(LOW, "read-file", &[file_parameter(&plain)]).finish(),
+        EXIT_OK
+    );
+    assert_eq!(
+        spawn_at(LOW, "read-file", &[file_parameter(&private)]).finish(),
+        EXIT_ACCESS_DENIED
+    );
+    // An ordinary process of the user reads it.
+    assert_eq!(
+        spawn_at(MEDIUM, "read-file", &[file_parameter(&private)]).finish(),
+        EXIT_OK
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sandboxed_and_ordinary_processes_reach_the_sandboxed_endpoint() {
+    // A low-integrity process asks for the plain endpoint and gets the
+    // sandboxed one; an ordinary process may ask for it. (An AppContainer
+    // is tried by the probe in CI.)
+    for (level, parameters) in [(LOW, vec![]), (MEDIUM, vec![SANDBOXED.to_string()])] {
+        let test = TestEndpoint::new();
+        let host = spawn_at(
+            MEDIUM,
+            "host",
+            &[instance_parameter(&test.endpoint), SANDBOXED.to_string()],
         );
+        let mut client_parameters = parameters;
+        client_parameters.push(instance_parameter(&test.endpoint));
+        assert_eq!(
+            spawn_at(level, "talk", &client_parameters).finish(),
+            EXIT_OK,
+            "{level}"
+        );
+        assert_eq!(host.finish(), EXIT_OK, "{level}");
     }
+}
+
+#[test]
+fn only_an_ordinary_host_serves_the_sandboxed_endpoint() {
+    let test = TestEndpoint::new();
+    // Not a sandboxed process ...
+    assert_eq!(
+        spawn_at(
+            LOW,
+            "bind",
+            &[instance_parameter(&test.endpoint), SANDBOXED.to_string()]
+        )
+        .finish(),
+        EXIT_FORBIDDEN
+    );
+    // ... and not an elevated one, which does not use it as a client either.
+    if elevated("only_an_ordinary_host_serves_the_sandboxed_endpoint") {
+        let sandboxed = test.endpoint.clone().sandboxed();
+        assert!(matches!(
+            Listener::bind(&sandboxed),
+            Err(TransportError::Forbidden(_))
+        ));
+        assert!(matches!(
+            Connection::connect(&sandboxed, TIMEOUT),
+            Err(TransportError::Forbidden(_))
+        ));
+        assert!(matches!(
+            pipe_name(&sandboxed),
+            Err(TransportError::Forbidden(_))
+        ));
+    }
+}
+
+#[test]
+fn a_sandboxed_pipe_served_by_a_sandboxed_process_is_never_used() {
+    let test = TestEndpoint::new();
+    let name = sandboxed_pipe_name(&test.endpoint);
+    // A low-integrity process takes the sandboxed endpoint's name first.
+    // Owner, DACL and label of its pipe would pass; the process behind it
+    // does not.
+    let squatter = spawn_at(LOW, "squat", &[name_parameter(&name)]);
+    assert_eq!(
+        spawn_at(
+            LOW,
+            "connect-patient",
+            &[instance_parameter(&test.endpoint)]
+        )
+        .finish(),
+        EXIT_UNTRUSTED
+    );
+    // An ordinary host refuses to start on it rather than share the name.
+    assert_eq!(
+        spawn_at(
+            MEDIUM,
+            "bind",
+            &[instance_parameter(&test.endpoint), SANDBOXED.to_string()]
+        )
+        .finish(),
+        EXIT_UNTRUSTED
+    );
+    drop(squatter);
+}
+
+#[test]
+fn a_restricted_token_is_refused_at_the_sandboxed_endpoint() {
+    let test = TestEndpoint::new();
+    let sid = own_sid(&test.endpoint);
+    // Restricting SIDs that include the user, so that the pipe's DACL lets
+    // the process in and the host's own check is what stops it.
+    let restricting = [
+        sid.as_str(),
+        "S-1-1-0",
+        "S-1-5-11",
+        "S-1-5-12",
+        "S-1-5-32-545",
+    ];
+    // This crate, in such a process, does not try ...
+    assert_eq!(
+        spawn_with(
+            MEDIUM,
+            Some(&restricting),
+            "connect",
+            &[instance_parameter(&test.endpoint)]
+        )
+        .finish(),
+        EXIT_FORBIDDEN
+    );
+    // ... and the host turns it away when it tries regardless.
+    let host = spawn_at(
+        MEDIUM,
+        "host",
+        &[instance_parameter(&test.endpoint), SANDBOXED.to_string()],
+    );
+    let client = spawn_with(
+        MEDIUM,
+        Some(&restricting),
+        "raw-talk",
+        &[name_parameter(&sandboxed_pipe_name(&test.endpoint))],
+    );
+    assert_eq!(client.finish(), EXIT_OK, "the restricted process got in");
+    assert_eq!(host.finish(), EXIT_PEER_REJECTED);
 }
 
 #[test]

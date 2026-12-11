@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use common::Rig;
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{Engine, InputMode, Key, KeyEvent, Phase, Preset};
+use tsubame_ipc::client::ClientError;
+use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 fn with(preset: Preset) -> Rig {
@@ -233,6 +235,43 @@ fn the_key_table_the_user_set_in_the_host_is_used() {
         .expect("changed");
     assert_eq!(*chosen.keymap, *Preset::MsIme.keymap());
     assert!(!chosen.kana_input);
+}
+
+/// In a sandboxed application (a Store app, the Start menu's search) the
+/// text service reaches the host through the endpoint for sandboxed
+/// processes. There it reads the user's keys and input method as anywhere
+/// else; the setting Alt+ImeOn writes is refused, and the connection goes
+/// on typing.
+#[test]
+fn a_sandboxed_frontend_reads_the_users_keys_and_input_method() {
+    let mut rig = Rig::sandboxed();
+    rig.set_setting(KEYS_PRESET, "atok");
+    rig.set_setting(INPUT_METHOD, "kana");
+    let mut keys = UserKeys::new();
+    let now = Instant::now();
+    let chosen = keys
+        .refresh(&mut rig.engine.inner, now)
+        .expect("a new connection is asked");
+    assert_eq!(*chosen.keymap, *Preset::Atok.keymap());
+    assert!(chosen.kana_input);
+
+    let written = rig
+        .engine
+        .inner
+        .link_mut()
+        .with(now, |client| client.set_setting(INPUT_METHOD, "romaji"));
+    assert!(
+        matches!(written, Err(ClientError::Host(ErrorCode::NotPermitted))),
+        "{written:?}"
+    );
+    rig.type_keys("neko");
+    assert_eq!(rig.preedit(), "ねこ");
+    // Nothing changed, so nothing new is chosen: a switch made in this
+    // program stays until the user's settings change.
+    assert!(
+        keys.refresh(&mut rig.engine.inner, now + Duration::from_secs(5))
+            .is_none()
+    );
 }
 
 #[test]

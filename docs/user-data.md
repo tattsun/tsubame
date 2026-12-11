@@ -66,7 +66,12 @@ code checks its socket directory ([ipc-security.md](ipc-security.md)):
   elevated process of the user creates) and is given a *protected*
   access-control list with one entry: full control for the user, inherited
   by the files in it. Protected means nothing is inherited from the folder
-  above, so a permissive parent does not open it.
+  above, so a permissive parent does not open it. It also gets a medium
+  integrity label that forbids reading and writing from below, inherited
+  by the files: a low-integrity process (a browser's sandbox, say) runs as
+  the user, and without the label could read the files although the host
+  refuses to tell it anything. A directory made by an earlier version is
+  labelled the next time the host opens it.
 
 If a check fails the host says so in its log (a fixed phrase naming the
 reason) and runs **without** user data rather than with data somebody
@@ -140,6 +145,16 @@ text, and more strictly:
 * where the user changed it, only the changed stretches teach, as a
   correction would ([learning.md](learning.md#the-model)).
 
+## Sandboxed applications
+
+On Windows, applications in a sandbox (Store applications, the Start
+menu's search box, Settings, low-integrity processes) reach the user's host
+through an endpoint of their own. They get conversions with the user
+dictionary and what was learned, and nothing else: they cannot list,
+add or remove words, read how much was learned, switch learning off or
+clear it, and their commits teach nothing ([learning.md](learning.md)).
+Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
+
 ## Never logged
 
 The host's log is a list of events, and the type that carries an event has
@@ -196,7 +211,7 @@ settings the same way.
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
-| `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here. |
+| `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here (not from a sandboxed application, which may read it but change no setting). |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes
@@ -386,7 +401,9 @@ What does not carry over:
   Linux and macOS in CI (macOS in the nightly run, not on pull requests).
   The Windows access-control list is tested in CI on
   Windows (the directory's list is read back and must hold exactly one
-  entry, the user's).
+  entry, the user's), and so is the integrity label (read back on the
+  directory and its files, and a low-integrity process is refused when it
+  tries to read a file).
 * The Windows and macOS code was written without access to either system:
   what is known about it is what those CI jobs show.
 * The checks are made on paths. Between a check and the use that follows

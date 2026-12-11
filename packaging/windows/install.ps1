@@ -9,9 +9,12 @@
 #   2. copies the files to "%ProgramFiles%\tsubame" (writable by
 #      administrators only; the text service runs inside other programs,
 #      including elevated ones, so its files must not be writable by others),
-#   3. registers the text service, 64-bit and 32-bit, with regsvr32,
-#   4. makes the engine host start when a user signs in,
-#   5. tells Windows Firewall to keep the inference program (the process
+#   3. makes sure that sandboxed applications (Store applications, the
+#      Start menu's search, Settings) can load the text service: they read
+#      the two DLLs and nothing else of tsubame,
+#   4. registers the text service, 64-bit and 32-bit, with regsvr32,
+#   5. makes the engine host start when a user signs in,
+#   6. tells Windows Firewall to keep the inference program (the process
 #      that runs the optional language model) off the network.
 #
 # It downloads nothing. The language model is optional and is fetched by a
@@ -204,6 +207,30 @@ function Install-File([string]$Relative) {
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
 
+# Sandboxed applications load the text service too. An AppContainer process
+# reads a file only if the file grants ALL APPLICATION PACKAGES (S-1-15-2-1)
+# access; files under %ProgramFiles% inherit read and execute for it from
+# the directory, unless an administrator has taken that away. The DLLs need
+# it; nothing else does (the engine host runs outside any sandbox and is
+# reached through its pipe), so if it is missing it is granted on the two
+# DLLs only. Read and execute, nothing more; it goes with the files when
+# they are uninstalled. Programs at low integrity need nothing: the files'
+# default label lets them read.
+function Grant-AppContainers([string]$Dll) {
+    $sid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-15-2-1'
+    $rights = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+    $acl = [System.IO.File]::GetAccessControl($Dll, [System.Security.AccessControl.AccessControlSections]::Access)
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.IdentityReference -eq $sid -and $rule.AccessControlType -eq 'Allow' -and
+                (($rule.FileSystemRights -band $rights) -eq $rights)) {
+            return
+        }
+    }
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, 'Allow')))
+    [System.IO.File]::SetAccessControl($Dll, $acl)
+    Write-Host "  $Dll did not let sandboxed applications read it; it does now"
+}
+
 function Register-Dll([string]$Kind, [string]$Regsvr32, [string]$Dll) {
     $process = Start-Process -FilePath $Regsvr32 -ArgumentList @('/s', ('"' + $Dll + '"')) -Wait -PassThru
     $code = $process.ExitCode
@@ -256,6 +283,9 @@ try {
             Copy-Item -LiteralPath $from -Destination $Dest -Recurse -Force
         }
     }
+
+    Grant-AppContainers (Join-Path $Dest 'x64\tsubame_tsf.dll')
+    Grant-AppContainers (Join-Path $Dest 'x86\tsubame_tsf.dll')
 
     Write-Host 'Registering the text service (64-bit and 32-bit)'
     Register-Dll '64' (Join-Path $env:SystemRoot 'System32\regsvr32.exe') (Join-Path $Dest 'x64\tsubame_tsf.dll')

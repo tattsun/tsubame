@@ -377,6 +377,42 @@ fn a_private_session_learns_and_keeps_nothing() {
 }
 
 #[test]
+fn a_session_that_may_not_teach_uses_what_was_learned_and_changes_nothing() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut teacher = Session::with_user_data(Arc::clone(&user));
+    teacher.set_reading("はし");
+    teacher.commit("箸");
+    let taught = user.learning_file();
+    let revision = user.learning_revision();
+    let lessons_before = user.lesson_count();
+
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_teaching(false);
+    session.set_left_context("前の文。");
+    // What others taught applies ...
+    assert_eq!(best(&mut session, "はし"), "箸");
+    // ... but a correction teaches nothing, renews nothing ...
+    session.set_reading("はし");
+    let report = session.commit("橋");
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    // ... and neither does a word no dictionary has.
+    session.set_reading("つばめ");
+    session.commit("ツバメ");
+    assert_eq!(user.learning_file(), taught);
+    assert_eq!(user.learning_revision(), revision);
+    assert_eq!(user.lesson_count(), lessons_before);
+    assert_eq!(best(&mut teacher, "はし"), "箸");
+
+    // Unlike a private session it keeps its place in the text.
+    assert_eq!(session.left_context(), "前の文。橋ツバメ");
+    assert!(session.undo_commit());
+    assert_eq!(session.left_context(), "前の文。橋");
+    assert_eq!(user.learning_file(), taught);
+}
+
+#[test]
 fn another_session_can_be_put_where_one_stands() {
     let dict = mini_dict();
     let mut typing = Session::new(Arc::clone(&dict));
