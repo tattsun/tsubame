@@ -963,6 +963,12 @@ pub enum ErrorCode {
     /// Protocol 2. A user-dictionary entry was refused: the dictionary is
     /// full.
     DictionaryFull,
+    /// This connection may not make this request: it came through the
+    /// sandboxed endpoint, where a client may type and nothing else. The
+    /// connection stays usable. Sent by hosts that serve the sandboxed
+    /// endpoint, whatever protocol version the connection uses; an older
+    /// frontend sees it as [`ErrorCode::Other`]`(12)`.
+    NotPermitted,
     /// A code this build does not know.
     Other(u16),
 }
@@ -981,6 +987,7 @@ impl ErrorCode {
             ErrorCode::Internal => 9,
             ErrorCode::UserDataUnavailable => 10,
             ErrorCode::DictionaryFull => 11,
+            ErrorCode::NotPermitted => 12,
             ErrorCode::Other(code) => code,
         }
     }
@@ -998,6 +1005,7 @@ impl ErrorCode {
             9 => ErrorCode::Internal,
             10 => ErrorCode::UserDataUnavailable,
             11 => ErrorCode::DictionaryFull,
+            12 => ErrorCode::NotPermitted,
             other => ErrorCode::Other(other),
         }
     }
@@ -1028,6 +1036,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::Internal => "the host hit an internal error",
             ErrorCode::UserDataUnavailable => "the host keeps no user data",
             ErrorCode::DictionaryFull => "the user dictionary is full",
+            ErrorCode::NotPermitted => "a sandboxed client may not make this request",
             ErrorCode::Other(code) => return write!(f, "host error code {code}"),
         };
         f.write_str(text)
@@ -1291,5 +1300,7 @@ mod tests {
         assert!(ErrorCode::InvalidMessage.is_fatal());
         assert!(!ErrorCode::NotReady.is_fatal());
         assert!(!ErrorCode::Other(999).is_fatal());
+        assert_eq!(ErrorCode::from_wire(12), ErrorCode::NotPermitted);
+        assert!(!ErrorCode::NotPermitted.is_fatal());
     }
 }

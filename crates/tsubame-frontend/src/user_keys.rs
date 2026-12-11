@@ -78,9 +78,9 @@ impl UserKeys {
     /// has.
     ///
     /// A host without settings (protocol 4 or older) means the defaults;
-    /// one that does not know `input.method` (older than this frontend),
-    /// romaji input. A failed request changes nothing; the next moment
-    /// asks again.
+    /// one that does not know `input.method` (older than this frontend) or
+    /// does not tell it, romaji input with the key table it does tell. A
+    /// failed request changes nothing; the next moment asks again.
     pub fn refresh(&mut self, engine: &mut HostEngine, now: Instant) -> Option<Chosen> {
         let link = engine.link_mut();
         if link.state() != LinkState::Connected {
@@ -110,7 +110,7 @@ impl UserKeys {
         let table = link.with(now, |client| client.setting(KEYS_TABLE)).ok()?;
         let method = match link.with(now, |client| client.setting(INPUT_METHOD)) {
             Ok(method) => Some(method),
-            Err(ClientError::Host(ErrorCode::Unsupported)) => None,
+            Err(ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted)) => None,
             Err(_) => return None,
         };
         let generations_agree = table.generation == preset.generation
