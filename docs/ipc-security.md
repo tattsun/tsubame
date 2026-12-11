@@ -458,11 +458,10 @@ Japanese Input do remember them. A learning layer that only sandboxed
 connections see and teach is the option to discuss if this is missed.
 
 **No other process.** Nothing of a sandboxed connection reaches the neural
-lane's inference process (it tokenizes text in C++, and on Windows its
-restrictions do not cover sockets) or a source of late updates. The model
-therefore does not check conversions in sandboxed applications. Letting it
-would make that process the way out of the sandbox; it can be revisited
-once the inference process runs in an AppContainer of its own.
+lane's inference process or a source of late updates. The model therefore
+does not check conversions in sandboxed applications, which is a gap
+against the requirement of the same conversions as elsewhere. What it
+would take is below ([No other process, yet](#no-other-process-yet)).
 
 **Limits**, so that sandboxed processes cannot take what typing elsewhere
 needs:
@@ -493,6 +492,58 @@ sandboxed room and turn away the next sandboxed application (not ordinary
 ones). The shared work is also a timing signal: a sandboxed application
 that measures how long its requests take can tell, coarsely, that the host
 is busy elsewhere. Neither reveals text.
+
+### No other process, yet
+
+Until TSU-31 the inference process would have been the way out of the
+sandbox: on Windows it could open sockets and read every file that every
+user may read, and a sandboxed application that took it over (it tokenizes
+the text it is given in C++) would have had both. Since TSU-31 it runs in
+an AppContainer of its own with no capabilities ([The inference
+process](#the-inference-process)): taken over, it can reach no network,
+open nothing of the user's and write nothing, which is less than the
+sandboxed application has already. That removes the reason given before.
+What is left, and what letting sandboxed connections use the lane would
+need, in order:
+
+1. **An inference process of their own.** The inference process is shared:
+   every ordinary connection's readings and the text before the cursor pass
+   through it. A sandboxed application that took over a shared process
+   would read what the user types in ordinary applications, and could hand
+   it back to itself through the choices it makes among the candidates of
+   its own readings (a narrow channel, but a channel). So sandboxed
+   connections need a separate process, in an AppContainer of its own, that
+   never sees an ordinary connection's text; better, one per application
+   package, so that one sandboxed application cannot read what is typed in
+   another. That costs the model's memory once more per process (100 to 110
+   MiB each when ready, as the README measures it), unless the processes
+   share one read-only mapping of the model file; a process would be
+   started on demand and stopped when its application has gone quiet.
+2. **The host's side.** The lane is gated off for sandboxed connections
+   (`!conn.sandboxed`); that gate would lift for their own process only.
+   Late updates would have to reach sandboxed connections (today they can
+   be switched on there and never come). And a verification is mostly time
+   in the inference process, on its own threads, which the time budget
+   (250 ms per second per connection) does not count: it would have to, with
+   a queue of its own, so that sandboxed requests never delay ordinary ones
+   and a sandboxed application cannot keep the model busy until it rests
+   for everyone (the lane rests after verifications keep running out of
+   time).
+3. **Nothing the lane admits is kept.** The verifier may admit a word that
+   reads as the kana typed; a commit after a result the model showed
+   (`Session::commit_shown`) is under the same rule as any other commit, and
+   a sandboxed connection's session does not teach (`set_teaching(false)`),
+   which covers it; a test should say so.
+4. **Tests**: the probe's AppContainer and low-integrity runs checking that
+   late updates arrive; the sandboxed-session fuzz target and the hostile
+   sandboxed clients with the lane on, with a stand-in inference process
+   that answers adversarially; this section and the gap in
+   `docs/parity.md` brought up to date.
+5. **The timing signal grows**: a shared CPU makes a verification's
+   latency tell coarsely how busy the machine is. A process of its own does
+   not remove that.
+
+None of this is built; this pull request does not open the path.
 
 ### Files
 
@@ -722,9 +773,12 @@ answers nonsense must cost the user the model's opinion and nothing more.
   anything else. So the host cannot be made to hand over another file by
   a setting, and a file that is not the pinned model is never parsed.
 * *Nothing else.* No other handle or descriptor, an almost empty
-  environment (Unix: empty), a working directory that is not the user's,
-  standard error discarded. It gets no dictionary, no user dictionary, no
-  learning data, and is not told which application is being typed into.
+  environment (Unix: empty; Windows: where the system and the user's profile
+  are, which Windows needs to make a process in an AppContainer, and which
+  it points into the AppContainer's deleted profile folder), a working
+  directory that is not the user's, standard error discarded. It gets no
+  dictionary, no user dictionary, no learning data, and is not told which
+  application is being typed into.
 
 **What it is told.** Two questions, over and over: "where do you disagree
 with this conversion of this reading, given this text before it", and "how
@@ -757,27 +811,19 @@ inside a worker and tries each thing.
 
 | | How | Observed on CI |
 |---|---|---|
-| **Windows** | The host starts the process with a *restricted token* (all privileges removed; restricting SIDs Users, Everyone and RESTRICTED, so that an access check must also pass without the user's own SID), at *low integrity*, inside a *job object* (one process, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority. The process checks that its token is restricted, low and in a job before doing anything. | The user's own files cannot be read or listed, nothing can be written, no process can be started. **A file every user may read can be read. Sockets can be created.** |
+| **Windows** | The host starts the process in an *AppContainer* of its own, with no capabilities (a low-box token: low integrity, almost no privileges, and a package SID of its own; every access check must pass both as the user and as the package), a *less privileged* one (what is shared with *all application packages* does not count for it), its profile deleted before it runs, under *process mitigation policies* (no `win32k` calls, no dynamic code, no child processes, no legacy extension points, no images that Microsoft did not sign, none from remote shares or labelled low, system DLLs first, a handle that is not valid raises an exception, heap corruption ends it), inside a *job object* (one process, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority. The process checks all of that before doing anything. | No file of the user's, no file that every user may read, not its own program by name; nothing written, and no folder of its own; none of the registry keys tried, the user's or the machine's; no socket of any kind (Windows does not start its sockets library for it: `WSAStartup` fails with 10107); no process; not the pipe that every ordinary AppContainer may open. Windows' own files can be read (below). The same from a host that is elevated and from one that is an ordinary program. |
 | **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything; lowers its priority; forbids core dumps. | No file can be opened, read, listed or even examined; no socket of any kind; no process. |
 | **Linux** | The process sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace` and the like); lowers its priority. | No file, no socket, no process. |
 
-The two gaps on Windows are real, and they are the reason the table has
-that column.
-
-* *Sockets.* Nothing in a restricted token or a job object stops a process
-  from creating a socket. What would is an AppContainer (without the
-  network capabilities) or a firewall rule. The installer adds two firewall
-  rules that block the installed `tsubame-infer.exe` in both directions,
-  and `diagnose.ps1` reports whether they are there. That the rules are
-  present is checked on CI; **that they stop a connection is not tested**,
-  and a host run from a build directory has no such rule at all. A
-  compromised inference process on Windows must therefore be assumed able
-  to send what it is shown, until this is an AppContainer.
-* *Files every user may read.* The restricted token keeps out what belongs
-  to the user (the profile, tsubame's data directory, the host's pipes and
-  process). Windows itself, installed programs and anything else readable
-  by the Users group stay readable. They are not the user's data, but "no
-  access to anything but the model file" is not what Windows gives here.
+What stays open on Windows is what Windows shares with every less
+privileged AppContainer (*all restricted application packages*): the
+system's own files, among them (the worker reads `win.ini`, lists
+`System32` and reads `kernel32.dll` in the test, and must be able to read
+the DLLs it loads), and whatever else carries such an entry, which was not
+searched for beyond the registry keys above: named objects, and services
+and brokers that admit such AppContainers. Which of these exist varies
+with the Windows version; the test asserts the ones it tries, so a change
+shows up as a failure.
 
 On Linux each mechanism is used if the kernel has it, and
 `NEURAL_STATUS` reports which are in force, instead of refusing to run:
@@ -789,18 +835,21 @@ closes the file system independently of that list.
 
 **Only designed, not built.**
 
-* Windows: an AppContainer for the inference process (closes both gaps
-  above; needs the model file and the program to carry an entry for the
-  container, which is an installer matter), and
-  `PROCESS_MITIGATION` policies (no dynamic code, no Win32k calls).
+* Windows: a token that cannot read even what Windows shares with every
+  restricted AppContainer once the model is loaded (Chromium's split
+  between an initial and a lockdown token, which needs the process's
+  cooperation and a broker for what it still needs); hardware-enforced
+  stack protection (CET shadow stacks) and strict Control Flow Guard,
+  which were not tried.
 * macOS: a hardened-runtime signature without entitlements, so that the
   process cannot be handed a library or be debugged; the sandbox call that
   is used is one Apple marks as deprecated, though it is what the system's
   own tools still use.
 * Linux: an allow-list filter.
 * All: the model computes on the CPU only. A GPU backend would need device
-  access that the pure-computation profile and the restricted token do
-  not give, and was switched off for that reason.
+  access that the pure-computation profile and the AppContainer do not
+  give (nor `win32k`, which the mitigation policy takes away), and was
+  switched off for that reason.
 
 **When it fails.** The host talks to the process with a deadline on every
 message. No answer in time: the process is killed and another started,
@@ -823,6 +872,153 @@ replaced by unelevated code. A file there that is not the pinned model
 costs one read of it by the inference process and is refused. The hash is
 computed on every start of the inference process, off the request path
 (the times are in the README); nothing is cached that could be made stale.
+
+### The AppContainer on Windows
+
+*Added with TSU-31. Written and checked by an AI model; no person has
+reviewed it.*
+
+**Who makes it, and when.** The engine host, each time it starts an
+inference process, and nothing else. Windows starts a process in an
+AppContainer only if the AppContainer's profile is registered for the user:
+the first attempt, with a SID made up for the process and registered
+nowhere, failed on the CI runner (`CreateProcess` answered "file not
+found"). So the host registers a profile without capabilities
+(`CreateAppContainerProfile`) named `tsubame.inference.<the host's process
+id>.<a count>` (Windows derives the SID from the name, so every start has
+an AppContainer of its own), creates the worker suspended, and deletes the
+profile again (`DeleteAppContainerProfile`) before the worker runs its
+first instruction. A profile comes with a folder under the user's
+`AppData\Local\Packages` and a registry key, both of which its AppContainer
+may write to; deleted before the worker runs, they never exist for it. The
+worker test checks from inside that the worker cannot write to a folder of
+its own (as a less privileged AppContainer it cannot even ask Windows where
+that folder is; an ordinary AppContainer whose profile was deleted, tried
+while this was built, was told there is none), and from outside that no
+profile stays registered; CI checks the same after the installed hosts
+have run. If the profile cannot be deleted, the worker is
+killed before it ran anything and the start counts as one that could not
+be confined (below). `userenv.dll`, where these two functions are, joined
+the package's import check for this.
+
+**What is left behind, and the uninstaller.** Nothing, while things go
+right. A profile stays only if the host is killed between registering it
+and deleting it (milliseconds, once per start of the inference process); a
+host that later gets the same process id finds it and replaces it. The
+uninstaller removes every `tsubame.inference.*` profile for every user of
+the machine: the folder in each user's profile directory, and the
+registration in each user's registry that is loaded at the time (the user
+running the uninstaller, and users who are signed in). A user who is not
+signed in keeps the registration of such a profile, two registry keys that
+name a folder that no longer exists. CI leaves a profile behind on purpose
+before uninstalling and checks that it goes.
+
+**Less privileged than an ordinary AppContainer.** The worker is a *less
+privileged AppContainer* (`PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`):
+Windows' access check ignores entries for *all application packages*
+(`S-1-15-2-1`), which many objects of the system carry, and which the
+host's endpoint for sandboxed applications grants (above). Only entries
+for *all restricted application packages* (`S-1-15-2-2`) or for the
+worker's own SID count, and nothing names its SID but the object directory
+Windows makes for its own named objects. The worker test opens, from
+inside, a pipe with the sandboxed endpoint's entry for all application
+packages, and must be refused.
+
+**No privilege, no installer.** Starting a process in an AppContainer
+needs no privilege, so the ordinary host (medium integrity) and the host
+of elevated applications (high integrity) do the same thing, and both
+workers are low-box processes at low integrity. The elevated host's worker
+keeps the Administrators group in its token, as a low-box token made from
+an elevated one does; it gains nothing by it, since every access check
+must also pass as the package, which nothing grants write access to.
+CI shows both. The worker test runs from the elevated test process and
+again from a copy of it made into an ordinary program, which also serves
+the endpoint for sandboxed applications first, as an ordinary host does;
+the worker reports the same from inside in both. The installed host
+becomes ready and verifies with the model when an elevated program starts
+it and when such an ordinary program does (the Windows frontend
+workflow). Making that ordinary program taught one thing: Windows makes
+the AppContainer's token from the host's own token, on the host's behalf,
+so the host must be able to open its own token, as every program that UAC
+starts can. A token made from an elevated program's keeps that program's
+access list (Administrators, which are for deny only in it, SYSTEM, and
+the logon session), and the installed host started with it failed every
+start with "access denied"; given to its user, as UAC's own token is, it
+works. A real UAC token was not tried.
+
+**When Windows will not make it** (a profile that cannot be registered or
+deleted, an edition or a policy without AppContainers, a Windows older
+than the attributes, a failure creating the low-box token),
+`Worker::spawn` returns an error that says so
+(`worker::Unconfinable`); the host's lane is then off with "the inference
+process could not be confined" in `NEURAL_STATUS` and in its log, and is
+not retried until the model file changes or the host restarts. There is no
+fallback to a weaker sandbox. The same holds if the worker finds any of
+it missing from inside (a policy that did not take, capabilities that
+should not be there): it refuses to load the model, and the lane is off in
+the same state. Windows 10 version 1709 or later is needed for every
+policy used. A start that Windows refuses for another reason, such as
+"access denied" when the host cannot open its own token (above), counts
+as a failed start: it is retried with growing waits and the lane is then
+off, and the status says how many starts failed, not why.
+
+**The pipe and the file.** Neither is opened by the worker: the host
+creates the private pipe, opens its other end itself before the process
+exists, and hands that end over by inheritance, together with the model
+file it opened; the explicit handle list lets nothing else through. A
+low-box token does not change what an inherited handle can do. The host
+makes no check of who is at the other end of the private pipe: there is
+nothing to check, since the pipe has one instance, connected by the host
+itself before the worker existed. (The host's checks of its *public* pipes
+are unchanged; the worker cannot open them anyway: their access lists name
+only the user, and the sandboxed endpoint's also *all application
+packages*, which does not count for a less privileged AppContainer.)
+
+**What a reviewer should look at first:**
+
+1. `Worker::spawn`, `Attributes` and `lockdown` in
+   `crates/tsubame-ipc/src/worker/windows.rs`: that every attribute is
+   applied with the value and length it takes, and that the worker checks
+   everything the host claims to have done. The mitigation bits are copied
+   by hand from the SDK's `winbase.h` (`windows-sys` does not carry them);
+   the worker's check of each policy is what would catch a wrong one.
+2. Whether a less privileged low-box token without capabilities has a way
+   to the user's data that is not a file: registry keys shared with all
+   restricted application packages, named objects, and the brokers and
+   services that admit AppContainers (Store applications talk to many;
+   fewer admit less privileged ones). On the CI runner the worker could
+   read none of the three keys the test tries (two of the user's, one of
+   the machine's, under `SOFTWARE\Microsoft\Windows NT\CurrentVersion`),
+   which an ordinary AppContainer could read. The host lets
+   every AppContainer query its process and token, for the sandboxed
+   endpoint (`let_app_containers_identify_this_process`), by an entry for
+   all application packages, which does not count for the worker.
+3. The network. In a less privileged AppContainer without capabilities
+   Windows does not start its sockets library (`WSAStartup` answers 10107,
+   `WSASYSCALLFAILURE`, on the CI runner), presumably because what it reads
+   at start is not shared with such AppContainers; this is observed, not
+   documented. Behind that is AppContainer network isolation, Windows' own
+   enforcement through the Windows Filtering Platform and the firewall
+   service: in an *ordinary* AppContainer (tried in CI while this was
+   built) sockets could be made, a datagram sent and a port listened on,
+   and nothing arrived at the test's loopback listener or datagram socket.
+   What happens when that service is stopped, or the isolation is exempted
+   for a package by an administrator, was not tried. The SID is new for
+   every start (the count and the host's process id are in the name it is
+   derived from), so no exemption can be made for it in advance by name,
+   short of guessing.
+4. The profile's short life: registered, the worker created suspended,
+   deleted, then the worker resumed (`Profile` and `Worker::spawn`). That
+   a deleted profile leaves the worker nothing to write to is what the
+   test observes on one Windows version; that Windows will keep starting
+   processes whose profile is deleted before they run is not documented.
+5. The "ordinary program" of the tests and of CI (`ordinary` in
+   `crates/tsubame-ipc/tests/worker.rs`, the probe's `ordinary`
+   subcommand): whether a token filtered as UAC filters one (`LUA_TOKEN`,
+   the Administrators and local-administrator groups for deny only, no
+   privileges, medium integrity, the token object and its default DACL
+   given to the user), made by the elevated process itself, is a faithful
+   stand-in for UAC's own filtered token for this purpose.
 
 ## Logging
 
@@ -873,14 +1069,16 @@ outlives it:
 
 ## Known gaps
 
-* **The inference process on Windows can create sockets and read files
-  that every user may read.** See [The inference
-  process](#the-inference-process). The firewall rules the installer adds
-  have not been tested to stop anything.
+* **The inference process on Windows can read what Windows shares with
+  every less privileged AppContainer** (the system's own files, among
+  them), and its lack of sockets rests on Windows not starting its sockets
+  library for such a process, which is observed, not documented; behind
+  that, network isolation is Windows' enforcement of AppContainer rules,
+  which depends on the firewall service. See
+  [The inference process](#the-inference-process).
 * **The inference process sees what is typed**, outside secure input.
   The restrictions above are what stands between a flaw in the model's
-  runtime and that text leaving the machine; on Windows that is, today,
-  the firewall rule.
+  runtime and that text leaving the machine.
 * **A hostile inference process can degrade conversion and propose words**
   that read as what was typed. It cannot be told apart from a model with
   bad taste.
@@ -980,11 +1178,11 @@ tests run it again with a copy of the process token at a lowered level.
 | The sandboxed pipe: a low-integrity process reaches it and not the ordinary one; only an ordinary host serves it; a pipe created by a low-integrity process is refused; a restricted token is refused by the host; a low-integrity process cannot read the user's data files | n/a | n/a | run |
 | A real AppContainer and a real low-integrity process (the installed probe): the user's word and lesson apply, commits teach nothing, every refusal, typing through the text service | n/a | n/a | run (Windows workflow) |
 
-| A worker process: what it was given works; files, sockets and new processes are refused from inside it; the same probes succeed without the restrictions (Unix) | run | run | run (sockets and world-readable files: asserted to be *possible*, as documented) |
+| A worker process: what it was given works; the user's files, a file every user may read, writing, connecting a socket (loopback), and new processes are refused from inside it; the same probes succeed without the restrictions (Unix) | run | run | run, from the elevated test and again from a copy of it that is an ordinary program and serves the endpoint for sandboxed applications, as an ordinary host does; also refused there: making any socket (the sockets library does not start), reading its own program by name, the registry keys tried, the pipe every ordinary AppContainer may open, writing to a folder of its own; and readable, as stated: Windows' own files |
 | A worker that is killed is noticed; dropping the handle ends it; stopping the host ends the inference process | run | run | run |
 | The lane through a real host, with a stand-in for the inference program: updates pushed and leading the candidates; a frontend that does not ask is served as before; a moved-on reading abandoned; process killed, crashing, hanging, never starting; no model, wrong file, no program, old processor, too slow, out of time; secure input sends nothing; learning with the lane | run | run | run |
 | The real inference program: refuses a file that is not the model, bad arguments, and being started by hand | run | run | run |
-| The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package) |
+| The real inference program with the real model, through the host (benchmark smoke run) | run | run | run (also from the installed package, by the elevated programs' host and by a host started from an ordinary program) |
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
 
 Not tested anywhere, because the CI runners cannot produce the situation
@@ -999,15 +1197,17 @@ are checked, the attempt itself is not made); a crash in the middle of
 replacing a file (the sequence is write, flush, rename, and each step is
 tested, but no test kills the process between them); an elevated Windows
 host declining user data (the runners' test processes are elevated, so the
-ordinary case is what cannot be told apart there); whether the Windows
-firewall rules stop the inference program from connecting anywhere; the
-inference process on a kernel without Landlock or seccomp; a model file
-built to attack the runtime (the hash check is tested, with a file that is
-merely different); a host that is not elevated starting the inference
-process on Windows (the runners' shells are elevated; the restricted token
-is made from whatever token the host has, and the Administrators group in
-it is turned into a deny-only group, but the ordinary case is, again, the
-one the runners cannot show).
+ordinary case is what cannot be told apart there); the inference process
+on a kernel without Landlock or seccomp; a model file built to attack the
+runtime (the hash check is tested, with a file that is merely different);
+the inference process reaching anything but the loopback interface (no
+test makes a connection off the machine, by the rule that tsubame uses no
+network); its AppContainer with the Windows firewall service stopped; a
+real user's host on a machine where UAC is on (the "ordinary program" of
+the tests is made by the elevated test from its own token: the
+Administrators group for deny only, no privileges, medium integrity, the
+token its user's, which is what UAC gives a program, but not UAC's own
+token).
 
 ## Fuzzing
 

@@ -261,7 +261,7 @@ dictionary has to come along in one step.
 |---|---|---|---|---|---|
 | Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R2, R3 |
 | 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R2 |
-| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion and the user's key table, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else, until its inference process runs in an AppContainer of its own (TSU-31). Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
+| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion and the user's key table, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else. Its inference process runs in an AppContainer of its own since TSU-31; before sandboxed connections may use it they need one of their own, not shared with ordinary applications (ipc-security.md, "No other process, yet"). Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
 | Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ the same second pipe, under the same rules; automation typed through it at low integrity on the CI runner, nobody in a real sandboxed program | P2 | Z `base/win32/win_sandbox.cc`; R6 |
 | Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M21, M10; Z `base/run_level.cc`; R2, R4 |
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
@@ -509,9 +509,13 @@ window and has not been tried on a real machine.)
     [ipc-security.md](ipc-security.md#sandboxed-processes)), tested by
     automation in an AppContainer and at low integrity. **Not the same
     conversions yet:** the language model does not check conversions in
-    sandboxed applications, because its inference process would be the
-    way out of the sandbox until it runs in an AppContainer itself
-    (TSU-31, which unblocks it). Left: try it in
+    sandboxed applications. Its inference process runs in an AppContainer
+    of its own since TSU-31, without the files, sockets and processes that
+    made it a way out of the sandbox;
+    what sandboxed connections still need before they may use the model (a
+    process of their own, its work counted against their budget, hostile
+    tests with the lane) is in
+    [ipc-security.md](ipc-security.md#no-other-process-yet). Left: try it in
     real Store applications, the Start menu and Settings (item 1), and
     rebuild the candidate window as an owned window that follows the
     light-dismiss rules, or support UI-less mode, as those environments

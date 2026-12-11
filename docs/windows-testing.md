@@ -190,14 +190,14 @@ changed for the worse after Space, or flickered, are worth reporting with
 the reading you typed.
 
 **What runs.** A second background program, `tsubame-infer.exe`, started
-by the host. It runs with reduced rights (it cannot read your files or
-start programs), at below-normal priority, and `install.ps1` has added two
-Windows Firewall rules that block it from the network in both directions.
-Those are precautions for a large body of third-party code that sees what
-is being typed, not signs of anything it does: it has no network code. What
-the reduced rights do **not** cover on Windows is written down in
-`docs\ipc-security.md`; that the firewall rules have their effect has not
-been tested by anyone.
+by the host, at below-normal priority, in an AppContainer of its own (the
+sandbox of Store applications) with none of their capabilities: it cannot
+read your files, write anything, start programs or use the network. Those
+are precautions for a large body of third-party code that sees what is
+being typed, not signs of anything it does: it has no network code. What
+the sandbox does **not** cover is written down in `docs\ipc-security.md`.
+Earlier versions had `install.ps1` add two Windows Firewall rules for it
+instead; installing this version removes them.
 
 Please try, and note:
 
@@ -216,7 +216,19 @@ Please try, and note:
   status output must not grow while you type there. Nothing typed in such
   a place is given to the inference program.
 * **An elevated program** gets its own host and with it its own
-  `tsubame-infer.exe`.
+  `tsubame-infer.exe`, in a sandbox just like the other one.
+* **Its sandbox.** `tsubame-host.exe status` (in an ordinary PowerShell)
+  ends the line of the inference process with `taken away: no files, no
+  sockets, no child processes, low priority`. If you have Process Explorer
+  (Sysinternals), its *Integrity* column says `AppContainer` for
+  `tsubame-infer.exe`. If the status says `the inference process could not
+  be confined` instead, Windows refused to make the sandbox; please report
+  that with the output of `diagnose.ps1`. The host registers a sandbox
+  profile each time it starts the program and deletes it before the program
+  runs, so `%LOCALAPPDATA%\Packages` should never hold a
+  `tsubame.inference.*` folder for long; one that stays (other than after
+  you ended the host in Task Manager) is worth reporting. The uninstaller
+  removes them.
 * **Without the model again**: end `tsubame-host.exe` in Task Manager
   (the inference program ends with it), delete
   `C:\Program Files\tsubame\models` (elevated), and type something: the
@@ -662,8 +674,7 @@ contain any: they are states, counts and timings.
   and their hashes, whether Windows can load them (and Smart App Control's
   state), registration, your keyboard list, whether the host runs
   and what it answers (the state of the neural lane included: counts and
-  times), whether a model is installed and which, whether the firewall
-  rules for the inference program are there, and how large your user
+  times), whether a model is installed and which, and how large your user
   dictionary and the learning data are (sizes and numbers of entries, never
   the entries). No elevation
   needed, and run it without: an elevated PowerShell sees the host of
@@ -752,6 +763,7 @@ keyboard keep a dead entry in their keyboard list, which Windows ignores; it
 can be removed in Settings. If `-AddToLanguageList` had to add Japanese as a
 language, the language stays, with Microsoft's input method. A downloaded
 model is deleted with the rest of `C:\Program Files\tsubame`, and the two
-firewall rules are removed. Your user
+firewall rules that earlier versions added are removed if they are still
+there. Your user
 dictionary and learning data in `%LOCALAPPDATA%\tsubame` stay too; delete
 that directory if you want them gone.
