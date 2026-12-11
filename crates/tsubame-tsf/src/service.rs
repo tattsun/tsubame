@@ -83,16 +83,17 @@ use crate::attrs;
 use crate::com::{
     BOOL, BSTR, ComClass, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED,
     GUID, HRESULT, IID_IUNKNOWN, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
-    ITfCompartmentEventSinkVtbl, ITfCompartmentMgr, ITfCompositionSink, ITfCompositionSinkVtbl,
-    ITfContext, ITfDisplayAttributeProvider, ITfDisplayAttributeProviderVtbl, ITfDocumentMgr,
-    ITfEditSession, ITfEditSessionVtbl, ITfFnReconversion, ITfFnReconversionVtbl, ITfFunction,
-    ITfFunctionProvider, ITfFunctionProviderVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl,
-    ITfKeystrokeMgr, ITfLangBarItemMgr, ITfRange, ITfSource, ITfSourceSingle,
-    ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextInputProcessorExVtbl, ITfTextLayoutSink,
-    ITfTextLayoutSinkVtbl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl,
-    IUnknown, IUnknownVtbl, Interface, LPARAM, RECT, S_OK, WPARAM, create_instance, current_thread,
-    new_object, object_add_ref, object_data, object_query_interface, object_release, same_guid,
-    variant_as_i32, variant_i32,
+    ITfCompartmentEventSinkVtbl, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
+    ITfCompositionSinkVtbl, ITfContext, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProviderVtbl, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
+    ITfFnReconversion, ITfFnReconversionVtbl, ITfFunction, ITfFunctionProvider,
+    ITfFunctionProviderVtbl, ITfKeyEventSink, ITfKeyEventSinkVtbl, ITfKeystrokeMgr,
+    ITfLangBarItemMgr, ITfRange, ITfSource, ITfSourceSingle, ITfTextInputProcessor,
+    ITfTextInputProcessorEx, ITfTextInputProcessorExVtbl, ITfTextLayoutSink, ITfTextLayoutSinkVtbl,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSinkVtbl, IUnknown, IUnknownVtbl,
+    Interface, LPARAM, RECT, S_OK, WPARAM, create_instance, current_thread, new_object,
+    object_add_ref, object_data, object_query_interface, object_release, same_guid, variant_as_i32,
+    variant_i32,
 };
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
@@ -100,7 +101,7 @@ use crate::guids::{
     PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, Action, ModeButton};
-use crate::ticker::Ticker;
+use crate::ticker::{Alarm, Ticker};
 use crate::tools::{self, Tool};
 use crate::trace::{self, Counter, Gauges, Timer};
 use crate::window::CandidateWindow;
@@ -141,6 +142,22 @@ const POLL_INTERVAL_MS: u32 = 25;
 /// application is idle then (a timer message is the last thing a message
 /// loop delivers).
 const WARM_UP_AFTER_MS: u32 = 200;
+
+/// How long after a key the list of suggestions is drawn, at the least:
+/// Windows' shortest timer (`USER_TIMER_MINIMUM`). Windows rounds it up to
+/// its timer resolution (15.6 ms unless a program asked for a finer one)
+/// and delivers it only once the thread has no input, no posted message
+/// and nothing to paint left: after the application has shown the
+/// composition, and after a burst of keys rather than during it.
+const LIST_DELAY_MS: u32 = 10;
+
+/// How long the list of suggestions may wait for its timer before a key
+/// draws it itself, as it did before the timer. In an application whose
+/// message loop delivers the timer, it goes off long before (a burst of
+/// keys holds it back only while the keys are queued). One that fetches
+/// only its own window's messages never delivers it; there the list comes
+/// at most a key late instead of never.
+const LIST_LATE: Duration = Duration::from_millis(100);
 
 /// How long after the conversion it keeps looking. A better answer that
 /// comes later than this would replace text the user has been reading for
@@ -548,6 +565,14 @@ struct State {
     /// What waits for an edit session, in order, each with its document.
     commits: Vec<(ITfContext, Pending)>,
     window: Option<CandidateWindow>,
+    /// The composition the list of suggestions on screen was drawn for;
+    /// `None` while the window is hidden or lists candidates.
+    listed_for: Option<ITfComposition>,
+    /// Whether the timer that draws the list of suggestions runs
+    /// ([`Alarm::List`], [`Core::draw_list`]).
+    list_timer: bool,
+    /// Since when the list of suggestions has waited for the timer.
+    list_since: Option<Instant>,
     /// Where the focused text last was.
     anchor: Option<RECT>,
     /// The application could not say where the text is; it will announce a
@@ -845,6 +870,55 @@ impl State {
             .is_some_and(|focus| same_context(focus, context))
     }
 
+    /// Hides the candidate window, whatever it lists, and drops a list of
+    /// suggestions that waits to be drawn.
+    fn hide_window(&mut self) {
+        if let Some(window) = &self.window {
+            window.hide();
+        }
+        self.listed_for = None;
+        self.stop_list_timer();
+        self.list_since = None;
+    }
+
+    /// Has the timer draw the list of suggestions ([`Core::draw_list`]),
+    /// unless it is already on its way. False if there is no timer.
+    fn ask_for_list(&mut self) -> bool {
+        let Some(ticker) = &self.ticker else {
+            return false;
+        };
+        // Started once and not again at the next key: the keys and layout
+        // changes that come before it goes off do not put it off.
+        if !self.list_timer {
+            ticker.start(Alarm::List, LIST_DELAY_MS);
+            self.list_timer = true;
+        }
+        self.list_since.get_or_insert_with(Instant::now);
+        true
+    }
+
+    /// Stops the timer that draws the list of suggestions.
+    fn stop_list_timer(&mut self) {
+        if self.list_timer {
+            self.list_timer = false;
+            if let Some(ticker) = &self.ticker {
+                ticker.stop(Alarm::List);
+            }
+        }
+    }
+
+    /// Whether the window shows a list of suggestions drawn for another
+    /// composition than `doc`, or the candidates of a conversion.
+    fn shows_other_list(&self, doc: &Doc) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(CandidateWindow::is_visible)
+            && !self
+                .listed_for
+                .as_ref()
+                .is_some_and(|listed| listed.as_raw() == doc.composition.as_raw())
+    }
+
     fn publish(&self) {
         trace::gauges(Gauges {
             link: self.engine.link().state(),
@@ -935,6 +1009,9 @@ impl Core {
                 doc: None,
                 commits: Vec::new(),
                 window: None,
+                listed_for: None,
+                list_timer: false,
+                list_since: None,
                 anchor: None,
                 awaiting_layout: false,
                 syncing: false,
@@ -1114,11 +1191,15 @@ impl Core {
             hr >= 0
         });
 
-        // The timer that looks for pushed updates; it does not run yet.
+        // The timers that look for pushed updates and draw the list of
+        // suggestions; they do not run yet.
         let weak = Rc::downgrade(self);
-        let ticker = Ticker::create(Rc::new(move || {
+        let ticker = Ticker::create(Rc::new(move |alarm| {
             if let Some(core) = weak.upgrade() {
-                core.tick();
+                match alarm {
+                    Alarm::Poll => core.tick(),
+                    Alarm::List => core.draw_list(),
+                }
             }
         }));
         let atoms = register_atoms();
@@ -1153,9 +1234,12 @@ impl Core {
             if !state.warm
                 && let Some(ticker) = &ticker
             {
-                ticker.start(WARM_UP_AFTER_MS);
+                ticker.start(Alarm::Poll, WARM_UP_AFTER_MS);
             }
             state.ticker = ticker;
+            state.list_timer = false;
+            state.list_since = None;
+            state.listed_for = None;
             state.polling_until = None;
             state.passed = None;
             state.foreground = true;
@@ -1208,6 +1292,9 @@ impl Core {
         let button = state.button.take();
         let language_bar = state.language_bar.take();
         let ticker = state.ticker.take();
+        state.list_timer = false;
+        state.list_since = None;
+        let listed_for = state.listed_for.take();
         state.polling_until = None;
         state.passed = None;
         state.preserved = false;
@@ -1250,9 +1337,12 @@ impl Core {
         if let Some(button) = &button {
             button.disconnect();
         }
-        // The ticker's window is destroyed here, on its thread.
+        // The ticker's window is destroyed here, on its thread, and both its
+        // timers with it: a list of suggestions that waited to be drawn is
+        // not.
         drop(ticker);
         drop((
+            listed_for,
             window,
             doc,
             commits,
@@ -1338,9 +1428,7 @@ impl Core {
                 state.tested = None;
                 state.passed = None;
                 state.refusals = 0;
-                if let Some(window) = &state.window {
-                    window.hide();
-                }
+                state.hide_window();
             }
             // Until the new place has been looked at, nothing is composed
             // there: a password field must not see one converted key.
@@ -1746,6 +1834,14 @@ impl Core {
     /// a composition waits for.
     fn tick(self: &Rc<Self>) {
         if guard::poisoned() {
+            // Nothing is done any more: the timers stop.
+            if let Some(mut state) = self.borrow() {
+                state.polling_until = None;
+                state.stop_list_timer();
+                if let Some(ticker) = &state.ticker {
+                    ticker.stop(Alarm::Poll);
+                }
+            }
             return;
         }
         self.warm_up();
@@ -1761,7 +1857,7 @@ impl Core {
         if expired || !state.machine.wants_poll() {
             state.polling_until = None;
             if let Some(ticker) = &state.ticker {
-                ticker.stop();
+                ticker.stop(Alarm::Poll);
             }
             return;
         }
@@ -1858,7 +1954,7 @@ impl Core {
                 let waits = state.machine.waits_for_engine();
                 match state.polling_until {
                     None => {
-                        ticker.start(POLL_INTERVAL_MS);
+                        ticker.start(Alarm::Poll, POLL_INTERVAL_MS);
                         let bound = if waits { WAIT_FOR_HOST } else { POLL_FOR };
                         state.polling_until = Some(now + bound);
                     }
@@ -1876,7 +1972,7 @@ impl Core {
         } else if state.polling_until.take().is_some()
             && let Some(ticker) = &state.ticker
         {
-            ticker.stop();
+            ticker.stop(Alarm::Poll);
         }
         state.publish();
         drop(guard);
@@ -1951,9 +2047,7 @@ impl Core {
             };
             state.foreground = foreground;
             if !foreground {
-                if let Some(window) = &state.window {
-                    window.hide();
-                }
+                state.hide_window();
                 return;
             }
             if !lists(&state.machine) {
@@ -2070,9 +2164,7 @@ impl Core {
         if state.is_focus(context) {
             state.policy_known = true;
             let _ = state.machine.enter(Policy::Disabled, &mut state.engine);
-            if let Some(window) = &state.window {
-                window.hide();
-            }
+            state.hide_window();
             state.publish();
         }
     }
@@ -2105,7 +2197,7 @@ impl Core {
                     ),
                     None => return,
                 };
-                self.place_window(ec, context, doc.as_ref(), focused);
+                self.place_window(ec, context, doc.as_ref(), focused, false);
             }
             Purpose::AddWord => {
                 // Never the contents of a password field, whatever was
@@ -2512,7 +2604,7 @@ impl Core {
             }
         }
 
-        self.place_window(ec, context, doc.as_ref(), focused);
+        self.place_window(ec, context, doc.as_ref(), focused, true);
         if let Some(mut state) = self.borrow() {
             state.syncing = false;
         }
@@ -2526,11 +2618,28 @@ impl Core {
 
     /// Shows, moves or hides the candidate window, which lists the
     /// candidates of a conversion or the suggestions while typing.
-    fn place_window(&self, ec: u32, context: &ITfContext, doc: Option<&Doc>, focused: bool) {
-        let (page, span, window, previous) = {
-            let Some(mut state) = self.active() else {
+    ///
+    /// `later`: the session is a key's (or another change of the
+    /// composition's). A list of suggestions is then not drawn here but
+    /// left to a timer ([`Core::draw_list`]), which draws it once the key
+    /// has been handled and the application has painted, in a read-only
+    /// session of its own. Measuring and moving the list cost a key that
+    /// shows it about 0.4 ms on the CI runner; this way that key costs what
+    /// any other does. The candidates of a conversion, and a window that
+    /// has nothing to list any more, are dealt with here as before.
+    fn place_window(
+        &self,
+        ec: u32,
+        context: &ITfContext,
+        doc: Option<&Doc>,
+        focused: bool,
+        later: bool,
+    ) {
+        let (page, span, window, previous, since) = {
+            let Some(mut guard) = self.active() else {
                 return;
             };
+            let state = &mut *guard;
             let page = if focused && state.foreground {
                 match state.machine.candidates() {
                     Some(page) => Some(Listed::Candidates(page)),
@@ -2540,14 +2649,49 @@ impl Core {
                 None
             };
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
+            let late = state
+                .list_since
+                .is_some_and(|since| since.elapsed() >= LIST_LATE);
+            if later && late && matches!(page, Some(Listed::Suggestions(_))) {
+                trace::count(Counter::ListsLate);
+            }
+            if later
+                && !late
+                && matches!(page, Some(Listed::Suggestions(_)))
+                && span.is_some()
+                && let Some(doc) = doc
+                && state.ask_for_list()
+            {
+                // Until the timer has drawn it, the window keeps the list
+                // it shows for this composition, one key behind. A list it
+                // shows for anything else (the composition before, or the
+                // candidates of the conversion this key ended) goes now.
+                if state.shows_other_list(doc)
+                    && let Some(window) = &state.window
+                {
+                    window.hide();
+                    state.listed_for = None;
+                }
+                trace::count(Counter::ListsDeferred);
+                return;
+            }
+            // Drawn or hidden now: nothing waits for the timer.
+            state.stop_list_timer();
             // Taken out while it is used, so that nothing that happens
             // while the window is moved finds the state borrowed.
             state.warm = true;
-            (page, span, state.window.take(), state.anchor)
+            (
+                page,
+                span,
+                state.window.take(),
+                state.anchor,
+                state.list_since.take(),
+            )
         };
 
         let mut anchor = previous;
         let mut awaiting = false;
+        let mut listed_for = None;
         let window = match (page, doc, span) {
             (Some(page), Some(doc), Some((start, end))) => {
                 match edit::text_rectangle(ec, doc, start, end) {
@@ -2569,7 +2713,13 @@ impl Core {
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
                         Listed::Candidates(page) => window.show(page, anchor),
-                        Listed::Suggestions(list) => window.show_suggestions(list, anchor),
+                        Listed::Suggestions(list) => {
+                            window.show_suggestions(list, anchor);
+                            listed_for = Some(doc.composition.clone());
+                            if let Some(since) = since {
+                                trace::time(Timer::ListWait, since.elapsed());
+                            }
+                        }
                     }
                 }
                 trace::time(Timer::Window, started.elapsed());
@@ -2589,27 +2739,87 @@ impl Core {
             state.window = window;
             state.anchor = anchor;
             state.awaiting_layout = awaiting;
+            state.listed_for = listed_for;
         }
+    }
+
+    /// The timer that draws the list of suggestions went off
+    /// ([`Core::place_window`]): the keys before it have been handled and
+    /// the application has painted. If the focused document still has a
+    /// composition of ours with a list, a read-only session places and
+    /// shows it; it runs at once if the application lets it. Otherwise
+    /// nothing is drawn: the list of a composition that is gone, or of a
+    /// service that is no longer active, never comes up.
+    fn draw_list(self: &Rc<Self>) {
+        let started = Instant::now();
+        let context = {
+            // The state is in use further up (a call into the framework
+            // that runs a message loop): the timer goes off again.
+            let Some(mut guard) = self.borrow() else {
+                return;
+            };
+            let state = &mut *guard;
+            if state.syncing {
+                return;
+            }
+            state.stop_list_timer();
+            if guard::poisoned() || state.thread_manager.is_none() {
+                state.list_since = None;
+                return;
+            }
+            trace::count(Counter::ListTimers);
+            let listing = state.foreground
+                && state.machine.candidates().is_none()
+                && state.machine.suggestions().is_some();
+            let open = state.focus.clone().filter(|focus| {
+                state
+                    .doc
+                    .as_ref()
+                    .is_some_and(|doc| same_context(&doc.context, focus))
+            });
+            match open {
+                Some(context) if listing => context,
+                _ => {
+                    state.list_since = None;
+                    return;
+                }
+            }
+        };
+        if !self.request(&context, Purpose::Place)
+            && let Some(mut state) = self.active()
+        {
+            // No list one key behind stays on screen for good.
+            state.hide_window();
+        }
+        trace::time(Timer::ListTimer, started.elapsed());
     }
 
     /// The application says the layout of `context` changed.
     fn layout_changed(self: &Rc<Self>, context: *mut c_void) {
         let focus = {
-            let Some(state) = self.active() else {
+            let Some(mut guard) = self.active() else {
                 return;
             };
+            let state = &mut *guard;
             let showing = state
                 .window
                 .as_ref()
                 .is_some_and(CandidateWindow::is_visible);
             // During our own edit the window is placed at the end anyway.
             let wanted = state.awaiting_layout || (showing && !state.syncing);
-            match &state.focus {
+            let focus = match &state.focus {
                 Some(focus) if wanted && focus.is(context) && lists(&state.machine) => {
                     focus.clone()
                 }
                 _ => return,
+            };
+            // The list of suggestions is placed again by its timer: one
+            // session for however many layout changes come before it goes
+            // off, and none while keys are still waiting.
+            if state.machine.candidates().is_none() && state.ask_for_list() {
+                return;
             }
+            focus
         };
         self.request(&focus, Purpose::Place);
     }
@@ -2635,9 +2845,7 @@ impl Core {
             let doc = state.doc.take();
             let _ = state.machine.composition_terminated(&mut state.engine);
             state.awaiting_layout = false;
-            if let Some(window) = &state.window {
-                window.hide();
-            }
+            state.hide_window();
             state.publish();
             doc
         };

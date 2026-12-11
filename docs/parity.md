@@ -324,7 +324,11 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 <a id="row-suggestions"></a>**Suggestions while typing, before Space**:
 engine and Win: from the first kana, five by default (1–9), in a list under
 the composition; an imported `サジェストのみ` entry is offered here only. The list
-stays at five when entered. None in sandboxed applications (Store
+stays at five when entered. Win draws it just after the key rather than
+with it (about 16 ms later; after a burst of fast keys, at its end), so
+that measuring and placing the list are not part of the key's handling
+([suggestions.md](suggestions.md#drawn-after-the-key)); Tab and Enter work
+before it is drawn. None in sandboxed applications (Store
 applications, the Start menu's search box), where the list would show a
 sandbox what the user typed elsewhere; whether the other two show it there
 is not checked. Seen by automation only
@@ -442,7 +446,8 @@ Start menu. Also the command line. Only automation has used it
 engine: every form of an entry, each with the system dictionary's class
 for that form, from Mozc's tables; three of Mozc's choices done otherwise
 (`カ変` forms each with their own class, `イ段` adjectives, and Microsoft
-IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own). A form
+IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own, exported
+under Google's names with a comment that tsubame reads back). A form
 costs what a user's word costs and can lose to the system dictionary's
 words for its reading. Tested by the test suite and on lists of made-up
 verbs by the AI model that built it; **used by nobody**

@@ -375,14 +375,17 @@ interface!(ITfSource, ITfSourceVtbl, 0x4ea48a35_60ae_446f_8fd6_e6a8d82459f7;
     fn UnadviseSink(dwcookie: u32) -> HRESULT;
 );
 
+// The four key methods (`TestKeyDown` to `KeyUp`) are called by the test
+// probe only, which hands keys to the framework the way an application's
+// message loop does.
 interface!(ITfKeystrokeMgr, ITfKeystrokeMgrVtbl, 0xaa80e7f0_2021_11d2_93e0_0060b067b86e;
     fn AdviseKeyEventSink(tid: u32, psink: *mut c_void, fforeground: BOOL) -> HRESULT;
     fn UnadviseKeyEventSink(tid: u32) -> HRESULT;
     skip GetForeground;
-    skip TestKeyDown;
-    skip TestKeyUp;
-    skip KeyDown;
-    skip KeyUp;
+    fn TestKeyDown(wparam: WPARAM, lparam: LPARAM, pfeaten: *mut BOOL) -> HRESULT;
+    fn TestKeyUp(wparam: WPARAM, lparam: LPARAM, pfeaten: *mut BOOL) -> HRESULT;
+    fn KeyDown(wparam: WPARAM, lparam: LPARAM, pfeaten: *mut BOOL) -> HRESULT;
+    fn KeyUp(wparam: WPARAM, lparam: LPARAM, pfeaten: *mut BOOL) -> HRESULT;
     skip GetPreservedKey;
     skip IsPreservedKey;
     fn PreserveKey(tid: u32, rguid: *const GUID, prekey: *const TF_PRESERVEDKEY, pchdesc: *const u16, cchdesc: u32) -> HRESULT;

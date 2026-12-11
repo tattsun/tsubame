@@ -539,7 +539,9 @@ own; in tsubame it is an ordinary noun, as in Google Japanese Input.
 Every name of Mozc's list is in the table (a test checks the list), so
 "anything else" means a name from another program or a typing mistake.
 Nothing is dropped: an entry tsubame does not use or does not understand
-is still kept, listed and exported under the name it came with.
+is still kept, listed and exported under the name it came with. The only
+names an export changes are tsubame's two verb types that Google Japanese
+Input lacks ([below](#verbs-and-adjectives)).
 
 ### Verbs and adjectives
 
@@ -569,8 +571,28 @@ differences:
 * `動詞カ行促音便` (`行く`: `行った`) and `動詞ワ行ウ音便` (`問う`:
   `問うた`) are types of their own. Microsoft IME has them; Google Japanese
   Input does not, and conjugates those verbs as `動詞カ行五段` (`行いた`)
-  and `動詞ワ行五段` (`問った`). They are tsubame's names: Google Japanese
-  Input does not know them in an exported file.
+  and `動詞ワ行五段` (`問った`). They are tsubame's names, and Mozc's
+  importer skips an entry under a name it does not know. So an export
+  (`tsubame userdict list` and the dictionary tool's) writes such an entry
+  under Google's name, after a comment line that gives tsubame's name back
+  to the line after it:
+
+  ```text
+  #tsubame-pos<TAB>動詞カ行促音便
+  いく<TAB>行く<TAB>動詞カ行五段<TAB>
+  ```
+
+  Imported back into tsubame, the entry keeps its type (tested). A note
+  whose next line is not an entry with that name is ignored. The host's
+  own file (`user-dictionary.tsv`) keeps tsubame's names, without notes.
+  tsubame has no export in Microsoft IME's format; one would write
+  Microsoft's names, `か行促音便` and `あわ行う音便`.
+
+  What Google Japanese Input does with such a file is known only from
+  Mozc's importer source (`src/client/user_dictionary/user_dictionary_importer.cc`):
+  it skips lines that start with `#` in this format, as it does tsubame's
+  header line, and drops an entry whose part of speech is not in its list.
+  **Nobody has imported a tsubame export into Google Japanese Input.**
 
 An entry whose word or reading does not end as the dictionary form of its
 type does (`ジワり` entered as `動詞ラ行五段`), or is nothing but that

@@ -402,6 +402,51 @@ pub(crate) fn parse_line(line: &str) -> Line {
     }
 }
 
+/// tsubame's names for two verb types that Google Japanese Input does not
+/// have, each with the name of the type it conjugates such verbs as.
+/// Mozc's importer drops an entry whose part of speech it does not know
+/// (read in its source; not tried with Google Japanese Input).
+const GOOGLE_NAMES: [(&str, &str); 2] = [
+    ("動詞カ行促音便", "動詞カ行五段"),
+    ("動詞ワ行ウ音便", "動詞ワ行五段"),
+];
+
+/// Start of the comment [`export_entries`] writes before an entry it gave
+/// Google Japanese Input's name: the rest of the line is tsubame's.
+const NAME_NOTE: &str = "#tsubame-pos\t";
+
+/// Reads the lines of a dictionary file in order, as [`parse_line`] does,
+/// and gives an entry that [`export_entries`] wrote under Google Japanese
+/// Input's name its own back.
+#[derive(Default)]
+pub(crate) struct LineReader {
+    /// tsubame's name and Google's, from a note on the line before.
+    note: Option<(&'static str, &'static str)>,
+}
+
+impl LineReader {
+    pub(crate) fn read(&mut self, line: &str) -> Line {
+        let note = self.note.take();
+        if let Some(name) = line.trim_end_matches('\r').strip_prefix(NAME_NOTE) {
+            self.note = GOOGLE_NAMES.into_iter().find(|(ours, _)| *ours == name);
+            return Line::Skip;
+        }
+        match parse_line(line) {
+            Line::Entry(mut entry) => {
+                // Only for the entry right after the note, and only if it
+                // still has the name the note goes with.
+                if let Some((ours, google)) = note
+                    && entry.pos == google
+                {
+                    entry.pos = ours.to_string();
+                }
+                Line::Entry(entry)
+            }
+            other => other,
+        }
+    }
+}
+
 /// The entries of a dictionary file, in the order of the file, and the
 /// numbers (from 1) of the lines that are neither an entry, a comment nor
 /// empty.
@@ -411,8 +456,9 @@ pub(crate) fn parse_line(line: &str) -> Line {
 pub fn parse_entries(text: &str) -> (Vec<UserEntry>, Vec<usize>) {
     let mut entries = Vec::new();
     let mut invalid = Vec::new();
+    let mut reader = LineReader::default();
     for (number, line) in text.lines().enumerate() {
-        match parse_line(line) {
+        match reader.read(line) {
             Line::Skip => {}
             Line::Entry(entry) => entries.push(entry),
             Line::Invalid => invalid.push(number + 1),
@@ -421,23 +467,58 @@ pub fn parse_entries(text: &str) -> (Vec<UserEntry>, Vec<usize>) {
     (entries, invalid)
 }
 
-/// Writes entries in the format [`parse_entries`] reads, which is also the
-/// one Google Japanese Input imports, with a header line that is a comment
-/// to both.
+/// Writes entries in the format [`parse_entries`] reads, under tsubame's
+/// names, with a header line that is a comment to Google Japanese Input
+/// too. The host keeps its file in this form; a file for a person to take
+/// elsewhere is [`export_entries`].
 pub fn format_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
     let mut out = String::from(HEADER);
     out.push('\n');
     for entry in entries {
-        out.push_str(&entry.reading);
-        out.push('\t');
-        out.push_str(&entry.word);
-        out.push('\t');
-        out.push_str(&entry.pos);
-        out.push('\t');
-        out.push_str(&entry.comment);
-        out.push('\n');
+        push_line(&mut out, entry, &entry.pos);
     }
     out
+}
+
+/// Writes entries for Google Japanese Input (or Mozc) to import, and for
+/// tsubame to read back as they were.
+///
+/// The format of [`format_entries`], except for `動詞カ行促音便` and
+/// `動詞ワ行ウ音便`, which Google Japanese Input does not have: such an
+/// entry is written under the name of the type it conjugates those verbs
+/// as (`動詞カ行五段`, `動詞ワ行五段`), after a comment line that gives
+/// tsubame's name back to the line after it. Mozc's importer skips lines
+/// that start with `#` in this format (read in its source; not tried with
+/// Google Japanese Input).
+pub fn export_entries<'a>(entries: impl Iterator<Item = &'a UserEntry>) -> String {
+    let mut out = String::from(HEADER);
+    out.push('\n');
+    for entry in entries {
+        export_entry(&mut out, entry);
+    }
+    out
+}
+
+/// One entry as [`export_entries`] writes it: a line, or two.
+pub fn export_entry(out: &mut String, entry: &UserEntry) {
+    match GOOGLE_NAMES.iter().find(|(ours, _)| *ours == entry.pos) {
+        Some((ours, google)) => {
+            out.push_str(NAME_NOTE);
+            out.push_str(ours);
+            out.push('\n');
+            push_line(out, entry, google);
+        }
+        None => push_line(out, entry, &entry.pos),
+    }
+}
+
+fn push_line(out: &mut String, entry: &UserEntry, pos: &str) {
+    for field in [entry.reading.as_str(), entry.word.as_str(), pos] {
+        out.push_str(field);
+        out.push('\t');
+    }
+    out.push_str(&entry.comment);
+    out.push('\n');
 }
 
 #[cfg(test)]
@@ -576,6 +657,50 @@ mod tests {
         let mut lines = text.lines();
         assert!(matches!(parse_line(lines.next().unwrap()), Line::Skip));
         assert_eq!(entry(lines.next().unwrap()).unwrap(), full);
+    }
+
+    #[test]
+    fn exports_use_google_names_and_read_back_as_they_were() {
+        let entries = [
+            UserEntry::new("いく", "行く", "動詞カ行促音便").unwrap(),
+            UserEntry::with_comment("とう", "問う", "動詞ワ行ウ音便", "メモ").unwrap(),
+            UserEntry::new("かく", "書く", "動詞カ行五段").unwrap(),
+            UserEntry::new("つばめ", "燕", "名詞").unwrap(),
+        ];
+        let text = export_entries(entries.iter());
+        // What Google Japanese Input would read: its own names. Mozc's
+        // importer skips the lines starting with `#` (in its source).
+        let read_by_google: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            read_by_google,
+            [
+                "いく\t行く\t動詞カ行五段\t",
+                "とう\t問う\t動詞ワ行五段\tメモ",
+                "かく\t書く\t動詞カ行五段\t",
+                "つばめ\t燕\t名詞\t",
+            ]
+        );
+        // What tsubame reads: the entries as they were, with either line end.
+        assert_eq!(parse_entries(&text), (entries.to_vec(), vec![]));
+        let crlf = text.replace('\n', "\r\n");
+        assert_eq!(parse_entries(&crlf), (entries.to_vec(), vec![]));
+        // The host's own file keeps tsubame's names, without notes.
+        let kept = format_entries(entries.iter());
+        assert!(kept.contains("いく\t行く\t動詞カ行促音便\t\n"));
+        assert!(!kept.contains(NAME_NOTE));
+        // A note goes with the line right after it, and with the name it
+        // is for.
+        for text in [
+            "#tsubame-pos\t動詞カ行促音便\n\nいく\t行く\t動詞カ行五段\n",
+            "#tsubame-pos\t動詞カ行促音便\n# comment\nいく\t行く\t動詞カ行五段\n",
+            "#tsubame-pos\t動詞カ行促音便\nいく\n\nいく\t行く\t動詞カ行五段\n",
+            "#tsubame-pos\t動詞ワ行ウ音便\nいく\t行く\t動詞カ行五段\n",
+            "#tsubame-pos\t名詞\nいく\t行く\t動詞カ行五段\n",
+            "#tsubame-pos\t動詞カ行促音便 \nいく\t行く\t動詞カ行五段\n",
+        ] {
+            let (entries, _) = parse_entries(text);
+            assert_eq!(entries[0].pos, "動詞カ行五段", "{text:?}");
+        }
     }
 
     #[test]

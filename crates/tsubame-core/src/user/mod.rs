@@ -524,8 +524,9 @@ impl UserData {
     fn import_into(&self, inner: &mut Inner, text: &str) -> ImportReport {
         let mut report = ImportReport::default();
         let mut touched: Vec<u32> = Vec::new();
+        let mut reader = dictionary::LineReader::default();
         for line in text.lines() {
-            let entry = match dictionary::parse_line(line) {
+            let entry = match reader.read(line) {
                 Line::Skip => continue,
                 Line::Invalid => {
                     report.invalid_lines += 1;
