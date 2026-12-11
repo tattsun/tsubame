@@ -136,7 +136,7 @@ Two steps fail when it grows: "Host start-up" in `accuracy + latency
 benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in
 `Windows frontend`, limit 1.5. Both run on every pull request: each is five
 starts of the host with the full dictionary, which the job has built anyway,
-and takes a few seconds.
+and took about a second in the runs below.
 
 Each step first times one pass of FNV-1a over 64 MiB in memory, the fastest
 of five, in its own process (`tsubame bench ipc`), then starts the host five
@@ -160,12 +160,13 @@ sit closer to the limit. The host before that pull request verified the
 parts one after the other and would have been at about 1.7 (Linux) and 2.1
 (Windows).
 
-What it cannot see: a start that grows by less than about a quarter; the
-time to load the user's own data (CI starts the host with none, so a large
-user dictionary or learning file is not measured); and a runner with fewer
-logical cores than the verification has threads (three), on which they
-would share cores and the ratio would be higher without anything having
-changed (every runner seen had four). On Windows the limit is checked by the step itself, not by
+What it cannot see: a start that grows by less than the margin, about a
+fifth on Windows and a quarter on Linux; the time to load the user's own
+data (CI starts the host with none, so a large user dictionary or learning
+file is not measured); and a runner with fewer logical cores than the
+verification has threads (three), on which they would share cores and the
+ratio would be higher without anything having changed (every runner seen
+had four). On Windows the limit is checked by the step itself, not by
 `scripts/ci-thresholds.py`: the step fails with a sentence that gives the
 ratio and the limit.
 
