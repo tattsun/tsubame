@@ -1,7 +1,7 @@
 //! What tsubame's settings window, word registration window, dictionary
 //! tool and import window show and do, without the windows.
 //!
-//! On Windows these are plain Win32 windows in a program of their own
+//! On Windows these are Win32 windows in a program of their own
 //! (`tsubame-settings.exe`), started from the input indicator's menu. They
 //! are a thin layer over this crate, which has no user interface and no
 //! operating-system calls, so that it is tested on every platform, and so

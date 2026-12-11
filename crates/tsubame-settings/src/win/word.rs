@@ -7,10 +7,10 @@
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL, EndDialog, IDCANCEL, IDOK,
-    SendMessageW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, DS_CENTER,
+    DS_MODALFRAME, ES_AUTOHSCROLL, EndDialog, IDCANCEL, IDOK, SendMessageW, WS_CAPTION, WS_CHILD,
+    WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_core::UserEntry;
@@ -20,13 +20,12 @@ use tsubame_settings::word::{
     DEFAULT_POS, FormError, POS_CHOICES, RegisterError, Registered, WordForm,
 };
 
-use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, STATIC, Template};
+use super::dialog::{self, COMBOBOX, EDIT, Handler, Look, PADDING, STATIC, Template, add_footer};
+use super::look::TextKind;
 use super::{Ui, focus, item, set_text, text_of, wide};
 
-const MARGIN: i16 = 7;
-const FIELD: i16 = 190;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 50;
+/// The width of the fields, in pixels at 96 DPI.
+const FIELD: i32 = 360;
 
 const ID_WORD: u16 = 101;
 const ID_READING: u16 = 102;
@@ -110,51 +109,46 @@ impl Window {
                 | if own_window { WS_MINIMIZEBOX } else { 0 },
             WS_EX_CONTROLPARENT | if own_window { WS_EX_APPWINDOW } else { 0 },
         );
-        let labels = [T::WordLabel, T::ReadingLabel, T::PosLabel, T::CommentLabel];
-        let label_width = labels.iter().map(|l| m.width(ui.t(*l))).max().unwrap_or(40);
-        let x = MARGIN + label_width + 4;
-        let field = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32;
-        let mut y = MARGIN;
-        // A label first, then its field: the label is the field's
-        // accessible name, and its access key moves to the field.
+        t.cx = FIELD + 2 * PADDING;
+        let x = PADDING;
+        let field = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32;
+        let height = m.control_height();
+        let line = m.line(TextKind::Body);
+        let mut y = PADDING;
+        // Each label above its field, and before it: the label is the
+        // field's accessible name, and its access key moves to the field.
+        let header = |t: &mut Template, y: &mut i32, label: T| {
+            t.add(STATIC, ui.t(label), 0, label_style(), x, *y, FIELD, line);
+            *y += line + 8;
+        };
+        header(&mut t, &mut y, T::WordLabel);
+        t.add(EDIT, &self.form.word, ID_WORD, field, x, y, FIELD, height);
+        y += height + 16;
+        header(&mut t, &mut y, T::ReadingLabel);
         t.add(
-            STATIC,
-            ui.t(T::WordLabel),
-            0,
-            label_style(),
-            MARGIN,
-            y + 3,
-            label_width,
-            8,
+            EDIT,
+            &self.form.reading,
+            ID_READING,
+            field,
+            x,
+            y,
+            FIELD,
+            height,
         );
-        t.add(EDIT, &self.form.word, ID_WORD, field, x, y, FIELD, 14);
-        y += 14 + 4;
-        t.add(
-            STATIC,
-            ui.t(T::ReadingLabel),
-            0,
-            label_style(),
-            MARGIN,
-            y + 3,
-            label_width,
-            8,
-        );
-        t.add(EDIT, &self.form.reading, ID_READING, field, x, y, FIELD, 14);
-        y += 14 + 2;
+        y += height + 4;
         let hint = ui.t(T::ReadingHint);
-        let h = m.height(hint, FIELD);
-        t.add(STATIC, hint, 0, label_style() | SS_NOPREFIX, x, y, FIELD, h);
-        y += h + 4;
-        t.add(
-            STATIC,
-            ui.t(T::PosLabel),
-            0,
-            label_style(),
-            MARGIN,
-            y + 3,
-            label_width,
-            8,
-        );
+        let h = m.height(TextKind::Help, hint, FIELD);
+        let at = t.add(STATIC, hint, 0, label_style() | SS_NOPREFIX, x, y, FIELD, h);
+        t.controls[at].look = Look::Text(TextKind::Help);
+        y += h + 16;
+        header(&mut t, &mut y, T::PosLabel);
+        let pos_width = self
+            .choices
+            .iter()
+            .map(|c| m.width(TextKind::Body, c) + 11 + 32 + 4)
+            .max()
+            .unwrap_or(160)
+            .clamp(200, FIELD);
         t.add(
             COMBOBOX,
             "",
@@ -162,22 +156,22 @@ impl Window {
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
             x,
             y,
-            FIELD / 2 + 20,
-            160,
+            pos_width,
+            height,
         );
-        y += 14 + 4;
+        y += height + 16;
+        header(&mut t, &mut y, T::CommentLabel);
         t.add(
-            STATIC,
-            ui.t(T::CommentLabel),
-            0,
-            label_style(),
-            MARGIN,
-            y + 3,
-            label_width,
-            8,
+            EDIT,
+            &self.form.comment,
+            ID_COMMENT,
+            field,
+            x,
+            y,
+            FIELD,
+            height,
         );
-        t.add(EDIT, &self.form.comment, ID_COMMENT, field, x, y, FIELD, 14);
-        y += 14 + 4;
+        y += height + 12;
         // Room for the longest message the window gives.
         let messages = [
             ui.t(T::AlreadyRegistered),
@@ -189,9 +183,9 @@ impl Window {
         ];
         let h = messages
             .iter()
-            .map(|s| m.height(s, FIELD))
+            .map(|s| m.height(TextKind::Body, s, FIELD))
             .max()
-            .unwrap_or(16);
+            .unwrap_or(40);
         t.add(
             STATIC,
             "",
@@ -202,51 +196,22 @@ impl Window {
             FIELD,
             h,
         );
-        y += h + 6;
-        let right = x + FIELD;
+        y += h + PADDING - 12;
         let ok_label = ui.t(ok);
         let cancel_label = ui.t(match self.purpose {
             Purpose::Register => T::Close,
             Purpose::Change => T::Cancel,
         });
-        let cancel_width = m.width(cancel_label).max(MIN_BUTTON_WIDTH);
-        let ok_width = m.width(ok_label).max(MIN_BUTTON_WIDTH);
-        if matches!(self.purpose, Purpose::Register) {
-            let label = ui.t(T::OpenDictionary);
-            t.add(
-                BUTTON,
-                label,
-                ID_DICTIONARY,
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-                MARGIN,
-                y,
-                m.width(label).max(MIN_BUTTON_WIDTH),
-                BUTTON_HEIGHT,
-            );
-        }
-        t.add(
-            BUTTON,
-            ok_label,
-            IDOK as u16,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-            right - cancel_width - 4 - ok_width,
-            y,
-            ok_width,
-            BUTTON_HEIGHT,
-        );
-        t.add(
-            BUTTON,
-            cancel_label,
-            IDCANCEL as u16,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            right - cancel_width,
-            y,
-            cancel_width,
-            BUTTON_HEIGHT,
-        );
-        y += BUTTON_HEIGHT + MARGIN;
-        t.cx = right + MARGIN;
-        t.cy = y;
+        let open = ui.t(T::OpenDictionary);
+        let left: &[_] = match self.purpose {
+            Purpose::Register => &[(ID_DICTIONARY, open, false)],
+            Purpose::Change => &[],
+        };
+        let right = [
+            (IDOK as u16, ok_label, true),
+            (IDCANCEL as u16, cancel_label, false),
+        ];
+        t.cy = add_footer(&mut t, m, y, left, &right);
         t
     }
 
