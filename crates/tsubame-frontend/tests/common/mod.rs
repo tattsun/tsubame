@@ -4,8 +4,8 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{DictionarySource, MozcSource, build_to_file};
@@ -132,6 +132,10 @@ impl Engine for Spy {
         !self.down && self.inner.ready()
     }
 
+    fn coming(&mut self) -> bool {
+        !self.down && self.inner.coming()
+    }
+
     fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError> {
         let reply = self.intercept(Call::Input(keys.to_string()), |e| e.input(keys, want))?;
         self.revision = reply.revision;
@@ -221,11 +225,39 @@ impl Engine for Spy {
     }
 }
 
+/// What holds a host in its loading state until a test lets it go.
+#[derive(Default)]
+pub struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn wait(&self) {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.changed.wait(open).unwrap();
+        }
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
 pub struct Rig {
     dir: PathBuf,
     dictionary: PathBuf,
     endpoint: Endpoint,
     host: Option<Host>,
+    /// The host is held in its loading state by this.
+    gate: Option<Arc<Gate>>,
+    /// Requests the link made to start a host, if it may make them (see
+    /// [`Rig::restarting`]); the test starts one when it wants.
+    pub starts: Arc<AtomicUsize>,
+    /// Whether the link asks for a host to be started.
+    starter: bool,
     /// How long the host's stand-in for the neural lane takes; `None`: the
     /// host pushes nothing.
     late: Option<Duration>,
@@ -291,6 +323,9 @@ impl Rig {
             dictionary,
             endpoint: endpoint.clone(),
             host: None,
+            gate: None,
+            starts: Arc::new(AtomicUsize::new(0)),
+            starter: false,
             late: None,
             engine: Spy {
                 inner: HostEngine::new(LinkOptions::new(endpoint)),
@@ -326,7 +361,79 @@ impl Rig {
         options.probation_timeout = Duration::from_secs(20);
         options.retry_min = Duration::from_millis(1);
         options.retry_max = Duration::from_millis(4);
+        if self.starter {
+            // As the text service does: the start is asked for and happens
+            // elsewhere, later (here: when the test starts the host).
+            let starts = Arc::clone(&self.starts);
+            options.start_host = Some(Box::new(move || {
+                starts.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
         options
+    }
+
+    /// A running host, and a machine whose link asks for a host to be
+    /// started when it finds none, as the text service's does. The request
+    /// is only counted ([`Rig::starts`]): the test starts the host itself,
+    /// when it wants, held or not.
+    pub fn restarting() -> Rig {
+        let mut rig = Rig::without_host();
+        rig.starter = true;
+        rig.engine.inner = HostEngine::new(rig.link_options());
+        Rig::started(rig)
+    }
+
+    /// Starts a host that listens and answers at once but stays loading
+    /// its dictionary until [`Rig::release_host`].
+    pub fn start_host_held(&mut self) {
+        assert!(self.host.is_none());
+        let gate = Arc::new(Gate::default());
+        let mut options = HostOptions::new(self.endpoint.clone(), &self.dictionary);
+        options.user_data.dir = Some(self.dir.join("user"));
+        let held = Arc::clone(&gate);
+        options.warm_up_gate = Some(Arc::new(move || held.wait()));
+        let host = Host::start(options).expect("the host starts");
+        assert_eq!(host.state(), EngineState::Warming);
+        self.gate = Some(gate);
+        self.host = Some(host);
+    }
+
+    /// Lets a held host load, and waits until it has.
+    pub fn release_host(&mut self) {
+        self.gate.take().expect("the host is held").open();
+        let host = self.host.as_ref().expect("a host is running");
+        assert_eq!(
+            host.wait_until_warm(Duration::from_secs(30)),
+            EngineState::Ready
+        );
+    }
+
+    /// Calls [`Machine::poll`] once, as the text service's timer does, and
+    /// applies what it did to the document.
+    pub fn tick(&mut self) -> Outcome {
+        let before = (self.machine.preedit(), self.machine.candidates());
+        let out = self.machine.poll(&mut self.engine);
+        assert!(!out.eaten && !out.mode_changed && out.retract.is_none());
+        if !out.changed {
+            assert_eq!(before, (self.machine.preedit(), self.machine.candidates()));
+        }
+        self.apply(&out);
+        self.check_display();
+        out
+    }
+
+    /// Ticks while the machine wants it, or until `patience` is over.
+    /// Returns whether it stopped wanting to.
+    pub fn tick_until_done(&mut self, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        while self.machine.wants_poll() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            self.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
     }
 
     pub fn start_host(&mut self) {
@@ -349,6 +456,10 @@ impl Rig {
 
     /// Stops the host; its connections end, and what it knew is gone.
     pub fn kill_host(&mut self) {
+        if let Some(gate) = self.gate.take() {
+            // Its loading thread must be able to end.
+            gate.open();
+        }
         self.host.take().expect("a host is running").shutdown();
     }
 
@@ -648,6 +759,9 @@ impl Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        if let Some(gate) = self.gate.take() {
+            gate.open();
+        }
         if let Some(host) = self.host.take() {
             host.shutdown();
         }

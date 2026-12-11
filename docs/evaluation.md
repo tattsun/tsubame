@@ -66,7 +66,10 @@ never the held-out half.
 read its failures or tune against it. CI runs it only on pushes to `main`,
 never on pull requests, and prints only its totals: nobody, human or agent,
 iterates against held-out numbers while working on a change, and a gap opening
-between dev and held-out is still noticed after each merge.
+between dev and held-out is still noticed after each merge. To make sure it
+is, the run on `main` fails if held-out accuracy falls below a floor set from
+the figures recorded when the set was introduced: 48% for the dictionary lane
+(49.9% then), 57% with verification (61.1%); see [ci.md](ci.md).
 
 ## Sources considered
 

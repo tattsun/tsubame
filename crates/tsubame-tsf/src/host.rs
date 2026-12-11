@@ -128,7 +128,12 @@ pub fn link_options() -> LinkOptions {
     options.settings = vec![HostEngine::update_setting()];
     // In a sandboxed process `Endpoint::new()` is the sandboxed endpoint,
     // and the host is not started from here (see the module's notes).
-    if !matches!(integrity_class(), Ok(IntegrityClass::Sandboxed)) {
+    // Elsewhere, only where there is a host to start: the link counts a
+    // host it has asked for as on its way, and the state machine holds on
+    // to what is typed meanwhile.
+    if !matches!(integrity_class(), Ok(IntegrityClass::Sandboxed))
+        && install().is_some_and(|install| install.host.is_file())
+    {
         options.start_host = Some(Box::new(request_start));
     }
     options
