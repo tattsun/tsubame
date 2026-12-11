@@ -10,6 +10,7 @@
 
 use std::fmt;
 
+use tsubame_core::VerifyPart;
 use tsubame_ipc::proto::{ErrorCode, NeuralState};
 
 /// Why a connection ended.
@@ -65,14 +66,27 @@ impl fmt::Display for CloseReason {
 pub enum Event {
     /// The endpoint is open and the dictionary is being warmed up.
     Listening,
-    /// The dictionary was opened and verified; conversion works from now on.
+    /// The dictionary was opened and verified, and the user data loaded;
+    /// conversion works from now on. Times are in microseconds; together
+    /// they are what stands between listening and the first conversion.
     DictionaryReady {
         /// Number of entries in the dictionary.
         entries: u32,
-        /// Time to map the file and check its header, in microseconds.
+        /// Mapping the file and checking its header.
         open_micros: u64,
-        /// Time to verify the whole file, in milliseconds.
-        verify_millis: u64,
+        /// Verifying the whole file, its parts at the same time.
+        verify_micros: u64,
+        /// Each part of the verification, in the order of
+        /// [`VerifyPart::ALL`].
+        parts: Vec<(VerifyPart, u64)>,
+        /// Building the index of the search by beginning of reading, at the
+        /// same time as the checksum.
+        predictions_micros: u64,
+        /// The conversion run to bring code and data into memory.
+        warm_micros: u64,
+        /// Loading the user dictionary and what was learned, if the host
+        /// keeps user data.
+        user_data_micros: Option<u64>,
     },
     /// The dictionary could not be opened or failed verification. The host
     /// keeps running and refuses conversion requests.
@@ -232,12 +246,34 @@ impl fmt::Display for Event {
             Event::DictionaryReady {
                 entries,
                 open_micros,
-                verify_millis,
-            } => write!(
-                f,
-                "dictionary ready: {entries} entries, opened in {open_micros} µs, \
-                 verified in {verify_millis} ms"
-            ),
+                verify_micros,
+                parts,
+                predictions_micros,
+                warm_micros,
+                user_data_micros,
+            } => {
+                let ms = |micros: u64| format!("{:.1} ms", micros as f64 / 1000.0);
+                write!(
+                    f,
+                    "dictionary ready: {entries} entries; opened in {open_micros} µs, \
+                     verified in {} (at the same time:",
+                    ms(*verify_micros)
+                )?;
+                for (i, (part, micros)) in parts.iter().enumerate() {
+                    let comma = if i == 0 { "" } else { "," };
+                    write!(f, "{comma} {} {}", part.name(), ms(*micros))?;
+                }
+                write!(
+                    f,
+                    "; prediction index {}), warm-up conversion {}",
+                    ms(*predictions_micros),
+                    ms(*warm_micros)
+                )?;
+                if let Some(micros) = user_data_micros {
+                    write!(f, ", user data {}", ms(*micros))?;
+                }
+                Ok(())
+            }
             Event::DictionaryFailed { error } => write!(f, "dictionary unusable: {error}"),
             Event::ConnectionOpened { id, pid: Some(pid) } => {
                 write!(f, "connection {id} opened by process {pid}")

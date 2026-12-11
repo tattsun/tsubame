@@ -16,10 +16,12 @@ About ten minutes, bounded by the Windows end-to-end job.
   crates' tests, clippy with the runtime, and two short sentences typed
   through the engine host, on Linux and Windows; the dictionary-only
   benchmarks (AJIMEE-Bench and KNB dev accuracy, latency, display policies,
-  learning, reverse lookup), under a minute, with their floors; cargo-deny.
+  learning, reverse lookup), under a minute, with their floors; the host's
+  start-up against a reference timed on the runner, with a limit;
+  cargo-deny.
 * `Windows frontend`: the COM declarations against Microsoft's bindings;
   the package built, installed, typed through in real programs and
-  uninstalled. It is the longest job (about ten minutes) and still runs
+  uninstalled; the installed host's start-up, with a limit. It is the longest job (about ten minutes) and still runs
   on every change: it is the only test of what a user installs, through the
   real text services framework.
 * `Fuzz`, only when the change touches the protocol code, the host or the

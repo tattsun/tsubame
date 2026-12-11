@@ -68,6 +68,15 @@ CHECKS = {
             "unit": "%",
             "recorded": "85.3%",
         },
+        {
+            "file": "start-up.txt",
+            "what": "Host start-up: fastest of five starts until converting, in times the reference pass",
+            "pattern": r"fastest start until converting: ([\d.]+) times the reference",
+            "kind": "max",
+            "limit": 1.3,
+            "unit": "",
+            "recorded": "1.00 to 1.02",
+        },
     ],
     "neural": [
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),

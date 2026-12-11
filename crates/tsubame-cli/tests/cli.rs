@@ -514,11 +514,27 @@ fn times_keystrokes_through_the_engine_host() {
     let ws = Workspace::new("ipc");
 
     let report = stdout(&tsubame(&[
-        "bench", "ipc", "--dict", &ws.dict, "--rounds", "2",
+        "bench",
+        "ipc",
+        "--dict",
+        &ws.dict,
+        "--rounds",
+        "2",
+        "--starts",
+        "2",
+        "--start-limit",
+        "1000",
     ]));
     for expected in [
         "machine ",
-        "launch until ready (dictionary verified)",
+        "reference: one pass of FNV-1a over 64 MiB",
+        "until converting",
+        // What the host itself says each part of its start took.
+        "host: ",
+        "verified in",
+        "checksum",
+        "reverse",
+        "limit 1000.00: within",
         "connect + handshake",
         "empty round trip",
         "one keystroke through the host",
@@ -544,6 +560,29 @@ fn times_keystrokes_through_the_engine_host() {
     };
     assert!(latency(&[]).contains("one keystroke through the host"));
     assert!(!latency(&["--no-ipc"]).contains("through the host"));
+
+    // A start over the limit fails the run, after the whole report; the
+    // fixture dictionary is tiny, but no start takes a millionth of the
+    // reference.
+    let over = tsubame(&[
+        "bench",
+        "ipc",
+        "--dict",
+        &ws.dict,
+        "--rounds",
+        "1",
+        "--starts",
+        "1",
+        "--start-limit",
+        "0.000001",
+    ]);
+    assert!(!over.status.success());
+    assert!(String::from_utf8_lossy(&over.stdout).contains("goal: p95"));
+    assert!(String::from_utf8_lossy(&over.stderr).contains("over the limit"));
+    for bad in ["0", "-1", "fast"] {
+        let output = tsubame(&["bench", "ipc", "--dict", &ws.dict, "--start-limit", bad]);
+        assert!(!output.status.success(), "{bad}");
+    }
 
     // A host that cannot be started is an error when it was asked for.
     let missing = tsubame(&[

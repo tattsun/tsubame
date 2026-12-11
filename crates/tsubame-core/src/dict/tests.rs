@@ -1,10 +1,12 @@
 use std::path::Path;
 
-use super::builder::{BuildError, compile};
+use super::builder::{BuildError, compile, compile_with};
 use super::source::{
     RawEntry, SourceData, parse_mozc_connection, parse_mozc_id_def, parse_mozc_lexicon,
 };
-use super::{DictError, Dictionary, HEADER_LEN, TRIE_ROOT};
+use super::special::{Extras, PostalEntry, SpecialEntry};
+use super::{DictError, Dictionary, HEADER_LEN, TRIE_ROOT, VerifyPart};
+use crate::rewrite::Kind;
 use crate::testutil::{self, mini_dict, mini_source};
 
 fn entry(reading: &str, surface: &str, left_id: u16, right_id: u16, cost: i16) -> RawEntry {
@@ -257,6 +259,75 @@ fn verify_detects_flipped_bits() {
             assert!(dict.verify().is_err(), "flip at {at} went unnoticed");
         }
     }
+}
+
+#[test]
+fn verification_reports_every_part_in_order_and_stops_at_the_first_failure() {
+    let (good, _) = compile(mini_source()).unwrap();
+    let mut parts = Vec::new();
+    Dictionary::from_bytes(good.clone())
+        .unwrap()
+        .verify_by_part(|part| parts.push(part))
+        .unwrap();
+    assert_eq!(parts, VerifyPart::ALL);
+
+    let mut damaged = good;
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0x10;
+    let mut parts = Vec::new();
+    let result = Dictionary::from_bytes(damaged)
+        .unwrap()
+        .verify_by_part(|part| parts.push(part));
+    assert!(result.is_err());
+    assert!(parts.is_empty(), "{parts:?}");
+}
+
+#[test]
+fn every_part_of_verification_survives_damage_anywhere() {
+    // The host runs the parts at the same time, so the checks of structure
+    // see a file whose checksum has not been confirmed. Each must return,
+    // not panic, whatever byte is damaged.
+    let mut extras = Extras::default();
+    for (reading, kind, text) in [
+        ("ねこ", Kind::Emoji, "🐱"),
+        ("ねこ", Kind::Emoticon, "(=^・^=)"),
+        ("ほし", Kind::Symbol, "☆"),
+    ] {
+        extras.special.push(SpecialEntry {
+            reading: reading.to_string(),
+            kind,
+            text: text.to_string(),
+        });
+    }
+    for (code, town) in [(1_000_001, "千代田"), (1_000_002, "皇居外苑")] {
+        extras.postal.push(PostalEntry {
+            code,
+            municipality: "東京都千代田区".to_string(),
+            town: town.to_string(),
+        });
+    }
+    let (good, _) = compile_with(mini_source(), &extras).unwrap();
+    let dict = Dictionary::from_bytes(good.clone()).unwrap();
+    assert!(dict.special_reading_count() > 0 && dict.postal_row_count() > 0);
+    assert!(!dict.reverse_index().is_empty());
+    dict.verify().unwrap();
+    let mut failed = 0;
+    for at in HEADER_LEN..good.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut damaged = good.clone();
+            damaged[at] ^= flip;
+            let Ok(dict) = Dictionary::from_bytes(damaged) else {
+                continue;
+            };
+            for part in VerifyPart::ALL {
+                if part != VerifyPart::Checksum && dict.verify_part(part).is_err() {
+                    failed += 1;
+                }
+            }
+        }
+    }
+    // Damage is seen by the structure checks too, not only by the checksum.
+    assert!(failed > 0);
 }
 
 #[test]
