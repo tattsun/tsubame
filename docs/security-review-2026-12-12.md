@@ -7,7 +7,7 @@ the MSI installer), by a reviewer that wrote none of it, followed by fixes.
 checked any of them yet.** In particular, no person has:
 
 - read the findings, their severities or the reasoning against the code;
-- reviewed the fixes (pull requests #62, #63 and the one that adds this
+- reviewed the fixes (pull requests #62, #63 and #64, which adds this
   report);
 - tried the installer fix on a machine with other real users, or any of the
   Windows-only tests except through CI.
@@ -111,7 +111,7 @@ searching for risky APIs.
 |---|---|---|---|
 | 1. Installer, elevated code | Line by line | Reviewer | `packaging/windows/setup/src/*` (the custom actions), `installer/tsubame.wxs`, `install.ps1`, `uninstall.ps1`, `scripts/ci-installer-checks.ps1`. Sampled: `scripts/build-installer.ps1` (runs in CI only) |
 | 2. Text service DLL | Line by line | Sub-agent | All of `crates/tsubame-tsf/src` except `bin/probe.rs` (sampled) and the tests in `diff.rs`; `crates/tsubame-ipc/src/inline.rs`. Sampled: the parts of `tsubame-frontend` the DLL calls |
-| 3. Host and IPC | Decoder and endpoint security line by line; request handling partly | Reviewer, sub-agent | Reviewer: `crates/tsubame-ipc/src/proto/*`, `transport/mod.rs`, `transport/windows.rs`, `tsubame-host/src/sandbox.rs`, the accept loop in `tsubame-host/src/lib.rs`. Sub-agent: `tsubame-host/src/conn.rs` (about two thirds, by range), `main.rs`, `settings.rs`, `live.rs` (start). Sampled: `transport/unix.rs`, `client.rs` |
+| 3. Host and IPC | Line by line | Reviewer, sub-agent | Reviewer: `crates/tsubame-ipc/src/proto/*`, `transport/mod.rs`, `transport/windows.rs`, `tsubame-host/src/sandbox.rs`, the accept loop in `tsubame-host/src/lib.rs`. Sub-agent: all of `tsubame-host/src` except `neural.rs` (area 4) and the end of `event.rs`, and `tsubame-ipc/src/settings.rs`. Sampled: the engine functions the host passes client values to, `transport/unix.rs`. Not read: `client.rs` |
 | 4. Inference process and sandbox | Line by line | Reviewer, sub-agent | Reviewer: `crates/tsubame-ipc/src/worker/*`. Sub-agent: all of `crates/tsubame-infer` (with the C++ shim), the wire, admission and model code of `tsubame-neural`, `tsubame-host/src/neural.rs`, `scripts/fetch-llama.sh`, the model fetch scripts. Sampled: the pinned llama.cpp (file loading, backend registration, a search for network and library-loading code) |
 | 5. What is stored and shown | Line by line | Sub-agent | `crates/tsubame-core/src/user/*`, `crates/tsubame-ipc/src/store/*`, `tsubame-host/src/userdata.rs`; logging in the DLL, host and settings program. Shown: the DLL's windows (area 2) and the settings program (area 7) |
 | 6. Parsed files | Line by line | Sub-agent | `crates/tsubame-core/src/dict/mod.rs`, `dict/special.rs`, `user/import.rs`, `user/cp932.rs`, `romaji.rs`, the learning and history formats, `tsubame-frontend/src/user_keys.rs`. Sampled: prediction and reverse-index verification |
@@ -127,7 +127,7 @@ reviewer's.
 
 | # | Severity | Area | Finding | Confidence | Fixed in |
 |---|---|---|---|---|---|
-| F1 | Medium | 1 | An elevated `uninstall.ps1` followed junctions in other users' profiles and deleted what they pointed at | 10 (shown on CI) | this pull request |
+| F1 | Medium | 1 | An elevated `uninstall.ps1` followed junctions in other users' profiles and deleted what they pointed at | 10 (shown on CI) | #64 |
 | F2 | Medium | 3 | A sandboxed app could grow the engine host's memory without bound | 8 (measured) | #62 |
 | F3 | Low | 3 | One sandboxed app could take every sandboxed connection slot, and refill its time budget by reconnecting | 8 (shown on Linux) | #62 |
 | F4 | Low | 5, 6 | A user dictionary with many entries under one reading was quadratic | 8 (measured) | #62 |
@@ -239,8 +239,8 @@ reviewer's.
   replaces duplicates' comments in one pass.
 - **Check**: `many_entries_under_one_reading_stay_linear`. It takes 99,999
   entries under one reading through import, re-import with new comments,
-  load, add and convert, in 0.8 s in a debug build; before, about a
-  minute.
+  load, add and convert, in 0.8 s in a debug build. With only part of the
+  fix it took 54 s.
 
 ### F5. A PIN-setting field was treated as an ordinary field (Low)
 
@@ -291,7 +291,8 @@ reviewer's.
   four cache steps, and `release.yml` sets it.
 - **Check**: `scripts/check-workflows.py`, run by the Linux job. It fails
   if a cache step of `windows.yml` ignores the switch, or if `release.yml`
-  does not set it. It found the five places on `main`.
+  does not set it. On `main` it found five problems: the four cache steps
+  and `release.yml`.
 
 ### F8. cargo-fuzz was pinned by version only (Low)
 
@@ -505,7 +506,7 @@ Below confidence 8, or not shown. Each with what would settle it.
 | S7 | 3 | Code on the live and neural threads runs outside `catch_unwind`; a panic there stops live display or the neural lane for every connection (ordinary connections only) | 4 | Fuzz edit sequences against `tick` and `pieces` |
 | S8 | 2 | The mode-button menu keeps a reference to the button across `TrackPopupMenuEx`; deactivating the service during it could free the button | 4 | Page heap while switching input methods with the menu open |
 | S9 | 2 | The elevated host inherits the elevated program's environment, part of which comes from `HKCU\Environment` | 4 | Whether anything in the host reads the environment; else pass a minimal one |
-| S10 | 8 | The CPU check of the inference process may run after static initialisers compiled for AVX2 | 4 | Run the package on a processor without AVX2 |
+| S10 | 4 | The CPU check of the inference process may run after static initialisers compiled for AVX2 | 4 | Run the package on a processor without AVX2 |
 | S11 | 3 | Ordinary-endpoint slots are counted before identification, so a restricted-token process could hold them 2 s each | 3 | Whether such a process can open the ordinary pipe at all |
 | S12 | 5 | A failed integrity relabel of an existing data directory is ignored | 3 | A case where relabelling a directory the user owns fails |
 | S13 | 2 | The tools that ship in the MSI (`tools\`) include the probe, which writes temp files with fixed names; an elevated run takes `%TEMP%` from the user's environment | 3 | Process Monitor during an elevated probe run; or ship the probe separately |
@@ -542,8 +543,8 @@ Below confidence 8, or not shown. Each with what would settle it.
   shown on Linux.
 - **Fuzzing** beyond the existing CI targets, which ran on these pull
   requests.
-- **Parts sampled, not read**: the macOS and Linux transports and
-  sandboxes, beyond the lockdown; the command-line tool
+- **Parts sampled, not read**: the macOS and Linux transports (their
+  sandboxes were read, in area 4); the command-line tool
   (`crates/tsubame-cli`), except where the host's data flows through it;
   the evaluation and measurement scripts; test code.
 - **The release path with signing on**: signing is off, so the signing
