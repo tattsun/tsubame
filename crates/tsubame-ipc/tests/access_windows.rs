@@ -46,9 +46,13 @@ use windows_sys::Win32::Security::{
     TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
     TokenPrimary,
 };
-use windows_sys::Win32::Storage::FileSystem::{PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_READ_ATTRIBUTES, PIPE_ACCESS_DUPLEX, READ_CONTROL, SECURITY_ANONYMOUS, SYNCHRONIZE,
+};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
@@ -287,6 +291,25 @@ fn helper() {
             Err(ERROR_FILE_NOT_FOUND) => EXIT_NOT_RUNNING,
             Err(_) => EXIT_OTHER,
         },
+        // With none of the rights to read or write: only those that an
+        // integrity label leaves to a lower process unless it says
+        // otherwise (what `FILE_GENERIC_EXECUTE` maps to). Opening a pipe
+        // connects to it, whatever the rights asked for.
+        "open-attributes" | "open-control" => {
+            let access = if role == "open-attributes" {
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE
+            } else {
+                READ_CONTROL
+            };
+            match OpenOptions::new().access_mode(access).open(name()) {
+                Ok(_) => EXIT_OK,
+                Err(e) => match e.raw_os_error().map(|code| code as u32) {
+                    Some(ERROR_ACCESS_DENIED) => EXIT_ACCESS_DENIED,
+                    Some(ERROR_FILE_NOT_FOUND) => EXIT_NOT_RUNNING,
+                    _ => EXIT_OTHER,
+                },
+            }
+        }
         // The same, then say something and wait for the host to judge.
         "raw-talk" => {
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -644,8 +667,10 @@ fn a_low_integrity_process_is_kept_out_of_the_ordinary_pipe() {
     let name = pipe_name(&test.endpoint).unwrap();
 
     // The pipe's integrity label stops it in the kernel, for writing and
-    // for reading, whatever code the process runs.
-    for role in ["open", "open-read"] {
+    // for reading, whatever code the process runs; and for rights that are
+    // neither, which would connect it all the same and take one of the
+    // host's places for ordinary programs.
+    for role in ["open", "open-read", "open-attributes", "open-control"] {
         assert_eq!(
             spawn_at(LOW, role, &[name_parameter(&name)]).finish(),
             EXIT_ACCESS_DENIED,
@@ -827,7 +852,7 @@ fn an_ordinary_process_cannot_reach_an_elevated_host() {
     let _listener = Listener::bind(&test.endpoint).unwrap();
     let name = pipe_name(&test.endpoint).unwrap();
 
-    for role in ["open", "open-read"] {
+    for role in ["open", "open-read", "open-attributes", "open-control"] {
         assert_eq!(
             spawn_at(MEDIUM, role, &[name_parameter(&name)]).finish(),
             EXIT_ACCESS_DENIED,
@@ -932,6 +957,86 @@ fn a_pipe_created_by_a_less_trusted_process_is_never_used() {
         assert_untrusted(Listener::bind(&test.endpoint));
         drop(squatter);
     }
+}
+
+/// What a frontend's check of the host rests on: Windows names the process
+/// that created a pipe instance as its server, and the server cannot name
+/// another. (`SetNamedPipeAttribute` sets attributes of a pipe; the one a
+/// client of a file server may set, its own process id as the server sees
+/// it, is the reason to try.) If a process could name another, anything
+/// that may add an instance to the sandboxed endpoint, low-integrity
+/// processes among them, would pass for an ordinary host by naming one.
+#[test]
+fn a_pipe_server_cannot_claim_another_process_id() {
+    let name = format!(
+        r"\\.\pipe\tsubame-test-claim-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    );
+    let server = raw_pipe(&name, None).unwrap();
+    // The System process: one that certainly exists and is not this one.
+    let claimed = 4u32;
+    let set = set_pipe_attribute(&server, "ServerProcessId", &claimed.to_ne_bytes());
+    eprintln!("setting the server's process id: {set:?}");
+    let client = raw_open(&name, true, None).unwrap();
+    let mut pid = 0u32;
+    // SAFETY: a live pipe handle; `pid` is valid for writes.
+    assert_ne!(
+        unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &raw mut pid) },
+        0
+    );
+    assert_eq!(
+        pid,
+        std::process::id(),
+        "the pipe's server is named as {pid} (setting it: {set:?})"
+    );
+}
+
+/// Calls `SetNamedPipeAttribute` (exported by Windows, not in its headers)
+/// with a pipe attribute; the error is Windows's, or says the function was
+/// not found.
+fn set_pipe_attribute(pipe: &OwnedHandle, attribute: &str, value: &[u8]) -> Result<(), String> {
+    type SetNamedPipeAttribute =
+        unsafe extern "system" fn(HANDLE, i32, *const u8, *const c_void, usize) -> i32;
+    /// `PipeAttribute` of `PIPE_ATTRIBUTE_TYPE`.
+    const PIPE_ATTRIBUTE: i32 = 0;
+    let mut function = None;
+    for module in ["kernel32.dll", "kernelbase.dll"] {
+        let module = wide(module);
+        // SAFETY: NUL-terminated names; the module stays loaded (both are
+        // in every process), and the function found has the signature
+        // above.
+        unsafe {
+            let handle = GetModuleHandleW(module.as_ptr());
+            if handle.is_null() {
+                continue;
+            }
+            if let Some(found) = GetProcAddress(handle, c"SetNamedPipeAttribute".as_ptr().cast()) {
+                function = Some(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    SetNamedPipeAttribute,
+                >(found));
+                break;
+            }
+        }
+    }
+    let function = function.ok_or("SetNamedPipeAttribute not found")?;
+    let name: Vec<u8> = attribute.bytes().chain([0]).collect();
+    // SAFETY: a live pipe handle, a NUL-terminated name, and a value of the
+    // length given.
+    let ok = unsafe {
+        function(
+            pipe.as_raw_handle(),
+            PIPE_ATTRIBUTE,
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
 }
 
 #[test]
