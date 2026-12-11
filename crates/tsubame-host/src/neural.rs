@@ -669,10 +669,7 @@ impl NeuralLane {
             Err(error) if worker::unconfinable(&error).is_some() => {
                 return End::Off(NeuralState::NoSandbox);
             }
-            Err(error) => {
-                // TEMPORARY (TSU-31): why, for the CI round that looks
-                // at a host started by an ordinary program.
-                eprintln!("tsubame-host: TEMPORARY: Worker::spawn: {error:?}");
+            Err(_) => {
                 return End::Fault {
                     reason: "the inference process could not be started",
                     served: false,

@@ -4439,8 +4439,8 @@ mod probe {
     /// that is not run as administrator, as near as a process can make it
     /// from its own token without any privilege (the Administrators group
     /// for deny only, every privilege but the one to traverse directories
-    /// removed, medium integrity). It writes where the probe writes.
-    /// Returns its exit code.
+    /// removed, medium integrity, the token its user's). It writes where the
+    /// probe writes. Returns its exit code.
     fn run_as_ordinary_program(program: &str, arguments: &[String]) -> i32 {
         let mut command = format!("\"{program}\"");
         for argument in arguments {
@@ -4462,7 +4462,6 @@ mod probe {
                     | TOKEN_QUERY
                     | TOKEN_ADJUST_DEFAULT
                     | TOKEN_ASSIGN_PRIMARY
-                    | windows_sys::Win32::Storage::FileSystem::READ_CONTROL
                     | windows_sys::Win32::Storage::FileSystem::WRITE_DAC
                     | windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
                 &mut token,
@@ -4555,10 +4554,6 @@ mod probe {
                 println!("probe: FAILED  the token is not that of an ordinary program: {problem}");
                 return 1;
             }
-            // TEMPORARY (TSU-31): what the token's own access list was.
-            if let Ok(before) = &owned {
-                println!("probe: (the token's access list was {before})");
-            }
             let startup = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
                 ..Default::default()
@@ -4606,21 +4601,20 @@ mod probe {
     /// only Administrators (for deny only in the new token) and SYSTEM may
     /// open; Windows then cannot make an AppContainer process from it on the
     /// program's behalf, which an ordinary program can. `token` must be open
-    /// with READ_CONTROL, WRITE_DAC, WRITE_OWNER, TOKEN_QUERY and
-    /// TOKEN_ADJUST_DEFAULT. Returns the access list it had, in SDDL.
+    /// with WRITE_DAC, WRITE_OWNER, TOKEN_QUERY and TOKEN_ADJUST_DEFAULT.
     ///
     /// # Safety
     ///
     /// `token` is a live token handle.
-    unsafe fn make_token_the_users(token: HANDLE) -> Result<String, String> {
+    unsafe fn make_token_the_users(token: HANDLE) -> Result<(), String> {
         use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
         };
         use windows_sys::Win32::Security::{
-            ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorDacl,
-            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
-            TOKEN_DEFAULT_DACL, TOKEN_USER, TokenDefaultDacl, TokenUser,
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, SetKernelObjectSecurity, TOKEN_DEFAULT_DACL, TOKEN_USER,
+            TokenDefaultDacl, TokenUser,
         };
         let text = |pointer: *mut u16| -> String {
             let mut length = 0;
@@ -4657,30 +4651,6 @@ mod probe {
             let user = text(string);
             LocalFree(string.cast());
 
-            let mut before = String::from("?");
-            let mut held = [0u64; 128];
-            if GetKernelObjectSecurity(
-                token,
-                which,
-                held.as_mut_ptr().cast(),
-                size_of_val(&held) as u32,
-                &mut used,
-            ) != 0
-            {
-                let mut string: *mut u16 = null_mut();
-                if ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    held.as_mut_ptr().cast(),
-                    SDDL_REVISION_1,
-                    which,
-                    &mut string,
-                    null_mut(),
-                ) != 0
-                {
-                    before = text(string);
-                    LocalFree(string.cast());
-                }
-            }
-
             let sddl = wide(&format!("O:{user}D:(A;;GA;;;{user})(A;;GA;;;SY)"));
             let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -4714,7 +4684,7 @@ mod probe {
             if !made {
                 return Err(error.to_string());
             }
-            Ok(before)
+            Ok(())
         }
     }
 

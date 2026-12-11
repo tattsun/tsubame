@@ -1058,7 +1058,7 @@ mod ordinary {
         TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
         TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
     };
-    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC, WRITE_OWNER};
+    use windows_sys::Win32::Storage::FileSystem::{WRITE_DAC, WRITE_OWNER};
     use windows_sys::Win32::System::Threading::{
         CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
         PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
@@ -1115,7 +1115,6 @@ mod ordinary {
                         | TOKEN_QUERY
                         | TOKEN_ADJUST_DEFAULT
                         | TOKEN_ASSIGN_PRIMARY
-                        | READ_CONTROL
                         | WRITE_DAC
                         | WRITE_OWNER,
                     &raw mut token,
@@ -1218,8 +1217,8 @@ mod ordinary {
     ///
     /// # Safety
     ///
-    /// `token` is a live token handle with READ_CONTROL, WRITE_DAC,
-    /// WRITE_OWNER, TOKEN_QUERY and TOKEN_ADJUST_DEFAULT.
+    /// `token` is a live token handle with WRITE_DAC, WRITE_OWNER,
+    /// TOKEN_QUERY and TOKEN_ADJUST_DEFAULT.
     unsafe fn make_token_the_users(token: HANDLE) {
         use windows_sys::Win32::Security::Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
