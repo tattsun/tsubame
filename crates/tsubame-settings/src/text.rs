@@ -15,7 +15,7 @@ use crate::dictionary::{Column, EditError};
 use crate::host::HostError;
 use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
-use crate::settings::{Action, Count, Item, LaneSummary, Toggle};
+use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle};
 use crate::word::FormError;
 use tsubame_ipc::proto::NeuralState;
 
@@ -36,9 +36,19 @@ pub enum T {
     ImportTitle,
     // The settings window.
     PageGeneral,
+    PageDictionary,
+    PageNeural,
+    /// The accessible name of the row of tabs.
+    Pages,
     GroupDictionary,
     GroupLearning,
     GroupNeural,
+    GroupPrivateMode,
+    PrivateModeToggle,
+    PrivateModeHelp,
+    GroupKeys,
+    KeyPresetLabel,
+    KeyPresetHelp,
     NeuralHelp,
     NeuralHowToGet,
     LearningToggle,
@@ -61,11 +71,14 @@ pub enum T {
     CommentLabel,
     Register,
     Registered,
+    ChangeButton,
+    Changed,
     AlreadyRegistered,
     PosUnknownNote,
     ReadingHint,
     // The dictionary tool.
     SearchLabel,
+    ListLabel,
     Add,
     Edit,
     Delete,
@@ -76,11 +89,17 @@ pub enum T {
     ExportFilter,
     ExportFormatNote,
     ExportDefaultName,
+    ExportFileTitle,
+    AllFiles,
     // The import window.
     ImportIntro,
     ImportHowMicrosoft,
     ImportHowGoogle,
     ImportChooseFile,
+    ImportFileTitle,
+    ImportContents,
+    ImportProgress,
+    ImportNoFile,
     ImportStart,
     ImportStop,
     ImportFilter,
@@ -105,9 +124,26 @@ impl T {
             T::ImportTitle => "辞書の取り込み - tsubame",
 
             T::PageGeneral => "全般",
+            T::PageDictionary => "辞書と学習",
+            T::PageNeural => "言語モデル",
+            T::Pages => "設定のページ",
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
             T::GroupNeural => "言語モデルによる確認",
+            T::GroupPrivateMode => "プライベート モード",
+            T::PrivateModeToggle => "プライベート モードにする(&P)",
+            T::PrivateModeHelp => {
+                "オンの間は、どのアプリで入力した内容も学習せず、エンジンに残しません(パスワード欄と\
+                 同じ扱いです)。これまでに学習した内容とユーザー辞書は使います。エンジンが起動し直すと\
+                 オフに戻ります。"
+            }
+            T::GroupKeys => "キー操作",
+            T::KeyPresetLabel => "キー設定(&K):",
+            T::KeyPresetHelp => {
+                "変換や確定などに使うキーを、どの IME に合わせるかを選びます。自分で決めたキー設定\
+                 (Google 日本語入力のキー設定の形式)は、コマンド tsubame keys import で、ここで選んだものの\
+                 上に重ねられます。開いているアプリには、次にそのアプリに切り替えたときから使われます。"
+            }
             T::NeuralHelp => {
                 "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
                  動き、入力した内容が外に出ることはありません。モデルがないときや遅すぎるときは、辞書だけで\
@@ -144,6 +180,8 @@ impl T {
             T::CommentLabel => "コメント(&M):",
             T::Register => "登録(&S)",
             T::Registered => "登録しました。次の変換から使えます。",
+            T::ChangeButton => "変更(&E)",
+            T::Changed => "変更しました。",
             T::AlreadyRegistered => {
                 "同じ単語・読み・品詞がすでに登録されています。コメントを更新しました。"
             }
@@ -151,6 +189,7 @@ impl T {
             T::ReadingHint => "読みはひらがなで入力します(カタカナはひらがなとして登録されます)。",
 
             T::SearchLabel => "検索(&S):",
+            T::ListLabel => "単語の一覧(&L):",
             T::Add => "追加(&A)...",
             T::Edit => "変更(&E)...",
             T::Delete => "削除(&R)",
@@ -167,6 +206,8 @@ impl T {
                  Google 日本語入力で取り込めます。"
             }
             T::ExportDefaultName => "tsubame-辞書.txt",
+            T::ExportFileTitle => "書き出す場所を選ぶ",
+            T::AllFiles => "すべてのファイル (*.*)",
 
             T::ImportIntro => {
                 "Microsoft IME や Google 日本語入力に登録した単語を、tsubame のユーザー辞書に\
@@ -180,6 +221,10 @@ impl T {
                 "Google 日本語入力: 辞書ツールで [管理] → [選択した辞書をエクスポート] を選びます。"
             }
             T::ImportChooseFile => "ファイルを選ぶ(&F)...",
+            T::ImportFileTitle => "取り込むファイルを選ぶ",
+            T::ImportContents => "ファイルの内容(&C):",
+            T::ImportProgress => "進行状況:",
+            T::ImportNoFile => "ファイルがまだ選ばれていません。",
             T::ImportStart => "取り込む(&I)",
             T::ImportStop => "中止(&T)",
             T::ImportFilter => "テキスト ファイル (*.txt)",
@@ -211,19 +256,35 @@ pub fn number(n: usize) -> String {
 pub fn item_label(lang: Lang, item: Item) -> &'static str {
     let t = match item {
         Item::Toggle(Toggle::Learning) => T::LearningToggle,
+        Item::Toggle(Toggle::PrivateMode) => T::PrivateModeToggle,
         Item::Action(Action::ClearLearning) => T::ClearLearning,
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
         Item::Action(Action::ImportDictionary) => T::ImportDictionary,
+        Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
         Item::Count(Count::Entries) | Item::Count(Count::Lessons) | Item::NeuralLane => return "",
     };
     t.get(lang)
+}
+
+/// How a value of a choice is shown. A value this program has no name for
+/// (from a newer host) is shown as it is.
+pub fn choice_value(lang: Lang, choice: Choice, value: &'static str) -> &'static str {
+    match (lang, choice, value) {
+        (Lang::Ja, Choice::KeyPreset, "ms-ime") => "Microsoft IME",
+        (Lang::Ja, Choice::KeyPreset, "atok") => "ATOK",
+        (Lang::Ja, Choice::KeyPreset, "kotoeri") => "ことえり (macOS)",
+        (Lang::Ja, Choice::KeyPreset, "none") => "なし (自分のキー設定だけ)",
+        _ => value,
+    }
 }
 
 /// The explanation under a settings item, if it has one.
 pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
     match item {
         Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
+        Item::Toggle(Toggle::PrivateMode) => Some(T::PrivateModeHelp.get(lang)),
+        Item::Choice(Choice::KeyPreset) => Some(T::KeyPresetHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
@@ -500,6 +561,11 @@ pub fn delete_confirm(lang: Lang, n: usize) -> String {
     }
 }
 
+pub fn deleted(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    format!("{} 語を削除しました。", number(n))
+}
+
 pub fn exported(lang: Lang, n: usize) -> String {
     let Lang::Ja = lang;
     format!("{} 語を書き出しました。", number(n))
@@ -535,6 +601,15 @@ mod tests {
     }
 
     #[test]
+    fn every_key_preset_has_a_name() {
+        let values = Choice::KeyPreset.values();
+        assert!(values.contains(&"ms-ime") && values.len() >= 4);
+        for value in values {
+            assert_ne!(choice_value(Lang::Ja, Choice::KeyPreset, value), *value);
+        }
+    }
+
+    #[test]
     fn numbers_are_grouped() {
         assert_eq!(number(0), "0");
         assert_eq!(number(999), "999");
@@ -547,6 +622,8 @@ mod tests {
     fn every_label_with_an_access_key_has_one_letter() {
         let all = [
             T::LearningToggle,
+            T::PrivateModeToggle,
+            T::KeyPresetLabel,
             T::ClearLearning,
             T::AddWord,
             T::OpenDictionary,
@@ -557,12 +634,15 @@ mod tests {
             T::CommentLabel,
             T::Register,
             T::SearchLabel,
+            T::ListLabel,
             T::Add,
             T::Edit,
             T::Delete,
             T::Import,
             T::Export,
+            T::ChangeButton,
             T::ImportChooseFile,
+            T::ImportContents,
             T::ImportStart,
             T::ImportStop,
             T::FirstRunLater,
@@ -577,9 +657,11 @@ mod tests {
             keys.push((t, key));
         }
         // Within one window no two controls share a key.
-        let windows: [&[T]; 4] = [
+        let windows: [&[T]; 6] = [
             &[
                 T::LearningToggle,
+                T::PrivateModeToggle,
+                T::KeyPresetLabel,
                 T::ClearLearning,
                 T::AddWord,
                 T::OpenDictionary,
@@ -594,14 +676,28 @@ mod tests {
                 T::OpenDictionary,
             ],
             &[
+                T::WordLabel,
+                T::ReadingLabel,
+                T::PosLabel,
+                T::CommentLabel,
+                T::ChangeButton,
+            ],
+            &[
                 T::SearchLabel,
+                T::ListLabel,
                 T::Add,
                 T::Edit,
                 T::Delete,
                 T::Import,
                 T::Export,
             ],
-            &[T::ImportChooseFile, T::ImportStart, T::ImportStop],
+            &[
+                T::ImportChooseFile,
+                T::ImportContents,
+                T::ImportStart,
+                T::ImportStop,
+            ],
+            &[T::ImportStart, T::FirstRunLater],
         ];
         for window in windows {
             let mut used: Vec<char> = window

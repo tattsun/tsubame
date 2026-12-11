@@ -382,6 +382,14 @@ pub(crate) mod tests {
         fn neural(&self) -> Result<crate::host::Neural, HostError> {
             Err(HostError::TooOld)
         }
+
+        fn setting(&self, _name: &str) -> Result<String, HostError> {
+            Err(HostError::TooOld)
+        }
+
+        fn set_setting(&self, _name: &str, _value: &str) -> Result<(), HostError> {
+            Err(HostError::TooOld)
+        }
     }
 
     fn entry(reading: &str, word: &str, pos: &str) -> UserEntry {

@@ -41,12 +41,20 @@ ALLOWED = {
     # The system random number generator (Rust's standard library).
     "bcryptprimitives.dll",
     "combase.dll",
+    # The settings program (tsubame-settings.exe): the common controls (list
+    # view, progress bar, task dialogs; version 6, which its manifest asks
+    # for), the file dialogs, the dark title bar, and the dark scroll bars
+    # and list headers.
+    "comctl32.dll",
+    "comdlg32.dll",
+    "dwmapi.dll",
     "gdi32.dll",
     "kernel32.dll",
     "ntdll.dll",
     "ole32.dll",
     "oleaut32.dll",
     "user32.dll",
+    "uxtheme.dll",
     # CreateAppContainerProfile and DeleteAppContainerProfile: the engine
     # host registers an AppContainer profile for each start of the inference
     # process, which Windows needs before it starts a process in an

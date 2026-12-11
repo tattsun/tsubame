@@ -4,10 +4,15 @@
 #
 # It unregisters the text service (64-bit and 32-bit), removes the sign-in
 # entry of the engine host (and the firewall rules that versions before the
-# inference process ran in an AppContainer added for it), stops the host,
-# removes tsubame from the keyboard list of the user running the script, and
-# deletes the files, a downloaded model included. Files that running
-# programs still have loaded are deleted when Windows restarts.
+# inference process ran in an AppContainer added for it) and the Start menu
+# folder, stops the host and the settings program, removes tsubame from the
+# keyboard list of the user running the script, and deletes the files, a
+# downloaded model included. Files that running programs still have loaded
+# are deleted when Windows restarts.
+#
+# Each user's own data stays: the user dictionary and what was learned
+# (docs/user-data.md says where they are and how to delete them), and the
+# mark that the welcome was shown (HKCU\Software\tsubame).
 #
 # The inference process's AppContainer leaves nothing behind as a rule: the
 # engine host registers a profile for each start of the inference process
@@ -85,6 +90,10 @@ foreach ($view in @('HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node')) {
 }
 
 Remove-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue
+$StartMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\tsubame'
+if (Test-Path -LiteralPath $StartMenu) {
+    Remove-Item -LiteralPath $StartMenu -Recurse -Force -ErrorAction SilentlyContinue
+}
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame') {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\tsubame' -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -96,7 +105,7 @@ try {
     Write-Host "note: could not remove the firewall rules of an earlier version: $($_.Exception.Message)"
 }
 
-Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue | ForEach-Object {
+Get-Process -Name 'tsubame-host', 'tsubame-infer', 'tsubame-settings' -ErrorAction SilentlyContinue | ForEach-Object {
     # Wait until it is really gone: its program file cannot be deleted
     # before that.
     try { $_ | Stop-Process -Force; [void]$_.WaitForExit(5000) } catch { }
