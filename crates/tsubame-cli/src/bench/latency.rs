@@ -7,13 +7,15 @@
 //! * a full conversion of a reading the session has not seen;
 //! * one keystroke: a romaji key through the composer and an incremental
 //!   conversion, which is what a frontend does while the user types;
+//! * the same keystroke with suggestions, five, looked up after the
+//!   conversion as the engine host does for a frontend that shows them;
 //! * producing 10 candidates for a reading that is already typed, with and
 //!   without the candidate-rewriting stage, and for readings that the stage
 //!   has something to add to (numbers, dates, symbols, emoji);
 //! * re-searching under a prefix constraint, as the neural lane will ask for;
-//! * the first two again with the user's data in the way: a user dictionary
-//!   and learned preferences that touch every reading of the benchmark, and
-//!   what a commit costs when the session learns from it.
+//! * the first two again with the user's data in the way: a user dictionary,
+//!   learned preferences and an input history that touch every reading of
+//!   the benchmark, and what a commit costs when the session learns from it.
 //!
 //! Readings come from AJIMEE-Bench so that lengths and vocabulary are those of
 //! real sentences rather than synthetic strings.
@@ -27,8 +29,8 @@ use super::{Item, machine};
 use tsubame_core::kana::{is_hiragana, to_katakana};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{
-    Composer, DateTime, Dictionary, FixedClock, Request, Rewriter, RomajiTable, Session, UserData,
-    UserEntry,
+    Composer, DateTime, Dictionary, FixedClock, Request, Rewriter, RomajiTable, Session,
+    SuggestOptions, UserData, UserEntry,
 };
 
 /// Readings that the candidate-rewriting stage adds candidates to: numbers,
@@ -276,11 +278,27 @@ pub fn run(
         .iter()
         .map(|item| kana_to_romaji(&table, &item.reading))
         .collect();
-    let mut keystrokes = keystrokes(&mut session, &table, &typed, rounds);
+    let mut typing = keystrokes(&mut session, &table, &typed, rounds, None);
     let key_p95 = print_table(
         "one keystroke: romaji key -> composer -> incremental conversion, best candidate",
         "kana so far",
-        &mut keystrokes,
+        &mut typing,
+    );
+    // The engine host builds the index of the search by beginning of
+    // reading while it starts, before it is ready; so here, outside the
+    // timed keystrokes.
+    let started = Instant::now();
+    dict.prepare_predictions();
+    println!(
+        "index for suggestions, built once while the host starts: {}",
+        format_ns(started.elapsed().as_nanos() as u64)
+    );
+    let suggest = SuggestOptions::default();
+    let mut suggesting = keystrokes(&mut session, &table, &typed, rounds, Some(&suggest));
+    let suggest_p95 = print_table(
+        "the same keystroke and 5 suggestions (system dictionary; no user data)",
+        "kana so far",
+        &mut suggesting,
     );
 
     // The stage with a clock, as the engine host runs it; a fixed one, so
@@ -343,13 +361,24 @@ pub fn run(
         &mut constrained,
     );
 
-    with_user_data(&dict, items, &table, &typed, rounds, full_p95, key_p95);
+    with_user_data(
+        &dict,
+        items,
+        &table,
+        &typed,
+        rounds,
+        [full_p95, key_p95, suggest_p95],
+    );
 
     println!(
         "\ngoal: p95 under {} for readings of up to {TARGET_MAX_KANA} kana",
         format_ns(TARGET.as_nanos() as u64)
     );
-    for (name, p95) in [("full conversion", full_p95), ("one keystroke", key_p95)] {
+    for (name, p95) in [
+        ("full conversion", full_p95),
+        ("one keystroke", key_p95),
+        ("with suggestions", suggest_p95),
+    ] {
         let verdict = if u128::from(p95) < TARGET.as_nanos() {
             "met"
         } else {
@@ -428,12 +457,15 @@ fn full_conversions(session: &mut Session, items: &[Item], rounds: usize) -> Vec
     full
 }
 
-/// Times every keystroke of typing each reading.
+/// Times every keystroke of typing each reading; with `suggest`, the
+/// suggestions too, as the engine host looks them up: for the kana typed
+/// so far, continuing with what the keys still pending can become.
 fn keystrokes(
     session: &mut Session,
     table: &Arc<RomajiTable>,
     typed: &[String],
     rounds: usize,
+    suggest: Option<&SuggestOptions>,
 ) -> Vec<Samples> {
     let mut keystrokes = new_buckets();
     for _ in 0..rounds.div_ceil(4) {
@@ -445,6 +477,15 @@ fn keystrokes(
                 composer.push(key);
                 let reading = composer.reading();
                 let result = session.convert(&Request::new(&reading));
+                if let Some(options) = suggest {
+                    let pending = composer.pending();
+                    let next = (!pending.is_empty()).then(|| table.next_kana(pending));
+                    std::hint::black_box(session.suggest(
+                        composer.kana(),
+                        next.as_deref(),
+                        options,
+                    ));
+                }
                 let elapsed = started.elapsed();
                 std::hint::black_box(result);
                 keystrokes[bucket_of(reading.chars().count())].add(elapsed);
@@ -509,15 +550,24 @@ fn with_user_data(
     table: &Arc<RomajiTable>,
     typed: &[String],
     rounds: usize,
-    plain_full_p95: u64,
-    plain_key_p95: u64,
+    plain: [u64; 3],
 ) {
+    let suggest = SuggestOptions::default();
     // What the host gives every session, before the user has added or
     // taught anything.
     let empty = UserData::new(Arc::clone(dict));
     let mut session = Session::with_user_data(Arc::clone(&empty));
-    let empty_full_p95 = target_p95(&full_conversions(&mut session, items, rounds));
-    let empty_key_p95 = target_p95(&keystrokes(&mut session, table, typed, rounds));
+    let empty = [
+        target_p95(&full_conversions(&mut session, items, rounds)),
+        target_p95(&keystrokes(&mut session, table, typed, rounds, None)),
+        target_p95(&keystrokes(
+            &mut session,
+            table,
+            typed,
+            rounds,
+            Some(&suggest),
+        )),
+    ];
 
     let user = UserData::new(Arc::clone(dict));
     let (mut entries, mut pieces) = (0usize, 0usize);
@@ -531,7 +581,8 @@ fn with_user_data(
         }
     }
     // Every reading of the benchmark corrected once: the second candidate
-    // is committed, as a user who wanted it would.
+    // is committed, as a user who wanted it would. Each commit also goes
+    // into the input history, whole and phrase by phrase.
     let mut session = Session::with_user_data(Arc::clone(&user));
     for item in items {
         session.clear();
@@ -542,14 +593,23 @@ fn with_user_data(
     }
     println!(
         "\nwith the user's data: {entries} user dictionary entries ({pieces} of them pieces of \
-         these readings),\n{} learned reading-spelling pairs (every reading was corrected once)",
-        user.lesson_count()
+         these readings),\n{} learned reading-spelling pairs (every reading was corrected once), \
+         {} input history entries",
+        user.lesson_count(),
+        user.history_count()
     );
 
     let mut full = full_conversions(&mut session, items, rounds);
     let full_p95 = print_table("full conversion, best candidate", "kana", &mut full);
-    let mut keys = keystrokes(&mut session, table, typed, rounds);
+    let mut keys = keystrokes(&mut session, table, typed, rounds, None);
     let key_p95 = print_table("one keystroke", "kana so far", &mut keys);
+    let mut suggesting = keystrokes(&mut session, table, typed, rounds, Some(&suggest));
+    let suggest_p95 = print_table(
+        "one keystroke and 5 suggestions (history, user dictionary, system dictionary)",
+        "kana so far",
+        &mut suggesting,
+    );
+    let loaded = [full_p95, key_p95, suggest_p95];
 
     // Commits, which is where learning happens: of the first candidate
     // (nothing to learn, the usual case) and of another one.
@@ -586,10 +646,9 @@ fn with_user_data(
         "  {:<18} {:>14} {:>14} {:>14}",
         "", "no user data", "empty", "as above"
     );
-    for (name, plain, empty, loaded) in [
-        ("full conversion", plain_full_p95, empty_full_p95, full_p95),
-        ("one keystroke", plain_key_p95, empty_key_p95, key_p95),
-    ] {
+    let names = ["full conversion", "one keystroke", "+ 5 suggestions"];
+    for (index, name) in names.iter().enumerate() {
+        let (plain, empty, loaded) = (plain[index], empty[index], loaded[index]);
         println!(
             "  {name:<18} {:>14} {:>14} {:>14}",
             format_ns(plain),

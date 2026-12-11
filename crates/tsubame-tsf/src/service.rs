@@ -58,11 +58,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tsubame_frontend::machine::{RECONVERT_CONTEXT_CHARS, Stats};
-use tsubame_frontend::user_keys::{Moment, UserKeys};
+use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{
-    HostEngine, InputMode, Key, KeyEvent, Machine, Outcome, Phase, Policy, Reach, Surrounding,
+    CandidatePage, HostEngine, InputMode, Key, KeyEvent, Machine, Outcome, Phase, Policy, Reach,
+    SuggestionList, Surrounding,
 };
+use tsubame_ipc::client::LinkState;
 use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
+use tsubame_ipc::settings::INPUT_METHOD;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -94,7 +97,7 @@ use crate::com::{
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::guids::{
     CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ADD_WORD,
-    PRESERVED_ALT_GRAVE, PRESERVED_KANJI,
+    PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, Action, ModeButton};
 use crate::ticker::Ticker;
@@ -155,11 +158,14 @@ const WAIT_FOR_HOST: Duration = Duration::from_secs(10);
 
 /// The key left of `1` on a US keyboard.
 const VK_OEM_3: u32 = 0xC0;
+/// The key that turns Japanese input on (あ on some keyboards).
+const VK_IME_ON: u32 = 0x16;
 
 /// The keys that switch the mode however the application handles its
 /// keyboard: they are registered with the framework ("preserved"), which
-/// then reports them through `OnPreservedKey`, also when Alt is held.
-const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
+/// then reports them through `OnPreservedKey`, also when Alt is held. With
+/// Alt held that is the only way a key reaches a text service.
+const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 3] = [
     (
         PRESERVED_KANJI,
         TF_PRESERVEDKEY {
@@ -171,6 +177,13 @@ const PRESERVED_KEYS: [(GUID, TF_PRESERVEDKEY); 2] = [
         PRESERVED_ALT_GRAVE,
         TF_PRESERVEDKEY {
             uVKey: VK_OEM_3,
+            uModifiers: TF_MOD_ALT,
+        },
+    ),
+    (
+        PRESERVED_ALT_IME_ON,
+        TF_PRESERVEDKEY {
+            uVKey: VK_IME_ON,
             uModifiers: TF_MOD_ALT,
         },
     ),
@@ -494,7 +507,7 @@ struct State {
     secure: bool,
     machine: Machine,
     engine: HostEngine,
-    /// The user's key table, as the host has it.
+    /// The user's key table and input method, as the host has them.
     keys: UserKeys,
     atoms: Atoms,
     thread_sink: Option<(ITfSource, u32)>,
@@ -661,6 +674,16 @@ fn read_number(compartment: &ITfCompartment) -> Option<i32> {
     }
 }
 
+/// Writes the mode Japanese input is on in to the conversion compartment;
+/// the bits that are not the mode's stay as they are.
+fn write_conversion(conversion: &ITfCompartment, client: u32, mode: InputMode, kana_input: bool) {
+    let current = read_number(conversion);
+    let wanted = modes::with_mode(current.unwrap_or(0) as u32, mode, kana_input) as i32;
+    if current != Some(wanted) {
+        write_number(conversion, client, wanted);
+    }
+}
+
 fn write_number(compartment: &ITfCompartment, client: u32, number: i32) {
     let value = variant_i32(number);
     // SAFETY: the VARIANT holds a plain integer and outlives the call.
@@ -730,6 +753,17 @@ fn caret_rectangle() -> Option<RECT> {
     }
 }
 
+/// What the candidate window lists.
+enum Listed {
+    Candidates(CandidatePage),
+    Suggestions(SuggestionList),
+}
+
+/// Whether the machine has something for the candidate window to list.
+fn lists(machine: &Machine) -> bool {
+    machine.candidates().is_some() || machine.suggestions().is_some()
+}
+
 /// The last resort for placing the candidate window: the bottom left
 /// corner of the window the document is shown in.
 fn window_corner(context: &ITfContext) -> Option<RECT> {
@@ -748,16 +782,55 @@ fn window_corner(context: &ITfContext) -> Option<RECT> {
 }
 
 impl State {
-    /// Asks the host for the user's key table if it is time
-    /// ([`UserKeys::refresh`]), and has the machine use it if it changed.
-    fn refresh_keys(&mut self, moment: Moment) {
+    /// Asks the host for the user's key table and input method if it is
+    /// time ([`UserKeys::refresh`]), and has the machine use them if they
+    /// changed. Returns whether kana input was switched on or off, which
+    /// the conversion compartment shows ([`Service::write_kana_input`]).
+    fn refresh_keys(&mut self) -> bool {
         if self.secure {
             // A secure desktop's host keeps no user data.
+            return false;
+        }
+        let questions = self.keys.questions();
+        let started = Instant::now();
+        let chosen = self.keys.refresh(&mut self.engine, started);
+        if self.keys.questions() != questions {
+            trace::time(Timer::Settings, started.elapsed());
+        }
+        let Some(chosen) = chosen else {
+            return false;
+        };
+        trace::count(Counter::KeyTables);
+        self.machine.set_keymap(chosen.keymap);
+        self.machine.set_kana_input(chosen.kana_input)
+    }
+
+    /// Keeps the user's switch between kana and romaji input (Alt+あ) as
+    /// their setting, so that every program follows it. A host without
+    /// settings keeps nothing; the switch then lasts in this program until
+    /// the host is next asked.
+    fn keep_kana_input(&mut self) {
+        if self.secure {
             return;
         }
-        if let Some(keymap) = self.keys.refresh(&mut self.engine, moment, Instant::now()) {
-            trace::count(Counter::KeyTables);
-            self.machine.set_keymap(keymap);
+        let value = if self.machine.kana_input() {
+            "kana"
+        } else {
+            "romaji"
+        };
+        let link = self.engine.link_mut();
+        let current = link.state() == LinkState::Connected
+            && link
+                .client()
+                .is_some_and(|client| client.protocol_version() >= 5);
+        if current {
+            let now = Instant::now();
+            if link
+                .with(now, |client| client.set_setting(INPUT_METHOD, value))
+                .is_ok()
+            {
+                trace::count(Counter::SettingsWritten);
+            }
         }
     }
 
@@ -808,6 +881,12 @@ impl State {
         }
         if now.updates_applied != before.updates_applied {
             trace::count(Counter::UpdatesApplied);
+        }
+        if now.suggestions_committed != before.suggestions_committed {
+            trace::count(Counter::SuggestionsCommitted);
+        }
+        if now.suggestions_forgotten != before.suggestions_forgotten {
+            trace::count(Counter::SuggestionsForgotten);
         }
         if now.displays != before.displays {
             trace::count(Counter::LiveDisplays);
@@ -931,7 +1010,11 @@ impl Core {
         // itself deliver them.
         let mut preserved = true;
         for (id, key) in &PRESERVED_KEYS {
-            let description = crate::com::wide("tsubame: Japanese input on/off");
+            let description = crate::com::wide(if same_guid(id, &PRESERVED_ALT_IME_ON) {
+                "tsubame: kana or romaji input"
+            } else {
+                "tsubame: Japanese input on/off"
+            });
             // SAFETY: the pointers are valid for the call and the length
             // is that of the description without its terminator.
             let hr = unsafe {
@@ -1364,8 +1447,34 @@ impl Core {
         let _ = state.machine.enter(policy, &mut state.engine);
         // The user may have changed the key table while the focus was
         // elsewhere.
-        state.refresh_keys(Moment::Focus);
+        let switched = state.refresh_keys();
         state.publish();
+        if switched {
+            self.write_kana_input(guard);
+        }
+    }
+
+    /// Writes the conversion compartment again after kana input was
+    /// switched on or off: its `ROMAN` bit says which ([`modes`]).
+    fn write_kana_input(&self, mut guard: RefMut<'_, State>) {
+        let state = &mut *guard;
+        if !state.machine.is_open() {
+            return;
+        }
+        let Some(conversion) = state.conversion.clone() else {
+            return;
+        };
+        let (client, input_mode, kana) = (
+            state.client,
+            state.machine.input_mode(),
+            state.machine.kana_input(),
+        );
+        state.publishing = true;
+        drop(guard);
+        write_conversion(&conversion, client, input_mode, kana);
+        if let Some(mut state) = self.borrow() {
+            state.publishing = false;
+        }
     }
 
     // -- Keys -----------------------------------------------------------------
@@ -1413,11 +1522,11 @@ impl Core {
             return false;
         }
         let started = Instant::now();
-        let event = keys::event(wparam, lparam);
         self.follow(context);
         let Some(mut state) = self.active() else {
             return false;
         };
+        let event = keys::event(wparam, lparam, state.machine.wants_kana());
         let eaten = state.machine.would_eat(&event);
         state.tested = Some(Tested {
             wparam,
@@ -1439,7 +1548,6 @@ impl Core {
         }
         let started = Instant::now();
         trace::count(Counter::Keys);
-        let event = keys::event(wparam, lparam);
         // What was answered when this very key was tested, if it was.
         let promised = match self.active() {
             Some(mut state) => state
@@ -1459,6 +1567,7 @@ impl Core {
             return promised.unwrap_or(false);
         };
         let state = &mut *guard;
+        let event = keys::event(wparam, lparam, state.machine.wants_kana());
         if !state.machine.would_eat(&event) {
             if promised == Some(true) {
                 // Something changed between the two calls. The promise is
@@ -1475,6 +1584,9 @@ impl Core {
         let out = state.machine.key_down(&event, &mut state.engine);
         state.account(before);
         trace::count(Counter::KeysEaten);
+        if event.kana.is_some() {
+            trace::count(Counter::KanaKeys);
+        }
         trace::time(Timer::Machine, started.elapsed());
         self.apply(guard, out);
         trace::time(Timer::KeyDown, started.elapsed());
@@ -1493,14 +1605,24 @@ impl Core {
         if !PRESERVED_KEYS.iter().any(|(known, _)| same_guid(known, id)) {
             return false;
         }
-        let event = KeyEvent::plain(Key::ToggleMode);
+        // Alt+ImeOn is the key with Alt, and does what the key table says;
+        // the others switch Japanese input on or off.
+        let toggle = !same_guid(id, &PRESERVED_ALT_IME_ON);
+        let event = if toggle {
+            KeyEvent::plain(Key::ToggleMode)
+        } else {
+            KeyEvent {
+                alt: true,
+                ..KeyEvent::plain(Key::ModeOn)
+            }
+        };
         self.follow(context);
         let Some(mut guard) = self.active() else {
             return false;
         };
         let state = &mut *guard;
         trace::count(Counter::Keys);
-        let out = if state.focus.is_some() && !state.policy_known {
+        let out = if toggle && state.focus.is_some() && !state.policy_known {
             // What may be done here is not known yet (the application has
             // not let the document be read). Composing has to wait for
             // that; switching the mode does not.
@@ -1656,10 +1778,15 @@ impl Core {
             state.tested = None;
             state.passed = None;
             state.machine.key_up(&mut state.engine);
-            // A new connection is asked for the user's key table here,
-            // where a round trip is not felt.
-            state.refresh_keys(Moment::KeyUp);
+            // The host is asked about the user's keys here, at most once a
+            // second, where a round trip is not felt: a changed key table
+            // is used from the next key on, without waiting for the focus
+            // to move.
+            let switched = state.refresh_keys();
             state.publish();
+            if switched {
+                self.write_kana_input(guard);
+            }
         }
     }
 
@@ -1699,6 +1826,10 @@ impl Core {
         }
         let open = state.machine.is_open();
         let input_mode = state.machine.input_mode();
+        let kana_input = state.machine.kana_input();
+        if out.kana_input_changed {
+            state.keep_kana_input();
+        }
         let mode = if out.mode_changed {
             trace::count(Counter::ModeSwitches);
             // The compartment sinks are called while the compartments are
@@ -1746,13 +1877,7 @@ impl Core {
 
         if let Some((mode, conversion, client)) = mode {
             if open && let Some(conversion) = &conversion {
-                // The mode Japanese input is on in; the bits that are not
-                // the mode's stay as they are.
-                let current = read_number(conversion);
-                let wanted = modes::with_mode(current.unwrap_or(0) as u32, input_mode) as i32;
-                if current != Some(wanted) {
-                    write_number(conversion, client, wanted);
-                }
+                write_conversion(conversion, client, input_mode, kana_input);
             }
             if let Some(mode) = &mode {
                 write_number(mode, client, i32::from(open));
@@ -1825,7 +1950,7 @@ impl Core {
                 }
                 return;
             }
-            if state.machine.candidates().is_none() {
+            if !lists(&state.machine) {
                 return;
             }
             state.focus.clone()
@@ -2016,6 +2141,7 @@ impl Core {
                 let doc = Doc {
                     context: context.clone(),
                     composition,
+                    in_place: false,
                 };
                 // Recorded at once: from here on the application can end
                 // the composition, and the sink must recognize it.
@@ -2042,6 +2168,7 @@ impl Core {
         let doc = Doc {
             context: context.clone(),
             composition: started.ok()?,
+            in_place: false,
         };
         trace::count(Counter::CompositionsStarted);
         self.borrow()?.doc = Some(doc.clone());
@@ -2178,9 +2305,12 @@ impl Core {
             }
         };
         trace::count(Counter::CompositionsStarted);
+        // Its text is the document's: written only where the user changes
+        // it, so that the rest keeps its formatting.
         let doc = Doc {
             context: context.clone(),
             composition,
+            in_place: true,
         };
         match self.borrow() {
             Some(mut state) => {
@@ -2388,14 +2518,18 @@ impl Core {
         }
     }
 
-    /// Shows, moves or hides the candidate window.
+    /// Shows, moves or hides the candidate window, which lists the
+    /// candidates of a conversion or the suggestions while typing.
     fn place_window(&self, ec: u32, context: &ITfContext, doc: Option<&Doc>, focused: bool) {
         let (page, span, window, previous) = {
             let Some(mut state) = self.active() else {
                 return;
             };
             let page = if focused && state.foreground {
-                state.machine.candidates()
+                match state.machine.candidates() {
+                    Some(page) => Some(Listed::Candidates(page)),
+                    None => state.machine.suggestions().map(Listed::Suggestions),
+                }
             } else {
                 None
             };
@@ -2427,7 +2561,10 @@ impl Core {
                 let started = Instant::now();
                 let window = window.or_else(CandidateWindow::create);
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
-                    window.show(&page, anchor);
+                    match &page {
+                        Listed::Candidates(page) => window.show(page, anchor),
+                        Listed::Suggestions(list) => window.show_suggestions(list, anchor),
+                    }
                 }
                 trace::time(Timer::Window, started.elapsed());
                 window
@@ -2462,9 +2599,7 @@ impl Core {
             // During our own edit the window is placed at the end anyway.
             let wanted = state.awaiting_layout || (showing && !state.syncing);
             match &state.focus {
-                Some(focus)
-                    if wanted && focus.is(context) && state.machine.candidates().is_some() =>
-                {
+                Some(focus) if wanted && focus.is(context) && lists(&state.machine) => {
                     focus.clone()
                 }
                 _ => return,

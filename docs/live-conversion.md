@@ -1195,7 +1195,7 @@ engine concludes. Three checks:
 
 The host runs one `Live` per composition, next to the `Session` it reads, so
 that every frontend shows the same thing (the macOS frontend will not be
-Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-6);
+Rust). The protocol is in [ipc-protocol.md](ipc-protocol.md#live-conversion-7);
 in short:
 
 * **One owner of the reading.** With `EDIT` the host keeps the whole reading
@@ -1204,8 +1204,9 @@ in short:
   Delete, a caret move, Enter (`FLUSH`). A key is `Live::typed` (after
   `Live::set_caret`), a caret move that changes nothing else is `Live::moved`.
 * **What to show** comes back in the reply to every request (`DISPLAY`: the
-  pieces with their state, the caret, the pending keys) and, between keys,
-  is pushed when a result or a timer changed it. Every request of a live
+  pieces with their state, the caret, the pending keys, and the
+  suggestions of [suggestions.md](suggestions.md) while the caret is at the
+  end) and, between keys, is pushed when a result or a timer changed it. Every request of a live
   composition gets a new revision, and a pushed display is only ever sent
   after the reply that started its revision has been written, for the
   current revision: the frontend's rule "apply only the current revision"

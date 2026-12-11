@@ -12,15 +12,17 @@
 //! * a request a sandboxed client may not make is answered with
 //!   `NotPermitted` and nothing else, and leaves the connection open;
 //! * no reply carries the user's data (user dictionary, learning state,
-//!   the neural lane's state), and a status says nothing about other
-//!   connections; of the user's settings only the key table's are read;
+//!   the neural lane's state, suggestions or the size of the input
+//!   history), and a status says nothing about other connections; of the
+//!   user's settings only the key table's and the input method are read;
 //! * there is no live conversion: no live status, no display, in a reply
 //!   or pushed;
 //! * the host closes the connection only after an error it calls fatal;
 //! * after every input, the user's data is what it was: the same number of
 //!   words and lessons, learning on, the lesson the user taught still
-//!   decides the conversion, and the settings (and their count of changes)
-//!   are as they were. Commits from the sandbox teach nothing.
+//!   decides the conversion, the input history has as many entries, and
+//!   the settings (and their count of changes) are as they were. Commits
+//!   from the sandbox teach and record nothing.
 //!
 //! The host runs in this process, with the test dictionary of
 //! `tsubame-core`, in a directory of its own under the temporary directory.
@@ -41,7 +43,7 @@ use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     EngineState, ErrorCode, PROTOCOL_VERSION, Reply, Request, Setting, UserEntry, Want,
 };
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_POLICY};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_POLICY};
 use tsubame_ipc::transport::{Connection, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -50,8 +52,11 @@ const WAIT: Duration = Duration::from_secs(30);
 /// out again independently of its code.
 fn allowed(request: &Request) -> bool {
     match request {
-        // The key table's settings may be read, and no setting changed.
-        Request::GetSetting { name } => return name == KEYS_PRESET || name == KEYS_TABLE,
+        // The key table's settings and the input method may be read, and
+        // no setting changed.
+        Request::GetSetting { name } => {
+            return name == KEYS_PRESET || name == KEYS_TABLE || name == INPUT_METHOD;
+        }
         Request::SetSetting { .. } => return false,
         _ => {}
     }
@@ -64,7 +69,10 @@ fn allowed(request: &Request) -> bool {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. }
             | Request::NeuralStatus
-            | Request::Configure(Setting::RomajiTable(_))
+            | Request::Configure(Setting::RomajiTable(_) | Setting::Suggestions(_))
+            | Request::SuggestionStatus
+            | Request::ForgetSuggestion { .. }
+            | Request::ClearHistory
             | Request::LiveStatus
             | Request::Edit(_)
             | Request::Decide { .. }
@@ -143,11 +151,20 @@ struct World {
     ordinary: Client,
     raw: Option<Raw>,
     before: (bool, u32, u32),
-    settings: [SettingValue; 4],
+    settings: [SettingValue; 5],
+    /// Entries in the input history.
+    history: u32,
 }
 
-fn settings(client: &Client) -> [SettingValue; 4] {
-    [KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_POLICY]
+fn history(client: &Client) -> u32 {
+    client
+        .suggestion_status()
+        .expect("the history's size is read")
+        .history
+}
+
+fn settings(client: &Client) -> [SettingValue; 5] {
+    [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD, LIVE, LIVE_POLICY]
         .map(|name| client.setting(name).expect("the setting is read"))
 }
 
@@ -213,6 +230,8 @@ fn world() -> World {
         .set_setting(LIVE_POLICY, "eager,burst=off,pause=50")
         .unwrap();
     let settings = settings(&ordinary);
+    let history = history(&ordinary);
+    assert!(history > 0, "the commit above is in the input history");
     World {
         _host: host,
         sandboxed: endpoint.sandboxed(),
@@ -220,6 +239,7 @@ fn world() -> World {
         raw: None,
         before: (status.learning, status.lessons, status.entries),
         settings,
+        history,
     }
 }
 
@@ -251,11 +271,15 @@ fn session(world: &mut World, stream: &[u8]) {
             Reply::UserData(_)
             | Reply::Entries(_)
             | Reply::NeuralStatus(_)
+            | Reply::Suggestions(_)
             | Reply::Count { .. } => {
                 panic!("a sandboxed client got the user's data: {request:?} -> {reply:?}")
             }
             Reply::LiveStatus(_) | Reply::Display(_) => {
                 panic!("a sandboxed client got live conversion: {request:?} -> {reply:?}")
+            }
+            Reply::Composition(composition) if !composition.suggestions.is_empty() => {
+                panic!("a sandboxed client got suggestions: {request:?} -> {reply:?}")
             }
             Reply::Status(status) => {
                 assert_eq!(status.connections, 0, "{request:?}");
@@ -288,6 +312,11 @@ fn session(world: &mut World, stream: &[u8]) {
         settings(&world.ordinary),
         world.settings,
         "a sandboxed session changed a setting"
+    );
+    assert_eq!(
+        history(&world.ordinary),
+        world.history,
+        "a sandboxed session changed the input history"
     );
 }
 

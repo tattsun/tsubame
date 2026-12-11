@@ -16,9 +16,12 @@
 //! * `learning.off`: an empty file that is there while learning is switched
 //!   off, so that the switch survives a restart. (Creating it by hand works
 //!   too.)
-//! * `settings.tsv` and `keys.tsv`: the user's settings (see
-//!   [`crate::settings`]). They are read here with the rest and written by
-//!   the same thread.
+//! * `input-history.tsv`: what was committed, for suggestions while typing.
+//!   It ends in a checksum and is handled like `learning.tsv`
+//!   (`input-history.tsv.damaged`). It is not there while it is empty.
+//! * `settings.tsv` and `keys.tsv`: the user's settings, the suggestion
+//!   settings among them (see [`crate::settings`]). They are read here with
+//!   the rest and written by the same thread.
 //!
 //! Neither failure stops the host or changes how it converts with the
 //! system dictionary.
@@ -35,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use tsubame_core::user::{dictionary, learning};
+use tsubame_core::user::{dictionary, history, learning};
 use tsubame_core::{Dictionary, UserData};
 use tsubame_ipc::store::{PrivateDir, StoreError};
 
@@ -55,6 +58,10 @@ pub const DAMAGED_LEARNING_FILE: &str = "learning.tsv.damaged";
 pub const DAMAGED_DICTIONARY_FILE: &str = "user-dictionary.tsv.damaged";
 /// The copy kept of a dictionary file with unreadable lines.
 pub const UNREPAIRED_DICTIONARY_FILE: &str = "user-dictionary.tsv.before-repair";
+/// File of the input history that suggestions come from.
+pub const HISTORY_FILE: &str = "input-history.tsv";
+/// Where a history file that could not be used is moved.
+pub const DAMAGED_HISTORY_FILE: &str = "input-history.tsv.damaged";
 
 /// Whether, and where, the host keeps user data.
 #[derive(Debug, Clone)]
@@ -100,6 +107,7 @@ struct Saved {
     dictionary: u64,
     learning: u64,
     learning_on: bool,
+    history: u64,
     /// The generation of the settings on disk.
     settings: u32,
 }
@@ -187,6 +195,28 @@ impl Store {
             }
         }
 
+        match dir.read(HISTORY_FILE, history::MAX_FILE_BYTES) {
+            Ok(None) => {}
+            Ok(Some(bytes)) => {
+                let loaded = std::str::from_utf8(&bytes)
+                    .ok()
+                    .is_some_and(|text| user.load_history(text).is_ok());
+                if !loaded {
+                    let kept = dir
+                        .set_aside(HISTORY_FILE, DAMAGED_HISTORY_FILE)
+                        .unwrap_or(false);
+                    shared.emit(&Event::UserDataDamaged {
+                        file: HISTORY_FILE,
+                        set_aside: kept,
+                    });
+                }
+            }
+            Err(e) => {
+                shared.emit(&Event::UserDataUnavailable { reason: reason(&e) });
+                return None;
+            }
+        }
+
         // Anything there, readable or not, means off: when in doubt, do not
         // learn.
         let learning_on = matches!(dir.read(LEARNING_OFF_FILE, 0), Ok(None));
@@ -198,6 +228,12 @@ impl Store {
                 reason: ignored.reason,
             })
         });
+        if shared.romaji.follow(&settings).is_err() {
+            shared.emit(&Event::SettingIgnored {
+                file: crate::romaji::file(),
+                reason: "it is not a romaji table tsubame can type with",
+            });
+        }
         settings.follow_private(shared.private_flag());
 
         shared.emit(&Event::UserDataReady {
@@ -210,6 +246,7 @@ impl Store {
                 dictionary: user.dictionary_revision(),
                 learning: user.learning_revision(),
                 learning_on,
+                history: user.history_revision(),
                 settings: settings.generation(),
             }),
             user,
@@ -287,6 +324,19 @@ impl Store {
             match result {
                 Ok(()) => saved.learning = revision,
                 Err(e) => failed = Some((LEARNING_FILE, reason(&e))),
+            }
+        }
+        let revision = self.user.history_revision();
+        if revision != saved.history {
+            let result = if self.user.history_count() == 0 {
+                self.dir.remove(HISTORY_FILE).map(|_| ())
+            } else {
+                self.dir
+                    .write(HISTORY_FILE, self.user.history_file().as_bytes())
+            };
+            match result {
+                Ok(()) => saved.history = revision,
+                Err(e) => failed = Some((HISTORY_FILE, reason(&e))),
             }
         }
         match failed {

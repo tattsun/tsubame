@@ -70,6 +70,7 @@ What could be found, with sources (the keys are those of
 | An application asks (`ITfFnReconversion`) | ❓ | `QueryRange` returns the range unchanged, or "no" if it has a composition or an embedded object; `GetReconversion` returns the candidates; `Reconvert` reconverts (`win32/tip/tip_reconvert_function.cc`) | `QueryRange` returns the range unchanged, or "no" while composing, outside the focused document, in a program behind the compatibility layer, or where nothing may be composed (a password field); `GetReconversion` is not implemented; `Reconvert` reconverts, a caret included. On the CI runner the system's function provider passed both calls on to tsubame |
 | Programs that use the older input method interface (IMM32) | ❓ | sends the program the older interface's reconversion request itself (`win32/base/imm_reconvert_string.cc`) | not done |
 | How the reading is found | ❓ | a reverse conversion over the text, at most 600 bytes (`converter/reverse_converter.cc`, `converter/immutable_converter.cc`) | a reverse lattice over the text, at most 256 characters (below) |
+| The formatting of what is taken (rich editors) | ❓ | the composition text is written over it at every update, and the result only if it differs (`win32/tip/tip_edit_session_impl.cc`); what that does to formatting is not known | written only where the user changes it, character over character; kept in the CI probe's rich edit control (below) |
 | What is learned | ❓ | nothing special found; cancelling commits the original text without learning (`session/session.cc`) | only what the user changed (below) |
 
 Where tsubame differs, and why:
@@ -186,6 +187,11 @@ and it may not be the user's own writing at all:
   reconversion unchanged teaches nothing, and neither does cancelling it.
 * **Where the user changed something**, only the stretches they changed
   teach, each as if it had been typed and corrected on its own.
+* **The input history** that suggestions come from
+  ([suggestions.md](suggestions.md#the-input-history)) follows the same
+  rule. An unchanged or cancelled reconversion records nothing. A changed
+  one records only the phrases (文節) the user changed. Once the user types
+  into it, it is their composition and is recorded like any commit.
 * **The text before the selection** is used as left context, as for typed
   text.
 * **After a cancel**, the original text is in the document again, and the
@@ -203,9 +209,11 @@ and it may not be the user's own writing at all:
 * **If the connection to the host is lost** during a reconversion, the
   frontend tells the new host to cancel rather than commit, so nothing is
   learned from it.
-* **The text is not logged and not written to disk.** It travels to the
-  host over the same local channel as typed text, and the host holds the
-  original only while the reconversion lasts.
+* **The text is not logged, and not written to disk** except as the
+  phrases the user changed, in the learning data and the input history
+  (above). It travels to the host over the same local channel as typed
+  text, and the host holds the original only while the reconversion
+  lasts.
 * **What is printed for debugging** shows sizes, never the text: the
   request, the reply, the frontend's structures, the Windows layer's.
 
@@ -217,10 +225,15 @@ The 変換 key does all its work in one read-write edit session:
 2. Read the selection and up to 128 UTF-16 units on each side.
 3. Ask the host through the state machine.
 4. Start a composition over exactly the characters the host took, after
-   checking that they are still the text that was read.
+   checking that they are still the text that was read. Nothing is
+   written: the composition is made of the document's own characters.
 
 Because it is one session, the application cannot change the document
 between what the host was given and what becomes the composition.
+
+From then on tsubame writes only what the user changes, character over
+character where it can, so that the text keeps its formatting (see
+[Formatting and undo](#formatting-and-undo)).
 
 * **The text is cut before the host sees it.** U+FFFC (an embedded object),
   U+FFFD (what a broken surrogate reads as) and the Unicode line and
@@ -238,6 +251,96 @@ between what the host was given and what becomes the composition.
     range.
   * `GetReconversion` returns `E_NOTIMPL`.
 
+### Formatting and undo
+
+When a text service writes text, the application decides which format it
+gets; the framework has no way for a text service to write formatting. A
+rich edit control gives replacement text the format of the first character
+it replaces (Microsoft documents this for `EM_REPLACESEL`, P20, and the CI
+probe sees the same for what a text service writes). Until this was
+changed, the composition wrote the whole selection over itself as soon as
+it started, so the selection took the format of its first character even
+when the user changed nothing or cancelled, and Ctrl+Z could not bring it
+back (measured by the CI probe in PR #26).
+
+What tsubame does now:
+
+* **Nothing is written while the composition reads as the document.**
+  Starting it, the candidate list, moving between phrases, committing it
+  unchanged: none of these writes anything. The framework allows a
+  composition over existing text: its range "specifies the text that the
+  composition initially covers" (P20).
+* **Only what changes is written.** Another candidate for one phrase writes
+  only the characters that differ (`日本語を話す` to `日本語を離す` writes `離`
+  over `話`); the rest keeps its format.
+* **Character over character.** When the reading is shown (Escape twice),
+  each character of the text is replaced by the stretch of the reading that
+  stands for it; when the original comes back (Escape once more), each
+  character replaces its stretch again. In a control that gives replaced
+  text the format of what it replaces, every character gets its own format
+  back. The split is not the true reading of each character, only one that
+  gives every character a stretch: kana of the text stand for themselves,
+  every other character takes at least one character of the reading
+  (`tsubame-tsf/src/diff.rs`, tested on every platform against a model of
+  such a control). Where no such split exists (after the user has typed
+  into the reading, for example), the changed stretch is one write and takes
+  the format of its first character.
+
+Tried in the probe's rich edit control, through an edit session of the
+probe's own, and of no help:
+
+* `ITfRange::GetFormattedText`, to keep the formatted text as a data object
+  and put it back later: `E_NOTIMPL`, which the documentation allows ("The
+  context owner does not support exporting formatted text", P20).
+* `ITfRange::InsertEmbedded`, to put it back: it inserts an *embedded
+  object* (a U+FFFC placeholder with a data object), not formatted text, and
+  a rich edit control takes embedded objects from a text service only with
+  an option that is off by default (`SES_CTFALLOWEMBED`, P20). There was
+  nothing to put back anyway.
+* `TF_ST_CORRECTION` on `SetText`, which the documentation says keeps
+  "original text properties" (the framework's, P20): the text still took
+  the format of its first character.
+
+**Undo.** The framework gives a text service no way to make an undo step;
+what lands in the history is the application's decision. In the probe's
+rich edit control (undoing with `EM_UNDO`, what Ctrl+Z does there):
+
+* a reconversion committed unchanged, or cancelled through the reading,
+  adds nothing to the undo history and leaves what was there: the next
+  Ctrl+Z takes back the edit made before the reconversion, and nothing
+  else;
+* a reconversion committed with a phrase changed for one of the same
+  length is **not recorded at all**: Ctrl+Z cannot bring the original
+  back, and takes back the edit made before it instead. The same control
+  does record an ordinary typed word as one step;
+* one that makes the text longer is **recorded only in part**: with `話す`
+  written as `ハナス` (F7), one Ctrl+Z removed the added `ス` alone and left
+  `ハナ`, which was never in the document, and the edit made before the
+  reconversion could no longer be undone (a note of the probe's,
+  `reconvert-changed-longer-undo`, not a check). A change that makes the
+  text shorter was not tried, nor how the version before this change fared
+  here;
+* a text service's write outside a composition is not recorded either.
+
+Why the control leaves a changed reconversion out could not be found in
+its documentation, and nothing the framework offers a text service changes
+it. What others do, from their sources, **not tried**:
+
+* Mozc (Google Japanese Input) starts its composition where the framework
+  says text would be inserted at the selection, and writes the whole
+  composition text into it with `SetText` at every update
+  (`win32/tip/tip_edit_session_impl.cc`, `CreateComposition`,
+  `UpdateComposition`). On commit it writes only if the composition does
+  not already begin with the result (`CommitText`). Its cancel goes
+  through the reading too (`session/session.cc`,
+  `TryCancelConvertReverse`). Read this way, Google Japanese Input writes
+  the reconverted text when it shows it; what that does to formatting
+  nobody has looked at.
+* Microsoft's sample input method (SampleIME, P17) has no reconversion; it
+  writes composition text with no flags, without comparing first (P20).
+* Microsoft IME: unknown. How a person can compare the three in WordPad or
+  Word is in [windows-testing.md](windows-testing.md#formatting-after-a-reconversion).
+
 **What the CI probe found** (automation on a Windows Server 2025 runner,
 three runs: 64-bit at medium integrity, 64-bit and 32-bit elevated):
 
@@ -253,7 +356,12 @@ three runs: 64-bit at medium integrity, 64-bit and 32-bit elevated):
     function provider, **and through the system's** (Windows passed both
     calls on to tsubame);
   * learning on, a cancelled and an unchanged reconversion, and the count
-    of things learned staying the same.
+    of things learned staying the same;
+  * `日本語を話す` with bold and italic characters in both phrases and a
+    letter typed after it: committed unchanged, and cancelled through the
+    reading, every character has its format as before and the undo history
+    is as before; committed with the second phrase changed, the first phrase
+    and the letter keep theirs (above, [Formatting and undo](#formatting-and-undo)).
 * In a plain edit control (behind the compatibility layer) nothing is
   reconverted and nothing changes, by the key or by the application's
   request.
@@ -262,8 +370,10 @@ three runs: 64-bit at medium integrity, 64-bit and 32-bit elevated):
 
 What it cannot show: what a person sees (the probe reads the text and
 tsubame's counters, not the screen);
-Windows key + /, which the probe does not press; any real application; a
-document with formatting; ARM64. What a person should try is in
+Windows key + /, which the probe does not press; any real application, and
+so any editor that formats written text differently from the rich edit
+control (Word, for one, is not that control); formatting other than bold
+and italic; ARM64. What a person should try is in
 [windows-testing.md](windows-testing.md).
 
 ## Weak points
@@ -271,10 +381,19 @@ document with formatting; ARM64. What a person should try is in
 * **The reading is a guess**, right for 85% of the dev set's sentences as a
   whole. A wrong one is visible only as odd candidates until the user
   looks at the reading.
-* **The composition rewrites the text with itself** when it is shown. In
-  a rich editor the selected text may take the formatting of its first
-  character, and the application's undo history gets an entry, even if
-  the user changes nothing. Not looked at in a real editor.
+* **Formatting is the application's.** tsubame writes only what changes,
+  character over character, which in the probe's rich edit control keeps
+  every character's format through a cancel and an unchanged commit, and
+  keeps the untouched phrases of a change. A changed character takes the
+  format the application gives it. An application that formats written
+  text by another rule (for example the character before it) can still
+  lose formatting where the reading was shown. Untried outside the probe.
+* **A changed reconversion cannot be undone** in the probe's rich edit
+  control: the control records no undo step for a change of the same
+  length, and for a longer one only the added characters, which one
+  Ctrl+Z removes on their own, leaving text that was never there, while
+  the history before it is lost (above). Nothing the framework offers a
+  text service changes that.
 * **`QueryRange` says "yes" without reading.** An application can be told
   yes, and then `Reconvert` finds nothing to take and does nothing.
 * **The host is asked inside the edit session.** The application's

@@ -6,6 +6,13 @@
 //! application must keep both, or the composition would end), and it is
 //! not resizable or clickable yet.
 //!
+//! While the user types, the same pop-up lists the suggestions instead
+//! (the two are never wanted at once: candidates are for a conversion,
+//! suggestions for what is being typed). They are numbered once the user
+//! has entered the list with Tab or Down, as only then do the digits pick
+//! them; when the selected one can be removed, the line underneath says
+//! how.
+//!
 //! # Position and scaling
 //!
 //! The window is created on the application's thread and therefore has the
@@ -26,7 +33,7 @@ use std::cell::RefCell;
 use std::sync::Once;
 use std::time::Instant;
 
-use tsubame_frontend::CandidatePage;
+use tsubame_frontend::{CandidatePage, SuggestionList};
 use windows_sys::Win32::Foundation::{LRESULT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
@@ -61,9 +68,49 @@ const WARM_UP_TEXT: &str = "1 あア漢字 9/9";
 /// keeps windows that are not to be seen.
 const OFF_SCREEN: i32 = -32000;
 
+/// What the line under a suggestion that can be removed says.
+const REMOVE_HINT: &str = "Ctrl+Delete で削除";
+
+/// What the window lists, whichever list it is.
+#[derive(Clone, PartialEq, Eq)]
+struct Listing {
+    items: Vec<String>,
+    selected: Option<usize>,
+    /// Whether the items carry the digits that pick them.
+    numbered: bool,
+    /// A line under the items.
+    footer: Option<String>,
+}
+
+impl Listing {
+    fn of_page(page: &CandidatePage) -> Listing {
+        Listing {
+            items: page.items.clone(),
+            selected: Some(page.selected),
+            numbered: true,
+            footer: Some(format!("{}/{}", page.position, page.total)),
+        }
+    }
+
+    fn of_suggestions(list: &SuggestionList) -> Listing {
+        let removable = list
+            .selected
+            .is_some_and(|at| list.removable.get(at).copied().unwrap_or(false));
+        Listing {
+            items: list.items.clone(),
+            selected: list.selected,
+            numbered: list.selected.is_some(),
+            footer: removable.then(|| REMOVE_HINT.to_string()),
+        }
+    }
+}
+
 /// What the window procedure needs to paint.
 struct Paint {
-    page: Option<CandidatePage>,
+    listing: Option<Listing>,
+    /// The rectangle the window was last placed against, as left, top,
+    /// right, bottom.
+    anchor: Option<[i32; 4]>,
     dpi: u32,
     font: HFONT,
     /// The monitor the measurements were made for.
@@ -147,7 +194,8 @@ impl CandidateWindow {
             return None;
         }
         let paint = Box::new(RefCell::new(Paint {
-            page: None,
+            listing: None,
+            anchor: None,
             dpi: 0,
             font: core::ptr::null_mut(),
             monitor: core::ptr::null_mut(),
@@ -246,10 +294,32 @@ impl CandidateWindow {
     /// Shows `page` next to `anchor`, the rectangle of the text the
     /// candidates are for, in screen coordinates.
     pub fn show(&self, page: &CandidatePage, anchor: RECT) {
+        self.show_listing(Listing::of_page(page), anchor);
+        trace::count(Counter::WindowShown);
+    }
+
+    /// Shows the suggestions `list` under `anchor`, the rectangle of the
+    /// composition they are for, in screen coordinates.
+    pub fn show_suggestions(&self, list: &SuggestionList, anchor: RECT) {
+        self.show_listing(Listing::of_suggestions(list), anchor);
+        trace::count(Counter::SuggestionsShown);
+    }
+
+    fn show_listing(&self, page: Listing, anchor: RECT) {
         let Some(cell) = self.paint() else { return };
         let Ok(mut paint) = cell.try_borrow_mut() else {
             return;
         };
+        // While suggestions are listed the window is placed at every key,
+        // and again when the application has laid the text out. Showing
+        // what is already on screen, where it already is, costs a
+        // measurement and a move for nothing.
+        let corners = [anchor.left, anchor.top, anchor.right, anchor.bottom];
+        // SAFETY: the handle is ours.
+        let visible = unsafe { IsWindowVisible(self.window) } != 0;
+        if visible && paint.anchor == Some(corners) && paint.listing.as_ref() == Some(&page) {
+            return;
+        }
         // SAFETY: plain calls on our own window with valid pointers; the
         // device context is released before returning.
         unsafe {
@@ -305,23 +375,27 @@ impl CandidateWindow {
             let sizes = metrics(paint.dpi);
             let dc = GetDC(self.window);
             let previous = SelectObject(dc, paint.font);
-            let number = text_width(dc, "9 ") + sizes.padding;
+            let number = number_width(dc, &page, sizes);
             let widest = page
                 .items
                 .iter()
                 .map(|item| text_width(dc, item))
                 .max()
                 .unwrap_or(0);
-            let counter = text_width(dc, &counter_text(page));
+            let footer = page
+                .footer
+                .as_deref()
+                .map_or(0, |footer| text_width(dc, footer));
             SelectObject(dc, previous);
             ReleaseDC(self.window, dc);
 
             let border = 2;
             let width = (sizes.padding * 2 + number + widest)
-                .max(sizes.padding * 2 + counter)
+                .max(sizes.padding * 2 + footer)
                 .max(sizes.row * 3)
                 + border;
-            let height = sizes.row * (page.items.len() as i32 + 1) + border;
+            let rows = page.items.len() + usize::from(page.footer.is_some());
+            let height = sizes.row * rows as i32 + border;
 
             // Below the text if it fits there, above otherwise, and inside
             // the work area either way.
@@ -334,7 +408,8 @@ impl CandidateWindow {
                 .left
                 .clamp(work.left, (work.right - width).max(work.left));
 
-            paint.page = Some(page.clone());
+            paint.listing = Some(page);
+            paint.anchor = Some(corners);
             drop(paint);
             trace::time(Timer::WindowMeasure, measuring.elapsed());
             let placing = Instant::now();
@@ -350,7 +425,6 @@ impl CandidateWindow {
             InvalidateRect(self.window, core::ptr::null(), 1);
             trace::time(Timer::WindowPlace, placing.elapsed());
         }
-        trace::count(Counter::WindowShown);
     }
 }
 
@@ -388,8 +462,17 @@ fn font(dpi: u32) -> HFONT {
     }
 }
 
-fn counter_text(page: &CandidatePage) -> String {
-    format!("{}/{}", page.position, page.total)
+/// The width of the column of digits, if the items have them.
+///
+/// # Safety
+/// `dc` must be a valid device context.
+unsafe fn number_width(dc: HDC, listing: &Listing, sizes: Metrics) -> i32 {
+    if listing.numbered {
+        // SAFETY: as the caller promises.
+        unsafe { text_width(dc, "9 ") + sizes.padding }
+    } else {
+        0
+    }
 }
 
 /// The width of `text` in the font selected into `dc`.
@@ -434,15 +517,15 @@ unsafe fn draw(window: HWND, paint: &Paint) {
         let mut client = RECT::default();
         windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(window, &mut client);
         FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
-        if let Some(page) = &paint.page {
+        if let Some(page) = &paint.listing {
             let sizes = metrics(paint.dpi.max(96));
             let previous = SelectObject(dc, paint.font);
             SetBkMode(dc, TRANSPARENT as i32);
-            let number = text_width(dc, "9 ") + sizes.padding;
+            let number = number_width(dc, page, sizes);
             let inset = (sizes.row - FONT_POINTS * paint.dpi.max(96) as i32 / 72) / 2 - 1;
             for (index, item) in page.items.iter().enumerate() {
                 let top = sizes.row * index as i32;
-                if index == page.selected {
+                if page.selected == Some(index) {
                     let row = RECT {
                         left: client.left,
                         top,
@@ -454,18 +537,21 @@ unsafe fn draw(window: HWND, paint: &Paint) {
                 } else {
                     SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
                 }
-                draw_text(dc, sizes.padding, top + inset, &format!("{}", index + 1));
+                if page.numbered {
+                    draw_text(dc, sizes.padding, top + inset, &format!("{}", index + 1));
+                }
                 draw_text(dc, sizes.padding + number, top + inset, item);
             }
-            SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
-            let counter = counter_text(page);
-            let width = text_width(dc, &counter);
-            draw_text(
-                dc,
-                client.right - sizes.padding - width,
-                sizes.row * page.items.len() as i32 + inset,
-                &counter,
-            );
+            if let Some(footer) = &page.footer {
+                SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+                let width = text_width(dc, footer);
+                draw_text(
+                    dc,
+                    client.right - sizes.padding - width,
+                    sizes.row * page.items.len() as i32 + inset,
+                    footer,
+                );
+            }
             SelectObject(dc, previous);
         }
         EndPaint(window, &ps);

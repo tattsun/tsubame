@@ -3,13 +3,12 @@
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
 //! with fallbacks for a host that only has version 1; reconversion from
-//! version 4, the user's settings from version 5 and live conversion from
-//! version 6, where the host has them)
-//! the state machine uses. Every call
-//! is expected to return quickly whether or not the host is there:
-//! [`HostEngine`] makes them with the thread-free client of `tsubame-ipc`,
-//! whose calls have short deadlines and which never waits for a host that
-//! is absent.
+//! version 4, the user's settings from version 5, suggestions from version
+//! 6 and live conversion from version 7, where the host has them) the
+//! state machine uses. Every call is expected to return quickly whether or
+//! not the host is there: [`HostEngine`] makes them with the thread-free
+//! client of `tsubame-ipc`, whose calls have short deadlines and which
+//! never waits for a host that is absent.
 
 use std::time::{Duration, Instant};
 
@@ -106,6 +105,14 @@ pub trait Engine {
     /// caret `start` if the range is empty.
     fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError>;
 
+    /// `FORGET_SUGGESTION` (protocol 5): removes a suggestion the user
+    /// typed before from their input history. Returns how many entries
+    /// went, 0 or 1. An engine without suggestions has nothing to forget.
+    fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
+        let _ = (reading, text);
+        Err(EngineError::Unsupported)
+    }
+
     /// A pushed update for the composition as the last reply described it,
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
@@ -127,13 +134,13 @@ pub trait Engine {
         Err(EngineError::Unsupported)
     }
 
-    /// `EDIT` (protocol 6): changes the composition at the caret.
+    /// `EDIT` (protocol 7): changes the composition at the caret.
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
         let _ = edit;
         Err(EngineError::Unsupported)
     }
 
-    /// `CONVERTING` (protocol 6): the candidate list of a live composition
+    /// `CONVERTING` (protocol 7): the candidate list of a live composition
     /// opened or closed.
     fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
         let _ = on;
@@ -187,6 +194,15 @@ impl HostEngine {
     /// [`LinkOptions::settings`].
     pub fn update_setting() -> Setting {
         Setting::LateUpdates(Want::BEST.with_segments())
+    }
+
+    /// The setting that makes the host send suggestions with each
+    /// composition, as many as the state machine shows. The host sends
+    /// fewer, or none, as the user's own settings say. Put it into
+    /// [`LinkOptions::settings`]; a host older than suggestions is not
+    /// asked.
+    pub fn suggestion_setting() -> Setting {
+        Setting::Suggestions(crate::machine::PAGE_SIZE as u8)
     }
 
     fn call<R>(
@@ -306,6 +322,10 @@ impl Engine for HostEngine {
 
     fn reconvert(&mut self, text: &str, start: u16, end: u16) -> Result<Reconversion, EngineError> {
         self.call(|client| client.reconvert(text, start, end))
+    }
+
+    fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
+        self.call(|client| client.forget_suggestion(reading, text))
     }
 
     fn poll_update(&mut self) -> Option<(u64, Update)> {

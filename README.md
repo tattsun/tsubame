@@ -76,7 +76,7 @@ default a word is converted when the next one is begun, and appears as the
 model read it, so that what has been shown rarely changes again.
 [`docs/live-conversion.md`](docs/live-conversion.md) has the rules, the
 presets and the measurements. The engine host runs it for a frontend that
-asks (protocol version 6) when the user has switched it on
+asks (protocol version 7) when the user has switched it on
 (`tsubame live on`; off by default), and the Windows frontend shows what
 it says.
 
@@ -107,6 +107,7 @@ process of its own that is allowed nothing but computation
 | `scripts/fetch-llama.sh`, `scripts/fetch-model.sh` | Download the pinned llama.cpp source and the pinned model, with checksums. Only needed for the neural lane. |
 | `docs/evaluation.md` | The evaluation sets: sources, derivation, baseline, error analysis. |
 | `docs/reconversion.md` | Reconversion (再変換) of committed text: what the user does, what Microsoft IME and Google Japanese Input do, reverse lookup and how well it reads, what is learned and kept. |
+| `docs/suggestions.md` | Suggestions while typing: what Microsoft IME and Google Japanese Input do, what tsubame does, the input history, the settings, speed and quality measured. |
 | `docs/live-conversion.md` | Live conversion: what is shown while the user types and when it may change. The rules, the settings and presets, how they were measured, what is open. |
 | `docs/parity.md` | [Feature comparison](docs/parity.md) with Microsoft IME, Google Japanese Input and macOS's input method: what tsubame lacks, by priority, with sources; the platform rules for distributing an input method; what to build next. |
 | `THIRD_PARTY_NOTICES` | Licenses and notices of the data and crates tsubame uses. |
@@ -116,21 +117,24 @@ Inside the core:
 * **`romaji`**: an incremental state machine fed one key at a time (pending
   consonants, `n`/`nn`, small tsu, backspace), driven entirely by a rule table
   that can be replaced or extended
-  ([default table](crates/tsubame-core/src/romaji_default.tsv)).
+  ([default table](crates/tsubame-core/src/romaji_default.tsv)); a user's
+  table is read in Google Japanese Input's format, with bounds.
 * **`dict`**: a compiled binary dictionary that is memory-mapped and read in
   place, and the builder that produces it. Sources are pluggable through the
   `DictionarySource` trait; Mozc's open-source dictionary is the first one.
 * **`convert`**: lattice construction and Viterbi search over the mapped
   dictionary, exact N-best, prefix constraints, and a `Session` that reuses
   work between keystrokes, splits a conversion into phrases whose
-  boundaries and spellings can be changed, and learns from commits.
+  boundaries and spellings can be changed, learns from commits, and
+  suggests what the user may be about to type.
 * **`rewrite`**: the stage after the search that adds the candidates a
   dictionary cannot hold (`１００円` and `百円` for `100えん`, the date for
   `きょう`, `→` for `やじるし`, the answer to `1+1=`) without changing the
   first candidate or the order of the others
   ([`docs/special-conversions.md`](docs/special-conversions.md)).
-* **`user`**: the user dictionary and what was learned, merged into the
-  lattice next to the system dictionary's words.
+* **`user`**: the user dictionary, what was learned, and the input history
+  that suggestions come from. The first two are merged into the lattice
+  next to the system dictionary's words.
 * **`reverse`**: from written text back to its reading, for reconversion:
   a lattice over the text with the same dictionaries and costs, the
   converter's roles swapped
@@ -235,6 +239,8 @@ keeps that choice too, and the Windows text service reads it from there:
 ```sh
 target/release/tsubame keys preset atok            # or kotoeri; ms-ime is the default
 target/release/tsubame keys import keymap.txt      # a keymap exported from Google Japanese Input, over the preset
+target/release/tsubame settings set input.method kana   # the kana printed on a Japanese keyboard; romaji is the default
+target/release/tsubame romaji import romaji.txt   # a romaji table exported from Google Japanese Input
 target/release/tsubame settings                    # every setting, its value and what it takes
 ```
 
@@ -290,7 +296,8 @@ background shows nothing; its output appears when redirected, for example
   how the neural lane's results arrive (below). Version 3 adds one request,
   the state of that lane; version 4 reconversion of text in the document;
   version 5 the user's settings, kept by the host
-  ([user-data.md](docs/user-data.md#settings)); version 6 live conversion,
+  ([user-data.md](docs/user-data.md#settings)); version 6 suggestions while
+  typing ([suggestions.md](docs/suggestions.md)); version 7 live conversion,
   in which the host runs the display policy and says what to show
   ([live-conversion.md](docs/live-conversion.md#in-the-engine-host)).
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
@@ -983,8 +990,12 @@ since, from 56.4 to 62.5 MiB (the index for reverse lookup, symbols and
 emoji by reading, postal codes): in the run on `main` after those were
 merged the host converted after 118 to 121 ms on an `Intel Xeon 6975P-C`
 (four starts), and after 139 to 151 ms on an `AMD EPYC 7763` in the last run
-of the pull request merged there, which had the same files. Conversions are
-also verified after
+of the pull request merged there, which had the same files. Suggestions
+while typing add to this: the host builds the index of its search by
+beginning of reading before it says it is ready, two bytes per node of the
+dictionary's trie (about 3.5 MB), and `tsubame bench latency` prints how long
+that takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
+Conversions are also verified after
 463 to 646 ms: 264 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
 15 ms loading it, 87 to 103 ms one pass over a long sentence, which the
 inference process runs to tell the host how fast the machine is. The hash
@@ -997,7 +1008,9 @@ Windows runners after 0.5 to 0.7 s.
 **Memory.** Engine host 66.2 to 67.5 MiB resident with the full dictionary
 mapped, in the run on `main` named under start-up (60 to 61 MiB in the five
 runs, with the smaller dictionary, and the same before the lane): it grows
-by what the dictionary grows. Inference process 108 to 109 MiB when ready,
+by what the dictionary grows, and by the index for suggestions (about
+3.5 MB) and the input history (at most 10,000 entries). Inference
+process 108 to 109 MiB when ready,
 114 MiB at most (168 MiB on macOS, 100 MiB on Windows).
 
 **Key to verified result**, 60 AJIMEE-Bench sentences typed key by key,
@@ -1457,7 +1470,7 @@ No code was taken from other input methods.
   commits, phrase editing, secure input in the protocol; the lane inside
   the engine host, with the model in a process of its own; the display
   policy of live conversion, measured and run by the engine host
-  (protocol version 6), shown by the Windows frontend;
+  (protocol version 7), shown by the Windows frontend;
   reconversion of committed text (reverse lookup, protocol version 4, the
   Windows frontend).
 * **M3:** macOS frontend (Swift + InputMethodKit).

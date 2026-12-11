@@ -711,3 +711,245 @@ fn live_keys_follow_the_key_table() {
     assert_eq!(rig.machine.phase(), Phase::Idle);
     assert_eq!(format!("{}^", rig.document), shown);
 }
+
+/// The suggestions on screen, with the selected one in brackets.
+fn listed(rig: &Rig) -> Vec<String> {
+    let Some(list) = rig.machine.suggestions() else {
+        return Vec::new();
+    };
+    list.items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            if list.selected == Some(at) {
+                format!("[{item}]")
+            } else {
+                item.clone()
+            }
+        })
+        .collect()
+}
+
+fn live_with_suggestions(policy: &str, enter: EnterMode) -> Rig {
+    let mut rig = Rig::with_suggestions();
+    rig.live_on(policy, enter);
+    rig
+}
+
+fn ctrl(key: Key) -> KeyEvent {
+    KeyEvent {
+        ctrl: true,
+        ..KeyEvent::plain(key)
+    }
+}
+
+/// While live conversion shows converted text, the list of suggestions
+/// works as it does without it: the same list, the same keys, Escape back
+/// to the live composition as it was, a commit learned for the
+/// suggestion's whole reading.
+#[test]
+fn the_list_of_suggestions_works_in_a_live_composition() {
+    let mut rig = live_with_suggestions(EAGER, EnterMode::Shown);
+    rig.type_keys("niho");
+    assert!(rig.machine.is_live());
+    assert!(rig.take_calls().contains(&insert("o")));
+    let shown = rig.preedit();
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    assert_eq!(rig.machine.suggestions().unwrap().removable, [false, false]);
+
+    // Tab enters at the top and moves down; the composition shows the
+    // selected entry.
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["[日本]", "日本語"]);
+    assert_eq!(rig.preedit(), "日本");
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["日本", "[日本語]"]);
+    // Escape: back to the live composition as it was, list and all.
+    rig.key(Key::Escape);
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.preedit(), shown);
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+
+    // Typing on is live, and narrows the list.
+    rig.type_keys("ng");
+    assert!(rig.machine.is_live());
+    assert_eq!(listed(&rig), ["日本語"]);
+    rig.key(Key::Down);
+    assert_eq!(listed(&rig), ["[日本語]"]);
+    rig.take_calls();
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "日本語");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert!(rig.machine.suggestions().is_none());
+    assert_eq!(rig.take_calls(), [Call::Commit("日本語".to_string())]);
+
+    // The host took it for にほんご: suggested first from に, from the
+    // history, in the next live composition.
+    rig.type_keys("ni");
+    assert!(rig.machine.is_live());
+    assert_eq!(listed(&rig), ["日本語"]);
+    assert_eq!(rig.machine.suggestions().unwrap().removable, [true]);
+    // Ctrl+Delete forgets it; with nothing left the list goes, and the
+    // live composition shows again.
+    rig.key(Key::Tab);
+    rig.take_calls();
+    rig.press(ctrl(Key::Delete));
+    assert_eq!(
+        rig.take_calls(),
+        [Call::ForgetSuggestion(
+            "にほんご".to_string(),
+            "日本語".to_string()
+        )]
+    );
+    assert!(rig.machine.suggestions().is_none());
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.typing(), "に^");
+    rig.key(Key::Escape);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.document, "日本語");
+
+    // A digit takes that entry.
+    rig.document.clear();
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.key(Key::Tab);
+    rig.key(Key::Char('2'));
+    assert_eq!(rig.document, "日本語");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+
+    // Typing on takes the selected entry and starts the next composition,
+    // live again.
+    rig.document.clear();
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本語", "日本"]);
+    rig.key(Key::Tab);
+    rig.key(Key::Tab);
+    assert_eq!(rig.preedit(), "日本");
+    rig.type_keys("wo");
+    assert_eq!(rig.document, "日本");
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.typing(), "を^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "日本を");
+
+    // Moving the cursor off the end leaves the list; there is none while
+    // it is inside the reading.
+    rig.document.clear();
+    rig.type_keys("niho");
+    rig.key(Key::Tab);
+    rig.key(Key::Left);
+    assert!(rig.machine.is_live());
+    assert!(rig.machine.suggestions().is_none());
+    rig.key(Key::End);
+    assert!(!listed(&rig).is_empty());
+    rig.key(Key::Escape);
+}
+
+/// A display the host pushes between keys leaves the list as the user has
+/// it: the entry selected stays selected, and the composition shows it.
+#[test]
+fn a_pushed_display_leaves_the_list_as_it_is() {
+    let mut rig = live_with_suggestions("steady,burst=off,adapt=off,pause=150", EnterMode::Shown);
+    rig.type_keys("nihonn");
+    assert_eq!(rig.preedit(), "にほん");
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["[日本語]"]);
+    // The pause converts the word at the caret: pushed, and taken (the
+    // composition under the list changes, the list does not).
+    wait_for_push(&mut rig);
+    assert_eq!(listed(&rig), ["[日本語]"]);
+    assert_eq!(rig.preedit(), "日本語");
+    // Escape shows what the pause made of the reading.
+    rig.key(Key::Escape);
+    assert!(rig.machine.is_live());
+    assert_eq!(listed(&rig), ["日本語"]);
+    assert_eq!(rig.preedit(), "日本");
+    rig.key(Key::Tab);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "日本語");
+
+    // An entry forgotten stays gone, though the host's push repeats the
+    // list of its reply.
+    rig.type_keys("nihonn");
+    assert_eq!(rig.machine.suggestions().unwrap().removable, [true]);
+    rig.key(Key::Tab);
+    rig.press(ctrl(Key::Delete));
+    assert!(rig.machine.suggestions().is_none());
+    wait_for_push(&mut rig);
+    assert!(rig.machine.suggestions().is_none(), "{:?}", listed(&rig));
+    assert_eq!(rig.preedit(), "日本");
+}
+
+/// Polls until the host has pushed a display and the machine took it.
+fn wait_for_push(rig: &mut Rig) {
+    let displays = rig.machine.stats().displays;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while rig.machine.stats().displays == displays {
+        assert!(std::time::Instant::now() < deadline, "nothing was pushed");
+        let out = rig.machine.poll(&mut rig.engine);
+        rig.apply(&out);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// No list in a live composition where there is none in an ordinary one:
+/// in a private field, in katakana, in a Latin word.
+#[test]
+fn a_live_composition_shows_no_list_where_an_ordinary_one_shows_none() {
+    let mut rig = live_with_suggestions(EAGER, EnterMode::Shown);
+    rig.type_keys("niho");
+    assert!(!listed(&rig).is_empty());
+    rig.key(Key::Escape);
+
+    // A Latin word.
+    rig.type_keys("Niho");
+    assert!(rig.machine.is_live());
+    assert!(rig.machine.suggestions().is_none());
+    rig.key(Key::Escape);
+
+    // A private field: no live conversion either (the host is in secure
+    // input), and no list.
+    let out = rig.machine.enter(Policy::Private, &mut rig.engine);
+    rig.apply(&out);
+    rig.type_keys("niho");
+    assert!(rig.machine.suggestions().is_none());
+    rig.key(Key::Escape);
+}
+
+/// Kana input with live conversion on: each key sends its kana as the
+/// edit, a sound mark is joined by the host to the kana before it, and the
+/// text converts while it is typed.
+#[test]
+fn kana_input_types_live() {
+    let kana = |key, kana| KeyEvent::kana(key, kana, false);
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.machine.set_kana_input(true);
+    // ね こ か ゛: ねこが.
+    for (key, typed) in [(',', 'ね'), ('b', 'こ'), ('t', 'か'), ('@', '゛')] {
+        rig.press(kana(key, typed));
+    }
+    assert!(rig.machine.is_live());
+    let edits: Vec<Call> = rig
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::Edit(_)))
+        .collect();
+    assert_eq!(
+        edits,
+        [insert("ね"), insert("こ"), insert("か"), insert("゛")]
+    );
+    assert_eq!(rig.typing(), "猫が^");
+    // Shift never starts a Latin word in kana input.
+    rig.press(KeyEvent::kana('T', 'カ', true));
+    assert_eq!(rig.take_calls(), [insert("カ")]);
+    rig.key(Key::Backspace);
+    rig.take_calls();
+    // さ か な を: 魚を.
+    for (key, typed) in [('x', 'さ'), ('t', 'か'), ('u', 'な')] {
+        rig.press(kana(key, typed));
+    }
+    rig.press(KeyEvent::kana('0', 'を', true));
+    assert_eq!(rig.typing(), "猫が魚を^");
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が魚を");
+}

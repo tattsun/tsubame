@@ -1,5 +1,5 @@
-//! `tsubame settings` and `tsubame keys`: the user's settings, and the key
-//! table among them.
+//! `tsubame settings`, `tsubame keys` and `tsubame romaji`: the user's
+//! settings, and the key table and the romaji table among them.
 //!
 //! The settings are kept by the engine host with the rest of the user's
 //! data and read from it by the text service; these commands talk to the
@@ -9,11 +9,16 @@
 
 use std::io::Read as _;
 
+use tsubame_core::RomajiTable;
+use tsubame_core::romaji::TableError;
 use tsubame_core::user::dictionary::decode_text;
 use tsubame_frontend::keymap::{Action, Keymap, Preset, Problem, Stage};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::ErrorCode;
-use tsubame_ipc::settings::{self, KEYS_PRESET, KEYS_TABLE, Kind, MAX_KEY_TABLE_BYTES, Spec};
+use tsubame_ipc::settings::{
+    self, KEYS_PRESET, KEYS_TABLE, Kind, MAX_KEY_TABLE_BYTES, MAX_ROMAJI_TABLE_BYTES, ROMAJI_TABLE,
+    Spec,
+};
 
 use crate::args::{Args, flag};
 use crate::userdata::{connect, explain, spec};
@@ -21,6 +26,8 @@ use crate::userdata::{connect, explain, spec};
 const SETTINGS_USAGE: &str =
     "usage: tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>";
 const KEYS_USAGE: &str = "usage: tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run] | export | reset";
+const ROMAJI_USAGE: &str =
+    "usage: tsubame romaji show | import <FILE> [--dry-run] | export | reset";
 
 /// A connection to a host that keeps settings (protocol 5).
 fn connect_settings(args: &Args) -> Result<Client, String> {
@@ -100,6 +107,9 @@ pub fn settings(raw: &[String]) -> Result<(), String> {
             let value = normalize(spec, value);
             spec.check(&value)
                 .map_err(|why| format!("{}: `{value}` is {why}", spec.name))?;
+            if spec.name == ROMAJI_TABLE && !value.is_empty() {
+                romaji_table(&value).map_err(|problems| problems.join("\n"))?;
+            }
             connect_settings(&args)?
                 .set_setting(spec.name, &value)
                 .map_err(explain_setting)?;
@@ -168,8 +178,13 @@ fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
             ));
         }
         Kind::Table { max_bytes, file } => {
+            let command = if spec.name == ROMAJI_TABLE {
+                "romaji"
+            } else {
+                "keys"
+            };
             out.push_str(&format!(
-                "    at most {max_bytes} bytes, kept in {file}; `tsubame keys` edits it\n"
+                "    at most {max_bytes} bytes, kept in {file}; `tsubame {command}` edits it\n"
             ));
         }
     }
@@ -340,7 +355,7 @@ fn import(raw: &[String]) -> Result<(), String> {
     }
     println!(
         "the key table is now {file} over the {} preset; programs that are open pick it up \
-         when they are next switched to",
+         at the next key released in them or when they are next switched to",
         preset.name()
     );
     Ok(())
@@ -349,26 +364,173 @@ fn import(raw: &[String]) -> Result<(), String> {
 /// Reads a key table: text, UTF-8 or UTF-16 with a byte order mark, no
 /// longer than the setting takes.
 fn read_table(file: &str) -> Result<String, String> {
+    read_text(file, KEYS_TABLE, MAX_KEY_TABLE_BYTES, "a key table")
+}
+
+/// Reads the text of a table setting from a file: UTF-8 or UTF-16 with a
+/// byte order mark, line ends made `\n`, no longer than the setting takes.
+fn read_text(file: &str, name: &str, max_bytes: usize, what: &str) -> Result<String, String> {
+    let too_long = || format!("{file}: longer than {what} may be ({max_bytes} bytes)");
+    // A table that fits takes at most four bytes in the file for each byte
+    // of the setting: a line end, "\n", is "\r\n" in UTF-16. A longer file
+    // cannot fit, and reading one byte more tells; a shorter one is read
+    // whole, never cut.
+    let most = 4 * max_bytes as u64 + 4;
     let mut bytes = Vec::new();
     std::fs::File::open(file)
-        .and_then(|f| {
-            // Twice the limit: UTF-16 takes two bytes for what UTF-8 takes one.
-            f.take(2 * MAX_KEY_TABLE_BYTES as u64 + 4)
-                .read_to_end(&mut bytes)
-        })
+        .and_then(|f| f.take(most + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("{file}: {e}"))?;
+    if bytes.len() as u64 > most {
+        return Err(too_long());
+    }
     let text = decode_text(&bytes).ok_or_else(|| {
         format!("{file}: not text (expected UTF-8, or UTF-16 with a byte order mark)")
     })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let table = text.replace("\r\n", "\n");
-    let spec = settings::spec(KEYS_TABLE).expect("a setting of the registry");
+    let spec = settings::spec(name).expect("a setting of the registry");
     spec.check(&table).map_err(|why| match why {
-        settings::Invalid::TooLong => {
-            format!("{file}: longer than a key table may be ({MAX_KEY_TABLE_BYTES} bytes)")
-        }
+        settings::Invalid::TooLong => too_long(),
         why => format!("{file}: {why}"),
     })?;
     Ok(table)
+}
+
+/// `tsubame romaji ...`
+pub fn romaji(raw: &[String]) -> Result<(), String> {
+    let command = raw.first().map(String::as_str);
+    let rest = raw.get(1..).unwrap_or(&[]);
+    match command {
+        Some("show") | None => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(ROMAJI_USAGE.to_string());
+            }
+            let setting = connect_settings(&args)?
+                .setting(ROMAJI_TABLE)
+                .map_err(explain_setting)?;
+            if !setting.user_set {
+                println!(
+                    "the built-in romaji table ({} rules); `tsubame romaji export` prints it",
+                    RomajiTable::default_table().len()
+                );
+                return Ok(());
+            }
+            match romaji_table(&setting.value) {
+                Ok((table, _)) => {
+                    println!(
+                        "the user's romaji table ({} rules); `tsubame romaji export` prints it",
+                        table.len()
+                    );
+                    warn_romaji(&table);
+                }
+                Err(problems) => {
+                    println!(
+                        "the built-in romaji table: the user's cannot be typed with \
+                         (`tsubame romaji import` a corrected one, or `tsubame romaji reset`)"
+                    );
+                    for problem in problems {
+                        eprintln!("    {problem}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some("import") => {
+            let args = Args::parse(rest, &spec(&[flag("dry-run")]))?;
+            let [file] = args.positional.as_slice() else {
+                return Err(ROMAJI_USAGE.to_string());
+            };
+            let text = read_text(file, ROMAJI_TABLE, MAX_ROMAJI_TABLE_BYTES, "a romaji table")?;
+            let (table, skipped) = romaji_table(&text).map_err(|problems| {
+                format!(
+                    "{file} cannot be used; nothing was changed:\n    {}",
+                    problems.join("\n    ")
+                )
+            })?;
+            println!(
+                "{file}: {} rules{}",
+                table.len(),
+                if skipped == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "; {skipped} lines left out, as Google Japanese Input leaves them out \
+                         (no tab, no input, or nothing to type)"
+                    )
+                }
+            );
+            warn_romaji(&table);
+            if args.flag("dry-run") {
+                println!("nothing was changed (--dry-run)");
+                return Ok(());
+            }
+            connect_settings(&args)?
+                .set_setting(ROMAJI_TABLE, &text)
+                .map_err(explain_setting)?;
+            println!(
+                "the romaji table is now {file}; each program takes it at the next word \
+                 typed in it"
+            );
+            Ok(())
+        }
+        Some("export") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(ROMAJI_USAGE.to_string());
+            }
+            let setting = connect_settings(&args)?
+                .setting(ROMAJI_TABLE)
+                .map_err(explain_setting)?;
+            if setting.user_set {
+                print!("{}", setting.value);
+                if !setting.value.ends_with('\n') {
+                    println!();
+                }
+            } else {
+                print!("{}", RomajiTable::default_table().to_user_tsv());
+            }
+            Ok(())
+        }
+        Some("reset") => {
+            let args = Args::parse(rest, &spec(&[]))?;
+            if !args.positional.is_empty() {
+                return Err(ROMAJI_USAGE.to_string());
+            }
+            connect_settings(&args)?
+                .set_setting(ROMAJI_TABLE, "")
+                .map_err(explain_setting)?;
+            println!("the romaji table is the built-in one again");
+            Ok(())
+        }
+        _ => Err(ROMAJI_USAGE.to_string()),
+    }
+}
+
+/// A romaji table read as the host reads it, or what is wrong with it.
+fn romaji_table(text: &str) -> Result<(RomajiTable, usize), Vec<String>> {
+    RomajiTable::from_user_tsv(text)
+        .map_err(|problems| problems.iter().map(TableError::to_string).collect())
+}
+
+/// Says what a romaji table has that tsubame does not type with.
+fn warn_romaji(table: &RomajiTable) {
+    let capitals = table
+        .rules()
+        .filter(|(input, _, _)| input.chars().any(|c| c.is_ascii_uppercase()))
+        .count();
+    if capitals > 0 {
+        let rules = if capitals == 1 {
+            "1 rule has".to_string()
+        } else {
+            format!("{capitals} rules have")
+        };
+        eprintln!(
+            "warning: {rules} capital letters in its input; tsubame types a capital as the \
+             start of a Latin word, so such a rule is never used (Google Japanese Input gives \
+             up its Shift switching for such a table)"
+        );
+    }
 }
 
 /// Lists the lines that are left out.
@@ -420,5 +582,44 @@ mod tests {
         );
         assert_eq!(normalize(preset, " ATOK "), "atok");
         assert_eq!(normalize(table, " x "), " x ");
+    }
+
+    #[test]
+    fn a_table_file_is_read_whole_or_refused_as_too_long() {
+        let path = std::env::temp_dir().join(format!("tsubame-cli-table-{}", std::process::id()));
+        let file = path.to_str().unwrap();
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            read_text(file, ROMAJI_TABLE, MAX_ROMAJI_TABLE_BYTES, "a romaji table")
+        };
+
+        // UTF-16 with "\r\n" takes 2.5 times the bytes of the setting here,
+        // more than twice the limit, and still fits: the last line is kept.
+        let mut text = "a\tb\r\n".repeat(12_000);
+        text.push_str("zz\tend\r\n");
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert!(utf16.len() > 2 * MAX_ROMAJI_TABLE_BYTES + 4);
+        let table = read(&utf16).unwrap();
+        assert!(table.len() <= MAX_ROMAJI_TABLE_BYTES);
+        assert!(
+            table.ends_with("b\nzz\tend\n"),
+            "{:?}",
+            &table[table.len() - 20..]
+        );
+
+        // Too long, whether it is cut in a character or not.
+        for text in [
+            "か".repeat(70_000),
+            "か".repeat(17_000),
+            "a".repeat(300_000),
+        ] {
+            let why = read(text.as_bytes()).unwrap_err();
+            assert!(
+                why.ends_with("longer than a romaji table may be (49152 bytes)"),
+                "{why}"
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

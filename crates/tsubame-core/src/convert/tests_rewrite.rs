@@ -959,8 +959,44 @@ fn dates_calculations_and_addresses_teach_nothing() {
         }
     }
     assert_eq!(user.lesson_count(), 0, "{}", user.learning_file());
+    // Nor are they kept for suggestions: tomorrow they would be wrong.
+    assert_eq!(user.history_count(), 0, "{}", user.history_file());
     // In particular nothing against the word the converter had there.
     assert_eq!(list(&mut session, "きょう", 3), plain(&dict, "きょう", 3));
+}
+
+#[test]
+fn number_forms_and_symbols_are_kept_for_suggestions() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    for (reading, text) in [("100えん", "１００円"), ("やじるし", "→")] {
+        session.set_reading(reading);
+        assert!(session.commit(text).recognized, "{reading} as {text}");
+    }
+    let history = user.history_file();
+    assert!(history.contains("100えん\t１００円\t"), "{history}");
+    assert!(history.contains("やじるし\t→\t"), "{history}");
+}
+
+#[test]
+fn long_numbers_are_not_kept_for_suggestions() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    // A telephone or account number, as typed and as a number form, alone
+    // and in a sentence.
+    for (reading, text) in [
+        ("09012345678", "09012345678"),
+        ("09012345678", "０９０１２３４５６７８"),
+        ("やじるし09012345678", "→09012345678"),
+    ] {
+        session.set_reading(reading);
+        assert!(session.commit(text).recognized, "{reading} as {text}");
+    }
+    let history = user.history_file();
+    assert!(!history.contains("12345678"), "{history}");
+    assert!(!history.contains("１２３４５６７８"), "{history}");
 }
 
 #[test]

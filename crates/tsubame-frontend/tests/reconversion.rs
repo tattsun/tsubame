@@ -255,14 +255,18 @@ fn ctrl_with_the_ime_on_key_reconverts() {
     let out = rig.press(ctrl(Key::ModeOn));
     assert!(out.eaten);
     assert_eq!(rig.preedit(), "[猫]");
-    // Ctrl with ImeOff is ImeOff, as before.
-    let out = rig.press(ctrl(Key::ModeOff));
+    // While converting it does nothing.
+    let out = rig.press(ctrl(Key::ModeOn));
+    assert!(out.eaten && !out.changed);
+    assert_eq!(rig.preedit(), "[猫]");
+    // ImeOff alone is off, committing the conversion.
+    let out = rig.press(KeyEvent::plain(Key::ModeOff));
     assert!(out.eaten && out.mode_changed);
     assert!(!rig.machine.is_open());
-    // A table without a line for Ctrl+ImeOn: the key alone, Japanese
-    // input on.
+    // A table that names no modifier with the key (Kotoeri's): the key
+    // alone, Japanese input on.
     let mut rig = rig_with("猫が食べる", 0, 1);
-    rig.machine.set_keymap(Preset::Atok.keymap());
+    rig.machine.set_keymap(Preset::Kotoeri.keymap());
     rig.key(Key::ModeOff);
     let out = rig.press(ctrl(Key::ModeOn));
     assert!(out.eaten && out.mode_changed);

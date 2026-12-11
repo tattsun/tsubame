@@ -111,7 +111,27 @@ in progress take; nothing existing was renumbered or changed. On an older
 connection they are refused with `Unsupported`, as version 2's requests are
 on a version 1 connection.
 
-**Version 6** adds live conversion, marked (6) below: the host runs the
+**Version 6** adds suggestions while typing ([suggestions.md](suggestions.md)),
+marked (6) below. It works as follows:
+
+* A connection asks for suggestions with a new setting.
+* After that, a keystroke whose composition has suggestions is answered
+  with a new reply type, `SUGGESTED`. This is the body of `COMPOSITION`
+  with the list after it, so a keystroke stays one round trip.
+* A composition without suggestions is still `COMPOSITION`, byte for byte
+  as before. A connection that never asks gets nothing new.
+* Three new requests edit the input history and count what is in it.
+  The user's suggestion settings are settings of version 5, `suggest.*`
+  ([user-data.md](user-data.md#settings)), read and changed with
+  `GET_SETTING` and `SET_SETTING`.
+
+Nothing existing was renumbered or reshaped. Clients do not send the new
+setting or requests on a connection that agreed on an older version. A
+host that receives them there answers `ERROR Unsupported` and the
+connection stays open. The codes are in a block of their own (0x70 and
+0xf0 on), like versions 4 and 5's.
+
+**Version 7** adds live conversion, marked (7) below: the host runs the
 display policy ([live-conversion.md](live-conversion.md)) and tells the
 frontend what to show, word by word, in the reply to every key and, between
 keys, in pushed `DISPLAY` messages. It adds four requests (`LIVE_STATUS`,
@@ -124,6 +144,8 @@ keeps the whole reading *and the caret in it*, and the frontend sends what
 the user did (a key, Backspace, Delete, a caret move) instead of a new
 reading. A frontend that does not use the new requests is served exactly as
 before, whether live conversion is on or off.
+`DISPLAY` carries the composition's suggestions of version 6 too, so a
+live composition keeps its list.
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -177,20 +199,32 @@ just typing.
 | 0x24 | `REMOVE_ENTRY` (2) | `reading`, `word`: strings, up to 300 bytes each | `COUNT` |
 | 0x25 | `LIST_ENTRIES` (2) | `start`: u32 | `ENTRY_LIST` |
 | 0x26 | `NEURAL_STATUS` (3) | none | `NEURAL_STATUS` |
-| 0x27 | `LIVE_STATUS` (6) | none | `LIVE_STATUS` |
-| 0x29 | `EDIT` (6) | `op`: u8, then the operation's fields | `DISPLAY` |
-| 0x2a | `DECIDE` (6) | `fixed`, every phrase with its text | `DISPLAY` |
-| 0x2b | `CONVERTING` (6) | `on`: u8, 0 or 1 | `DISPLAY` |
+| 0x27 | `LIVE_STATUS` (7) | none | `LIVE_STATUS` |
+| 0x29 | `EDIT` (7) | `op`: u8, then the operation's fields | `DISPLAY` |
+| 0x2a | `DECIDE` (7) | `fixed`, every phrase with its text | `DISPLAY` |
+| 0x2b | `CONVERTING` (7) | `on`: u8, 0 or 1 | `DISPLAY` |
 | 0x30 | `RECONVERT` (4) | `start`: u16, `end`: u16, `text`: string, 1 to 4096 bytes and at most 2048 characters, no control characters | `RECONVERSION` |
 | 0x40 | `GET_SETTING` (5) | `name`: printable ASCII, 1 to 64 bytes | `SETTING` |
 | 0x41 | `SET_SETTING` (5) | `name` as above; `value`: string, up to 49152 bytes | `ACK` |
+| 0x70 | `FORGET_SUGGESTION` (6) | `reading`, `text`: strings, 1 to 1024 bytes each | `COUNT` |
+| 0x71 | `SUGGESTION_STATUS` (6) | none | `SUGGESTION_STATUS` |
+| 0x72 | `CLEAR_HISTORY` (6) | none | `ACK` |
 
 What they do:
 
 * **`INPUT`** appends typed keys to the composition. The host runs the
   romaji composer and converts the resulting reading. This is the request
   sent for a keystroke; several keys may be sent at once (a paste, or keys
-  that queued up).
+  that queued up). Kana the romaji table has no rule for pass through as
+  they are, which is how a frontend with kana input sends them; a voiced or
+  semi-voiced sound mark (`゛` `゜`, or their half-width forms) sent right
+  after a kana that takes it, with no keys pending, joins it (`か` `゛` →
+  `が`), whatever the table says. Symbol keys are sent as frontends type
+  them, most of them full-width (`input_symbol` in `proto`); the host's
+  tables (the built-in one, and the user's `romaji.table`, which is written
+  with the keys as pressed) are read through the same rule, so that a rule
+  for `t'i` is one for `t’i`. A connection that has not set a table of its
+  own takes a new user table at its next `INPUT` with nothing composed.
 * **`BACKSPACE`** removes the last unit of the composition: a pending key,
   or else the last kana.
 * **`SET_READING`** replaces the composition with a reading in kana, for
@@ -306,8 +340,9 @@ What they do:
   [user-data.md](user-data.md#settings); the list is `settings::ALL` in
   `tsubame-ipc`, so that host, frontend and command-line tool check a
   value by the same rules. A name the host does not know is refused with
-  `Unsupported`, a value the setting does not take with `InvalidSetting`,
-  and the setting is unchanged. One setting, `private` (private mode), is
+  `Unsupported`, a value the setting does not take with `InvalidSetting`
+  (for `romaji.table`, also a table the host could not type with), and
+  the setting is unchanged. One setting, `private` (private mode), is
   kept in the host's memory only and is `off` whenever the host starts;
   while it is `on`, every connection is served as if it had secure input
   on (below), whatever it set itself, and a connection follows a change
@@ -317,17 +352,31 @@ What they do:
   answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
   choices, not the connection's: the text service reads them, the
   command-line tool and the settings window change them (`tsubame
-  settings`, `tsubame keys`).
+  settings`, `tsubame keys`, `tsubame romaji`), and the host itself uses
+  `romaji.table`.
   Nothing is pushed when one changes; a frontend reads them again when
   the generation in a reply may have moved (on Windows: when the focus
   moves, and at the first key release on a new connection).
+* **`FORGET_SUGGESTION`** (6) removes one (reading, text) pair from the
+  user's input history. A frontend sends it on Ctrl+Delete in the list.
+  The reply counts the pairs removed: 1, or 0 if there was none.
+  Dictionary words cannot be removed this way.
+* **`SUGGESTION_STATUS`** (6) asks whether the host keeps an input
+  history, whether this connection is in secure input, and how many pairs
+  the history holds. It is answered with `ERROR NotReady` while the host
+  is warming. The suggestion settings are not in it: they are the user's
+  settings `suggest.*` (`GET_SETTING`), and a change to one applies to
+  every connection from its next keystroke.
+* **`CLEAR_HISTORY`** (6) forgets the whole input history, in memory and
+  on disk. `CLEAR_LEARNING` does this too.
 * **`CONFIGURE`** changes a setting of this connection:
 
   | Setting | Name | Value | Meaning |
   |---|---|---|---|
   | 1 | late updates | `want` | Send updates with up to this many candidates. `candidates` 0 (the default) switches updates off. |
-  | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table (tab-separated, the format of `RomajiTable::from_tsv`). Empty restores the built-in table. Clears the composition. A table that does not parse is refused with `InvalidSetting` and the old one stays. |
+  | 2 | romaji table | string, up to 49152 bytes | Replace the romaji table of this connection (tab-separated, the format of `RomajiTable::from_tsv`), used as given. Empty restores the table the host types with: the user's (`romaji.table`), else the built-in one. Clears the composition. A table that does not parse, or has a rule whose input is longer than 16 characters, is refused with `InvalidSetting` and the old one stays. |
   | 3 | secure input (2) | u8, 0 or 1 | 1: the frontend is somewhere whose text must not be kept (a password field, a private window). While it is on, commits on this connection teach nothing and cannot be taken back, a committed text is not added to the left context (the host drops the context it had and remembers no class of the last word), and nothing typed here reaches the disk. Conversions still use the user dictionary and what was learned before. Off by default; a frontend switches it on *before* the first key and off when it leaves. |
+  | 8 | suggestions (6) | u8, 0 to 16 | How many suggestions this connection can show with each composition. 0 (the default) means none. The user's setting `suggest.count` decides how many come, up to this number. No suggestions are sent in secure input, while the user has them switched off (`suggest.show`), or with an empty composition. |
 
 ### Secure input
 
@@ -342,7 +391,7 @@ where it matters, or the user should switch learning off.
 The composition is limited to 4096 bytes of reading. An `INPUT` that would
 exceed it is refused with `LimitExceeded` and changes nothing.
 
-### Live conversion (6)
+### Live conversion (7)
 
 Live conversion is the user's choice, not the connection's: it is made of
 settings of version 5, which the host keeps for everyone with the user's
@@ -434,10 +483,10 @@ TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*              
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
-LIVE_STATUS     0x99   flags:u8 policy:string patience_millis:u32 pause_millis:u32     (6)
+LIVE_STATUS     0x99   flags:u8 policy:string patience_millis:u32 pause_millis:u32     (7)
                        answers:u16 gaps:u16
-DISPLAY         0x9A   revision:u32 flags:u8 caret:u16 reading:string                  (6)
-                       pending:string count:u16 piece*
+DISPLAY         0x9A   revision:u32 flags:u8 caret:u16 reading:string                  (7)
+                       pending:string count:u16 piece* count:u8 suggestion*
 NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32            (3)
                        starts:u32 faults:u32 timeouts:u32 verified:u32
                        changed:u32 abandoned:u32 budget_millis:u32
@@ -447,11 +496,15 @@ NEURAL_STATUS   0x98   state:u8 restrictions:u16 threads:u16 worker_pid:u32     
 RECONVERSION    0xB0   revision:u32 flags:u8 start:u16 end:u16 count:u16               (4)
                        (reading:string text:string)*
 SETTING         0xC0   generation:u32 flags:u8 value:string                            (5)
+SUGGESTED       0xF0   the body of COMPOSITION, then suggestions                       (6)
+SUGGESTION_STATUS 0xF1 flags:u8 history:u32                                            (6)
 ERROR           0xFF   code:u16
 
 candidates = count:u8 candidate*
 candidate  = text:string cost:u32 segment_count:u16 segment*
 segment    = reading:string surface:string known:u8
+suggestions = count:u8 suggestion*                                                     (6)
+suggestion  = text:string reading:string source:u8
 ```
 
 * `kana` is the kana produced so far and `pending` the typed keys that do
@@ -500,7 +553,7 @@ segment    = reading:string surface:string known:u8
   host that keeps no user data, whose settings never change. A new
   connection may be to a new host whose count started again: a frontend
   compares generations within one connection only.
-* `LIVE_STATUS` (6): what the next composition will get, from the settings
+* `LIVE_STATUS` (7): what the next composition will get, from the settings
   and from what the host has measured. Flag bit 0 (`enabled`): the `live`
   setting is on. `policy` is the display policy it runs, as a line of
   [live-conversion.md](live-conversion.md#settings-and-presets) (`live.policy` if it
@@ -510,7 +563,7 @@ segment    = reading:string surface:string known:u8
   pause is, adapted to the answer times and key gaps the host has measured,
   of which it counts `answers` and `gaps` (at most 64 each are kept, in
   memory only).
-* `DISPLAY` (6): what to show for the composition.
+* `DISPLAY` (7): what to show for the composition.
 
   ```
   piece = chars:u16 state:u8 flags:u8 text:string     flag bit 0: settled
@@ -531,6 +584,32 @@ segment    = reading:string surface:string known:u8
   display whose pieces do not add up to the reading or whose caret lies
   outside it. A frontend shows the texts in order with `pending` at the
   caret, and may style pieces by state.
+
+  After the pieces comes the composition's suggestions, as in
+  `SUGGESTED`: `count` 0 to 16 (0: none; on this message an empty list is
+  sent as a count of 0), then the suggestions. They are what `SUGGESTED`
+  would carry for the same reading on the same connection, with one more
+  condition: only while the caret is at the end of the reading. A pushed
+  `DISPLAY` repeats the list of the reply it follows. Committing one works
+  as after `SUGGESTED`.
+* `SUGGESTED` (6): `count` is 1 to 16. An empty list is sent as
+  `COMPOSITION`, never as `SUGGESTED`. `text` and `reading` are 1 to 1024
+  bytes each.
+  * `reading` is the whole reading of the suggestion, which begins with
+    what was typed.
+  * `source` is 1 for the input history, 2 for the user dictionary and 3
+    for the system dictionary. A frontend reads any other value as "not
+    from the history".
+
+  To take a suggestion, a frontend sends `COMMIT` with its `text`. The
+  host then takes it for the suggestion's whole reading, as long as the
+  composition is still the one the suggestion came with. So the commit is
+  learned and recorded like a conversion.
+* `SUGGESTION_STATUS` (6): flag bit 0 `stored` (the host keeps user
+  data), bit 1 `secure_input` (this connection has it on); other bits must
+  be 0. `history` is the number of (reading, text) pairs in the input
+  history. These are counts only: no message returns what is in the
+  history.
 * `STATUS`: `late_updates_available` is 1 if switching late updates on
   will produce updates: the neural lane is working, or is expected back
   (it is starting, restarting its process, or resting). It is 0 if the host
@@ -583,7 +662,7 @@ the host assigns, which changes whenever the reading changes (`INPUT`,
 `BACKSPACE`, `SET_READING`, `COMMIT`, `CANCEL`, `RECONVERT`, a new romaji
 table). It
 identifies one state of the reading on one connection. Compare revisions
-for equality only. Every `EDIT`, `DECIDE` and `CONVERTING` (6) gets a new
+for equality only. Every `EDIT`, `DECIDE` and `CONVERTING` (7) gets a new
 revision, whether or not the reading changed: a pushed `DISPLAY` is then
 always for the state the latest reply described or a later one.
 
@@ -623,7 +702,7 @@ The host gives a frontend a short time (250 ms by default) to accept an
 update. A frontend that does not read loses the update, not the host's
 attention.
 
-**`DISPLAY` pushed (6).** In a live composition the host also pushes
+**`DISPLAY` pushed (7).** In a live composition the host also pushes
 `DISPLAY` messages (`seq` 0) between keys: when a result of the model
 arrived or a timer of the policy fired and the display changed. They need
 no `CONFIGURE`. The host pushes a display only after the reply to the
@@ -685,7 +764,7 @@ fixes is that an update names the revision it is for, and that the
 consumer decides by it. A result for a reading that has been overtaken is
 not worthless: the text before the point of change may still stand, and
 the display policy ([live-conversion.md](live-conversion.md)) can use it,
-and in a live composition (6) the host hands them to it. Outside live
+and in a live composition (7) the host hands them to it. Outside live
 conversion a later host may keep such results too, or send them under a
 message of their own; a frontend
 that follows the rule above is unaffected either way, because it drops
@@ -780,15 +859,18 @@ A frontend, about the host. There are two reference clients in
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
-`GET_SETTING` of version 5; and of version 6 `EDIT`, `DECIDE`,
-`CONVERTING` and the pushed `DISPLAY` (the user dictionary, the learning
-switches, changing a setting and `LIVE_STATUS` are the command-line tool's
-business and stay with `Client`, and so does `NEURAL_STATUS` of version 3,
-which a frontend does not need). An older host refuses the newer requests
-as unsupported; the connection stays usable, and the frontend falls back to
-what that version can do (without version 4, 変換 with nothing composed
-does nothing; without version 5, the settings are their defaults; without
-version 6, the text stays kana until Space whatever the settings).
+`GET_SETTING` of version 5; of version 6 the suggestions setting and
+`FORGET_SUGGESTION`; and of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
+the pushed `DISPLAY` (the user dictionary, the learning switches, changing
+a setting, the input history as a whole and `LIVE_STATUS` are the
+command-line tool's business and stay with `Client`, and so does
+`NEURAL_STATUS` of version 3, which a frontend does not need). An older
+host refuses the newer requests as unsupported; the connection stays
+usable, and the frontend falls back to what that version can do (without
+version 4, 変換 with nothing composed does nothing; without version 5, the
+settings are their defaults; without version 6, no list of suggestions
+appears; without version 7, the text stays kana until Space whatever the
+settings).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -827,27 +909,32 @@ is the same, every version included; what differs is what the host does:
 * **Requests.** `HELLO`, `STATUS`, `INPUT`, `BACKSPACE`, `SET_READING`,
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
   `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
-  `GET_SETTING` (version 5) for `keys.preset` and `keys.table` only, and
+  `GET_SETTING` (version 5) for `keys.preset`, `keys.table` and
+  `input.method` only, and
   `CONFIGURE` with late updates or secure input. Any other request,
-  including any added in a later version (live conversion's, version 6,
+  including any added in a later version (live conversion's, version 7,
   among them), and `GET_SETTING` for any other name, including a setting
   added later, is answered with `ERROR NotPermitted` and the connection
   stays open. In particular
   nothing reads or changes the user dictionary or the learning, no
-  setting can be changed (`SET_SETTING`), and no romaji table can be set.
+  setting can be changed (`SET_SETTING`), no romaji table can be set, and
+  nothing of suggestions (version 6) is allowed: `CONFIGURE` suggestions,
+  `SUGGESTION_STATUS`, `FORGET_SUGGESTION`, `CLEAR_HISTORY`. A sandboxed
+  connection's compositions never carry suggestions. A `Link` that applies
+  a setting to every connection goes without one refused this way.
   `RECONVERT` is allowed because the text it sends is the application's
   own document, which the user is editing: it is part of typing, and its
   reply tells no more than a conversion of the reading it finds would.
   The key table's settings are readable so that a text service in a
   sandbox treats keys as it does everywhere else.
 * **Learning.** Conversions use the user dictionary and what was learned,
-  as on any connection. Commits teach nothing and renew nothing, a commit
-  after `RECONVERT` included; the left context they leave is the
+  as on any connection. Commits teach nothing, renew nothing and are not
+  recorded in the input history, a commit after `RECONVERT` included; the left context they leave is the
   connection's own, as always. `UNDO_COMMIT` answers `ACK` and has nothing
   to unlearn.
 * **Updates.** Late updates can be switched on, and never come: nothing of
   a sandboxed connection is passed to the neural lane.
-* **No live conversion** (version 6): `LIVE_STATUS`, `EDIT`, `DECIDE` and
+* **No live conversion** (version 7): `LIVE_STATUS`, `EDIT`, `DECIDE` and
   `CONVERTING` are refused, the live settings cannot be read, and nothing
   is pushed. A text service there converts on Space, as with live
   conversion off. Why: [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).

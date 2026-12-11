@@ -44,6 +44,7 @@ pub enum Call {
     Converting(bool),
     /// The text, and the range in it.
     Reconvert(String, u16, u16),
+    ForgetSuggestion(String, String),
 }
 
 /// An `EDIT` as the tests write it.
@@ -252,6 +253,11 @@ impl Engine for Spy {
         Ok(reply)
     }
 
+    fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, EngineError> {
+        let call = Call::ForgetSuggestion(reading.to_string(), text.to_string());
+        self.intercept_2(call, |e| e.forget_suggestion(reading, text))
+    }
+
     fn poll_update(&mut self) -> Option<(u64, Update)> {
         self.polls += 1;
         if self.down {
@@ -340,6 +346,9 @@ pub struct Rig {
     /// How long the host's stand-in for the neural lane takes; `None`: the
     /// host pushes nothing.
     late: Option<Duration>,
+    /// The frontend reaches the host through its endpoint for sandboxed
+    /// processes.
+    sandboxed: bool,
     pub engine: Spy,
     pub machine: Machine,
     /// What the application's document holds in front of the cursor (or
@@ -375,31 +384,25 @@ impl Rig {
         Rig::started(rig)
     }
 
-    /// The same for a sandboxed process (a Store application): the
-    /// machine's connection is the host's sandboxed endpoint, while
-    /// [`Rig::set_setting`] still changes the user's settings as the
-    /// command-line tool does. Not on Windows, where an elevated host (the
-    /// CI runners') does not serve sandboxed processes.
-    #[allow(dead_code)]
+    /// The same with the frontend in a sandbox: it reaches the host through
+    /// the endpoint for sandboxed processes, as the text service does in a
+    /// Store application.
     pub fn sandboxed() -> Rig {
         let mut rig = Rig::without_host();
+        rig.sandboxed = true;
         let mut options = rig.link_options();
         options.endpoint = rig.endpoint.clone().sandboxed();
         rig.engine.inner = HostEngine::new(options);
-        rig.start_host();
-        // The host opens its sandboxed endpoint after the ordinary one.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let out = rig.machine.enter(Policy::Normal, &mut rig.engine);
-            assert_eq!(out, Outcome::default());
-            if rig.machine.engine_available() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "the sandboxed endpoint opens");
-            rig.wait_for_retry();
-        }
-        rig.engine.calls.clear();
-        rig
+        Rig::started(rig)
+    }
+
+    /// The same with a frontend that asked for suggestions.
+    pub fn with_suggestions() -> Rig {
+        let mut rig = Rig::without_host();
+        let mut options = rig.link_options();
+        options.settings = vec![HostEngine::suggestion_setting()];
+        rig.engine.inner = HostEngine::new(options);
+        Rig::started(rig)
     }
 
     fn started(mut rig: Rig) -> Rig {
@@ -433,6 +436,7 @@ impl Rig {
             starts: Arc::new(AtomicUsize::new(0)),
             starter: false,
             late: None,
+            sandboxed: false,
             engine: Spy {
                 inner: HostEngine::new(LinkOptions::new(endpoint)),
                 calls: Vec::new(),
@@ -489,6 +493,16 @@ impl Rig {
         let mut rig = Rig::without_host();
         rig.starter = true;
         rig.engine.inner = HostEngine::new(rig.link_options());
+        Rig::started(rig)
+    }
+
+    /// [`Rig::restarting`] with a frontend that asked for suggestions.
+    pub fn restarting_with_suggestions() -> Rig {
+        let mut rig = Rig::without_host();
+        rig.starter = true;
+        let mut options = rig.link_options();
+        options.settings = vec![HostEngine::suggestion_setting()];
+        rig.engine.inner = HostEngine::new(options);
         Rig::started(rig)
     }
 
@@ -552,15 +566,29 @@ impl Rig {
         // A user dictionary and learning of its own, so that the tests can
         // see what a commit teaches.
         options.user_data.dir = Some(self.dir.join("user"));
-        options.sandboxed_endpoint = self.engine.inner.link().endpoint().is_sandboxed();
         if let Some(delay) = self.late {
             options.late_source = Some(Arc::new(StubLateSource::new(delay)));
         }
+        options.sandboxed_endpoint = self.sandboxed;
         let host = Host::start(options).expect("the host starts");
         assert_eq!(
             host.wait_until_warm(Duration::from_secs(30)),
             EngineState::Ready
         );
+        if self.sandboxed {
+            // That endpoint opens after the ordinary one.
+            let sandboxed = self.endpoint.clone().sandboxed();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while tsubame_ipc::client::Client::connect(
+                &sandboxed,
+                tsubame_ipc::client::ClientOptions::default(),
+            )
+            .is_err()
+            {
+                assert!(Instant::now() < deadline, "the sandboxed endpoint opens");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         self.host = Some(host);
     }
 
@@ -711,7 +739,11 @@ impl Rig {
         let asked = self.machine.would_eat(&event);
         let again = self.machine.would_eat(&event);
         assert_eq!(asked, again, "asking twice gave two answers");
-        let before = (self.machine.preedit(), self.machine.candidates());
+        let before = (
+            self.machine.preedit(),
+            self.machine.candidates(),
+            self.machine.suggestions(),
+        );
         let live_asked = self.engine.live_asked;
         let out = self.machine.key_down(&event, &mut self.engine);
         self.engine.live_asked_on_key += self.engine.live_asked - live_asked;
@@ -719,7 +751,14 @@ impl Rig {
         if !out.eaten {
             assert_eq!(out.commit, None, "a key that was not eaten committed text");
             assert!(!out.changed && !out.mode_changed);
-            assert_eq!(before, (self.machine.preedit(), self.machine.candidates()));
+            assert_eq!(
+                before,
+                (
+                    self.machine.preedit(),
+                    self.machine.candidates(),
+                    self.machine.suggestions()
+                )
+            );
             // What an application does with the keys the tests use.
             match event.key {
                 Key::Char(c) if !event.ctrl && !event.alt => self.document.push(c),
@@ -734,7 +773,11 @@ impl Rig {
         if !out.changed {
             assert_eq!(
                 before,
-                (self.machine.preedit(), self.machine.candidates()),
+                (
+                    self.machine.preedit(),
+                    self.machine.candidates(),
+                    self.machine.suggestions()
+                ),
                 "{event:?}: the display changed without saying so"
             );
         }
@@ -829,6 +872,31 @@ impl Rig {
             assert!(preedit.caret_utf16() <= preedit.text().encode_utf16().count());
         } else {
             assert_eq!(self.machine.phase(), Phase::Idle);
+        }
+        if let Some(list) = self.machine.suggestions() {
+            // Under a composition being typed, never with candidates.
+            assert_eq!(self.machine.phase(), Phase::Composing);
+            assert!(self.machine.candidates().is_none());
+            assert!(!list.items.is_empty() && list.items.len() <= 9);
+            assert_eq!(list.items.len(), list.removable.len());
+            let preedit = self.machine.preedit().unwrap();
+            match list.selected {
+                // The selected suggestion is what the composition shows.
+                Some(selected) => {
+                    assert!(selected < list.items.len());
+                    assert_eq!(preedit.text(), list.items[selected]);
+                    assert_eq!(preedit.caret, None);
+                }
+                // What was typed; a live composition shows it converted
+                // as the host says.
+                None => assert!(
+                    self.machine.is_live()
+                        || preedit
+                            .spans
+                            .iter()
+                            .all(|span| span.style == SpanStyle::Input)
+                ),
+            }
         }
         if let Some(page) = self.machine.candidates() {
             assert_eq!(self.machine.phase(), Phase::Converting);

@@ -10,7 +10,7 @@
 //!
 //! * **Requests: an allow-list** ([`may`]). Typing, converting, committing
 //!   and taking a commit back, reconverting, reading the key table's
-//!   settings, plus the handshake and a reduced status. Everything else is
+//!   settings and the input method, plus the handshake and a reduced status. Everything else is
 //!   refused with `NotPermitted`, the connection staying usable: the user
 //!   dictionary and the learning data can be neither read as lists nor
 //!   changed, learning cannot be switched or cleared, no setting can be
@@ -34,7 +34,7 @@
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::proto::{Request, Setting};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 /// Whether a sandboxed connection may make `request`.
 ///
@@ -53,7 +53,17 @@ use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
 /// `GetSetting` (protocol 5) is allowed for the settings in
 /// [`READABLE_SETTINGS`] only; `SetSetting` never is.
 ///
-/// Live conversion (protocol 6: `LiveStatus`, `Edit`, `Decide`,
+/// Suggestions (protocol 6) are refused, all of them, and a sandboxed
+/// application shows no list while the user types. `Configure(Suggestions)`
+/// would have every composition come back with the input history's and the
+/// user dictionary's entries that begin with what was typed: what the user
+/// wrote in other applications, readable one prefix at a time. A list of
+/// the system dictionary's words alone would tell nothing of the user, but
+/// it would be another list than the one the user knows from every other
+/// application, so there is none. `SuggestionStatus` tells the history's
+/// size; `ForgetSuggestion` and `ClearHistory` change it.
+///
+/// Live conversion (protocol 7: `LiveStatus`, `Edit`, `Decide`,
 /// `Converting`) is refused: a sandboxed text service types as with live
 /// conversion off, converting on Space. Its display policy would run
 /// partly on the host's one live thread, which wakes compositions and
@@ -86,15 +96,15 @@ pub(crate) fn may(request: &Request) -> bool {
     )
 }
 
-/// The user's settings a sandboxed connection may read: the key table's,
-/// which a text service needs to treat keys as it does in every other
-/// application. What they tell is which keys do what for this user. A
-/// setting added later is not readable from a sandbox until it is named
-/// here, with a test. No setting can be changed from a sandbox: a change
-/// holds for every application. Live conversion's settings are not
-/// readable: there is no live conversion in a sandbox, and a sandboxed
-/// text service does not ask.
-pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE];
+/// The user's settings a sandboxed connection may read: the key table's
+/// and the input method (romaji or kana), which a text service needs to
+/// treat keys as it does in every other application. What they tell is
+/// which keys do what for this user. A setting added later is not readable
+/// from a sandbox until it is named here, with a test. No setting can be
+/// changed from a sandbox: a change holds for every application. Live
+/// conversion's settings are not readable: there is no live conversion in
+/// a sandbox, and a sandboxed text service does not ask.
+pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE, INPUT_METHOD];
 
 /// Most sandboxed connections open at once, in addition to the ordinary
 /// ones (which they cannot take the place of).
@@ -226,7 +236,10 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{Edit, FixedPhrase, UserEntry, Want};
-    use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE};
+    use tsubame_ipc::settings::{
+        LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY,
+        SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
+    };
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -347,6 +360,18 @@ mod tests {
                 },
                 false,
             ),
+            // No suggestions in a sandbox: they show the input history.
+            (Request::Configure(Setting::Suggestions(5)), false),
+            (Request::Configure(Setting::Suggestions(0)), false),
+            (
+                Request::ForgetSuggestion {
+                    reading: "つばめ".into(),
+                    text: "燕".into(),
+                },
+                false,
+            ),
+            (Request::SuggestionStatus, false),
+            (Request::ClearHistory, false),
             (Request::LiveStatus, false),
             (Request::Edit(Edit::Insert("a".into())), false),
             (
@@ -389,6 +414,7 @@ mod tests {
                 Setting::LateUpdates(_) => 9,
                 Setting::RomajiTable(_) => 10,
                 Setting::SecureInput(_) => 11,
+                Setting::Suggestions(_) => 25,
             },
             Request::UndoCommit => 12,
             Request::Phrases { .. } => 13,
@@ -403,13 +429,16 @@ mod tests {
             Request::Reconvert { .. } => 22,
             Request::GetSetting { .. } => 23,
             Request::SetSetting { .. } => 24,
-            Request::LiveStatus => 25,
-            Request::Edit(_) => 26,
-            Request::Decide { .. } => 27,
-            Request::Converting { .. } => 28,
+            Request::ForgetSuggestion { .. } => 26,
+            Request::SuggestionStatus => 27,
+            Request::ClearHistory => 28,
+            Request::LiveStatus => 29,
+            Request::Edit(_) => 30,
+            Request::Decide { .. } => 31,
+            Request::Converting { .. } => 32,
         }
     }
-    const KINDS: usize = 29;
+    const KINDS: usize = 33;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
@@ -430,10 +459,23 @@ mod tests {
     /// nothing an application needs, and a sandboxed connection keeps
     /// nothing either way. Nor are live conversion's: there is none in a
     /// sandbox.
+    ///
+    /// The user's romaji table is not readable: the host types with it for
+    /// every connection, sandboxed ones included, and no text service
+    /// needs it.
     const SETTINGS: &[(&str, bool)] = &[
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
+        (INPUT_METHOD, true),
         (PRIVATE, false),
+        (tsubame_ipc::settings::ROMAJI_TABLE, false),
+        // Suggestions are not shown in a sandbox, so nothing there needs
+        // their settings.
+        (SUGGEST_SHOW, false),
+        (SUGGEST_COUNT, false),
+        (SUGGEST_MIN_CHARS, false),
+        (SUGGEST_HISTORY, false),
+        (SUGGEST_DICTIONARY, false),
         (LIVE, false),
         (LIVE_PRESET, false),
         (LIVE_POLICY, false),

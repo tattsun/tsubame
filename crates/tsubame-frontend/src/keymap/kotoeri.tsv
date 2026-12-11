@@ -7,10 +7,10 @@
 # same (see src/keymap/mod.rs).
 #
 # Left out: the lines with Option (a Mac's key; Windows has none) and those
-# whose command tsubame does not have: Tab (PredictAndConvert), F2
-# (ConvertWithoutHistory), Backspace with nothing typed (Revert),
-# Shift+Space with nothing typed (InsertAlternateSpace: the key reaches the
-# application, which types a half-width space), F1 and F3 (ReportBug).
+# whose command tsubame does not have: F2 (ConvertWithoutHistory),
+# Backspace with nothing typed (Revert), Shift+Space with nothing typed
+# (InsertAlternateSpace: the key reaches the application, which types a
+# half-width space), F1 and F3 (ReportBug).
 status	key	command
 Composition	Backspace	Backspace
 Composition	Ctrl ;	DisplayAsHalfWidth
@@ -47,6 +47,7 @@ Composition	OFF	IMEOff
 Composition	ON	IMEOn
 Composition	Right	MoveCursorRight
 Composition	Space	Convert
+Composition	Tab	PredictAndConvert
 Conversion	Backspace	Cancel
 Conversion	Ctrl ;	DisplayAsHalfWidth
 Conversion	Ctrl :	DisplayAsHalfAlphanumeric
@@ -96,6 +97,7 @@ Conversion	Shift Space	ConvertPrev
 Conversion	Shift Tab	ConvertPrev
 Conversion	Shift Up	ConvertPrevPage
 Conversion	Space	ConvertNext
+Conversion	Tab	PredictAndConvert
 Conversion	Up	ConvertPrev
 DirectInput	Ctrl Shift r	Reconvert
 DirectInput	Hankaku/Zenkaku	IMEOn
@@ -109,3 +111,7 @@ Precomposition	Kanji	IMEOff
 Precomposition	OFF	IMEOff
 Precomposition	ON	IMEOn
 Precomposition	Space	InsertSpace
+Prediction	Ctrl Delete	DeleteSelectedCandidate
+Suggestion	Ctrl n	PredictAndConvert
+Suggestion	Down	PredictAndConvert
+Suggestion	Shift Enter	CommitFirstSuggestion

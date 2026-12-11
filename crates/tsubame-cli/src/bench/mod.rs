@@ -14,6 +14,7 @@ pub mod neural;
 pub mod reverse;
 pub mod simmodel;
 pub mod stats;
+pub mod suggest;
 pub mod typing;
 
 use crate::json;
