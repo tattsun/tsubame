@@ -679,9 +679,9 @@ suggestion  = text:string reading:string source:u8
   | 4 | wrong model | the file there is not the pinned model (its SHA-256 differs) |
   | 5 | no runtime | the inference program is missing or was built without a runtime |
   | 6 | no sandbox | the inference process could not give up its rights, and was given nothing to do |
-  | 7 | too slow | the model runs, but too slowly on this machine to be of use |
+  | 7 | too slow | the model runs, but too slowly on this machine to be of use (hosts before December 2026; a host now rests instead, state 9) |
   | 8 | restarting | the inference process ended or hung; another is being started |
-  | 9 | paused | verifications kept running out of time; the lane rests for a while |
+  | 9 | paused | verifications kept running out of time, or the pass at start-up did not fit the time one gets; the lane rests for a few seconds and tries again |
   | 10 | failed | the inference process could not be started, several times in a row |
   | 11 | old processor | the inference program needs instructions this processor lacks |
 
@@ -694,14 +694,17 @@ suggestion  = text:string reading:string source:u8
   processes, 8 it runs at lowered priority, 16 it leaves no core dump
   ([ipc-security.md](ipc-security.md) says what each means per system);
   0 while no process is running. `threads` is the number of threads the
-  model computes with, `worker_pid` the process (0 if none). `starts` and
+  model may compute with (the inference process runs each pass on as many
+  of them as are fast at the moment, down to one), `worker_pid` the
+  process (0 if none). `starts` and
   `faults` count inference processes started and lost; `verified`,
   `changed` (of those, the ones whose result was not the dictionary's
   first candidate), `abandoned` (the reading moved on) and `timeouts`
   count verifications. `budget_millis` is the time one verification may
   take (0: unlimited). The rest are times: of the latest start (in all,
   hashing the model file, loading it), of one pass over a long sentence
-  measured at that start (`warm_micros`), of the latest verification, of
+  measured at that start on the fastest thread count (`warm_micros`), of
+  the latest verification, of
   the longest one, and the longest a verification took to stop after its
   reading had moved on. `model` and `runtime` are printable ASCII: the
   name of the model in the list the host pins, and what the inference

@@ -226,24 +226,20 @@ impl Running {
             loop {
                 let status = call("neural status", client.neural_status())?;
                 match status.state {
-                    NeuralState::Ready => break Some((started.elapsed(), status)),
+                    // Resting from the start: its pass at start-up did not
+                    // fit the time a verification gets. It tries again
+                    // when typed at, which is what the benchmark does.
+                    NeuralState::Ready | NeuralState::Paused => {
+                        break Some((started.elapsed(), status));
+                    }
                     NeuralState::Starting | NeuralState::Restarting
                         if started.elapsed() <= PATIENCE =>
                     {
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     state => {
-                        let hint = if state == NeuralState::TooSlow {
-                            format!(
-                                " (one pass took {} ms; `--budget-ms 0` measures without a \
-                                 time limit)",
-                                status.warm_micros / 1000
-                            )
-                        } else {
-                            String::new()
-                        };
                         return Err(format!(
-                            "the host's neural lane is not running: {}{hint}",
+                            "the host's neural lane is not running: {}",
                             state.describe()
                         ));
                     }
