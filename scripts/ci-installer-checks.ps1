@@ -180,14 +180,16 @@ function Get-RunEntry {
 # pairs of source and target (an empty target deletes); how .NET returns
 # the empty strings differs between versions, so this returns every path
 # named, and the custom actions only ever schedule deletions. MoveFileEx
-# adds to the second value when it exists (as on a serviced Windows).
+# adds to the second value when it exists. On the runner the sources look
+# like `*1\??\C:\...`: the prefix before the NT form goes too.
 function Get-PendingDeletes {
     $paths = @()
     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager')
     if (-not $key) { return @() }
     try {
         foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
-            $paths += @(@($key.GetValue($name)) | Where-Object { $_ } | ForEach-Object { "$_" -replace '^\\\?\?\\', '' })
+            $paths += @(@($key.GetValue($name)) | Where-Object { $_ } |
+                ForEach-Object { "$_" -replace '^(\*\d+)?!?\\\?\?\\', '' })
         }
     } finally {
         $key.Close()
@@ -195,43 +197,10 @@ function Get-PendingDeletes {
     return $paths
 }
 
-# For the log: what Windows has for its next start, both values, how many
-# strings each has and those that name tsubame; and whether a deletion this
-# script schedules itself shows up there (whether they can be read here at
-# all). reg.exe is a second reader.
-function Show-PendingOperations([string]$When) {
-    if (-not ('TsubamePending.Native' -as [type])) {
-        Add-Type -Namespace TsubamePending -Name Native -MemberDefinition `
-            '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string existing, string replacement, int flags);'
-    }
-    $probe = Join-Path $env:RUNNER_TEMP ('pending-probe-' + [Guid]::NewGuid().ToString('N') + '.txt')
-    Set-Content -LiteralPath $probe -Value 'probe'
-    $scheduled = [TsubamePending.Native]::MoveFileEx($probe, $null, 4)
-    $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    Write-Host "$When, Windows' operations for its next start (a deletion scheduled by this script just now: $scheduled, error $code):"
-    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager')
-    try {
-        foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
-            $value = $key.GetValue($name)
-            if ($null -eq $value) { Write-Host "  ${name}: none"; continue }
-            $strings = @($value)
-            $named = @($strings | Where-Object { "$_" -like '*tsubame*' -or "$_" -like '*pending-probe*' })
-            Write-Host "  ${name}: $($key.GetValueKind($name)), $($strings.Count) string(s), $($named.Count) naming tsubame or the probe"
-            foreach ($text in $named) { Write-Host "    $(Get-Plain $text)" }
-        }
-    } finally {
-        $key.Close()
-    }
-    foreach ($line in @(cmd /c "reg query `"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`" 2>&1" | Where-Object { "$_" -match 'Pending' })) {
-        $plain = Get-Plain "$line"
-        Write-Host "  reg.exe: $($plain.Substring(0, [Math]::Min(240, $plain.Length)))"
-    }
-}
-
-# No installed file is among Windows' deletions at its next start. A removal
-# while programs had tsubame loaded (uninstall.ps1, in the steps before)
-# leaves deletions at the files' own names, and the installer takes them
-# back for the files it puts there.
+# No installed file is among Windows' deletions at its next start: a
+# removal that deleted files in use at their own names (rather than setting
+# them aside first, as the installer does) would take the new files with
+# it.
 function Test-KeptAtRestart([string]$When) {
     $pending = @(Get-PendingDeletes)
     $doomed = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue |
@@ -343,7 +312,6 @@ switch ($Step) {
             # 0, not 3010 (success, restart required): nothing asks for a
             # restart.
             Check ($code -eq 0) "the newer build installed over the earlier one silently, asking for no restart (exit code $code)"
-            Show-PendingOperations 'upgraded'
             $now = @(Get-Products)
             $expected = Get-ProductCode $Msi
             Check ($now.Count -eq 1 -and $now[0] -eq $expected) "the earlier product ($($earlier -join ', ')) was replaced by the newer ($($now -join ', '))"
@@ -413,14 +381,16 @@ switch ($Step) {
                 ("$file is readable by AppContainers and no more (0x{0:x})" -f $granted)
         }
 
-        $shell = New-Object -ComObject WScript.Shell
         $links = @(Get-ChildItem -LiteralPath $StartMenu -Filter '*.lnk' -ErrorAction SilentlyContinue)
         Check ($links.Count -eq 3 -and @($links | Where-Object { $_.Name -match '\?' }).Count -eq 0) `
             "three shortcuts in the Start menu, their names intact ($($links.Count))"
         $settings = Join-Path $Dir 'tsubame-settings.exe'
+        # Through the shell's own objects: WScript.Shell cannot open a link
+        # whose name is not in the system's code page (Japanese, here).
+        $folder = (New-Object -ComObject Shell.Application).Namespace($StartMenu)
         $arguments = @($links | ForEach-Object {
-            $link = $shell.CreateShortcut($_.FullName)
-            if ($link.TargetPath -ne $settings) { "wrong target: $($link.TargetPath)" } else { $link.Arguments }
+            $link = $folder.ParseName($_.Name).GetLink
+            if ($link.Path -ne $settings) { "wrong target: $($link.Path)" } else { $link.Arguments }
         } | Sort-Object)
         Check (($arguments -join ',') -eq ',dictionary,word') "they open the settings, the dictionary tool and word registration ($($arguments -join ','))"
         $command = '"' + (Join-Path $Dir 'tsubame-host.exe') + '" serve --dict "' + (Join-Path $Dir 'tsubame.dic') + '" --quiet'
@@ -441,7 +411,7 @@ switch ($Step) {
         Check (-not ($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] })) 'diagnose.ps1 runs without an error'
         foreach ($expected in 'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded',
                 'tsubame-host.exe: the DLLs it needs are here', 'tsubame-infer.exe: the DLLs it needs are here',
-                'no model installed', 'readable by sandboxed applications: yes',
+                'none (fetch-model.ps1 downloads one)', 'readable by sandboxed applications: yes',
                 '64-bit usable in sandboxed applications (immersive support): declared',
                 '32-bit usable in sandboxed applications (immersive support): declared') {
             Check (@($text | Where-Object { $_.Contains($expected) }).Count -gt 0) "diagnose.ps1 says: $expected"
@@ -490,7 +460,6 @@ public static extern IntPtr FreeSid(IntPtr sid);
         foreach ($product in $products) {
             $code = Invoke-Msiexec 'uninstall' @('/x', $product)
             Check ($code -eq 0) "uninstalled silently (exit code $code)"
-            Show-PendingOperations 'uninstalled'
         }
         Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is in Settings > Apps'
         Check (-not (Test-Path -LiteralPath $folder)) 'the folder of the profile left behind is gone'
