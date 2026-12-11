@@ -402,47 +402,36 @@ function Find-SdkTool([string]$Tool) {
     return $found[0].FullName
 }
 
+# The installed experiment package, as an object with InstallLocation,
+# PackageFullName, PackageFamilyName and Version, or $null. Through the
+# Windows Runtime's package manager (which the Appx cmdlets wrap): on the
+# runner, Windows PowerShell 5.1's Get-AppxPackage returned objects without
+# InstallLocation.
 function Get-ExperimentPackage {
-    $found = $null
+    try {
+        [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
+        $manager = New-Object Windows.Management.Deployment.PackageManager
+        $winrt = @($manager.FindPackagesForUser('') | Where-Object { $_.Id.Name -eq $Name }) | Select-Object -First 1
+        if (-not $winrt) { return $null }
+        $version = $winrt.Id.Version
+        return (New-Object PSObject -Property @{
+            InstallLocation = $winrt.InstalledLocation.Path
+            PackageFullName = $winrt.Id.FullName
+            PackageFamilyName = $winrt.Id.FamilyName
+            Version = "$($version.Major).$($version.Minor).$($version.Build).$($version.Revision)"
+        })
+    } catch {
+        Write-Host "PackageManager.FindPackagesForUser failed: $($_.Exception.Message)"
+    }
     try {
         $found = @(Get-AppxPackage -Name $Name -ErrorAction Stop) | Select-Object -First 1
+        if ($found) {
+            Write-Host "Get-AppxPackage gave a $($found.GetType().FullName): $(($found | Get-Member -MemberType Properties | ForEach-Object { $_.Name }) -join ', ')"
+        }
     } catch {
-        Write-Host "Get-AppxPackage -Name failed: $($_.Exception.Message)"
+        Write-Host "Get-AppxPackage failed: $($_.Exception.Message)"
     }
-    if (-not $found) {
-        # Seen on the runner: nothing by name right after installing. All
-        # packages of all users, then this one by its name.
-        try {
-            $found = @(Get-AppxPackage -AllUsers -ErrorAction Stop | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
-        } catch {
-            Write-Host "Get-AppxPackage -AllUsers failed: $($_.Exception.Message)"
-        }
-    }
-    if (-not $found) {
-        # The Windows Runtime's package manager, which the cmdlets wrap.
-        try {
-            [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
-            $manager = New-Object Windows.Management.Deployment.PackageManager
-            $winrt = @($manager.FindPackagesForUser('') | Where-Object { $_.Id.Name -eq $Name }) | Select-Object -First 1
-            if ($winrt) {
-                $version = $winrt.Id.Version
-                $found = New-Object PSObject -Property @{
-                    InstallLocation = $winrt.InstalledLocation.Path
-                    PackageFullName = $winrt.Id.FullName
-                    PackageFamilyName = $winrt.Id.FamilyName
-                    Version = "$($version.Major).$($version.Minor).$($version.Build).$($version.Revision)"
-                }
-                Write-Host 'found through Windows.Management.Deployment.PackageManager'
-            }
-        } catch {
-            Write-Host "PackageManager.FindPackagesForUser failed: $($_.Exception.Message)"
-        }
-    }
-    if (-not $found) {
-        $folder = @(Get-ChildItem -Path "$env:ProgramFiles\WindowsApps" -Directory -Filter "${Name}_*" -ErrorAction SilentlyContinue)
-        Write-Host "no package found by Get-AppxPackage; folders under WindowsApps with its name: $($folder.Count)"
-    }
-    return $found
+    return $null
 }
 
 switch ($Step) {
