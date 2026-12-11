@@ -52,7 +52,7 @@ mod check {
     use std::time::{Duration, Instant};
 
     use tsubame_ipc::client::Client;
-    use tsubame_ipc::settings::{KEYS_PRESET, PRIVATE};
+    use tsubame_ipc::settings::{KEYS_PRESET, LIVE, PRIVATE};
     use tsubame_ipc::transport::Endpoint;
     use tsubame_settings::host::{UserDataHost, connect};
     use tsubame_settings::settings::{Choice, PAGES};
@@ -1252,6 +1252,29 @@ mod check {
                          {on:?}, after two {off:?}"
                     ),
                 );
+            }
+            // Live conversion's switch, on a page not shown yet: the box
+            // is clicked as on the private mode one, and put back.
+            let live = control_by_text(window, "Button", t(T::LiveToggle));
+            match &host {
+                Some(host) if !live.is_null() => {
+                    let on = || host.setting(LIVE).ok().map(|value| value == "on");
+                    let before = on();
+                    let shown = is_checked(live);
+                    toggle(window, live);
+                    let switched = on();
+                    toggle(window, live);
+                    let back = on();
+                    self.check(
+                        "settings/live",
+                        before == Some(shown) && switched == before.map(|on| !on) && back == before,
+                        format!(
+                            "the box shows the host's live conversion ({shown} / {before:?}) and \
+                             switches it: {switched:?} after one click, {back:?} after two"
+                        ),
+                    );
+                }
+                _ => self.check("settings/live", false, "no live conversion box, or no host"),
             }
             let class = wide("ComboBox");
             // SAFETY: a lookup among the window's children.

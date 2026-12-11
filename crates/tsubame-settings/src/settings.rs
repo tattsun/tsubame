@@ -10,12 +10,16 @@
 //! (protocol version 2), the state of the neural lane (3), and the user's
 //! settings of `tsubame_ipc::settings` (`GET_SETTING` and `SET_SETTING`,
 //! 5), which the command line changes too (`tsubame settings`): private
-//! mode and the key preset. A new setting of that list that is a choice is
-//! a [`Choice`] here and its texts; the user's own key table, a table of up
-//! to 32 KB, stays with `tsubame keys`.
+//! mode, the key preset and live conversion's switch, preset and Enter. A
+//! new setting of that list that is a choice is a [`Choice`] here and its
+//! texts; the user's own key table, a table of up to 32 KB, stays with
+//! `tsubame keys`, and a live conversion policy in full (`live.policy`)
+//! with `tsubame live policy`.
 
 use tsubame_ipc::proto::NeuralState;
-use tsubame_ipc::settings::{self as user_settings, KEYS_PRESET, PRIVATE};
+use tsubame_ipc::settings::{
+    self as user_settings, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
+};
 
 use crate::host::{HostError, Neural, Status, UserDataHost};
 use crate::text::T;
@@ -28,6 +32,9 @@ pub enum Toggle {
     /// Private mode (the setting `private`): nothing typed anywhere is
     /// learned or kept until it is switched off or the host restarts.
     PrivateMode,
+    /// Live conversion (the setting `live`): the text converts while it is
+    /// typed.
+    LiveConversion,
 }
 
 /// One of several values: one of the user's settings that is a choice.
@@ -35,6 +42,11 @@ pub enum Toggle {
 pub enum Choice {
     /// The key table the user's own lines are laid over (`keys.preset`).
     KeyPreset,
+    /// How live conversion shows what it converts (`live.preset`).
+    LivePreset,
+    /// What Enter does while part of a live conversion is kana
+    /// (`live.enter`).
+    LiveEnter,
 }
 
 impl Choice {
@@ -42,6 +54,8 @@ impl Choice {
     pub fn name(self) -> &'static str {
         match self {
             Choice::KeyPreset => KEYS_PRESET,
+            Choice::LivePreset => LIVE_PRESET,
+            Choice::LiveEnter => LIVE_ENTER,
         }
     }
 
@@ -115,6 +129,17 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        title: T::PageInput,
+        groups: &[Group {
+            title: T::GroupLive,
+            items: &[
+                Item::Toggle(Toggle::LiveConversion),
+                Item::Choice(Choice::LivePreset),
+                Item::Choice(Choice::LiveEnter),
+            ],
+        }],
+    },
+    Page {
         title: T::PageDictionary,
         groups: &[
             Group {
@@ -181,6 +206,12 @@ pub struct Settings {
     status: Option<Status>,
     private_mode: Option<bool>,
     key_preset: Option<String>,
+    live: Option<bool>,
+    live_preset: Option<String>,
+    live_enter: Option<String>,
+    /// `live.policy`: a policy in full, used instead of the preset while
+    /// it is not empty.
+    live_policy: Option<String>,
     neural: Option<Neural>,
     error: Option<HostError>,
 }
@@ -199,6 +230,12 @@ impl Settings {
         // the defaults, and changes none (they are disabled below).
         self.private_mode = host.setting(PRIVATE).ok().map(|value| value == "on");
         self.key_preset = host.setting(KEYS_PRESET).ok();
+        // A host older than live conversion does not know its settings:
+        // they stay unknown, and disabled.
+        self.live = host.setting(LIVE).ok().map(|value| value == "on");
+        self.live_preset = host.setting(LIVE_PRESET).ok();
+        self.live_enter = host.setting(LIVE_ENTER).ok();
+        self.live_policy = host.setting(LIVE_POLICY).ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -220,6 +257,10 @@ impl Settings {
         self.status = None;
         self.private_mode = None;
         self.key_preset = None;
+        self.live = None;
+        self.live_preset = None;
+        self.live_enter = None;
+        self.live_policy = None;
         self.neural = None;
         self.error = Some(error);
     }
@@ -233,8 +274,8 @@ impl Settings {
     /// Whether an item can be used now.
     pub fn enabled(&self, item: Item) -> bool {
         match item {
-            Item::Toggle(Toggle::PrivateMode) => {
-                self.status.is_some() && self.private_mode.is_some()
+            Item::Toggle(toggle @ (Toggle::PrivateMode | Toggle::LiveConversion)) => {
+                self.status.is_some() && self.toggle(toggle).is_some()
             }
             Item::Choice(choice) => self.status.is_some() && self.choice(choice).is_some(),
             Item::Count(_) | Item::Toggle(Toggle::Learning) | Item::Action(_) => {
@@ -258,6 +299,7 @@ impl Settings {
         match toggle {
             Toggle::Learning => self.status.map(|status| status.learning),
             Toggle::PrivateMode => self.private_mode,
+            Toggle::LiveConversion => self.live,
         }
     }
 
@@ -266,6 +308,8 @@ impl Settings {
     pub fn choice(&self, choice: Choice) -> Option<usize> {
         let value = match choice {
             Choice::KeyPreset => self.key_preset.as_deref()?,
+            Choice::LivePreset => self.live_preset.as_deref()?,
+            Choice::LiveEnter => self.live_enter.as_deref()?,
         };
         choice.values().iter().position(|v| *v == value)
     }
@@ -279,7 +323,16 @@ impl Settings {
         index: usize,
     ) -> Result<(), HostError> {
         let result = match choice.values().get(index) {
-            Some(value) => host.set_setting(choice.name(), value),
+            Some(value) => host.set_setting(choice.name(), value).and_then(|()| {
+                // A policy in full would hide the preset chosen: it goes,
+                // as with `tsubame live preset`.
+                let policy_set = self.live_policy.as_deref().is_some_and(|p| !p.is_empty());
+                if choice == Choice::LivePreset && policy_set {
+                    host.set_setting(LIVE_POLICY, "")
+                } else {
+                    Ok(())
+                }
+            }),
             None => Err(HostError::Refused),
         };
         self.refresh(host);
@@ -305,6 +358,7 @@ impl Settings {
         let result = match toggle {
             Toggle::Learning => host.set_learning(on),
             Toggle::PrivateMode => host.set_setting(PRIVATE, if on { "on" } else { "off" }),
+            Toggle::LiveConversion => host.set_setting(LIVE, if on { "on" } else { "off" }),
         };
         self.refresh(host);
         result
@@ -347,7 +401,10 @@ mod tests {
         for item in [
             Item::Toggle(Toggle::Learning),
             Item::Toggle(Toggle::PrivateMode),
+            Item::Toggle(Toggle::LiveConversion),
             Item::Choice(Choice::KeyPreset),
+            Item::Choice(Choice::LivePreset),
+            Item::Choice(Choice::LiveEnter),
             Item::Action(Action::AddWord),
             Item::Action(Action::OpenDictionary),
             Item::Action(Action::ImportDictionary),

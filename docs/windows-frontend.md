@@ -592,11 +592,18 @@ the DLL shows what it says:
 * **When the setting is read.** Whether live conversion is on is asked
   (`GET_SETTING` of `live`; of `live.enter` too when the settings'
   generation moved) when the focus comes to a place and when a key is
-  released with nothing composed, at most once per composition, so that
-  the key that starts a composition never waits for it. A change takes
-  effect from the composition after that (in practice: after switching
-  back from the terminal the command was typed in). A host from before
-  protocol 7 is asked once per connection.
+  released with nothing composed, at most once per composition and once
+  after Japanese input is switched on, so that the key that starts a
+  composition never waits for it. It is also asked again when the user's
+  keys are ([Key tables](#key-tables)): after a key release, at most once a
+  second, the settings' generation is asked for, and when it moved, live
+  conversion's settings are read again at once if nothing is composed, or
+  at the release that ends the composition. A change made with `tsubame
+  live` or the settings window is then used from the next composition in a
+  program the user goes on typing in, with no focus change; a composition
+  on screen when the change is seen stays as it began. When nothing has
+  changed this costs no request beyond the key table's one. A host from
+  before protocol 7 is asked once per connection.
 * **The keystroke.** A key of a live composition is one request, as an
   ordinary key is; the host runs the policy before it replies. `bench ipc`
   times both ([live-conversion.md](live-conversion.md#with-edits-and-through-the-host)).
@@ -948,7 +955,8 @@ after a key is released and when the focus moves, at most once a second on
 a connection, never on the way of a key press. Each question is one short
 request (`keys.preset`, whose answer carries the generation of all the
 settings); only when the generation changed does it read the table and the
-input method and build the table again. A change made with the
+input method and build the table again, and read live conversion's
+settings again ([Live conversion](#live-conversion)). A change made with the
 command-line tool therefore reaches an application that is being typed in
 within about a second, at a key release, and one that is not when it next
 gets the focus. A host of version 4 or older, and the elevated host, which
@@ -1110,12 +1118,16 @@ program never writes the host's files.
 
 ### The windows
 
-* **Settings**, on three tabs, as Google Japanese Input's properties have
+* **Settings**, on four tabs, as Google Japanese Input's properties have
   tabs. 全般 has the key preset (Microsoft IME, ATOK, Kotoeri or none, the
   setting `keys.preset`; the user's own key table stays with
-  `tsubame keys`) and private mode. Live conversion's settings are not
-  there yet: they are changed with `tsubame live` (or `tsubame settings
-  set`), and the window would need a switch and two choices for them. 辞書と学習 has the user dictionary (how
+  `tsubame keys`) and private mode. 入力 has live conversion: the switch
+  (`live`), when it converts (`live.preset`: steady, eager, calm, and the
+  two baselines held and raw, named as such) and what Enter does with
+  kana left (`live.enter`). Choosing a preset there drops a policy in full
+  (`live.policy`), as `tsubame live preset` does; the policy itself is
+  set with `tsubame live policy`. A program the user types in follows a
+  change from its next composition ([Live conversion](#live-conversion)). 辞書と学習 has the user dictionary (how
   many words; word registration, the dictionary tool, the import) and
   learning (on and off; clearing it, after a confirmation). 言語モデル has
   the language model: the state the host
@@ -1855,7 +1867,8 @@ look at it, both written by the same AI model as the windows.
   the welcome (appears without taking the focus, sets its mark, a second
   start ends without a window); the settings (the language model's state
   is shown, the learning box agrees with the host, the private mode box
-  switches the host's private mode on and off, the key preset list shows
+  switches the host's private mode on and off, so does the live conversion
+  box with the host's `live` on a tab not shown, the key preset list shows
   the host's preset and choosing another changes it, then back; each tab,
   chosen as a click chooses it, shows its own groups and no others; and
   Ctrl+Tab, pressed as keys when the window is in the foreground, moves to
@@ -1980,9 +1993,6 @@ Stated plainly, for whoever reviews this:
   host sees a commit that differs from what it displayed by that `ん` and
   treats it as a correction of the words it held back (it learns from it
   as from any commit).
-* **Live conversion: the setting is read late.** A change made with
-  `tsubame live` reaches a program at its next focus change or after the
-  next composition there, not at once.
 * **Width rules are in the frontend, in front of the romaji table.** The
   host reads a user's table through the same rule so that symbol keys in
   it work, but the rule is fixed (a symbol no rule takes is full-width),

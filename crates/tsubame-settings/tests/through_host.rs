@@ -9,12 +9,12 @@ use tsubame_core::{DictionarySource, MozcSource, UserEntry, build_to_file};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
 use tsubame_ipc::proto::{EngineState, Want};
-use tsubame_ipc::settings::{KEYS_PRESET, PRIVATE};
+use tsubame_ipc::settings::{KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE};
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
 use tsubame_settings::host::{HostError, UserDataHost, connect};
 use tsubame_settings::import::Import;
-use tsubame_settings::settings::{Action, Choice, Count, Settings, Toggle};
+use tsubame_settings::settings::{Action, Choice, Count, Item, Settings, Toggle};
 use tsubame_settings::word::{Registered, WordForm};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -159,6 +159,61 @@ fn the_settings_show_and_change_what_the_host_has() {
     assert!(Settings::confirmation(Action::ClearLearning).is_some());
     settings.run(&host, Action::ClearLearning).unwrap();
     assert_eq!(settings.count(Count::Lessons), Some(0));
+}
+
+/// Live conversion's switch and two of its settings, as `tsubame live on`,
+/// `tsubame live preset` and `tsubame live enter` change them: another
+/// connection sees them, and choosing a preset drops a policy in full that
+/// would hide it.
+#[test]
+fn live_conversion_is_switched_on_and_its_settings_chosen() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let value = |name: &str| typist.setting(name).unwrap().value;
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    let live = Item::Toggle(Toggle::LiveConversion);
+    assert!(settings.enabled(live));
+    // Off unless switched on; the default preset and Enter come first.
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(false));
+    assert_eq!(settings.choice(Choice::LivePreset), Some(0));
+    assert_eq!(Choice::LivePreset.values()[0], "steady");
+    assert_eq!(settings.choice(Choice::LiveEnter), Some(0));
+    assert_eq!(Choice::LiveEnter.values()[0], "shown");
+
+    settings.set(&host, Toggle::LiveConversion, true).unwrap();
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(true));
+    assert_eq!(value(LIVE), "on");
+    assert!(typist.live_status().unwrap().enabled);
+
+    // A policy in full, set on the command line, goes when a preset is
+    // chosen here; the other choices leave it.
+    typist.set_setting(LIVE_POLICY, "calm,pause=500").unwrap();
+    settings.refresh(&host);
+    let twice = Choice::LiveEnter
+        .values()
+        .iter()
+        .position(|v| *v == "twice")
+        .unwrap();
+    settings.choose(&host, Choice::LiveEnter, twice).unwrap();
+    assert_eq!(settings.choice(Choice::LiveEnter), Some(twice));
+    assert_eq!(value(LIVE_ENTER), "twice");
+    assert_eq!(value(LIVE_POLICY), "calm,pause=500");
+    let eager = Choice::LivePreset
+        .values()
+        .iter()
+        .position(|v| *v == "eager")
+        .unwrap();
+    settings.choose(&host, Choice::LivePreset, eager).unwrap();
+    assert_eq!(settings.choice(Choice::LivePreset), Some(eager));
+    assert_eq!(value(LIVE_PRESET), "eager");
+    assert_eq!(value(LIVE_POLICY), "");
+    assert!(typist.live_status().unwrap().policy.starts_with("eager"));
+
+    settings.set(&host, Toggle::LiveConversion, false).unwrap();
+    assert_eq!(value(LIVE), "off");
+    assert!(!typist.live_status().unwrap().enabled);
 }
 
 #[test]

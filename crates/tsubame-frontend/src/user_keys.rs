@@ -47,6 +47,11 @@ pub struct Chosen {
     pub keymap: Arc<Keymap>,
     /// Keys type the kana printed on them (true) or romaji.
     pub kana_input: bool,
+    /// The generation of the user's settings they were read at; 0 from a
+    /// host without settings. Any setting moves it, so this is also how a
+    /// frontend learns that the others may have changed
+    /// ([`Machine::settings_changed`](crate::Machine::settings_changed)).
+    pub generation: u32,
 }
 
 impl Default for Chosen {
@@ -54,6 +59,7 @@ impl Default for Chosen {
         Chosen {
             keymap: Preset::default().keymap(),
             kana_input: false,
+            generation: 0,
         }
     }
 }
@@ -72,7 +78,8 @@ impl UserKeys {
     }
 
     /// Asks the host for the user's keys if it is time, and returns them
-    /// when they differ from the ones made last. Never connects. Asks at
+    /// when the settings changed since the ones made last (any setting:
+    /// the keys may then be the same). Never connects. Asks at
     /// most once in [`ASK_AGAIN_AFTER`] on a connection: one request, with
     /// the link's deadline, when nothing has changed; three when something
     /// has.
@@ -132,6 +139,7 @@ impl UserKeys {
         Some(Chosen {
             keymap,
             kana_input: method.is_some_and(|method| method.value == "kana"),
+            generation: preset.generation,
         })
     }
 }
