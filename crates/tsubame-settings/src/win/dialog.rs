@@ -233,6 +233,22 @@ impl Template {
             out.extend(text.encode_utf16());
             out.push(0);
         };
+        // A title in a template is text only if its first unit is not
+        // 0xFFFF: Windows reads such a title as a resource number, then the
+        // next unit as the size of creation data to skip, and parses what
+        // follows (past the end of the buffer, possibly) as further
+        // controls. A NUL ends a title early, with the same effect. Text
+        // from outside the program (a word selected in another program, an
+        // imported dictionary) goes into a control once it exists
+        // (`set_text`); here, such text is left out (security review of
+        // 2026-12-12).
+        let push_title = |out: &mut Vec<u16>, text: &str| {
+            if text.starts_with('\u{FFFF}') || text.contains('\0') {
+                out.push(0);
+            } else {
+                push_str(out, text);
+            }
+        };
         let dlu_x = |px: i32| (px * 4 / metrics.base_x.max(1)).clamp(-2000, 2000) as i16;
         let dlu_y = |px: i32| (px * 8 / metrics.base_y.max(1)).clamp(-2000, 2000) as i16;
         // DLGTEMPLATEEX
@@ -247,7 +263,7 @@ impl Template {
         }
         out.push(0); // no menu
         out.push(0); // the standard dialog class
-        push_str(&mut out, &self.title);
+        push_title(&mut out, &self.title);
         out.push(metrics.points);
         out.push(400); // weight: normal
         // Italic 0 in the low byte, DEFAULT_CHARSET (1) in the high one.
@@ -280,7 +296,7 @@ impl Template {
                 }
                 Class::Name(name) => push_str(&mut out, name),
             }
-            push_str(&mut out, &control.text);
+            push_title(&mut out, &control.text);
             out.push(0); // no creation data
         }
         if out.len() % 2 == 1 {
@@ -2041,4 +2057,90 @@ fn card_changed(context: &Context<'_>, dialog: HWND, window: HWND) {
 pub unsafe fn notification<'a, T>(lparam: LPARAM) -> &'a mut T {
     // SAFETY: the caller's promise.
     unsafe { &mut *(lparam as *mut T) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads a DLGTEMPLATEEX as Windows documents it and returns each
+    /// control's id and title, or where it went wrong.
+    fn read_template(units: &[u16]) -> Result<Vec<(u32, Vec<u16>)>, String> {
+        let mut at = 0usize;
+        let unit = |at: &mut usize| -> Result<u16, String> {
+            let value = *units.get(*at).ok_or(format!("read past the end at {at}"))?;
+            *at += 1;
+            Ok(value)
+        };
+        let dword = |at: &mut usize| -> Result<u32, String> {
+            Ok(u32::from(unit(at)?) | (u32::from(unit(at)?) << 16))
+        };
+        // A string, or 0xFFFF and a number, or nothing.
+        let sz_or_ord = |at: &mut usize| -> Result<Vec<u16>, String> {
+            let first = unit(at)?;
+            if first == 0xFFFF {
+                return Ok(vec![0xFFFF, unit(at)?]);
+            }
+            let mut text = Vec::new();
+            let mut next = first;
+            while next != 0 {
+                text.push(next);
+                next = unit(at)?;
+            }
+            Ok(text)
+        };
+        assert_eq!((unit(&mut at)?, unit(&mut at)?), (1, 0xFFFF));
+        dword(&mut at)?; // helpID
+        dword(&mut at)?; // exStyle
+        let style = dword(&mut at)?;
+        let count = unit(&mut at)?;
+        at += 4; // x, y, cx, cy
+        sz_or_ord(&mut at)?; // menu
+        sz_or_ord(&mut at)?; // class
+        sz_or_ord(&mut at)?; // title
+        if style & DS_SETFONT as u32 != 0 {
+            at += 3; // points, weight, italic and character set
+            sz_or_ord(&mut at)?;
+        }
+        let mut controls = Vec::new();
+        for _ in 0..count {
+            at = at.next_multiple_of(2);
+            at += 6; // helpID, exStyle, style
+            at += 4; // x, y, cx, cy
+            let id = dword(&mut at)?;
+            sz_or_ord(&mut at)?; // class
+            let title = sz_or_ord(&mut at)?;
+            let extra = unit(&mut at)?;
+            at += usize::from(extra).div_ceil(2);
+            controls.push((id, title));
+        }
+        if at.next_multiple_of(2) != units.len() {
+            return Err(format!("{} units read of {}", at, units.len()));
+        }
+        Ok(controls)
+    }
+
+    #[test]
+    fn text_that_a_template_cannot_hold_is_left_out() {
+        let mut t = Template::new("title", 0, 0);
+        t.add(EDIT, "\u{FFFF}ああ", 101, 0, 0, 0, 10, 10);
+        t.add(STATIC, "x", 102, 0, 0, 0, 10, 10);
+        t.add(EDIT, "\u{FFFF}", 103, 0, 0, 0, 10, 10);
+        t.add(EDIT, "a\0b", 104, 0, 0, 0, 10, 10);
+        t.add(STATIC, "語", 105, 0, 0, 0, 10, 10);
+        let built = t.build(&Metrics::new());
+        let units: Vec<u16> = built
+            .iter()
+            .flat_map(|pair| [*pair as u16, (*pair >> 16) as u16])
+            .collect();
+        let controls = read_template(&units).expect("the template reads as Windows reads it");
+        let ids: Vec<u32> = controls.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [101, 102, 103, 104, 105]);
+        let title = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(controls[0].1, title(""));
+        assert_eq!(controls[1].1, title("x"));
+        assert_eq!(controls[2].1, title(""));
+        assert_eq!(controls[3].1, title(""));
+        assert_eq!(controls[4].1, title("語"));
+    }
 }
