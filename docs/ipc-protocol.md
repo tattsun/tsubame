@@ -307,12 +307,17 @@ What they do:
   `tsubame-ipc`, so that host, frontend and command-line tool check a
   value by the same rules. A name the host does not know is refused with
   `Unsupported`, a value the setting does not take with `InvalidSetting`,
-  and the setting is unchanged. A host that keeps no user data answers
+  and the setting is unchanged. One setting, `private` (private mode), is
+  kept in the host's memory only and is `off` whenever the host starts;
+  while it is `on`, every connection is served as if it had secure input
+  on (below), whatever it set itself, and a connection follows a change
+  made on another one from its next request on. A host that keeps no user data answers
   `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
   with `UserDataUnavailable`; one that is still reading the user's data
   answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
   choices, not the connection's: the text service reads them, the
-  command-line tool changes them (`tsubame settings`, `tsubame keys`).
+  command-line tool and the settings window change them (`tsubame
+  settings`, `tsubame keys`).
   Nothing is pushed when one changes; a frontend reads them again when
   the generation in a reply may have moved (on Windows: when the focus
   moves, and at the first key release on a new connection).
@@ -483,9 +488,10 @@ segment    = reading:string surface:string known:u8
   given up.
 * `USER_DATA_STATUS`: flag bit 0 `available` (the host keeps user data at
   all), bit 1 `learning` (it is switched on), bit 2 `secure_input` (this
-  connection has it on); `entries` is the size of the user dictionary and
-  `lessons` the number of reading-spelling pairs learned. Counts only: no
-  message returns what was learned.
+  connection switched it on itself; private mode does not set it);
+  `entries` is the size of the user dictionary and `lessons` the number
+  of reading-spelling pairs learned. Counts only: no message returns what
+  was learned.
 
 * `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
   not, `value` is the default. `generation` counts the changes to any of

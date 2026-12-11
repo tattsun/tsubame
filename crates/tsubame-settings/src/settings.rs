@@ -6,13 +6,16 @@
 //! window code does not change. Settings take effect when they are changed
 //! (there is no OK button), as in Windows' own settings.
 //!
-//! What exists today is what the engine host offers over its protocol:
-//! learning on and off, clearing what was learned, and the user
-//! dictionary. Settings that live elsewhere (input modes, keys and the
-//! romaji table, which another change is adding for the command line) get
-//! their own kind of [`Item`] and their own store when they arrive.
+//! Everything is the engine host's: learning on and off and clearing it
+//! (protocol version 2), the state of the neural lane (3), and the user's
+//! settings of `tsubame_ipc::settings` (`GET_SETTING` and `SET_SETTING`,
+//! 5), which the command line changes too (`tsubame settings`): private
+//! mode and the key preset. A new setting of that list that is a choice is
+//! a [`Choice`] here and its texts; the user's own key table, a table of up
+//! to 32 KB, stays with `tsubame keys`.
 
 use tsubame_ipc::proto::NeuralState;
+use tsubame_ipc::settings::{self as user_settings, KEYS_PRESET, PRIVATE};
 
 use crate::host::{HostError, Neural, Status, UserDataHost};
 use crate::text::T;
@@ -22,6 +25,30 @@ use crate::text::T;
 pub enum Toggle {
     /// Learning from the user's choices (`SET_LEARNING`).
     Learning,
+    /// Private mode (the setting `private`): nothing typed anywhere is
+    /// learned or kept until it is switched off or the host restarts.
+    PrivateMode,
+}
+
+/// One of several values: one of the user's settings that is a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The key table the user's own lines are laid over (`keys.preset`).
+    KeyPreset,
+}
+
+impl Choice {
+    /// The name of the setting.
+    pub fn name(self) -> &'static str {
+        match self {
+            Choice::KeyPreset => KEYS_PRESET,
+        }
+    }
+
+    /// The values it takes, in the order the window lists them.
+    pub fn values(self) -> &'static [&'static str] {
+        user_settings::spec(self.name()).map_or(&[], |spec| spec.choices())
+    }
 }
 
 /// A button.
@@ -48,6 +75,7 @@ pub enum Count {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Toggle(Toggle),
+    Choice(Choice),
     Action(Action),
     Count(Count),
     /// The state of the neural lane, with how to get the model when it has
@@ -63,39 +91,59 @@ pub struct Group {
 }
 
 /// A page of groups. The window shows tabs only when there is more than
-/// one page.
+/// one page. Pages keep the window short enough for a laptop's display at
+/// a high scale (1920x1080 at 175% leaves about 600 pixels of height at
+/// 96 dpi): all groups on one page came to about 840.
 #[derive(Debug)]
 pub struct Page {
     pub title: T,
     pub groups: &'static [Group],
 }
 
-pub const PAGES: &[Page] = &[Page {
-    title: T::PageGeneral,
-    groups: &[
-        Group {
-            title: T::GroupDictionary,
-            items: &[
-                Item::Count(Count::Entries),
-                Item::Action(Action::AddWord),
-                Item::Action(Action::OpenDictionary),
-                Item::Action(Action::ImportDictionary),
-            ],
-        },
-        Group {
-            title: T::GroupLearning,
-            items: &[
-                Item::Toggle(Toggle::Learning),
-                Item::Count(Count::Lessons),
-                Item::Action(Action::ClearLearning),
-            ],
-        },
-        Group {
+pub const PAGES: &[Page] = &[
+    Page {
+        title: T::PageGeneral,
+        groups: &[
+            Group {
+                title: T::GroupKeys,
+                items: &[Item::Choice(Choice::KeyPreset)],
+            },
+            Group {
+                title: T::GroupPrivateMode,
+                items: &[Item::Toggle(Toggle::PrivateMode)],
+            },
+        ],
+    },
+    Page {
+        title: T::PageDictionary,
+        groups: &[
+            Group {
+                title: T::GroupDictionary,
+                items: &[
+                    Item::Count(Count::Entries),
+                    Item::Action(Action::AddWord),
+                    Item::Action(Action::OpenDictionary),
+                    Item::Action(Action::ImportDictionary),
+                ],
+            },
+            Group {
+                title: T::GroupLearning,
+                items: &[
+                    Item::Toggle(Toggle::Learning),
+                    Item::Count(Count::Lessons),
+                    Item::Action(Action::ClearLearning),
+                ],
+            },
+        ],
+    },
+    Page {
+        title: T::PageNeural,
+        groups: &[Group {
             title: T::GroupNeural,
             items: &[Item::NeuralLane],
-        },
-    ],
-}];
+        }],
+    },
+];
 
 /// How the neural lane is doing, in the terms the settings page uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +179,8 @@ impl LaneSummary {
 #[derive(Debug, Default)]
 pub struct Settings {
     status: Option<Status>,
+    private_mode: Option<bool>,
+    key_preset: Option<String>,
     neural: Option<Neural>,
     error: Option<HostError>,
 }
@@ -145,6 +195,10 @@ impl Settings {
         // The lane is the host's, not the user's: it is shown even by a
         // host that keeps no user data.
         self.neural = host.neural().ok();
+        // The user's settings: a host that keeps no user data answers with
+        // the defaults, and changes none (they are disabled below).
+        self.private_mode = host.setting(PRIVATE).ok().map(|value| value == "on");
+        self.key_preset = host.setting(KEYS_PRESET).ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -161,6 +215,15 @@ impl Settings {
         }
     }
 
+    /// The host could not be reached at all: nothing is known.
+    pub fn unreachable(&mut self, error: HostError) {
+        self.status = None;
+        self.private_mode = None;
+        self.key_preset = None;
+        self.neural = None;
+        self.error = Some(error);
+    }
+
     /// Why the values are not known, if they are not: the window shows
     /// this instead of the settings, and disables them.
     pub fn error(&self) -> Option<HostError> {
@@ -170,7 +233,13 @@ impl Settings {
     /// Whether an item can be used now.
     pub fn enabled(&self, item: Item) -> bool {
         match item {
-            Item::Count(_) | Item::Toggle(_) | Item::Action(_) => self.status.is_some(),
+            Item::Toggle(Toggle::PrivateMode) => {
+                self.status.is_some() && self.private_mode.is_some()
+            }
+            Item::Choice(choice) => self.status.is_some() && self.choice(choice).is_some(),
+            Item::Count(_) | Item::Toggle(Toggle::Learning) | Item::Action(_) => {
+                self.status.is_some()
+            }
             Item::NeuralLane => true,
         }
     }
@@ -186,10 +255,35 @@ impl Settings {
 
     /// The state of a switch; `None` while it is not known.
     pub fn toggle(&self, toggle: Toggle) -> Option<bool> {
-        let status = self.status?;
-        Some(match toggle {
-            Toggle::Learning => status.learning,
-        })
+        match toggle {
+            Toggle::Learning => self.status.map(|status| status.learning),
+            Toggle::PrivateMode => self.private_mode,
+        }
+    }
+
+    /// Which of [`Choice::values`] is chosen; `None` while it is not known,
+    /// or if the host has a value this program does not list.
+    pub fn choice(&self, choice: Choice) -> Option<usize> {
+        let value = match choice {
+            Choice::KeyPreset => self.key_preset.as_deref()?,
+        };
+        choice.values().iter().position(|v| *v == value)
+    }
+
+    /// Chooses one of [`Choice::values`], then reads the values back from
+    /// the host.
+    pub fn choose(
+        &mut self,
+        host: &dyn UserDataHost,
+        choice: Choice,
+        index: usize,
+    ) -> Result<(), HostError> {
+        let result = match choice.values().get(index) {
+            Some(value) => host.set_setting(choice.name(), value),
+            None => Err(HostError::Refused),
+        };
+        self.refresh(host);
+        result
     }
 
     pub fn count(&self, count: Count) -> Option<u32> {
@@ -210,6 +304,7 @@ impl Settings {
     ) -> Result<(), HostError> {
         let result = match toggle {
             Toggle::Learning => host.set_learning(on),
+            Toggle::PrivateMode => host.set_setting(PRIVATE, if on { "on" } else { "off" }),
         };
         self.refresh(host);
         result
@@ -232,5 +327,39 @@ impl Settings {
         };
         self.refresh(host);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_item_is_on_exactly_one_page() {
+        let items: Vec<Item> = PAGES
+            .iter()
+            .flat_map(|page| page.groups)
+            .flat_map(|group| group.items.iter().copied())
+            .collect();
+        for (index, item) in items.iter().enumerate() {
+            assert!(!items[..index].contains(item), "{item:?} twice");
+        }
+        for item in [
+            Item::Toggle(Toggle::Learning),
+            Item::Toggle(Toggle::PrivateMode),
+            Item::Choice(Choice::KeyPreset),
+            Item::Action(Action::AddWord),
+            Item::Action(Action::OpenDictionary),
+            Item::Action(Action::ImportDictionary),
+            Item::Action(Action::ClearLearning),
+            Item::Count(Count::Entries),
+            Item::Count(Count::Lessons),
+            Item::NeuralLane,
+        ] {
+            assert!(items.contains(&item), "{item:?} on no page");
+        }
+        for page in PAGES {
+            assert!(!page.groups.is_empty(), "{:?} is empty", page.title);
+        }
     }
 }

@@ -1487,4 +1487,26 @@ fn a_live_composition_shows_what_the_model_read() {
     assert_eq!(shown.pieces[0].state, PieceState::Draft);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(status(&client).verified, verified);
+
+    // Private mode is secure input for every connection: switched on from
+    // another one (the settings window), it holds for this one as well.
+    client.cancel().unwrap();
+    client.configure(Setting::SecureInput(false)).unwrap();
+    let settings = fixture.client();
+    settings.set_setting("private", "on").unwrap();
+    let before = status(&client);
+    for key in ["n", "e", "k", "o"] {
+        client.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    std::thread::sleep(Duration::from_millis(200));
+    let after = status(&client);
+    assert_eq!(
+        (after.verified, after.abandoned, after.timeouts),
+        (before.verified, before.abandoned, before.timeouts),
+        "the model was asked nothing"
+    );
+    settings.set_setting("private", "off").unwrap();
 }

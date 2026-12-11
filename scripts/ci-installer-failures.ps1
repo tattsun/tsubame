@@ -71,6 +71,8 @@ function Expect-Clean([string]$When) {
     if (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'tsubame-host' -ErrorAction SilentlyContinue) {
         $found += 'the sign-in entry'
     }
+    $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\tsubame'
+    if (Test-Path -LiteralPath $startMenu) { $found += 'the Start menu folder' }
     Expect ($found.Count -eq 0) "nothing of tsubame is on the machine $When $($found -join ', ')"
 }
 

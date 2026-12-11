@@ -10,6 +10,10 @@
 //! A value is checked where it arrives (the host, against [`Spec::check`])
 //! and again where it is used (the frontend, which parses a table with its
 //! own bounds): a user's table is untrusted input to both.
+//!
+//! Most settings are kept on disk. One, [`PRIVATE`], is kept in the host's
+//! memory only ([`Spec::saved`] is false): it is back to its default
+//! whenever the host starts.
 
 use std::fmt;
 
@@ -32,6 +36,10 @@ pub const LIVE_POLICY: &str = "live.policy";
 pub const LIVE_ENTER: &str = "live.enter";
 /// Longest display policy, in bytes.
 pub const MAX_LIVE_POLICY_BYTES: usize = 512;
+/// Name of the setting that switches private mode on (`on`) and off: while
+/// it is on, the host serves every connection as if it were in secure
+/// input, whatever the connection says.
+pub const PRIVATE: &str = "private";
 
 /// What values a setting takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +75,10 @@ pub struct Spec {
     pub default: &'static str,
     /// What it does, in a line.
     pub summary: &'static str,
+    /// Whether the host keeps it on disk. If not, it lives in the host's
+    /// memory only: never read from a file or written to one, and back to
+    /// its default whenever the host starts.
+    pub saved: bool,
 }
 
 /// Every setting.
@@ -76,6 +88,7 @@ pub const ALL: &[Spec] = &[
         kind: Kind::Choice(&["ms-ime", "atok", "kotoeri", "none"]),
         default: "ms-ime",
         summary: "the key table the user's own lines are laid over",
+        saved: true,
     },
     Spec {
         name: KEYS_TABLE,
@@ -85,18 +98,28 @@ pub const ALL: &[Spec] = &[
         },
         default: "",
         summary: "the user's own key bindings, in Google Japanese Input's keymap format",
+        saved: true,
+    },
+    Spec {
+        name: PRIVATE,
+        kind: Kind::Choice(&["off", "on"]),
+        default: "off",
+        summary: "private mode: nothing typed anywhere is learned or kept, until it is switched off or the host restarts",
+        saved: false,
     },
     Spec {
         name: LIVE,
         kind: Kind::Choice(&["off", "on"]),
         default: "off",
         summary: "live conversion: the text converts while it is typed",
+        saved: true,
     },
     Spec {
         name: LIVE_PRESET,
         kind: Kind::Choice(&["steady", "eager", "calm", "held", "raw"]),
         default: "steady",
         summary: "how live conversion shows what it converts (docs/live-conversion.md)",
+        saved: true,
     },
     Spec {
         name: LIVE_POLICY,
@@ -105,12 +128,14 @@ pub const ALL: &[Spec] = &[
         },
         default: "",
         summary: "live conversion's display policy in full, in place of the preset (calm,pause=500)",
+        saved: true,
     },
     Spec {
         name: LIVE_ENTER,
         kind: Kind::Choice(&["shown", "convert", "twice"]),
         default: "shown",
         summary: "Enter while part of a live conversion is kana: commit it as shown, convert and commit, or convert and commit at a second Enter",
+        saved: true,
     },
 ];
 
@@ -216,6 +241,11 @@ mod tests {
             assert_eq!(super::spec(spec.name), Some(spec));
         }
         assert_eq!(super::spec("keys"), None);
+        // A setting kept in memory only is a choice: a table has a file.
+        assert!(
+            ALL.iter()
+                .all(|spec| spec.saved || matches!(spec.kind, Kind::Choice(_)))
+        );
     }
 
     #[test]

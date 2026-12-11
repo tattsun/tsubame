@@ -1218,7 +1218,8 @@ in short:
   older revision is not dropped: it goes to `Live::verified`, which uses
   what still applies. The order's `locked` text and time budget go with the
   request. Verification is on while the lane is ready and the connection is
-  not in secure input; otherwise the policy runs without a model.
+  not in secure input or private mode ([user-data.md](user-data.md#private-mode));
+  otherwise the policy runs without a model.
 * **Adapting.** The host measures the time from each order to its answer
   and the gaps between the keys of a composition, for all connections, and
   gives every new composition the policy adapted to them (`adapt`).
