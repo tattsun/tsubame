@@ -118,7 +118,9 @@ pub enum Counter {
     SettingsWritten,
     /// A key typed a kana (kana input).
     KanaKeys,
-    /// The list of suggestions was shown or moved.
+    /// The list of suggestions was drawn: shown, moved, or repainted with
+    /// other entries. Asking to show what is already on screen, where it
+    /// is, does not count.
     SuggestionsShown,
     /// A suggestion was committed.
     SuggestionsCommitted,
@@ -130,9 +132,17 @@ pub enum Counter {
     /// A live composition went on as an ordinary one (a function key, a
     /// mode switch, the host gone).
     LeftLive,
+    /// A key's edit session left the list of suggestions for the timer to
+    /// draw ([`Timer::ListWait`]).
+    ListsDeferred,
+    /// The timer that draws the list of suggestions went off.
+    ListTimers,
+    /// The list of suggestions was drawn again where it was, at the size it
+    /// had: its window was repainted, not moved.
+    ListsRepainted,
 }
 
-const COUNTERS: usize = Counter::LeftLive as usize + 1;
+const COUNTERS: usize = Counter::ListsRepainted as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -178,6 +188,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "suggestions_forgotten",
     "live_displays",
     "left_live",
+    "lists_deferred",
+    "list_timers",
+    "lists_repainted",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
@@ -195,7 +208,8 @@ pub enum Timer {
     KeyTest,
     /// Handling a consumed key press from start to finish: the request to
     /// the engine host, and, when the application grants the edit at once,
-    /// updating the document and the candidate window.
+    /// updating the document and the candidate window of a conversion. The
+    /// list of suggestions is drawn later ([`Timer::ListTimer`]).
     KeyDown,
     /// One edit session.
     Edit,
@@ -218,9 +232,17 @@ pub enum Timer {
     /// Asking the engine host whether the user's keys changed, after a
     /// key is released or when the focus moves (at most once a second).
     Settings,
+    /// What the timer that draws the list of suggestions does when it goes
+    /// off: when the application grants the read-only edit session at
+    /// once, reading where the composition is and measuring, placing and
+    /// showing the list.
+    ListTimer,
+    /// How late the list of suggestions is drawn: from the first key that
+    /// left it to the timer until it is on screen.
+    ListWait,
 }
 
-const TIMERS: usize = Timer::Settings as usize + 1;
+const TIMERS: usize = Timer::ListWait as usize + 1;
 const TIMER_NAMES: [&str; TIMERS] = [
     "key_test",
     "key_down",
@@ -233,6 +255,8 @@ const TIMER_NAMES: [&str; TIMERS] = [
     "window_measure",
     "window_place",
     "settings",
+    "list_timer",
+    "list_wait",
 ];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket
@@ -420,7 +444,7 @@ pub fn report() -> String {
         // A percentile is reported as the upper bound of the bucket it
         // falls in; for the last bucket, as the largest value seen.
         let max = histogram.max_us.load(Ordering::Relaxed);
-        for (label, per_mille) in [("p50", 500), ("p90", 900), ("p99", 990)] {
+        for (label, per_mille) in [("p50", 500), ("p90", 900), ("p95", 950), ("p99", 990)] {
             let rank = (samples * per_mille).div_ceil(1000).max(1);
             let mut seen = 0;
             let mut bound = max;

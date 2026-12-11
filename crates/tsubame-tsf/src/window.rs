@@ -27,6 +27,15 @@
 //!
 //! The window is kept inside the work area of the monitor the text is on:
 //! below the text if it fits, above it otherwise.
+//!
+//! # The list of suggestions
+//!
+//! The list changes at most keys, so showing it is kept cheap: the text
+//! service draws it from a timer after the key, not during it
+//! (`Core::draw_list`), and the window is only moved or resized when its
+//! place or size changes. While the composition it is under grows from the
+//! same place, the window keeps its width rather than becoming narrower,
+//! so that most keys only repaint it.
 
 use core::ffi::c_void;
 use std::cell::RefCell;
@@ -80,6 +89,8 @@ struct Listing {
     numbered: bool,
     /// A line under the items.
     footer: Option<String>,
+    /// Whether this is the list of suggestions.
+    suggestions: bool,
 }
 
 impl Listing {
@@ -89,6 +100,7 @@ impl Listing {
             selected: Some(page.selected),
             numbered: true,
             footer: Some(format!("{}/{}", page.position, page.total)),
+            suggestions: false,
         }
     }
 
@@ -101,6 +113,7 @@ impl Listing {
             selected: list.selected,
             numbered: list.selected.is_some(),
             footer: removable.then(|| REMOVE_HINT.to_string()),
+            suggestions: true,
         }
     }
 }
@@ -111,6 +124,9 @@ struct Paint {
     /// The rectangle the window was last placed against, as left, top,
     /// right, bottom.
     anchor: Option<[i32; 4]>,
+    /// Where the window was last put, as left, top, width, height; `None`
+    /// once it has been moved anywhere else.
+    placed: Option<[i32; 4]>,
     dpi: u32,
     font: HFONT,
     /// The monitor the measurements were made for.
@@ -196,6 +212,7 @@ impl CandidateWindow {
         let paint = Box::new(RefCell::new(Paint {
             listing: None,
             anchor: None,
+            placed: None,
             dpi: 0,
             font: core::ptr::null_mut(),
             monitor: core::ptr::null_mut(),
@@ -287,6 +304,7 @@ impl CandidateWindow {
                 // Where it is now says nothing about the monitor the text
                 // will be on.
                 paint.monitor = core::ptr::null_mut();
+                paint.placed = None;
             }
         }
     }
@@ -301,24 +319,29 @@ impl CandidateWindow {
     /// Shows the suggestions `list` under `anchor`, the rectangle of the
     /// composition they are for, in screen coordinates.
     pub fn show_suggestions(&self, list: &SuggestionList, anchor: RECT) {
-        self.show_listing(Listing::of_suggestions(list), anchor);
-        trace::count(Counter::SuggestionsShown);
+        if self.show_listing(Listing::of_suggestions(list), anchor) {
+            trace::count(Counter::SuggestionsShown);
+        }
     }
 
-    fn show_listing(&self, page: Listing, anchor: RECT) {
-        let Some(cell) = self.paint() else { return };
-        let Ok(mut paint) = cell.try_borrow_mut() else {
-            return;
+    /// Returns whether the window was drawn: false if it already showed
+    /// this, there.
+    fn show_listing(&self, page: Listing, anchor: RECT) -> bool {
+        let Some(cell) = self.paint() else {
+            return false;
         };
-        // While suggestions are listed the window is placed at every key,
-        // and again when the application has laid the text out. Showing
-        // what is already on screen, where it already is, costs a
+        let Ok(mut paint) = cell.try_borrow_mut() else {
+            return false;
+        };
+        // While suggestions are listed the window is placed after most
+        // keys, and again when the application has laid the text out.
+        // Showing what is already on screen, where it already is, costs a
         // measurement and a move for nothing.
         let corners = [anchor.left, anchor.top, anchor.right, anchor.bottom];
         // SAFETY: the handle is ours.
         let visible = unsafe { IsWindowVisible(self.window) } != 0;
         if visible && paint.anchor == Some(corners) && paint.listing.as_ref() == Some(&page) {
-            return;
+            return false;
         }
         // SAFETY: plain calls on our own window with valid pointers; the
         // device context is released before returning.
@@ -357,6 +380,7 @@ impl CandidateWindow {
                     1,
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 );
+                paint.placed = None;
                 let dpi = match GetDpiForWindow(self.window) {
                     0 => 96,
                     dpi => dpi,
@@ -394,6 +418,23 @@ impl CandidateWindow {
                 .max(sizes.padding * 2 + footer)
                 .max(sizes.row * 3)
                 + border;
+            // A list of suggestions under a composition that grows from the
+            // same place keeps the width it has: entries come and go at
+            // every key, and a window that narrows and widens again has to
+            // be moved each time instead of only repainted.
+            let growing = visible
+                && page.suggestions
+                && paint
+                    .listing
+                    .as_ref()
+                    .is_some_and(|shown| shown.suggestions)
+                && paint
+                    .anchor
+                    .is_some_and(|[left, top, ..]| left == anchor.left && top == anchor.top);
+            let width = match paint.placed {
+                Some([_, _, shown, _]) if growing => width.max(shown),
+                _ => width,
+            };
             let rows = page.items.len() + usize::from(page.footer.is_some());
             let height = sizes.row * rows as i32 + border;
 
@@ -408,10 +449,21 @@ impl CandidateWindow {
                 .left
                 .clamp(work.left, (work.right - width).max(work.left));
 
+            // Already there, at that size: only the contents change. (The
+            // candidate window of a conversion is placed every time, as it
+            // always was.)
+            let place = [x, y, width, height];
+            let repaint = visible && page.suggestions && paint.placed == Some(place);
             paint.listing = Some(page);
             paint.anchor = Some(corners);
+            paint.placed = Some(place);
             drop(paint);
             trace::time(Timer::WindowMeasure, measuring.elapsed());
+            if repaint {
+                InvalidateRect(self.window, core::ptr::null(), 1);
+                trace::count(Counter::ListsRepainted);
+                return true;
+            }
             let placing = Instant::now();
             SetWindowPos(
                 self.window,
@@ -425,6 +477,7 @@ impl CandidateWindow {
             InvalidateRect(self.window, core::ptr::null(), 1);
             trace::time(Timer::WindowPlace, placing.elapsed());
         }
+        true
     }
 }
 

@@ -1,9 +1,18 @@
 name: Windows frontend
 
+# Started by hand with `-f compare=<ref>` (gh workflow run windows.yml --ref
+# <branch> -f compare=main), it also builds the text service of <ref> and
+# times keys through both versions, alternately on this runner (docs/ci.md).
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      compare:
+        description: "A ref (such as main) whose text service to time keys against, alternately with this one; empty for none"
+        type: string
+        default: ""
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -107,6 +116,23 @@ jobs:
             -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
+      # On demand: the text service of the version keys are timed against
+      # (`compare`, see "Time keys" below), from that version's own source,
+      # lock file, toolchain and build settings. Built here, before the
+      # Visual C++ runtime is taken away, in a target directory of its own.
+      - name: "Build (x64: the text service of the version to compare with)"
+        if: ${{ inputs.compare != '' }}
+        env:
+          COMPARE: ${{ inputs.compare }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$COMPARE"
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          git worktree add --detach "$temp/compare" FETCH_HEAD
+          echo "the version to compare with: $(git -C "$temp/compare" rev-parse HEAD) ($COMPARE)"
+          (cd "$temp/compare" && cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p tsubame-tsf --lib --target-dir "$temp/compare-target")
+          cp "$temp/compare-target/x86_64-pc-windows-msvc/release/tsubame_tsf.dll" "$temp/compare.dll"
       # The inference program: the only C++ in the package (llama.cpp, from
       # pinned source that is checked against its SHA-256 before it is
       # built; see scripts/fetch-llama.sh). It is linked with the static C
@@ -440,18 +466,74 @@ jobs:
             echo '### Time spent in the text service per key (shared CI runner, expect noise)'
             echo 'Measured inside the DLL while the probe typed. `key_down` is a consumed key from start to finish:'
             echo 'the request to the engine host and, when the application grants the edit at once, updating the'
-            echo 'document and the candidate window. Percentiles are upper bounds of histogram buckets.'
+            echo 'document and the candidate window of a conversion. The list of suggestions is drawn after the key,'
+            echo 'by a timer (`list_timer`; `list_wait` is how long after the key). Percentiles are upper bounds of'
+            echo 'histogram buckets.'
             for arch in medium appcontainer low x64 x86; do
               if [ -f "evidence/probe-$arch.txt" ]; then
                 echo
                 echo "$arch run:"
                 echo '```'
-                grep -E '^\s+(time\.|count\.(keys|keys_eaten|keys_before_policy|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics|mode_switches|mode_clicks|ticks|updates_applied|commits_undone|resizes|retractions|retractions_failed)=|link=|engine=|indicator=|host_stalls=)' \
+                grep -E '^\s+(time\.|count\.(keys|keys_eaten|keys_before_policy|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics|mode_switches|mode_clicks|ticks|updates_applied|commits_undone|resizes|retractions|retractions_failed|suggestions_shown|lists_deferred|list_timers|lists_repainted)=|link=|engine=|indicator=|host_stalls=)' \
                   "evidence/probe-$arch.txt" | sed 's/^ *//' || true
                 echo '```'
               fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
+      # On demand (`compare`): the probe times keys through the text service
+      # of the version to compare with (`base`) and through this one
+      # (`this`), in the order base, this, this, base, three times, each run
+      # a process of its own at medium integrity (docs/ci.md says what the
+      # numbers can and cannot show). The installed DLL is swapped between
+      # runs by renaming (Windows lets a DLL that is loaded somewhere be
+      # renamed, not overwritten); this version's own file, with the access
+      # the installer gave it, is renamed back at the end.
+      - name: Time keys through both versions of the text service, alternately
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare != '' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          $dll = "$dir\x64\tsubame_tsf.dll"
+          $kept = "$dir\x64\tsubame_tsf.dll.this"
+          $work = "$PWD\evidence\keys"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $current = 'this'
+          $n = 0
+          $failed = 0
+          foreach ($round in 1..3) {
+            foreach ($label in 'base', 'this', 'this', 'base') {
+              $n++
+              if ($label -ne $current) {
+                if ($current -eq 'this') {
+                  Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.this'
+                  Copy-Item -LiteralPath "$env:RUNNER_TEMP\compare.dll" -Destination $dll
+                } else {
+                  Rename-Item -LiteralPath $dll -NewName "tsubame_tsf.dll.$n.old"
+                  Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
+                }
+                $current = $label
+              }
+              $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
+              & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label |
+                Out-File -Encoding utf8 -FilePath $out
+              if ($LASTEXITCODE) { Write-Host "run $n ($label) failed"; $failed++ }
+              Select-String -LiteralPath $out -Pattern '^timing: (setup|summary)|^probe: FAILED' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
+            }
+          }
+          if ($current -ne 'this') {
+            Rename-Item -LiteralPath $dll -NewName 'tsubame_tsf.dll.last.old'
+            Rename-Item -LiteralPath $kept -NewName 'tsubame_tsf.dll'
+          }
+          Get-ChildItem -LiteralPath "$dir\x64" -Filter '*.old' | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+          }
+          Get-ChildItem -LiteralPath "$dir\x64" | Format-Table Name, Length, LastWriteTime
+          if ($failed) { exit 1 }
+      - name: Key timing, both versions
+        if: ${{ !cancelled() && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
+        run: |
+          python -I scripts/key-timing.py evidence/keys/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics script
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
