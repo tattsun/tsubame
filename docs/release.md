@@ -16,7 +16,10 @@ gh workflow run release.yml --ref <tag> -f attest=true     # with attestations
 
 1. **`windows.yml`, whole**, on the same commit: build, the import check,
    the fresh-machine installation, typing through it, the installer's own
-   tests, uninstalling. What is released is what passed.
+   tests, uninstalling. What is released is what passed, except the
+   installer's custom actions DLL: the release job builds it again from
+   the same commit and source (and checks its imports), and the installer
+   built around it is not installed again before it is released.
 2. **The release job** takes the package that job built and tested:
    - builds the installer's custom actions;
    - fetches the model from the address in `models.lock` (an immutable
@@ -49,15 +52,23 @@ noise for a trial run.
 **Caches.** A release restores none. `windows.yml` restores four on its
 own runs: the llama.cpp source archive (checked against its SHA-256 again
 after restoring), the llama.cpp build (not checked again: compiled
-objects), the dictionary data (checked file by file again), and the model
-(used by tests only). A tag's run could read those from `main`, where any
-step of any workflow run on `main` can write a cache entry (a pull request
-cannot: GitHub scopes caches to the ref and the default branch). Decided
+objects), the dictionary data (checked file by file again, except the
+extracted KNB corpus, trusted by a marker of its archive; it is measured
+against, never built in), and the model (used by tests only). A tag's run
+could read those from `main`, where any step of any workflow run on `main`
+can write a cache entry (a pull request cannot: GitHub scopes caches to the
+ref and the default branch). So nothing that runs on `main` may run code
+from a pull request: the MSIX experiment, which runs another run's package
+elevated, takes only runs of this repository's own code (the second
+security review found it would take a fork's pull request whose branch was
+named `main`). Decided
 (2026-12-12): releases are built without caches. `release.yml` runs
 `windows.yml` with `without-caches: true`, and each of its cache steps is
 skipped then, so everything is fetched, checked and built in the run
-itself; `scripts/check-workflows.py` fails CI if a cache step of
-`windows.yml` does not have that condition.
+itself; `scripts/check-workflows.py` fails CI if a step of `windows.yml`
+that restores or saves a cache (`actions/cache` and its sub-actions, the
+known caching actions, or a `cache:` input) does not have exactly that
+condition, or if a job of `release.yml` itself has such a step.
 
 **Third-party actions** in the workflow, each pinned by commit:
 `actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
@@ -68,10 +79,15 @@ itself; `scripts/check-workflows.py` fails CI if a cache step of
 
 ```
 sha256sum -c SHA256SUMS
-gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame
+gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame \
+  --signer-workflow tattsun/tsubame/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
 ```
 
-The second shows which workflow run, on which commit, built the file.
+The second shows which workflow run, on which commit, built the file. With
+`--repo` alone it would accept any workflow of the repository, and a run
+started by hand from any branch with `attest=true`: the two other options
+hold it to the release workflow run for the version's tag.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 
@@ -102,8 +118,10 @@ Japan; individuals only in the United States or Canada). The validated
 name is the publisher Windows shows, and the installer's publisher in
 Settings > Apps must be the same: it reaches the build from the
 repository variable `PUBLISHER_NAME` (the name is not written in the
-repository), and with signing on the workflow refuses to finish if a
-signature is not by that name.
+repository, but the two steps that use it print it at the top of their
+logs, which are public: once the variable is set, the name is public, as
+it will be in every signed file), and with signing on the workflow refuses
+to finish if a signature is not by that name.
 
 **What the owner does, in order.** Names of the Azure portal as in
 Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)

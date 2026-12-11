@@ -1495,12 +1495,19 @@ package, so on the files a tester gets):
   import tables (ordinary and delay-loaded) of every `.dll` and `.exe` in
   the package, the ARM64 DLL included, and fails if one names a DLL that is
   not on an explicit list of DLLs of Windows itself. The list is exact
-  names, ten of them today, and has nothing for networking on it: a
+  names, fifteen of them today, and has nothing for networking on it: a
   program in the package that starts importing `ws2_32.dll` fails the
   same check. Since the security review of 2026-12-12 it also fails a
   file that contains the name of a networking DLL or of Windows' HTTP
   objects, or the class id of WinHTTP's or BITS's, anywhere in its bytes
-  (loading one by name at run time needs no import). The neural job of the *CI* workflow runs the same script on
+  (loading one by name at run time needs no import); since the second
+  review, also the names of more such DLLs, of COM objects and Windows
+  Runtime classes that open an address, of programs that download, class
+  ids written as text, the functions of listed DLLs that reach another
+  machine (`RegConnectRegistryW`, `CoCreateInstanceEx`, `CoGetObject`,
+  `ShellExecuteW` …), and a program under another name (`.cpl`, none).
+  Still a tripwire: a name put together at run time, or a path to a share
+  on another machine given to an ordinary file function, passes it. The neural job of the *CI* workflow runs the same script on
   the Windows program that contains llama.cpp, for the runtime DLLs only.
 * *The check can fail.* A control DLL built the way the first package was
   (dynamic runtime) is rejected by the script in every run.

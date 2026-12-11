@@ -3,9 +3,10 @@
 
     check-pe-imports.py [--forbid-only] [--self-test] <file or directory>...
 
-Reads the import tables (ordinary and delay-loaded) of every `.dll` and
-`.exe` given, or found under a directory given, and compares the names of
-the DLLs they ask for with the list below. Run by CI on the staged Windows
+Reads the import tables (ordinary and delay-loaded) of every file given, or
+found under a directory given that is named `.dll` or `.exe` or starts as a
+Windows program does (`MZ`), and compares the names of the DLLs they ask
+for with the list below. Run by CI on the staged Windows
 package, so that what is checked is what a tester installs.
 
 Why: a build machine has the Visual C++ runtime DLLs (VCRUNTIME140.dll and
@@ -18,9 +19,11 @@ programs that are not in the package and may use more of Windows than the
 list allows.
 
 Without it, the check also looks through each file's bytes for the names
-in NETWORK_NAMES (Windows' networking DLLs, its HTTP COM objects and the
-Windows Runtime's network namespaces), as text of either width and any
-case, and for the class ids in NETWORK_CLASSES: a program can load a DLL by
+in NETWORK_NAMES (Windows' networking DLLs, its HTTP and XML COM objects,
+the Windows Runtime's network namespaces, and programs that download), as
+text of either width and any case; for the class ids in NETWORK_CLASSES, in
+memory or as text; and for the functions in NETWORK_FUNCTIONS, functions
+of DLLs on the list that reach other machines: a program can load a DLL by
 name at run time (LoadLibrary, GetProcAddress) or create a COM object
 through ole32 without importing anything, and the import tables alone
 would not show it. It is a tripwire, not a proof: a name put together at
@@ -101,8 +104,44 @@ NETWORK_NAMES = (
     "iphlpapi",
     "webio",
     "xmlhttp",
-    "windows.web.http",
+    "windows.web.",
     "windows.networking",
+    # Added by the second security review: more DLLs that talk to other
+    # machines (or load what does), by name at run time.
+    "httpapi",
+    "websocket",
+    "netapi32",
+    "mpr.dll",
+    "rasapi32",
+    "cryptnet",
+    "rpcrt4",
+    "davclnt",
+    "wsdapi",
+    "wlanapi",
+    "bluetoothapis",
+    "fwpuclnt",
+    "mshtml",
+    "ieframe",
+    "shdocvw",
+    "url.dll",
+    # COM objects that fetch from an address, by ProgID; msxml covers
+    # Msxml2.DOMDocument and friends, xmldom Microsoft.XMLDOM.
+    "msxml",
+    "xmldom",
+    "cdo.message",
+    "internetexplorer.application",
+    "shell.application",
+    # Windows Runtime classes that open an address.
+    "windows.system.launcher",
+    "windows.system.remotesystems",
+    "windows.data.xml.dom",
+    "windows.storage.storagefile",
+    # Programs that download, started by name.
+    "curl.exe",
+    "wget.exe",
+    "bitsadmin",
+    "certutil",
+    "mshta",
 )
 
 # COM classes that send HTTP requests or download files, by class id: a
@@ -112,9 +151,31 @@ NETWORK_NAMES = (
 NETWORK_CLASSES = {
     # WinHttp.WinHttpRequest.5.1 (httprequestid.h)
     "WinHttpRequest": "2087c2f4-2cef-4953-a8ab-66779b670495",
-    # The Background Intelligent Transfer Service (bits.h)
+    # The Background Intelligent Transfer Service (bits.h, bits1_5.h)
     "BackgroundCopyManager": "4991d34b-80a1-4291-83b6-3328366b9097",
+    "BackgroundCopyManager1_5": "f087771f-d74f-4c1a-bb8a-e16aca9124ea",
+    # MSXML 6 (msxml6.h): XMLHTTP60, ServerXMLHTTP60, DOMDocument60
+    "XMLHTTP60": "88d96a0a-f192-11d4-a65f-0040963251e5",
+    "ServerXMLHTTP60": "88d96a0b-f192-11d4-a65f-0040963251e5",
+    "DOMDocument60": "88d96a05-f192-11d4-a65f-0040963251e5",
+    # InternetExplorer.Application (exdisp.h)
+    "InternetExplorer": "0002df01-0000-0000-c000-000000000046",
 }
+
+# Functions of DLLs on the list that reach another machine, or create a
+# COM object there or from an address: whether imported or named for
+# GetProcAddress, the name is in the file as ASCII. Matched whole and with
+# case, as Windows matches them (CoGetObject, not CoGetObjectContext).
+NETWORK_FUNCTIONS = re.compile(
+    rb"(?<![A-Za-z0-9_])("
+    rb"RegConnectRegistry(?:Ex)?[AW]"  # another machine's registry
+    rb"|CoCreateInstanceEx"  # a COM object on another machine
+    rb"|CoGetObject|MkParseDisplayName(?:Ex)?|BindMoniker"  # a moniker: script:https://..., \\host\...
+    rb"|CoGetInstanceFrom(?:File|IStorage)"
+    rb"|OpenSCManager[AW]"  # another machine's services
+    rb"|ShellExecute(?:Ex)?[AW]"  # opens an address in whatever handles it
+    rb")(?![A-Za-z0-9_])"
+)
 
 # Network names (of NETWORK_NAMES or NETWORK_CLASSES) that only the files
 # named with them may contain. Empty: the updater (docs/updater.md), when
@@ -208,8 +269,9 @@ def imports(data):
 
 
 def network_names(data):
-    """The names of NETWORK_NAMES that occur in `data`, in ASCII or UTF-16,
-    and of NETWORK_CLASSES whose class id does, as a GUID in memory."""
+    """The names of NETWORK_NAMES that occur in `data`, in ASCII or UTF-16;
+    of NETWORK_CLASSES whose class id does, as a GUID in memory or as text
+    of either width; and the functions of NETWORK_FUNCTIONS named in it."""
     # bytes.lower() changes A-Z only, which is also right for the low byte
     # of a UTF-16 code unit.
     lowered = data.lower()
@@ -222,7 +284,10 @@ def network_names(data):
         name
         for name, clsid in NETWORK_CLASSES.items()
         if uuid.UUID(clsid).bytes_le in data
+        or clsid.encode("ascii") in lowered
+        or clsid.encode("utf-16-le") in lowered
     ]
+    names += sorted({match.decode("ascii") for match in NETWORK_FUNCTIONS.findall(data)})
     return sorted(names)
 
 
@@ -230,16 +295,58 @@ def self_test():
     assert network_names(b"MZ\0kernel32.dll\0LoadLibraryA\0") == []
     assert network_names(b"\0WS2_32.dll\0") == ["ws2_32"]
     assert network_names("x\0WinHttp.dll\0".encode("utf-16-le")) == ["winhttp"]
-    assert network_names("MSXML2.XMLHTTP".encode("utf-16-le")) == ["xmlhttp"]
+    assert network_names("MSXML2.XMLHTTP".encode("utf-16-le")) == ["msxml", "xmlhttp"]
     assert network_names(b"w\0s\0") == []
     http = "Windows.Web.Http.HttpClient".encode("utf-16-le")
-    assert network_names(http) == ["windows.web.http"]
+    assert network_names(http) == ["windows.web."]
     # CLSID_WinHttpRequest as the compiler lays it out: Data1 to Data3
     # little-endian, Data4 as it is written.
     clsid = bytes.fromhex("f4c28720ef2c5349a8ab66779b670495")
     assert network_names(b"\x10" + clsid + b"\0") == ["WinHttpRequest"]
     assert network_names(bytes.fromhex("2087c2f42cef4953a8ab66779b670495")) == []
-    print("self-test: the network names are found in both widths, and the class ids")
+    # Found by the second security review: each passed before.
+    missed = {
+        b"\0shell32.dll\0ShellExecuteW\0": ["ShellExecuteW"],
+        "httpapi.dll".encode("utf-16-le"): ["httpapi"],
+        b"\0MPR.DLL\0": ["mpr.dll"],
+        "Msxml2.DOMDocument.6.0".encode("utf-16-le"): ["msxml"],
+        b"Microsoft.XMLDOM": ["xmldom"],
+        b"CDO.Message": ["cdo.message"],
+        "Windows.Web.Syndication.SyndicationClient".encode("utf-16-le"): ["windows.web."],
+        "Windows.System.Launcher".encode("utf-16-le"): ["windows.system.launcher"],
+        b"{2087C2F4-2CEF-4953-A8AB-66779B670495}": ["WinHttpRequest"],
+        "{88d96a0a-f192-11d4-a65f-0040963251e5}".encode("utf-16-le"): ["XMLHTTP60"],
+        bytes.fromhex("0a6ad98892f1d411a65f0040963251e5"): ["XMLHTTP60"],
+        b"\0RegConnectRegistryW\0": ["RegConnectRegistryW"],
+        b"\x12\0CoCreateInstanceEx\0": ["CoCreateInstanceEx"],
+        b"CoGetObject\0": ["CoGetObject"],
+        b"curl.exe -o": ["curl.exe"],
+    }
+    for data, expected in missed.items():
+        assert network_names(data) == expected, (data, network_names(data))
+    # A program under another name is still looked at.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        for name, content in (("a.cpl", b"MZ\0\0"), ("b", b"MZ"), ("c.txt", b"text"), ("d.dll", b"")):
+            with open(os.path.join(directory, name), "wb") as file:
+                file.write(content)
+        found = sorted(os.path.basename(path) for path in find([directory]))
+        assert found == ["a.cpl", "b", "d.dll"], found
+    # Whole names only: neither of these is a function of the list.
+    assert network_names(b"\0CoGetObjectContext\0CoCreateInstance\0") == []
+    assert network_names(b"improve") == []
+    print("self-test: the network names are found in both widths, and the class ids and functions")
+
+
+def starts_as_program(path):
+    """Whether the file starts as a Windows program does, whatever its name
+    (a DLL can be loaded under any name: .cpl, .ocx, none)."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(2) == b"MZ"
+    except OSError:
+        return True  # reported when it is read
 
 
 def find(paths):
@@ -247,8 +354,9 @@ def find(paths):
         if os.path.isdir(path):
             for directory, _, files in sorted(os.walk(path)):
                 for name in sorted(files):
-                    if name.lower().endswith((".dll", ".exe")):
-                        yield os.path.join(directory, name)
+                    full = os.path.join(directory, name)
+                    if name.lower().endswith((".dll", ".exe")) or starts_as_program(full):
+                        yield full
         else:
             yield path
 
@@ -301,7 +409,8 @@ def main(arguments):
                     continue
                 print(
                     f"  error: contains the name {name!r}: networking, which no program "
-                    "of tsubame may use (see NETWORK_NAMES in scripts/check-pe-imports.py)"
+                    "of tsubame may use (see NETWORK_NAMES, NETWORK_CLASSES and "
+                    "NETWORK_FUNCTIONS in scripts/check-pe-imports.py)"
                 )
                 failed += 1
     if checked == 0:
