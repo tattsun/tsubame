@@ -189,6 +189,10 @@ bench accuracy: top-1 accuracy and character error rate, with 95% intervals
                           it the benchmark has no clock and offers none
         --user-dict <FILE>  Convert with this user dictionary (the format
                           `userdict import` reads), dictionary lane only
+        --window          Ask the way the candidate window does: through an
+                          engine host (--host), the reading's phrases, then
+                          the first page of each phrase's list in turn, with
+                          the other phrases as shown
         --neural          Verify every draft with the model and report what is left
         --model-alone     With --neural: the model's own conversion, no dictionary
         --oracle          Verify with a stand-in model that prefers the accepted
@@ -849,6 +853,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         flag("oracle"),
         flag("model-alone"),
         value("user-dict", None),
+        flag("window"),
     ];
     spec.extend(neural::OPTIONS);
     spec.extend(HOSTED);
@@ -888,7 +893,7 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             Some(std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?)
         }
     };
-    let (_, dict) = open_dict(&args)?;
+    let (dict_path, dict) = open_dict(&args)?;
     let summary = args.flag("summary");
     let options = bench::accuracy::Options {
         n_best: args.number("count", 10)?,
@@ -897,7 +902,19 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         classify: !summary || args.flag("failures") || args.get("dump").is_some(),
     };
     let through_host = args.flag("through-host");
-    let config = if through_host {
+    let window = args.flag("window");
+    if window
+        && (through_host
+            || args.flag("neural")
+            || args.flag("oracle")
+            || args.flag("model-alone")
+            || args.flag("failures"))
+    {
+        return Err(
+            "`--window` goes with the dictionary lane only, and without `--failures`".to_string(),
+        );
+    }
+    let config = if through_host || window {
         if args.flag("neural") || args.flag("oracle") || args.flag("failures") {
             return Err(
                 "`--through-host` goes with neither `--neural`, `--oracle` nor `--failures`"
@@ -909,7 +926,38 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
         neural::Config::from_args(&args)?
     };
     let mut failures = String::new();
-    let report = if through_host {
+    let report = if window {
+        let host = bench::ipc::find_host(args.get("host"))?;
+        let (report, run) = bench::ipc::window(
+            &dict_path,
+            &host,
+            user_dict,
+            args.get("now"),
+            &items,
+            options,
+        )?;
+        match user_dict {
+            None => println!(
+                "tsubame accuracy benchmark: {data}, as the candidate window asks, \
+                 through the engine host"
+            ),
+            Some(path) => println!(
+                "tsubame accuracy benchmark: {data}, as the candidate window asks, \
+                 through the engine host, user dictionary {path} ({} {})",
+                run.entries,
+                if run.entries == 1 { "entry" } else { "entries" }
+            ),
+        }
+        println!(
+            "(the first page of a phrase's list; {} of {} readings were converted into \
+             more than one phrase, {} found in the list of a phrase after the first)",
+            run.cut,
+            items.len(),
+            run.later
+        );
+        print!("{}", report.render(&items, !summary));
+        report
+    } else if through_host {
         // No time limit unless one is asked for: the result must not depend
         // on how fast this machine is.
         let mut launch = hosted_launch(&args, Some(0))?;
