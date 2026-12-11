@@ -508,6 +508,86 @@ fn reports_usage_errors() {
 }
 
 #[test]
+fn asks_through_the_engine_host_as_the_candidate_window_does() {
+    // Another package's binary, as for `bench ipc` below.
+    let host = Path::new(env!("CARGO_BIN_EXE_tsubame"))
+        .with_file_name(format!("tsubame-host{}", std::env::consts::EXE_SUFFIX));
+    if !host.is_file() {
+        eprintln!("SKIPPED: tsubame-host is not built (run the tests of the whole workspace)");
+        return;
+    }
+    let ws = Workspace::new("window");
+    let user = ws.dir.join("user.tsv").to_string_lossy().into_owned();
+    std::fs::write(&user, "# made up\nさかな\t肴\t名詞\t\n").unwrap();
+    let items = ws.dir.join("window.json").to_string_lossy().into_owned();
+    std::fs::write(
+        &items,
+        r#"[
+          {"index": "1", "context_text": "", "input": "サカナヲ", "expected_output": ["肴を"]},
+          {"index": "2", "context_text": "", "input": "ネコガサカナヲタベル",
+           "expected_output": ["猫が肴を食べる"]}
+        ]"#,
+    )
+    .unwrap();
+    let dump = ws.dir.join("window.tsv").to_string_lossy().into_owned();
+    let report = stdout(&tsubame(&[
+        "bench",
+        "accuracy",
+        "--dict",
+        &ws.dict,
+        "--data",
+        &items,
+        "--user-dict",
+        &user,
+        "--window",
+        "--dump",
+        &dump,
+    ]));
+    for expected in [
+        "as the candidate window asks, through the engine host, user dictionary",
+        "(1 entry)",
+        // `ねこが|さかなを|たべる`: the second phrase's list has it.
+        "1 of 2 readings were converted into more than one phrase, \
+         1 found in the list of a phrase after the first",
+        "top-1 accuracy          0.0%  (0/2)",
+        "top-10 accuracy       100.0%  (2/2)",
+    ] {
+        assert!(
+            report.contains(expected),
+            "missing {expected:?} in:\n{report}"
+        );
+    }
+    let lines: Vec<String> = std::fs::read_to_string(&dump)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    // The phrase's own list: its reading in kana, not the whole reading's
+    // partly katakana spellings that the whole-reading list has.
+    assert!(
+        lines[1].starts_with("1\t0\t2\t")
+            && lines[1].ends_with("\t魚を | 肴を | さかなを | サカナヲ"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("2\t0\t2\t")
+            && lines[2].contains("\t猫が魚を食べる | 猫が肴を食べる | "),
+        "{}",
+        lines[2]
+    );
+
+    // Not with what needs the engine in this process.
+    for extra in ["--failures", "--neural", "--through-host"] {
+        let output = tsubame(&[
+            "bench", "accuracy", "--dict", &ws.dict, "--data", &items, "--window", extra,
+        ]);
+        assert!(!output.status.success(), "{extra}");
+    }
+}
+
+#[test]
 fn times_keystrokes_through_the_engine_host() {
     // The host is another package's binary. A build of the whole workspace
     // (what CI does) puts it next to `tsubame`; a build of this package
