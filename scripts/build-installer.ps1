@@ -222,7 +222,8 @@ function Invoke-Wix([string[]]$Arguments) {
     return $LASTEXITCODE
 }
 
-$built = Join-Path $Work 'tsubame.msi'
+# A plain string: a COM call below rejects the wrapper Join-Path returns.
+[string]$built = Join-Path $Work 'tsubame.msi'
 if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Force }
 Write-Host "building tsubame $Version with WiX Toolset $WixVersion"
 $code = Invoke-Wix @('build', '-nologo', '-arch', 'x64', '-dcl', $Compression,
