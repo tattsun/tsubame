@@ -408,9 +408,18 @@ session**:
    read, after comparing their text once more.
 
 The composition then shows the conversion, which reads the same as the
-document, and the candidate list opens. From here on it is an ordinary
-conversion, and Escape at the reading puts the original text back as final
-text. Because all of it happens inside one session, the application cannot
+document, and the candidate list opens. **Nothing is written** for that:
+the composition is made of the document's own characters (`Doc::in_place`).
+From here on it is an ordinary conversion, and Escape at the reading puts
+the original text back as final text. While it lasts, `edit::render` and
+`edit::finish` write only what differs from what the composition shows, and
+where they can each character over the characters it stands for
+(`diff::pieces`), because the application gives written text a format of
+its own choosing: a rich edit control, that of the first character
+replaced. So formatting survives an unchanged commit, a cancel through the
+reading and the untouched phrases of a change. Typed compositions are
+written whole, as before. Details, the sources, what was tried and does
+not help, and what undo does: [reconversion.md](reconversion.md#formatting-and-undo). Because all of it happens inside one session, the application cannot
 change the document between what the host was given and what becomes the
 composition. If the composition cannot be started, the text stays as it
 was, and the state machine is told that the conversion ended there.
@@ -1570,7 +1579,15 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   * an application's `QueryRange` and `Reconvert` work through tsubame's
     function provider and through the system's, which passes them on;
   * with learning on, a cancelled and an unchanged reconversion teach
-    nothing.
+    nothing;
+  * with bold and italic characters in the selection, an unchanged commit
+    and a cancel through the reading leave every character's format and
+    the control's undo history as they were, and a change of one phrase
+    leaves the other phrase's formatting alone. A change of the same
+    length is not recorded in this control's undo history; one that makes
+    the text longer only in part: one undo removes the added characters
+    alone, and the history before it is gone (reported, the control's
+    decision).
 
   In the plain edit control nothing is reconverted and nothing changes.
   In both password fields 変換 never reaches the reconversion.
@@ -1862,9 +1879,12 @@ Stated plainly, for whoever reviews this:
 * **A reconversion asks the host inside an edit session**, so the
   application's document is locked while the host answers: under a
   millisecond normally, up to the call deadline (100 ms) for a host that
-  hangs. And the composition rewrites the selected text with itself when
-  it starts, which may cost formatting in a rich editor and adds an entry
-  to the application's undo history even if nothing is changed.
+  hangs. Formatting survives where tsubame does not write, and where a
+  character is written over the one it stands for in an application that
+  keeps the replaced character's format (the probe's rich edit control);
+  other editors are untried, and in that control a changed reconversion
+  cannot be undone (one that makes the text longer only partly, leaving
+  text that was never there).
 * **One connection per typing thread, kept open.** The host serves 256
   connections; a session with very many programs could reach that, after
   which further threads get direct input. Idle connections should be
