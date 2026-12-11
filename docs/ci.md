@@ -294,6 +294,26 @@ What it cannot show:
 It has no limit and does not run on `main` or at night: it compares two
 versions, which only a change to the text service needs.
 
+### The Windows job's evidence and summary
+
+The `Windows frontend` job keeps what its steps print under `evidence/` (the
+artifact `windows-probe-evidence`) and copies parts of it into the job's
+summary:
+- the time spent in the text service per key, from the probe's runs;
+- the settings program's checks;
+- the neural lane through the installed host.
+
+These files are UTF-8 without a byte-order mark. The step "Text under
+evidence is UTF-8" fails on one that is not, and the top of `windows.yml`
+says how a PowerShell step writes them.
+
+Until 2026-12-11 the PowerShell steps wrote these files with `Tee-Object`,
+which in Windows PowerShell 5.1 writes UTF-16. In the summary:
+- the two neural-lane sections showed every character separated by a
+  replacement mark;
+- the per-key section had been empty since the job was added: its `grep`
+  found nothing in UTF-16.
+
 ### Without limits
 
 * The live conversion study (`live-study.yml`) prints tables that compare
