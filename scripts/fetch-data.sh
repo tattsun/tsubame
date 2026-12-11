@@ -126,12 +126,26 @@ JAPANPOST_MIRROR_COMMIT=fcb89b058f3dc8d1b97de2216bf44c7a78406350
 JAPANPOST_EDITION=2026-11-30
 JAPANPOST_CSV_SHA256=b2e2ebc544e91e3779d9bffdba39a676035374afe9588d98c3d48ff9dd801a29
 # Writes one member of a zip archive to standard output: unzip where there is
-# one, otherwise a tar that reads zip archives (bsdtar: macOS, Windows).
+# one, otherwise a tar that reads zip archives (bsdtar: macOS, and Windows'
+# own tar.exe). In Git Bash `tar` is GNU tar, which reads no zip archives,
+# and the Windows runner image of 2026-12-07 has no unzip there either.
 unzip_member() {
+  local windows_tar=
+  if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    windows_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+  fi
   if command -v unzip >/dev/null 2>&1; then
     unzip -p "$1" "$2"
   elif command -v bsdtar >/dev/null 2>&1; then
     bsdtar -xOf "$1" "$2"
+  elif [ -n "$windows_tar" ] && [ -x "$windows_tar" ]; then
+    # Into a directory beside the archive, not to standard output, so that
+    # the bytes pass through no Windows text mode.
+    local dir="${1%/*}/unzip.tmp" status
+    rm -rf "$dir" && mkdir "$dir" && "$windows_tar" -xf "$1" -C "$dir" "$2" && cat "$dir/$2"
+    status=$?
+    rm -rf "$dir"
+    return "$status"
   else
     tar -xOf "$1" "$2"
   fi
