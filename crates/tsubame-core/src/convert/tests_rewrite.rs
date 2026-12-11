@@ -858,6 +858,64 @@ fn a_whole_list_goes_on_from_its_first_page() {
     }
 }
 
+/// Rule 10 in a whole list: a registered word that the first page's search
+/// finds is second on that page and in the whole list; one that only the
+/// whole list's longer search reaches keeps its place by cost, after the
+/// first page, so that the whole list still goes on from the first page
+/// and has it once.
+#[test]
+fn a_whole_list_moves_only_the_registered_words_its_first_page_has() {
+    // Eighty words for the reading, all cheaper than a user's word.
+    let mut source = source();
+    for n in 0..80u32 {
+        source.entries.push(RawEntry {
+            reading: "はし".to_string(),
+            surface: format!("端{}", char::from_u32(0x4e00 + n).expect("a kanji")),
+            left_id: NOUN,
+            right_id: NOUN,
+            cost: 3000 + n as i16,
+        });
+    }
+    let (bytes, _) = compile_with(source, &extras()).expect("the test dictionary compiles");
+    let dict = Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"));
+    let user = UserData::new(Arc::clone(&dict));
+    user.add_entry(entry("はし", "嘴", "名詞")).unwrap();
+    let whole_reading = [fixed(3, None)];
+    let mut off = Session::with_user_data(Arc::clone(&user));
+    off.set_rewriter(Rewriter::off());
+    off.set_reading("はしを");
+    let by_cost = off.phrase_candidates(&whole_reading, 200);
+    let far = position(&by_cost, "嘴を");
+    assert!(far > 64, "{far}: {by_cost:?}");
+
+    let mut session = with_user(&user);
+    session.set_reading("はしを");
+    let page = session.phrase_candidates(&whole_reading, 64);
+    assert!(!page.contains(&"嘴を".to_string()), "{page:?}");
+    let whole = session.phrase_list(&whole_reading, 64, 1024);
+    let plain = ["はしを".to_string(), "ハシヲ".to_string()];
+    let ordinary = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .filter(|text| !plain.contains(text))
+            .cloned()
+            .collect()
+    };
+    assert!(
+        ordinary(&whole).starts_with(&ordinary(&page)),
+        "{page:?} / {whole:?}"
+    );
+    assert_eq!(whole.iter().filter(|text| *text == "嘴を").count(), 1);
+    assert!(position(&whole, "嘴を") >= 64, "{whole:?}");
+
+    // A first page whose search reaches it has it second, and so does the
+    // whole list that goes on from that page.
+    let big = session.phrase_candidates(&whole_reading, 200);
+    assert_eq!(big[1], "嘴を", "{big:?}");
+    let whole = session.phrase_list(&whole_reading, 200, 1024);
+    assert_eq!(whole[1], "嘴を", "{whole:?}");
+    assert!(ordinary(&whole).starts_with(&ordinary(&big)));
+}
+
 /// Every single kanji of a reading is in its whole list, though a page has
 /// room for few of them.
 #[test]

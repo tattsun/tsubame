@@ -301,9 +301,11 @@ What they do:
   one long list, as if one request could carry it all: its first page is
   what `PHRASE_CANDIDATES` gives for `count`, and the pages after it hold
   the rest of the phrase's list in its order (the same ranking, the same
-  rewriting rules), each text once, none of the first page again. It ends
-  after at most 1024 texts (the host also stops at 128 KiB of text, which
-  only the list of a long phrase reaches). A frontend asks for `start` 0 when the window
+  rewriting rules; a registered word that only the longer search behind
+  the rest finds is not moved in front of the first page), each text once,
+  none of the first page again. It ends after at most 1024 texts (the host
+  also stops at 128 KiB of text, which only the list of a long phrase
+  reaches). A frontend asks for `start` 0 when the window
   opens and, when the user moves past the last candidate it has, for
   `start` equal to the number of texts it has received; it never needs to
   ask for a page it has had.

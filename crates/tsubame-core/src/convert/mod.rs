@@ -1724,7 +1724,7 @@ impl Session {
     /// Empty under the conditions for which [`Session::phrases`] returns
     /// `None`.
     pub fn phrase_candidates(&mut self, fixed: &[FixedPhrase<'_>], n: usize) -> Vec<String> {
-        self.phrase_texts(fixed, n, n)
+        self.phrase_texts(fixed, n, n, n)
     }
 
     /// The whole list of ways to write the last phrase of `fixed`, of which
@@ -1737,8 +1737,11 @@ impl Session {
     /// Without the reading in hiragana and in katakana, the first page is
     /// the start of this list: the rules of the rewriting stage place the
     /// candidates by the ordinary candidates in front of them, which a
-    /// longer search does not change. The two forms of the reading come
-    /// last here, unless the search found them earlier.
+    /// longer search does not change. Rule 10, which puts a registered word
+    /// second, takes only those the first page's search finds: one that
+    /// only the longer search reaches keeps its place by cost, after the
+    /// first page, instead of moving in front of it. The two forms of the
+    /// reading come last here, unless the search found them earlier.
     pub fn phrase_list(
         &mut self,
         fixed: &[FixedPhrase<'_>],
@@ -1750,15 +1753,17 @@ impl Session {
             .min(LIST_ORDINARY)
             .max(first)
             .min(max);
-        self.phrase_texts(fixed, max, ordinary)
+        self.phrase_texts(fixed, max, first, ordinary)
     }
 
     /// Up to `n` ways to write the last phrase of `fixed`, from a search for
-    /// up to `ordinary` ordinary candidates.
+    /// up to `ordinary` ordinary candidates, of which those that a search
+    /// for `first` finds may be moved up as registered words (rule 10).
     fn phrase_texts(
         &mut self,
         fixed: &[FixedPhrase<'_>],
         n: usize,
+        first: usize,
         ordinary: usize,
     ) -> Vec<String> {
         let Some((last, earlier)) = fixed.split_last() else {
@@ -1797,13 +1802,27 @@ impl Session {
         );
         // As many as the rules of the rewriting stage look at, so that the
         // list does not depend on how many were asked for.
-        let wanted = if self.rewriter.is_on() {
-            ordinary.max(rewrite::LOOKAHEAD)
-        } else {
-            ordinary
+        let wanted_of = |count: usize| {
+            if self.rewriter.is_on() {
+                count.max(rewrite::LOOKAHEAD)
+            } else {
+                count
+            }
         };
-        let mut budget = wanted.saturating_mul(64).saturating_add(256);
+        let budget_of = |wanted: usize| wanted.saturating_mul(64).saturating_add(256);
+        let wanted = wanted_of(ordinary);
+        let mut budget = budget_of(wanted);
+        // Where a search for the first page would have stopped: the paths
+        // come in the same order however many are wanted.
+        let first_wanted = wanted_of(first.min(ordinary));
+        let first_budget = budget_of(first_wanted);
+        let mut first_found = None;
+        let mut paths = 0;
         while found.len() < wanted && budget > 0 {
+            if first_found.is_none() && (found.len() >= first_wanted || paths >= first_budget) {
+                first_found = Some(found.len());
+            }
+            paths += 1;
             budget -= 1;
             let Some((cost, path)) = search.next_path() else {
                 break;
@@ -1822,6 +1841,16 @@ impl Session {
             if !patchwork && !seen.contains(&text) {
                 seen.push(text);
                 found.push(self.draft(cost, &words));
+            }
+        }
+        // Rule 10 puts a registered word second wherever the search found
+        // it. A whole list moves only those the first page's search found,
+        // so that it goes on from that page: one found later is listed by
+        // its cost, once.
+        let first_found = first_found.unwrap_or(found.len());
+        for draft in found.iter_mut().skip(first_found) {
+            for piece in &mut draft.pieces {
+                piece.registered = false;
             }
         }
         // The first is the search's; other forms of a number, a date or a

@@ -256,7 +256,12 @@ reading in hiragana and katakana, which a first page always has, are the
 exception and stay where the first page put them). The host sends the
 first page as a single request would and keeps it; the pages after it are
 the rest of the whole list without what the first page had, so no text
-comes twice and none is skipped.
+comes twice and none is skipped. Rule 10 below is the one rule that
+looks at every ordinary candidate the search found, so in a whole list it
+moves only the registered words that the first page's search found too:
+those are second on the first page and in the whole list, and one that
+only the longer search reaches stays where its cost puts it, after the
+first page, rather than in front of what the window already shows.
 
 Microsoft IME has single kanji as a separate system dictionary, off by
 default; Google Japanese Input appends them to every phrase's list, as here
