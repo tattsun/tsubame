@@ -56,11 +56,13 @@ pub struct VerifyOptions {
     /// longer reading starts from what was confirmed.
     pub inference_limit: usize,
     /// No further forward pass is started once the request has run this
-    /// long (the first one always runs). Forward passes cost time in
-    /// proportion to the length of the text, so a long reading converted at
-    /// once can take far longer than a keystroke's worth of work; this
-    /// bounds it. `None` leaves only `inference_limit`, which makes results
-    /// independent of the machine's speed (the benchmarks rely on that).
+    /// long, or when the scorer expects the pass to end after it
+    /// ([`Scorer::expected_pass`]); the first one always runs. Forward
+    /// passes cost time in proportion to the length of the text, so a long
+    /// reading converted at once can take far longer than a keystroke's
+    /// worth of work; this bounds it. `None` leaves only `inference_limit`,
+    /// which makes results independent of the machine's speed (the
+    /// benchmarks rely on that).
     pub time_budget: Option<Duration>,
     /// A disagreement is acted on only if the model prefers its own
     /// character by at least this much (difference of natural-log
@@ -645,8 +647,15 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         let disagreements = match pending.take() {
             Some(remaining) => remaining,
             None => {
+                // A pass expected to end after the budget would only be
+                // abandoned unfinished: it is not started.
                 let out_of_time = time_budget.is_some_and(|budget| {
-                    result.passes > 0 && clock.now().saturating_sub(started) >= budget
+                    result.passes > 0
+                        && clock
+                            .now()
+                            .saturating_sub(started)
+                            .saturating_add(scorer.expected_pass().unwrap_or_default())
+                            >= budget
                 });
                 if result.passes as usize >= limit || out_of_time {
                     break;
