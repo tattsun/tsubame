@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use common::Rig;
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{Engine, InputMode, Key, KeyEvent, Phase, Preset};
+#[cfg(unix)]
 use tsubame_ipc::client::ClientError;
+#[cfg(unix)]
 use tsubame_ipc::proto::ErrorCode;
 use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
@@ -242,6 +244,12 @@ fn the_key_table_the_user_set_in_the_host_is_used() {
 /// processes. There it reads the user's keys and input method as anywhere
 /// else; the setting Alt+ImeOn writes is refused, and the connection goes
 /// on typing.
+///
+/// On macOS and Linux only, as the host's own sandbox tests: on Windows
+/// the test process is elevated on the CI runners, and an elevated host
+/// serves no sandboxed endpoint. There the probe reads these settings
+/// from a real AppContainer (`.github/workflows/windows.yml`).
+#[cfg(unix)]
 #[test]
 fn a_sandboxed_frontend_reads_the_users_keys_and_input_method() {
     let mut rig = Rig::sandboxed();
