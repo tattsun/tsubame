@@ -327,7 +327,7 @@ All are fixed except where marked. The file and line references are to
 | F4 (quadratic dictionary) | Covered the bench loader only; R6 |
 | F5 (PIN scopes) | Complete: the five password and PIN scopes |
 | F6 (dialog template) | Sound: 20,000 random templates read back as built |
-| F7 (release caches) | Holds for `actions/cache`; other caching actions and `|| true` gates passed the check (R13) |
+| F7 (release caches) | Holds for `actions/cache`; other caching actions and `\|\| true` gates passed the check (R13) |
 | F8 (cargo-fuzz by hash) | Holds |
 | F9 (import check) | Holds for what it lists; R13 widened it |
 
