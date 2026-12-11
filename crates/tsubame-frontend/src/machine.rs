@@ -237,8 +237,15 @@ pub const MAX_UNSENT_KEYS: usize = 24;
 /// so that it can still be converted.
 const MAX_COMPOSED_BYTES: usize = MAX_READING_BYTES / 4;
 
-/// Candidates requested for a phrase.
+/// Candidates requested for a phrase, in one request: the first page of
+/// its list, and each page after it (protocol 8).
 const PHRASE_CANDIDATES: u8 = 64;
+
+/// Most requests one key makes for the next page of a list. A host that
+/// starts the list again (it was restarted, or the phrase's list changed)
+/// answers with its first page, which may bring nothing new; then the next
+/// is asked for.
+const PAGE_TRIES: usize = 3;
 
 /// Most phrases a request may pin (the protocol's limit).
 const MAX_FIXED: usize = 1024;
@@ -471,6 +478,9 @@ pub struct Stats {
     pub suggestions_committed: u32,
     /// Suggestions removed from the input history (Ctrl+Delete).
     pub suggestions_forgotten: u32,
+    /// Pages of a candidate list after its first that brought candidates
+    /// (protocol 8): the user moved past the last there was.
+    pub pages: u32,
 }
 
 /// The keys that produced a stretch of kana.
@@ -981,11 +991,24 @@ impl Typing {
 #[derive(Clone, PartialEq, Eq)]
 struct Segment {
     reading: String,
-    /// Ways to write it; never empty.
+    /// Ways to write it; never empty. Candidates are only ever added at
+    /// the end, so that an index keeps meaning the text it was shown with.
     candidates: Vec<String>,
     selected: usize,
-    /// Whether the engine has been asked for the full list.
+    /// Whether the engine has been asked for the list.
     complete: bool,
+    /// Where the engine's list goes on, if it may (protocol 8): asked for
+    /// when the user moves past the last candidate there is.
+    more: Option<More>,
+}
+
+/// The rest of a phrase's list, which the host has and has not sent yet.
+#[derive(Clone, PartialEq, Eq)]
+struct More {
+    /// The phrases the list was asked for with.
+    fixed: Vec<FixedPhrase>,
+    /// Index in the host's list of the first candidate not received.
+    next: u16,
 }
 
 impl Segment {
@@ -995,6 +1018,7 @@ impl Segment {
             candidates: vec![text],
             selected: 0,
             complete: false,
+            more: None,
         }
     }
 
@@ -1846,6 +1870,7 @@ impl Machine {
             selected: segment.selected - first,
             position: segment.selected + 1,
             total: segment.candidates.len(),
+            more: segment.more.is_some(),
         })
     }
 
@@ -3629,6 +3654,14 @@ impl Machine {
         out: &mut Outcome,
     ) {
         self.load_candidates(conversion, engine);
+        if by > 0
+            && let Some(segment) = conversion.segments.get(conversion.focus)
+            && segment.selected + 1 >= segment.candidates.len()
+        {
+            // Past the end of what there is: the next page, if the host has
+            // one; else round to the first.
+            self.load_more(conversion, engine);
+        }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
             return;
         };
@@ -3650,6 +3683,13 @@ impl Machine {
         out: &mut Outcome,
     ) {
         self.load_candidates(conversion, engine);
+        if by > 0
+            && let Some(segment) = conversion.segments.get(conversion.focus)
+            && (segment.selected / PAGE_SIZE + 1) * PAGE_SIZE >= segment.candidates.len()
+        {
+            // The last page there is: the next, if the host has one.
+            self.load_more(conversion, engine);
+        }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
             return;
         };
@@ -3663,9 +3703,9 @@ impl Machine {
         out.changed = true;
     }
 
-    /// Asks the engine for the ways to write the focused segment, once.
-    /// The phrases before it are sent along as they are shown: they are
-    /// the context the candidates are ranked in.
+    /// Asks the engine for the ways to write the focused segment, once: the
+    /// first page of its list. The phrases before it are sent along as
+    /// they are shown: they are the context the candidates are ranked in.
     fn load_candidates(&mut self, conversion: &mut Conversion, engine: &mut dyn Engine) {
         let Some(segment) = conversion.segments.get(conversion.focus) else {
             return;
@@ -3677,6 +3717,7 @@ impl Machine {
         let kana = [segment.reading.clone(), to_katakana(&segment.reading)];
         let alone = conversion.segments.len() == 1;
         let mut found: Vec<String> = Vec::new();
+        let mut more = None;
         let mut complete = true;
         // With the texts before it as shown. A host that cannot spell one
         // of them (a phrase written out by a function key) answers with
@@ -3686,17 +3727,21 @@ impl Machine {
                 break;
             };
             let asked = self.with_engine(&mut conversion.typing, engine, |engine| {
-                engine.phrase_candidates(&fixed, PHRASE_CANDIDATES)
+                first_page(engine, &fixed)
             });
             match asked {
-                Ok(texts)
+                Ok((texts, _))
                     if with_text
                         && conversion.focus > 0
                         && texts.iter().all(|text| kana.contains(text)) =>
                 {
                     found = texts;
                 }
-                Ok(texts) => {
+                Ok((texts, goes_on)) => {
+                    more = goes_on.then_some(More {
+                        next: texts.len() as u16,
+                        fixed,
+                    });
                     found = texts;
                     break;
                 }
@@ -3730,6 +3775,7 @@ impl Machine {
             // conversion. It should not; if it does, what it offers is for
             // another reading.
             found.clear();
+            more = None;
         }
         let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
             return;
@@ -3738,11 +3784,67 @@ impl Machine {
             segment.offer(text);
         }
         segment.complete = complete;
+        segment.more = more;
         // Always on offer, engine or not: the reading itself, both ways,
         // and as it was shown while it was typed.
         segment.offer(segment.reading.clone());
         segment.offer(to_katakana(&segment.reading));
         segment.offer(widen_digits(&segment.reading));
+    }
+
+    /// Asks the engine for the next page of the focused segment's list, if
+    /// it has one (protocol 8), and adds what is new of it after the
+    /// candidates there are. Nothing shown moves: what the window shows
+    /// keeps its place, and a text already there is not added again.
+    ///
+    /// A host that has started the list again answers with its first page
+    /// (it was restarted, or another phrase's list came in between); what
+    /// is new of that is added in the same way, and if nothing is, the
+    /// next page is asked for, a few times at most.
+    fn load_more(&mut self, conversion: &mut Conversion, engine: &mut dyn Engine) {
+        for _ in 0..PAGE_TRIES {
+            let Some(more) = conversion
+                .segments
+                .get(conversion.focus)
+                .and_then(|segment| segment.more.clone())
+            else {
+                return;
+            };
+            let asked = self.with_engine(&mut conversion.typing, engine, |engine| {
+                engine.phrase_page(&more.fixed, more.next, PHRASE_CANDIDATES)
+            });
+            let adds_up = conversion.adds_up();
+            let Some(segment) = conversion.segments.get_mut(conversion.focus) else {
+                return;
+            };
+            let page = match asked {
+                Ok(page) if adds_up => page,
+                // Asked again at the next move past the end.
+                Err(EngineError::Unavailable) => {
+                    self.engine_ok = false;
+                    return;
+                }
+                // Refused, or for a reading the conversion no longer has:
+                // the list ends where it is.
+                _ => {
+                    segment.more = None;
+                    return;
+                }
+            };
+            let before = segment.candidates.len();
+            let next = usize::from(page.start) + page.texts.len();
+            for text in page.texts {
+                segment.offer(text);
+            }
+            segment.more = page.more.then_some(More {
+                fixed: more.fixed,
+                next: next as u16,
+            });
+            if segment.candidates.len() > before {
+                self.stats.pages += 1;
+                return;
+            }
+        }
     }
 
     /// Shift with an arrow: makes the focused phrase one character shorter
@@ -4045,6 +4147,22 @@ fn teaches(typing: &Typing, synced: Option<u64>) -> bool {
         .source
         .as_ref()
         .is_none_or(|source| source.on_host && synced == Some(source.connection))
+}
+
+/// The first page of the list of the last phrase of `fixed`, and whether
+/// the list may go on: from a host of protocol 8, which pages; else the
+/// list a host of protocol 2 gives in one piece.
+fn first_page(
+    engine: &mut dyn Engine,
+    fixed: &[FixedPhrase],
+) -> Result<(Vec<String>, bool), EngineError> {
+    match engine.phrase_page(fixed, 0, PHRASE_CANDIDATES) {
+        Ok(page) => Ok((page.texts, page.more)),
+        Err(EngineError::Unsupported) => engine
+            .phrase_candidates(fixed, PHRASE_CANDIDATES)
+            .map(|texts| (texts, false)),
+        Err(error) => Err(error),
+    }
 }
 
 fn move_focus(conversion: &mut Conversion, to: impl FnOnce(usize) -> usize, out: &mut Outcome) {

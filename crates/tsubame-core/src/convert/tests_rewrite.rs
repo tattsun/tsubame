@@ -824,6 +824,170 @@ fn the_list_does_not_depend_on_how_many_are_asked_for() {
     }
 }
 
+/// A list paged through: the whole list ([`Session::phrase_list`]) goes on
+/// from the first page ([`Session::phrase_candidates`]) as asked for, with
+/// each text once, for a phrase alone and for a phrase after others. Only
+/// the reading in hiragana and in katakana, which a first page makes room
+/// for, may stand elsewhere.
+#[test]
+fn a_whole_list_goes_on_from_its_first_page() {
+    let dict = dict();
+    let mut session = session(&dict);
+    for reading in READINGS.iter().chain(SPECIAL_READINGS) {
+        session.set_reading(reading);
+        let mut asked: Vec<Vec<(usize, Option<String>)>> =
+            vec![vec![(reading.chars().count(), None)]];
+        let phrases = session.phrases(&[]).unwrap_or_default();
+        if let Some((last, earlier)) = phrases.split_last() {
+            let mut pins: Vec<(usize, Option<String>)> = earlier
+                .iter()
+                .map(|p| (p.reading.chars().count(), Some(p.text.clone())))
+                .collect();
+            pins.push((last.reading.chars().count(), None));
+            asked.push(pins);
+        }
+        for pins in &asked {
+            let fixed: Vec<FixedPhrase<'_>> = pins
+                .iter()
+                .map(|(chars, text)| FixedPhrase {
+                    chars: *chars,
+                    text: text.as_deref(),
+                })
+                .collect();
+            let chars: usize = pins.iter().map(|(chars, _)| chars).sum();
+            let phrase: String = reading
+                .chars()
+                .skip(chars - pins[pins.len() - 1].0)
+                .collect();
+            let katakana = crate::kana::to_katakana(&phrase);
+            let ordinary = |list: &[String]| -> Vec<String> {
+                list.iter()
+                    .filter(|text| **text != phrase && **text != katakana)
+                    .cloned()
+                    .collect()
+            };
+            for n in [1, 3, 9, 64] {
+                let page = session.phrase_candidates(&fixed, n);
+                let whole = session.phrase_list(&fixed, n, 1024);
+                let distinct: std::collections::HashSet<&String> = whole.iter().collect();
+                assert_eq!(distinct.len(), whole.len(), "{reading} {pins:?}");
+                let (page_ordinary, whole_ordinary) = (ordinary(&page), ordinary(&whole));
+                assert!(
+                    whole_ordinary.starts_with(&page_ordinary),
+                    "{reading} {pins:?}, n = {n}: {page:?} / {whole:?}"
+                );
+                for text in &page {
+                    assert!(whole.contains(text), "{reading}: {text}");
+                }
+                assert!(session.phrase_list(&fixed, n, 5).len() <= 5.max(n));
+            }
+        }
+    }
+}
+
+/// Rule 10 in a whole list: a registered word that the first page's search
+/// finds is second on that page and in the whole list; one that only the
+/// whole list's longer search reaches keeps its place by cost, after the
+/// first page, so that the whole list still goes on from the first page
+/// and has it once.
+#[test]
+fn a_whole_list_moves_only_the_registered_words_its_first_page_has() {
+    // Eighty words for the reading, all cheaper than a user's word.
+    let mut source = source();
+    for n in 0..80u32 {
+        source.entries.push(RawEntry {
+            reading: "はし".to_string(),
+            surface: format!("端{}", char::from_u32(0x4e00 + n).expect("a kanji")),
+            left_id: NOUN,
+            right_id: NOUN,
+            cost: 3000 + n as i16,
+        });
+    }
+    let (bytes, _) = compile_with(source, &extras()).expect("the test dictionary compiles");
+    let dict = Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"));
+    let user = UserData::new(Arc::clone(&dict));
+    user.add_entry(entry("はし", "嘴", "名詞")).unwrap();
+    let whole_reading = [fixed(3, None)];
+    let mut off = Session::with_user_data(Arc::clone(&user));
+    off.set_rewriter(Rewriter::off());
+    off.set_reading("はしを");
+    let by_cost = off.phrase_candidates(&whole_reading, 200);
+    let far = position(&by_cost, "嘴を");
+    assert!(far > 64, "{far}: {by_cost:?}");
+
+    let mut session = with_user(&user);
+    session.set_reading("はしを");
+    let page = session.phrase_candidates(&whole_reading, 64);
+    assert!(!page.contains(&"嘴を".to_string()), "{page:?}");
+    let whole = session.phrase_list(&whole_reading, 64, 1024);
+    let plain = ["はしを".to_string(), "ハシヲ".to_string()];
+    let ordinary = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .filter(|text| !plain.contains(text))
+            .cloned()
+            .collect()
+    };
+    assert!(
+        ordinary(&whole).starts_with(&ordinary(&page)),
+        "{page:?} / {whole:?}"
+    );
+    assert_eq!(whole.iter().filter(|text| *text == "嘴を").count(), 1);
+    assert!(position(&whole, "嘴を") >= 64, "{whole:?}");
+
+    // A first page whose search reaches it has it second, and so does the
+    // whole list that goes on from that page.
+    let big = session.phrase_candidates(&whole_reading, 200);
+    assert_eq!(big[1], "嘴を", "{big:?}");
+    let whole = session.phrase_list(&whole_reading, 200, 1024);
+    assert_eq!(whole[1], "嘴を", "{whole:?}");
+    assert!(ordinary(&whole).starts_with(&ordinary(&big)));
+}
+
+/// Every single kanji of a reading is in its whole list, though a page has
+/// room for few of them.
+#[test]
+fn a_whole_list_has_every_kanji() {
+    let dict = dict();
+    let mut session = session(&dict);
+    session.set_reading("かん");
+    let fixed = [fixed(2, None)];
+    let page = session.phrase_candidates(&fixed, 4);
+    assert!(KANJI.iter().any(|kanji| !page.contains(&kanji.to_string())));
+    let whole = session.phrase_list(&fixed, 4, 1024);
+    for kanji in KANJI {
+        assert!(whole.contains(&kanji.to_string()), "{kanji}: {whole:?}");
+    }
+    assert_eq!(strs(&whole[..2]), strs(&page[..2]));
+}
+
+/// The search behind a whole list is bounded by the length of the phrase:
+/// a long phrase gets the ordinary candidates of its first page, and the
+/// reading in hiragana and katakana after them.
+#[test]
+fn a_long_phrase_gets_no_longer_search() {
+    let dict = dict();
+    let mut session = session(&dict);
+    let reading = "かんで".repeat(100);
+    session.set_reading(&reading);
+    let fixed = [fixed(300, None)];
+    const {
+        assert!(
+            crate::convert::LIST_WORK_CHARS / 300 < 64,
+            "the test needs a phrase longer than the work allows"
+        );
+    }
+    let page = session.phrase_candidates(&fixed, 64);
+    let whole = session.phrase_list(&fixed, 64, 1024);
+    assert!(whole.len() <= 64 + 2, "{}", whole.len());
+    let plain = ["かんで".repeat(100), "カンデ".repeat(100)];
+    let ordinary: Vec<&String> = page.iter().filter(|t| !plain.contains(t)).collect();
+    assert!(!ordinary.is_empty());
+    assert_eq!(
+        whole.iter().take(ordinary.len()).collect::<Vec<_>>(),
+        ordinary
+    );
+}
+
 #[test]
 fn candidates_are_made_of_words_over_the_whole_reading() {
     let dict = dict();

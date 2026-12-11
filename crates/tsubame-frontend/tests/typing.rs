@@ -126,7 +126,7 @@ fn the_host_keeps_the_reading_while_candidates_are_looked_up() {
     rig.key(Key::Space);
     assert_eq!(rig.take_calls(), [Call::Phrases(vec![])]);
     rig.key(Key::Space); // looks up the phrase's candidates
-    assert_eq!(rig.take_calls(), [Call::PhraseCandidates(vec![(3, None)])]);
+    assert_eq!(rig.take_calls(), [Call::PhrasePage(vec![(3, None)], 0)]);
     // Once per phrase: walking the list asks nothing.
     rig.key(Key::Space);
     rig.key(Key::Up);

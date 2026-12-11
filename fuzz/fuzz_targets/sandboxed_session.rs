@@ -25,7 +25,9 @@
 //!   from the sandbox teach and record nothing.
 //!
 //! The host runs in this process, with the test dictionary of
-//! `tsubame-core`, in a directory of its own under the temporary directory.
+//! `tsubame-core` and a table of 150 single kanji read `ねこ` (so that its
+//! list goes on for pages after the first, protocol 8), in a directory of
+//! its own under the temporary directory.
 //! Unix only, like the host's own tests of this endpoint.
 #![no_main]
 
@@ -34,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
-use tsubame_core::{DictionarySource, MozcSource, build_to_file};
+use tsubame_core::{DictionarySource, MozcSource, build_to_file_with};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
 use tsubame_ipc::proto::SettingValue;
@@ -190,8 +192,20 @@ fn world() -> World {
     let dictionary = dir.join("mini.dic");
     let fixture: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crates/tsubame-core/tests/fixtures/mozc-mini");
-    let data = MozcSource::new(fixture).load().expect("the fixture loads");
-    build_to_file(data, &dictionary).expect("the fixture compiles");
+    let source = dir.join("mozc");
+    std::fs::create_dir_all(&source).unwrap();
+    for entry in std::fs::read_dir(&fixture).unwrap() {
+        let file = entry.unwrap().path();
+        std::fs::copy(&file, source.join(file.file_name().unwrap())).unwrap();
+    }
+    let kanji: String = (0..150u32)
+        .map(|n| char::from_u32(0x4e00 + n).unwrap())
+        .collect();
+    std::fs::write(source.join("single_kanji.tsv"), format!("ねこ\t{kanji}\n")).unwrap();
+    let mozc = MozcSource::new(&source);
+    let data = mozc.load().expect("the fixture loads");
+    let extras = mozc.extras().expect("the kanji load");
+    build_to_file_with(data, &extras, &dictionary).expect("the fixture compiles");
 
     let endpoint = Endpoint::new()
         .with_instance(&format!("fz{}", std::process::id()))
