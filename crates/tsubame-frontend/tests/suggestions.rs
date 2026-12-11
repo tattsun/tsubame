@@ -470,3 +470,53 @@ fn enter_while_the_host_restarts_commits_what_was_typed() {
     assert!(rig.document.starts_with("にほ"), "{}", rig.document);
     assert!(!rig.document.contains('日'), "{}", rig.document);
 }
+
+/// No list while a host that was started is still loading, however often
+/// the timer asks: the first list after a restart comes from the host's
+/// answer, for what is typed then.
+#[test]
+fn no_list_while_the_host_loads() {
+    let patience = std::time::Duration::from_secs(20);
+    let mut rig = Rig::restarting_with_suggestions();
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.kill_host();
+    rig.key(Key::Char('n'));
+    assert!(listed(&rig).is_empty());
+
+    rig.start_host_held();
+    rig.wait_for_retry();
+    rig.key(Key::Char('g'));
+    assert_eq!(rig.preedit(), "にほng");
+    for _ in 0..5 {
+        rig.tick();
+        assert!(listed(&rig).is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rig.key(Key::Tab);
+    assert!(
+        listed(&rig).is_empty(),
+        "Tab enters no list from the old host"
+    );
+
+    rig.release_host();
+    assert!(rig.tick_until_done(patience));
+    assert_eq!(rig.preedit(), "にほんg");
+    assert_eq!(listed(&rig), ["日本語"]);
+}
+
+/// A list key pressed after the host went away but before anything else
+/// was typed works on the list that is shown: it was given for exactly the
+/// text that is there, and committing an entry needs no host.
+#[test]
+fn the_list_shown_when_the_host_dies_still_commits() {
+    let mut rig = Rig::restarting_with_suggestions();
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.kill_host();
+    rig.key(Key::Tab);
+    assert_eq!(listed(&rig), ["[日本]", "日本語"]);
+    rig.key(Key::Enter);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.document, "日本");
+}

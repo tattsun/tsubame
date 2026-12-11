@@ -189,6 +189,17 @@ dictionary words.
 **With learning off.** The system dictionary still suggests. The history
 and the user dictionary do not, and nothing is recorded.
 
+**While the host restarts or loads.** Keys typed then stay in the
+composition as letters until a host answers
+([windows-frontend.md](windows-frontend.md)). There is no list meanwhile:
+the first key typed after the host went away hides the one shown, and
+none comes back however often the timer asks a host that is still
+loading. The first list after that is the new host's answer for what is
+typed by then. An Enter pressed while waiting commits what was typed,
+never a suggestion. A list key pressed before any other key, when the
+host has just gone away, still works on the list that is shown: it was
+given for exactly that text, and committing an entry needs no host.
+
 ### Sandboxed applications
 
 Store applications, the Start menu's search box, Settings and
@@ -599,7 +610,11 @@ Verified:
   checks after every input that no suggestion reached the sandbox and that
   the history has as many entries as before.
 * **Frontend state machine** (`crates/tsubame-frontend/tests/suggestions.rs`).
-  Tests check every key in the table above against a fake engine.
+  Tests check every key in the table above against a fake engine. Against
+  a real host that is stopped, started held while loading and released,
+  they check that no list is shown while keys wait for it, that the list
+  comes back from the new host, and that an Enter that waited commits what
+  was typed.
 * **Windows.** The probe on the CI runner checks, in a rich-edit control
   and a plain edit control, that:
   * typing `arigatou` shows the list without Space;
