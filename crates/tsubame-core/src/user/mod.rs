@@ -37,13 +37,14 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::convert::{SUPPRESS, UserWord};
+use crate::convert::{Pair, PairContext, SUPPRESS, UserWord};
 use crate::dict::{Dictionary, Ending};
 use dictionary::{EntryError, ImportReport, Line, MAX_ENTRIES, PosKind, UserEntry};
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
     Change, LESSON_SLACK, LearningFileError, LearningParams, Lesson, MAX_LESSON_BYTES, MAX_LESSONS,
+    PairLesson,
 };
 
 /// Nodes of the index looked after per commit: fading is applied, and spent
@@ -73,6 +74,9 @@ pub(crate) struct Feature {
     /// +1 for each time the committed text has the word and the converter's
     /// choice does not, -1 for the reverse.
     pub sign: i32,
+    /// For a lesson that holds directly after one word only: that word's
+    /// reading and spelling.
+    pub before: Option<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +90,14 @@ pub(crate) struct Inner {
     /// Commits seen with learning on.
     clock: u32,
     lessons: usize,
+    /// Number of lessons about pairs of words.
+    pairs: usize,
+    /// The words that some pair lesson holds after, by reading: (spelling,
+    /// tag, number of pair lessons). A tag names such a word in the
+    /// conversion's search ([`PairContext::tags`]).
+    befores: HashMap<String, Vec<(String, u32, u32)>>,
+    /// The next tag to give out; tags are not reused.
+    next_tag: u32,
     /// Where the next commit continues looking after the index.
     sweep: usize,
 }
@@ -373,11 +385,53 @@ impl UserData {
         adjusts.sort_unstable_by_key(|&(id, change)| (id, std::cmp::Reverse(change)));
         adjusts.dedup_by_key(|&mut (id, _)| id);
 
+        // Lessons that hold after one word, and the tags of this reading's
+        // words that such lessons hold after.
+        let mut pairs: Vec<Pair> = Vec::new();
+        if learning {
+            for pair in &node.pairs {
+                let weight = pair.effective(clock, self.params.half_life);
+                let Some(after) = tag_of(&inner.befores, &pair.before) else {
+                    continue;
+                };
+                if weight == 0 {
+                    continue;
+                }
+                for entry in system.clone() {
+                    if dict.surface(entry) == pair.surface {
+                        pairs.push(Pair {
+                            entry,
+                            after,
+                            change: weight,
+                        });
+                    }
+                }
+            }
+        }
+        pairs.sort_unstable_by_key(|p| (p.entry, p.after));
+        let mut tags: Vec<(u32, u32)> = Vec::new();
+        if learning && let Some(spellings) = inner.befores.get(&node.reading) {
+            for entry in system.clone() {
+                let surface = dict.surface(entry);
+                if let Some(&(_, tag, _)) = spellings.iter().find(|(s, _, _)| *s == surface) {
+                    tags.push((entry, tag));
+                }
+            }
+        }
+        tags.sort_unstable();
+        let context = (!pairs.is_empty() || !tags.is_empty()).then(|| PairContext {
+            pairs: pairs.into(),
+            tags: tags.into(),
+        });
+
         let node = inner.overlay.node(id);
-        if node.words == words && *node.adjusts == adjusts[..] {
+        if node.words == words
+            && *node.adjusts == adjusts[..]
+            && node.context.as_deref() == context.as_ref()
+        {
             return false;
         }
-        inner.overlay.set_derived(id, words, adjusts);
+        inner.overlay.set_derived(id, words, adjusts, context);
         true
     }
 
@@ -645,6 +699,21 @@ impl UserData {
             })
     }
 
+    /// Whether the user has chosen a spelling of `reading` that conflicts
+    /// with a lesson about `surface`: for a spelling being chosen (`sign`
+    /// +1), another spelling the user preferred before; for one being
+    /// rejected (-1), that the user preferred it before.
+    pub(crate) fn chose_other(&self, reading: &str, surface: &str, sign: i32) -> bool {
+        let inner = self.read();
+        let Some(id) = inner.overlay.find(reading) else {
+            return false;
+        };
+        let (clock, half_life) = (inner.clock, self.params.half_life);
+        inner.overlay.node(id).lessons.iter().any(|lesson| {
+            (lesson.surface == surface) == (sign < 0) && lesson.effective(clock, half_life) < 0
+        })
+    }
+
     /// Whether the user dictionary has `word` for `reading`.
     pub fn has_entry(&self, reading: &str, word: &str) -> bool {
         let inner = self.read();
@@ -770,6 +839,12 @@ impl UserData {
             new.entries = node.entries;
             new.inflected = node.inflected;
             new.lessons = node.lessons;
+            new.pairs = node.pairs;
+        }
+        // The words that pair lessons hold after carry their tags.
+        let befores: Vec<String> = inner.befores.keys().cloned().collect();
+        for reading in befores {
+            inner.overlay.insert(&reading);
         }
         inner.sweep = 0;
         self.refresh_all(inner);
@@ -785,7 +860,8 @@ impl UserData {
         for _ in 0..SWEEP_PER_COMMIT.min(nodes) {
             inner.sweep = (inner.sweep + 1) % nodes;
             let id = inner.sweep;
-            if inner.overlay.nodes[id].lessons.is_empty() {
+            let node = &inner.overlay.nodes[id];
+            if node.lessons.is_empty() && node.pairs.is_empty() {
                 continue;
             }
             let clock = inner.clock;
@@ -794,9 +870,17 @@ impl UserData {
             node.lessons
                 .retain(|lesson| !lesson.is_spent(clock, &self.params));
             let dropped = before - node.lessons.len();
-            if dropped > 0 {
+            let (spent, kept): (Vec<PairLesson>, Vec<PairLesson>) = std::mem::take(&mut node.pairs)
+                .into_iter()
+                .partition(|pair| pair.is_spent(clock, &self.params));
+            node.pairs = kept;
+            if dropped > 0 || !spent.is_empty() {
                 inner.lessons -= dropped;
+                inner.pairs -= spent.len();
                 self.learning_revision.fetch_add(1, Ordering::AcqRel);
+            }
+            for pair in &spent {
+                changed |= self.remove_before(inner, &pair.before);
             }
             changed |= self.refresh(inner, id as u32);
         }
@@ -943,6 +1027,7 @@ impl UserData {
                 surface: surface.clone(),
                 delta: 0,
                 word: true,
+                before: None,
             });
             changed |= self.refresh(&mut inner, id);
         }
@@ -958,25 +1043,89 @@ impl UserData {
     /// what was changed, for [`UserData::revert`]; nothing if no word can
     /// carry the lesson.
     pub(crate) fn teach(&self, features: &[Feature], gap: i32) -> Vec<Change> {
-        let has_chosen = features.iter().any(|f| f.sign > 0);
+        // A lesson about a pair is taught on top of the plain lessons unless
+        // it replaces one.
+        let on_top = self.params.pairs != learning::PairMode::Instead;
+        let plain = |f: &Feature| !on_top || f.before.is_none();
+        let has_chosen = features.iter().any(|f| f.sign > 0 && plain(f));
         let used: Vec<&Feature> = features
             .iter()
             .filter(|f| f.sign != 0 && (f.sign > 0 || self.params.penalize || !has_chosen))
             .collect();
-        let occurrences: usize = used.iter().map(|f| f.sign.unsigned_abs() as usize).sum();
+        // The step is sized by the plain lessons; a lesson about a pair is
+        // taught on top of them.
+        let occurrences: usize = used
+            .iter()
+            .filter(|f| plain(f))
+            .map(|f| f.sign.unsigned_abs() as usize)
+            .sum();
         let step = learning::step_size(gap, occurrences, &self.params);
         if step == 0 {
             return Vec::new();
         }
         let mut targets: Vec<(String, String, i32)> = Vec::new();
+        let mut pair_targets: Vec<(String, String, (String, String), i32)> = Vec::new();
+        let pair_step = (i64::from(step) * i64::from(self.params.pair_scale) / 100) as i32;
         for feature in used {
-            let delta = step.saturating_mul(feature.sign);
-            targets.push((feature.reading.clone(), feature.surface.clone(), delta));
+            match &feature.before {
+                None => targets.push((
+                    feature.reading.clone(),
+                    feature.surface.clone(),
+                    step.saturating_mul(feature.sign),
+                )),
+                Some(before) => pair_targets.push((
+                    feature.reading.clone(),
+                    feature.surface.clone(),
+                    before.clone(),
+                    pair_step.saturating_mul(feature.sign),
+                )),
+            }
         }
         let mut inner = self.write();
         let clock = inner.clock;
         let mut changes = Vec::new();
         let mut changed = false;
+        for (reading, surface, before, delta) in pair_targets {
+            let id = inner.overlay.insert(&reading);
+            let half_life = self.params.half_life;
+            let node = &mut inner.overlay.nodes[id as usize];
+            let at = node
+                .pairs
+                .iter()
+                .position(|p| p.surface == surface && p.before == before);
+            let at = match at {
+                Some(at) => at,
+                None => {
+                    node.pairs.push(PairLesson {
+                        before: before.clone(),
+                        surface: surface.clone(),
+                        weight: 0,
+                        used: clock,
+                    });
+                    let at = node.pairs.len() - 1;
+                    inner.pairs += 1;
+                    changed |= self.add_before(&mut inner, &before);
+                    at
+                }
+            };
+            let node = &mut inner.overlay.nodes[id as usize];
+            for pair in &mut node.pairs {
+                pair.weight = pair.effective(clock, half_life);
+                pair.used = clock;
+            }
+            let pair = &mut node.pairs[at];
+            let was = pair.weight;
+            let limit = self.params.max_weight;
+            pair.weight = was.saturating_sub(delta).clamp(-limit, limit);
+            changes.push(Change {
+                reading,
+                surface,
+                delta: pair.weight - was,
+                word: false,
+                before: Some(before),
+            });
+            changed |= self.refresh(&mut inner, id);
+        }
         for (reading, surface, delta) in targets {
             let id = inner.overlay.insert(&reading);
             let node = &mut inner.overlay.nodes[id as usize];
@@ -1011,6 +1160,7 @@ impl UserData {
                 surface,
                 delta: lesson.weight - before,
                 word: false,
+                before: None,
             });
             changed |= self.refresh(&mut inner, id);
         }
@@ -1198,6 +1348,43 @@ impl UserData {
         found
     }
 
+    /// Counts one more pair lesson after the word `before`, giving the word
+    /// a tag if it had none. True if a conversion could change.
+    fn add_before(&self, inner: &mut Inner, before: &(String, String)) -> bool {
+        let spellings = inner.befores.entry(before.0.clone()).or_default();
+        if let Some(known) = spellings.iter_mut().find(|(s, _, _)| *s == before.1) {
+            known.2 += 1;
+            return false;
+        }
+        inner.next_tag += 1;
+        spellings.push((before.1.clone(), inner.next_tag, 1));
+        let id = inner.overlay.insert(&before.0);
+        self.refresh(inner, id)
+    }
+
+    /// Counts one pair lesson after the word `before` less, taking its tag
+    /// away with the last one. True if a conversion could change.
+    fn remove_before(&self, inner: &mut Inner, before: &(String, String)) -> bool {
+        let Some(spellings) = inner.befores.get_mut(&before.0) else {
+            return false;
+        };
+        let Some(at) = spellings.iter().position(|(s, _, _)| *s == before.1) else {
+            return false;
+        };
+        spellings[at].2 -= 1;
+        if spellings[at].2 > 0 {
+            return false;
+        }
+        spellings.remove(at);
+        if spellings.is_empty() {
+            inner.befores.remove(&before.0);
+        }
+        match inner.overlay.find(&before.0) {
+            Some(id) => self.refresh(inner, id),
+            None => false,
+        }
+    }
+
     /// Takes a commit's changes back.
     pub(crate) fn revert(&self, changes: &[Change]) {
         let mut inner = self.write();
@@ -1206,6 +1393,25 @@ impl UserData {
             let Some(id) = inner.overlay.find(&change.reading) else {
                 continue;
             };
+            if let Some(before) = &change.before {
+                let node = &mut inner.overlay.nodes[id as usize];
+                let Some(at) = node
+                    .pairs
+                    .iter()
+                    .position(|p| p.surface == change.surface && p.before == *before)
+                else {
+                    continue;
+                };
+                let pair = &mut node.pairs[at];
+                pair.weight = pair.weight.saturating_sub(change.delta);
+                if pair.weight == 0 {
+                    node.pairs.remove(at);
+                    inner.pairs -= 1;
+                    changed |= self.remove_before(&mut inner, before);
+                }
+                changed |= self.refresh(&mut inner, id);
+                continue;
+            }
             let node = &mut inner.overlay.nodes[id as usize];
             let Some(at) = node
                 .lessons
@@ -1232,6 +1438,18 @@ impl UserData {
         }
         self.changed(changed);
     }
+}
+
+/// The tag of the word `before` (see [`Inner::befores`]).
+fn tag_of(
+    befores: &HashMap<String, Vec<(String, u32, u32)>>,
+    before: &(String, String),
+) -> Option<u32> {
+    befores
+        .get(&before.0)?
+        .iter()
+        .find(|(s, _, _)| *s == before.1)
+        .map(|&(_, tag, _)| tag)
 }
 
 /// Whether the user dictionary offers this entry as a word.

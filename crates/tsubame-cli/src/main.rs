@@ -208,7 +208,7 @@ bench learning: what learning from commits recovers. Each author's items are
                           points of top-1 accuracy
         --margin <N>, --max-steps <N>, --max-step <N>, --max-weight <N>,
         --half-life <N>, --learned-word-cost <N>, --no-penalize,
-        --no-identity, --function-words
+        --no-identity, --function-words, --pairs off|all|conflicts
                           Parameters of the model, for experiments
                           (docs/learning.md)
         --through-host    Learning and neural verification together, through
@@ -1043,6 +1043,20 @@ fn learning_params(args: &Args) -> Result<tsubame_core::LearningParams, String> 
     if args.flag("function-words") {
         params.function_words = true;
     }
+    if let Some(mode) = args.get("pairs") {
+        params.pairs = match mode {
+            "off" => tsubame_core::PairMode::Off,
+            "all" => tsubame_core::PairMode::All,
+            "conflicts" => tsubame_core::PairMode::Conflicts,
+            "instead" => tsubame_core::PairMode::Instead,
+            other => {
+                return Err(format!(
+                    "`--pairs` expects off, all, conflicts or instead, got `{other}`"
+                ));
+            }
+        };
+    }
+    params.pair_scale = number("pair-scale", params.pair_scale)?;
     Ok(params)
 }
 
@@ -1064,6 +1078,8 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             flag("no-penalize"),
             flag("no-identity"),
             flag("function-words"),
+            value("pairs", None),
+            value("pair-scale", None),
             flag("through-host"),
             value("host", None),
             value("infer", None),

@@ -55,4 +55,4 @@ pub use rewrite::date::{Clock, Date, DateTime, FixedClock};
 pub use romaji::{Composer, RomajiTable};
 pub use user::UserData;
 pub use user::dictionary::{EntryError, ImportReport, PosKind, UserEntry};
-pub use user::learning::{LearningFileError, LearningParams};
+pub use user::learning::{LearningFileError, LearningParams, PairMode};

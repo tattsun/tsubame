@@ -189,6 +189,7 @@ fn what_was_learned_counts_and_learning_off_does_not() {
         reading: "きょう".to_string(),
         surface: "今日".to_string(),
         sign: -1,
+        before: None,
     };
     assert!(!user.teach(&[rejected], 20000).is_empty());
     assert_eq!(read_with(&dict, &user, "今日"), "こんにち");

@@ -16,11 +16,14 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use super::lattice::BOS_WORD;
+use super::lattice::{BOS_WORD, NO_TAG};
 use super::tableau::Tableau;
 use crate::dict::{Dictionary, row_cost};
 
 const NO_PARENT: u32 = u32::MAX;
+/// [`Item::word`] of a word on the right whose predecessors are ranked by its
+/// left id alone.
+const ANY_WORD: u32 = u32::MAX;
 
 /// Incoming words of one state ranked for one left id, sorted lazily.
 struct Ranking {
@@ -64,6 +67,9 @@ struct Item {
     parent: u32,
     state: u32,
     left_id: u16,
+    /// The word on the right, if lessons about pairs rank its predecessors
+    /// differently, else [`ANY_WORD`].
+    word: u32,
     rank: u32,
 }
 
@@ -87,7 +93,7 @@ pub(crate) struct NBest<'a> {
     heap: BinaryHeap<Item>,
     /// Chosen words: (state, incoming index, parent).
     arena: Vec<(u32, u32, u32)>,
-    rankings: HashMap<(u32, u16), Ranking>,
+    rankings: HashMap<(u32, u16, u32), Ranking>,
     sequence: u32,
 }
 
@@ -114,38 +120,60 @@ impl<'a> NBest<'a> {
             sequence: 0,
         };
         if let Some(state) = state {
-            search.push(0, NO_PARENT, state as u32, next_left_id, 0);
+            search.push(0, NO_PARENT, (state as u32, next_left_id, ANY_WORD), 0);
         }
         search
     }
 
-    fn ranked(&mut self, state: u32, left_id: u16, rank: u32) -> Option<(i32, u32)> {
+    /// The ranking key of the predecessors at `state` of `word`, whose left
+    /// id is `left_id`.
+    fn key(&self, state: u32, left_id: u16, word: u32) -> (u32, u16, u32) {
+        let own = !self.tableau.pairs_of(word).is_empty();
+        (state, left_id, if own { word } else { ANY_WORD })
+    }
+
+    fn ranked(&mut self, (state, left_id, word): (u32, u16, u32), rank: u32) -> Option<(i32, u32)> {
         let (dict, tableau) = (self.dict, self.tableau);
         self.rankings
-            .entry((state, left_id))
+            .entry((state, left_id, word))
             .or_insert_with(|| {
                 let row = dict.connection_row(left_id);
+                let after = if word == ANY_WORD {
+                    &[]
+                } else {
+                    tableau.pairs_of(word)
+                };
                 let items = tableau.states[state as usize]
                     .incoming
                     .iter()
                     .enumerate()
-                    .map(|(i, w)| (w.forward + row_cost(row, w.right_id), i as u32))
+                    .map(|(i, w)| {
+                        let mut key = w.forward + row_cost(row, w.right_id);
+                        if w.tag != NO_TAG
+                            && let Some(pair) = after.iter().find(|p| p.after == w.tag)
+                        {
+                            key = key.saturating_add(pair.change);
+                        }
+                        (key, i as u32)
+                    })
                     .collect();
                 Ranking { items, sorted: 0 }
             })
             .get(rank as usize)
     }
 
-    fn push(&mut self, suffix: i32, parent: u32, state: u32, left_id: u16, rank: u32) {
-        if let Some((key, _)) = self.ranked(state, left_id, rank) {
+    fn push(&mut self, suffix: i32, parent: u32, key: (u32, u16, u32), rank: u32) {
+        if let Some((cost, _)) = self.ranked(key, rank) {
+            let (state, left_id, word) = key;
             self.sequence += 1;
             self.heap.push(Item {
-                total: suffix + key,
+                total: suffix + cost,
                 sequence: self.sequence,
                 suffix,
                 parent,
                 state,
                 left_id,
+                word,
                 rank,
             });
         }
@@ -155,14 +183,9 @@ impl<'a> NBest<'a> {
     /// `(state index, index into that state's incoming list)`.
     pub fn next_path(&mut self) -> Option<(i32, Vec<(u32, u32)>)> {
         while let Some(item) = self.heap.pop() {
-            let (key, incoming_index) = self.ranked(item.state, item.left_id, item.rank)?;
-            self.push(
-                item.suffix,
-                item.parent,
-                item.state,
-                item.left_id,
-                item.rank + 1,
-            );
+            let here = (item.state, item.left_id, item.word);
+            let (key, incoming_index) = self.ranked(here, item.rank)?;
+            self.push(item.suffix, item.parent, here, item.rank + 1);
             let incoming =
                 self.tableau.states[item.state as usize].incoming[incoming_index as usize];
             if incoming.word == BOS_WORD {
@@ -178,13 +201,14 @@ impl<'a> NBest<'a> {
             // `key - forward` is the connection cost to the word on the right,
             // and `forward` minus the best continuation to the left is the
             // word's own cost, so the new suffix needs no dictionary access.
-            let Some((best_left, _)) = self.ranked(incoming.from, incoming.left_id, 0) else {
+            let left = self.key(incoming.from, incoming.left_id, incoming.word);
+            let Some((best_left, _)) = self.ranked(left, 0) else {
                 continue;
             };
             let suffix = item.suffix + (key - incoming.forward) + (incoming.forward - best_left);
             let element = self.arena.len() as u32;
             self.arena.push((item.state, incoming_index, item.parent));
-            self.push(suffix, element, incoming.from, incoming.left_id, 0);
+            self.push(suffix, element, left, 0);
         }
         None
     }

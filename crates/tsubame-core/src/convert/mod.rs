@@ -41,12 +41,12 @@ use crate::dict::{Dictionary, Entry, class};
 use crate::kana::{char_to_hiragana, is_hiragana};
 use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
 use crate::user::history::Recorded;
-use crate::user::learning::Change;
+use crate::user::learning::{Change, PairMode};
 use crate::user::{Feature, NewWord, UserData};
 use lattice::{
     EXTRA_BASE, ExtraWord, Lattice, UNKNOWN_BASE, UNKNOWN_KATAKANA, USER_BASE, is_fallback,
 };
-pub(crate) use lattice::{SUPPRESS, UserWord};
+pub(crate) use lattice::{Pair, PairContext, SUPPRESS, UserWord};
 use nbest::NBest;
 pub use reconvert::Reconversion;
 use tableau::{Scratch, Tableau};
@@ -1164,10 +1164,87 @@ impl Session {
                 reading,
                 surface,
                 sign,
+                before: None,
             })
             .collect();
         // The order in which pairs are changed must not depend on the hash.
         features.sort_unstable_by(|a, b| (&a.reading, &a.surface).cmp(&(&b.reading, &b.surface)));
+        let pairs = self.pair_features(user, chosen, best, &features);
+        if user.params().pairs == PairMode::Instead {
+            // A pair's occurrences are no longer the plain lesson's.
+            for pair in &pairs {
+                if let Some(plain) = features
+                    .iter_mut()
+                    .find(|f| f.reading == pair.reading && f.surface == pair.surface)
+                {
+                    plain.sign -= pair.sign;
+                }
+            }
+            features.retain(|f| f.sign != 0);
+        }
+        features.extend(pairs);
+        features
+    }
+
+    /// Lessons tied to the word before, for the disputed words `plain`
+    /// ([`crate::LearningParams::pairs`]): for each occurrence of such a word in the
+    /// committed text (+1) or in the converter's choice (-1) after a
+    /// dictionary word, that word and it. Both must be dictionary words.
+    fn pair_features(
+        &self,
+        user: &UserData,
+        chosen: &[Word],
+        best: &[Word],
+        plain: &[Feature],
+    ) -> Vec<Feature> {
+        let mode = user.params().pairs;
+        if mode == PairMode::Off || plain.is_empty() {
+            return Vec::new();
+        }
+        let mut counts: HashMap<(String, String, String, String), i32> = HashMap::new();
+        for (words, sign) in [(chosen, 1), (best, -1)] {
+            for pair in words.windows(2) {
+                let (before, word) = (&pair[0], &pair[1]);
+                if before.id >= EXTRA_BASE || word.id >= EXTRA_BASE {
+                    continue;
+                }
+                let (reading, surface) = (self.reading_of(word), self.surface_of(word));
+                let disputed = plain.iter().any(|f| {
+                    f.sign.signum() == sign && f.reading == reading && f.surface == surface
+                });
+                if !disputed {
+                    continue;
+                }
+                if matches!(mode, PairMode::Conflicts | PairMode::Instead)
+                    && !user.chose_other(&reading, &surface, sign)
+                {
+                    continue;
+                }
+                let (before_reading, before_surface) =
+                    (self.reading_of(before), self.surface_of(before));
+                if !user.can_learn(&before_reading, &before_surface) {
+                    continue;
+                }
+                *counts
+                    .entry((reading, surface, before_reading, before_surface))
+                    .or_default() += sign;
+            }
+        }
+        let mut features: Vec<Feature> = counts
+            .into_iter()
+            .filter(|(_, sign)| *sign != 0)
+            .map(
+                |((reading, surface, before_reading, before_surface), sign)| Feature {
+                    reading,
+                    surface,
+                    sign,
+                    before: Some((before_reading, before_surface)),
+                },
+            )
+            .collect();
+        features.sort_unstable_by(|a, b| {
+            (&a.reading, &a.surface, &a.before).cmp(&(&b.reading, &b.surface, &b.before))
+        });
         features
     }
 
@@ -1204,6 +1281,7 @@ impl Session {
                 reading: self.reading_of(word),
                 surface: self.surface_of(word),
                 sign: 1,
+                before: None,
             })
             .filter(|feature| user.can_learn(&feature.reading, &feature.surface))
             .collect();

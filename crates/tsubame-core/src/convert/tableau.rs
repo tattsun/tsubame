@@ -14,6 +14,12 @@
 //!
 //! A word starting at a state therefore costs one pass over that summary to
 //! find its best predecessor, and words that share a left id share the result.
+//!
+//! The one exception is what the user taught about pairs of words: a lesson
+//! that holds only directly after one word. A word that such a lesson holds
+//! after carries a *tag* and has a summary slot of its own (right id and
+//! tag), and a word with such lessons finds its own best predecessor, with
+//! the lessons applied ([`State::best_predecessor_after`]).
 //! Since dictionary entries for a reading are stored grouped by left id, the
 //! inner loop computes one minimum per (reading, left id) group and then
 //! touches each entry once.
@@ -23,8 +29,8 @@
 //! per-keystroke call incremental.
 
 use super::lattice::{
-    BOS_WORD, EXTRA_BASE, Lattice, SUPPRESS, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST, UNKNOWN_KATAKANA,
-    UNKNOWN_KATAKANA_COST, USER_BASE,
+    BOS_WORD, EXTRA_BASE, Lattice, NO_TAG, Pair, SUPPRESS, UNKNOWN_BASE, UNKNOWN_IDENTITY_COST,
+    UNKNOWN_KATAKANA, UNKNOWN_KATAKANA_COST, USER_BASE,
 };
 use crate::dict::{Dictionary, decode_entry, row_cost};
 
@@ -44,6 +50,9 @@ pub(crate) struct Incoming {
     pub word: u32,
     pub left_id: u16,
     pub right_id: u16,
+    /// What the user's lessons about pairs of words call this word, or
+    /// [`NO_TAG`].
+    pub tag: u32,
 }
 
 #[derive(Debug)]
@@ -52,8 +61,9 @@ pub(crate) struct State {
     /// Bytes of the constraint produced on the way here, or [`FREE`].
     pub matched: u32,
     pub incoming: Vec<Incoming>,
-    // Summary by right id, as parallel arrays for a tight scan.
+    // Summary by right id (and tag), as parallel arrays for a tight scan.
     pub right_ids: Vec<u16>,
+    pub tags: Vec<u32>,
     pub costs: Vec<i32>,
     /// Index into `incoming` of the cheapest word with that right id.
     pub best: Vec<u32>,
@@ -66,6 +76,7 @@ impl State {
             matched,
             incoming: Vec::new(),
             right_ids: Vec::new(),
+            tags: Vec::new(),
             costs: Vec::new(),
             best: Vec::new(),
         }
@@ -87,11 +98,38 @@ impl State {
         (best_slot != usize::MAX).then_some((best_cost, best_slot))
     }
 
+    /// Like [`State::best_predecessor`], for a word with lessons that hold
+    /// only directly after some words: `after`, each with the tag of the
+    /// word before and the change.
+    pub fn best_predecessor_after(&self, row: &[u8], after: &[Pair]) -> Option<(i32, usize)> {
+        let mut best_cost = i32::MAX;
+        let mut best_slot = usize::MAX;
+        for (slot, (&right_id, &cost)) in self.right_ids.iter().zip(&self.costs).enumerate() {
+            let mut total = cost + row_cost(row, right_id);
+            let tag = self.tags[slot];
+            if tag != NO_TAG
+                && let Some(pair) = after.iter().find(|p| p.after == tag)
+            {
+                total = total.saturating_add(pair.change);
+            }
+            if total < best_cost {
+                best_cost = total;
+                best_slot = slot;
+            }
+        }
+        (best_slot != usize::MAX).then_some((best_cost, best_slot))
+    }
+
     #[inline]
     fn add_linear(&mut self, incoming: Incoming) {
         let index = self.incoming.len() as u32;
         self.incoming.push(incoming);
-        match self.right_ids.iter().position(|&r| r == incoming.right_id) {
+        match self
+            .right_ids
+            .iter()
+            .zip(&self.tags)
+            .position(|(&r, &t)| r == incoming.right_id && t == incoming.tag)
+        {
             Some(slot) => {
                 if incoming.forward < self.costs[slot] {
                     self.costs[slot] = incoming.forward;
@@ -100,6 +138,7 @@ impl State {
             }
             None => {
                 self.right_ids.push(incoming.right_id);
+                self.tags.push(incoming.tag);
                 self.costs.push(incoming.forward);
                 self.best.push(index);
             }
@@ -153,6 +192,9 @@ pub(crate) struct Tableau {
     /// one the constraint is satisfied.
     checkpoints: Vec<(u32, u32)>,
     start_right_id: u16,
+    /// The lessons about pairs of words of the entries met so far, sorted
+    /// by entry and tag: the backward passes need them again.
+    pairs: Vec<Pair>,
 }
 
 impl Tableau {
@@ -185,6 +227,7 @@ impl Tableau {
             word: BOS_WORD,
             left_id: start_right_id,
             right_id: start_right_id,
+            tag: NO_TAG,
         });
         Tableau {
             states: vec![start],
@@ -194,6 +237,7 @@ impl Tableau {
             barriers,
             checkpoints: Vec::new(),
             start_right_id,
+            pairs: Vec::new(),
         }
     }
 
@@ -239,7 +283,13 @@ impl Tableau {
     }
 
     /// Drops all states after position `len`.
+    ///
+    /// Truncating to nothing also forgets the lessons about pairs met so
+    /// far: that is how a search starts again with changed user data.
     pub fn truncate(&mut self, len: usize) {
+        if len == 0 {
+            self.pairs.clear();
+        }
         if len >= self.len() {
             return;
         }
@@ -255,6 +305,7 @@ impl Tableau {
         // always comes first.
         let mut new = vec![State::new(end as u32, FREE)];
         let generation = scratch.next_generation();
+        let mut met: Vec<Pair> = Vec::new();
 
         let records = dict.entry_record_bytes();
         let unknown_id = dict.unknown_id();
@@ -318,6 +369,7 @@ impl Tableau {
                             word,
                             left_id: user.left_id,
                             right_id: user.right_id,
+                            tag: NO_TAG,
                         };
                         add(&mut new, scratch, generation, end as u32, matched, incoming);
                     }
@@ -352,6 +404,7 @@ impl Tableau {
                         word: span.first,
                         left_id: unknown_id,
                         right_id: unknown_id,
+                        tag: NO_TAG,
                     };
                     add(&mut new, scratch, generation, end as u32, matched, incoming);
                     continue;
@@ -384,6 +437,7 @@ impl Tableau {
                         word: span.first,
                         left_id: extra.left_id,
                         right_id: extra.right_id,
+                        tag: NO_TAG,
                     };
                     add(&mut new, scratch, generation, end as u32, matched, incoming);
                     continue;
@@ -393,6 +447,7 @@ impl Tableau {
                 // was learned about some of them; for nearly every span it is
                 // empty.
                 let adjusts = lattice.adjusts_of(span);
+                let context = lattice.context_of(span);
                 let mut group_left_id = u32::MAX;
                 let mut connect = 0;
                 if source.matched == FREE {
@@ -414,12 +469,28 @@ impl Tableau {
                                 change => forward += change,
                             }
                         }
+                        let mut tag = NO_TAG;
+                        if let Some(context) = context {
+                            tag = context.tag_of(word);
+                            let after = context.pairs_of(word);
+                            if !after.is_empty() {
+                                let Some((own, _)) = source.best_predecessor_after(
+                                    dict.connection_row(entry.left_id),
+                                    after,
+                                ) else {
+                                    continue;
+                                };
+                                forward += own - connect;
+                                met.extend_from_slice(after);
+                            }
+                        }
                         let incoming = Incoming {
                             forward,
                             from: source_index as u32,
                             word,
                             left_id: entry.left_id,
                             right_id: entry.right_id,
+                            tag,
                         };
                         add_stamped(target, scratch, generation, incoming);
                     }
@@ -450,12 +521,28 @@ impl Tableau {
                                 change => forward += change,
                             }
                         }
+                        let mut tag = NO_TAG;
+                        if let Some(context) = context {
+                            tag = context.tag_of(word);
+                            let after = context.pairs_of(word);
+                            if !after.is_empty() {
+                                let Some((own, _)) = source.best_predecessor_after(
+                                    dict.connection_row(entry.left_id),
+                                    after,
+                                ) else {
+                                    continue;
+                                };
+                                forward += own - connect;
+                                met.extend_from_slice(after);
+                            }
+                        }
                         let incoming = Incoming {
                             forward,
                             from: source_index as u32,
                             word,
                             left_id: entry.left_id,
                             right_id: entry.right_id,
+                            tag,
                         };
                         add(&mut new, scratch, generation, end as u32, matched, incoming);
                     }
@@ -464,6 +551,22 @@ impl Tableau {
         }
         self.first_state.push(self.states.len() as u32);
         self.states.append(&mut new);
+        if !met.is_empty() {
+            self.pairs.append(&mut met);
+            self.pairs.sort_unstable_by_key(|p| (p.entry, p.after));
+            self.pairs.dedup_by_key(|p| (p.entry, p.after));
+        }
+    }
+
+    /// The lessons of dictionary entry `word` that hold only directly after
+    /// some words (see [`State::best_predecessor_after`]); usually none.
+    pub fn pairs_of(&self, word: u32) -> &[Pair] {
+        if self.pairs.is_empty() || word >= EXTRA_BASE {
+            return &[];
+        }
+        let start = self.pairs.partition_point(|p| p.entry < word);
+        let end = start + self.pairs[start..].partition_point(|p| p.entry == word);
+        &self.pairs[start..end]
     }
 
     /// The state at the end of the reading whose paths satisfy the constraint,
@@ -487,11 +590,18 @@ impl Tableau {
     pub fn best_path(&self, dict: &Dictionary) -> Option<(i32, Vec<(u32, u32)>)> {
         let mut state_index = self.final_state()?;
         let mut left_id = dict.eos_left_id();
+        // The word to the right: its lessons may hold after some words only.
+        let mut after: &[Pair] = &[];
         let mut total = None;
         let mut path = Vec::new();
         loop {
             let state = &self.states[state_index];
-            let (cost, slot) = state.best_predecessor(dict.connection_row(left_id))?;
+            let row = dict.connection_row(left_id);
+            let (cost, slot) = if after.is_empty() {
+                state.best_predecessor(row)?
+            } else {
+                state.best_predecessor_after(row, after)?
+            };
             total.get_or_insert(cost);
             let incoming_index = state.best[slot];
             let incoming = state.incoming[incoming_index as usize];
@@ -500,6 +610,7 @@ impl Tableau {
             }
             path.push((state_index as u32, incoming_index));
             left_id = incoming.left_id;
+            after = self.pairs_of(incoming.word);
             state_index = incoming.from as usize;
         }
         path.reverse();
@@ -544,6 +655,11 @@ fn advance_constraint(constraint: &[u8], matched: u32, surface: &[u8], exact: bo
 /// indexes (the unconstrained state at the position being processed).
 #[inline]
 fn add_stamped(target: &mut State, scratch: &mut Scratch, generation: u32, incoming: Incoming) {
+    if incoming.tag != NO_TAG {
+        // A word that a lesson holds after: a slot of its own, found by a
+        // linear search (such words are few).
+        return target.add_linear(incoming);
+    }
     let index = target.incoming.len() as u32;
     target.incoming.push(incoming);
     let right_id = usize::from(incoming.right_id);
@@ -557,6 +673,7 @@ fn add_stamped(target: &mut State, scratch: &mut Scratch, generation: u32, incom
         scratch.stamp[right_id] = generation;
         scratch.slot[right_id] = target.right_ids.len() as u32;
         target.right_ids.push(incoming.right_id);
+        target.tags.push(NO_TAG);
         target.costs.push(incoming.forward);
         target.best.push(index);
     }

@@ -31,6 +31,48 @@ pub(crate) const BOS_WORD: u32 = u32::MAX;
 /// A cost change that removes a word from the lattice (a suppressed word).
 pub(crate) const SUPPRESS: i32 = i32::MAX;
 
+/// [`Incoming::tag`](super::tableau::Incoming) of a word that no pair lesson
+/// starts with.
+pub(crate) const NO_TAG: u32 = 0;
+
+/// A lesson about a dictionary entry that holds only directly after one
+/// word: the word with tag `after` (see [`PairContext::tags`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pair {
+    pub entry: u32,
+    pub after: u32,
+    pub change: i32,
+}
+
+/// What was learned about pairs of words, for the dictionary entries of one
+/// reading.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PairContext {
+    /// Lessons that hold after one word only, sorted by entry and tag.
+    pub pairs: Box<[Pair]>,
+    /// (entry, tag) for the entries that some pair lesson holds after,
+    /// sorted by entry. A tag stands for a (reading, spelling).
+    pub tags: Box<[(u32, u32)]>,
+}
+
+impl PairContext {
+    /// The lessons of `entry` that hold after one word only.
+    #[inline]
+    pub fn pairs_of(&self, entry: u32) -> &[Pair] {
+        let start = self.pairs.partition_point(|p| p.entry < entry);
+        let end = start + self.pairs[start..].partition_point(|p| p.entry == entry);
+        &self.pairs[start..end]
+    }
+
+    /// The tag of `entry`, or [`NO_TAG`].
+    #[inline]
+    pub fn tag_of(&self, entry: u32) -> u32 {
+        self.tags
+            .binary_search_by_key(&entry, |&(e, _)| e)
+            .map_or(NO_TAG, |at| self.tags[at].1)
+    }
+}
+
 /// Whether `word` is an input character passed through because no
 /// dictionary has a word there.
 #[inline]
@@ -72,6 +114,10 @@ pub(crate) struct Span {
     /// For dictionary entries with learned cost changes: one more than the
     /// index of their list in [`Lattice::adjusts`]. Zero for none.
     pub adjust: u32,
+    /// For dictionary entries with lessons about pairs of words: one more
+    /// than the index of their [`PairContext`] in [`Lattice::contexts`]. Zero for
+    /// none.
+    pub context: u32,
 }
 
 /// A word that is in this lattice only: added for the current reading by
@@ -116,8 +162,11 @@ pub(crate) struct Lattice {
     /// Learned cost changes of dictionary entries, as (entry id, change)
     /// lists sorted by entry id; see [`Span::adjust`].
     adjusts: Vec<Arc<[(u32, i32)]>>,
-    /// `marks[p]`: lengths of `user_words` and `adjusts` after `p` characters.
-    marks: Vec<(u32, u32)>,
+    /// Lessons about pairs of words; see [`Span::context`].
+    contexts: Vec<Arc<PairContext>>,
+    /// `marks[p]`: lengths of `user_words`, `adjusts` and `contexts` after
+    /// `p` characters.
+    marks: Vec<(u32, u32, u32)>,
 }
 
 impl Lattice {
@@ -130,7 +179,8 @@ impl Lattice {
             overlay_cursors: Vec::new(),
             user_words: Vec::new(),
             adjusts: Vec::new(),
-            marks: vec![(0, 0)],
+            contexts: Vec::new(),
+            marks: vec![(0, 0, 0)],
         }
     }
 
@@ -145,6 +195,16 @@ impl Lattice {
         match span.adjust {
             0 => &[],
             n => &self.adjusts[n as usize - 1],
+        }
+    }
+
+    /// The lessons about pairs of words of a span's dictionary entries
+    /// (usually none).
+    #[inline]
+    pub fn context_of(&self, span: &Span) -> Option<&PairContext> {
+        match span.context {
+            0 => None,
+            n => Some(&self.contexts[n as usize - 1]),
         }
     }
 
@@ -183,6 +243,7 @@ impl Lattice {
                     first: entries.start,
                     count: entries.end - entries.start,
                     adjust: 0,
+                    context: 0,
                 });
             }
         }
@@ -205,13 +266,19 @@ impl Lattice {
                 };
                 path.push(next);
                 let found = overlay.node(next);
-                if !found.adjusts.is_empty()
+                if (!found.adjusts.is_empty() || found.context.is_some())
                     && let Some(span) = spans[..dictionary_spans]
                         .iter_mut()
                         .find(|span| span.start as usize == start)
                 {
-                    self.adjusts.push(Arc::clone(&found.adjusts));
-                    span.adjust = self.adjusts.len() as u32;
+                    if !found.adjusts.is_empty() {
+                        self.adjusts.push(Arc::clone(&found.adjusts));
+                        span.adjust = self.adjusts.len() as u32;
+                    }
+                    if let Some(context) = &found.context {
+                        self.contexts.push(Arc::clone(context));
+                        span.context = self.contexts.len() as u32;
+                    }
                 }
                 if !found.words.is_empty() {
                     spans.push(Span {
@@ -219,6 +286,7 @@ impl Lattice {
                         first: USER_BASE + self.user_words.len() as u32,
                         count: found.words.len() as u32,
                         adjust: 0,
+                        context: 0,
                     });
                     self.user_words.extend(found.words.iter().cloned());
                 }
@@ -232,6 +300,7 @@ impl Lattice {
             first: UNKNOWN_IDENTITY,
             count: 1,
             adjust: 0,
+            context: 0,
         });
         if char_to_katakana(ch) != ch {
             spans.push(Span {
@@ -239,11 +308,15 @@ impl Lattice {
                 first: UNKNOWN_KATAKANA,
                 count: 1,
                 adjust: 0,
+                context: 0,
             });
         }
         self.ends.push(spans);
-        self.marks
-            .push((self.user_words.len() as u32, self.adjusts.len() as u32));
+        self.marks.push((
+            self.user_words.len() as u32,
+            self.adjusts.len() as u32,
+            self.contexts.len() as u32,
+        ));
     }
 
     /// Adds a word over `start..end` and returns false if the span is not
@@ -264,6 +337,7 @@ impl Lattice {
                 first: id,
                 count: 1,
                 adjust: 0,
+                context: 0,
             });
             self.extra.push(word);
         }
@@ -306,9 +380,10 @@ impl Lattice {
             path.truncate(len - start);
         }
         self.marks.truncate(len + 1);
-        let (user_words, adjusts) = self.marks[len];
+        let (user_words, adjusts, contexts) = self.marks[len];
         self.user_words.truncate(user_words as usize);
         self.adjusts.truncate(adjusts as usize);
+        self.contexts.truncate(contexts as usize);
     }
 
     /// Surface of an unknown word ending at position `end`.

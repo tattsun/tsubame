@@ -24,8 +24,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::dictionary::UserEntry;
-use super::learning::Lesson;
-use crate::convert::UserWord;
+use super::learning::{Lesson, PairLesson};
+use crate::convert::{PairContext, UserWord};
 
 /// Id of the trie root.
 pub(crate) const OVERLAY_ROOT: u32 = 0;
@@ -43,16 +43,24 @@ pub(crate) struct Node {
     pub inflected: Vec<(Arc<str>, u16)>,
     /// What was learned about words with this reading.
     pub lessons: Vec<Lesson>,
+    /// What was learned about words with this reading directly after one
+    /// word.
+    pub pairs: Vec<PairLesson>,
     /// Derived from the above: see the module documentation.
     pub words: Vec<UserWord>,
     pub adjusts: Arc<[(u32, i32)]>,
+    /// Lessons about pairs of words that end or start with this reading.
+    pub context: Option<Arc<PairContext>>,
 }
 
 impl Node {
     /// Whether the node holds anything (a node is never removed from the
     /// trie, only emptied).
     pub fn is_live(&self) -> bool {
-        !(self.entries.is_empty() && self.lessons.is_empty() && self.inflected.is_empty())
+        !(self.entries.is_empty()
+            && self.lessons.is_empty()
+            && self.pairs.is_empty()
+            && self.inflected.is_empty())
     }
 }
 
@@ -134,12 +142,19 @@ impl Overlay {
     }
 
     /// Replaces the derived data of a node.
-    pub fn set_derived(&mut self, id: u32, words: Vec<UserWord>, adjusts: Vec<(u32, i32)>) {
+    pub fn set_derived(
+        &mut self,
+        id: u32,
+        words: Vec<UserWord>,
+        adjusts: Vec<(u32, i32)>,
+        context: Option<PairContext>,
+    ) {
         let node = &mut self.nodes[id as usize];
-        let was = !(node.words.is_empty() && node.adjusts.is_empty());
-        let is = !(words.is_empty() && adjusts.is_empty());
+        let was = !(node.words.is_empty() && node.adjusts.is_empty() && node.context.is_none());
+        let is = !(words.is_empty() && adjusts.is_empty() && context.is_none());
         node.words = words;
         node.adjusts = adjusts.into();
+        node.context = context.map(Arc::new);
         match (was, is) {
             (false, true) => self.active += 1,
             (true, false) => self.active -= 1,

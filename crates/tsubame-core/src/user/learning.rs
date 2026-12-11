@@ -70,6 +70,22 @@ const HEADER: &str = "#tsubame-learning\t1";
 /// First line of a learning file with the classes of learned words.
 const HEADER_2: &str = "#tsubame-learning\t2";
 
+/// Which disputed words also get a lesson tied to the word before them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairMode {
+    /// None: lessons hold after any word.
+    Off,
+    /// Every word in which the committed text and the converter's choice
+    /// differ, on top of its plain lesson.
+    All,
+    /// Only the words of a reading for which the user has already chosen
+    /// another spelling (`行って` after `言って`), on top of the plain lesson.
+    Conflicts,
+    /// As [`PairMode::Conflicts`], but in place of the plain lesson: the
+    /// reading's other spelling stays preferred elsewhere.
+    Instead,
+}
+
 /// The numbers of the learning model. The defaults are the ones tsubame
 /// ships with; the benchmark can vary them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +126,11 @@ pub struct LearningParams {
     /// a split of the reading into dictionary pieces is often a little
     /// cheaper (`ば得ない` against `映えない`, by 155; TSU-48).
     pub user_verb_cost: i32,
+    /// Which words also get a lesson tied to the word before them.
+    pub pairs: PairMode,
+    /// A lesson about a pair moves by this many percent of a plain lesson's
+    /// step.
+    pub pair_scale: i32,
 }
 
 impl Default for LearningParams {
@@ -127,6 +148,8 @@ impl Default for LearningParams {
             learned_word_cost: 6000,
             user_word_cost: 5000,
             user_verb_cost: 4500,
+            pairs: PairMode::Off,
+            pair_scale: 100,
         }
     }
 }
@@ -163,12 +186,7 @@ impl Lesson {
     /// The weight after fading for the commits since the lesson was last
     /// used.
     pub fn effective(&self, clock: u32, half_life: u32) -> i32 {
-        let age = clock.saturating_sub(self.used);
-        if age == 0 || half_life == 0 {
-            return self.weight;
-        }
-        let factor = 0.5f64.powf(f64::from(age) / f64::from(half_life));
-        (f64::from(self.weight) * factor).round() as i32
+        faded(self.weight, self.used, clock, half_life)
     }
 
     /// Whether the lesson has faded to nothing. A learned word is kept while
@@ -183,6 +201,51 @@ impl Lesson {
     }
 }
 
+/// What is known about one spelling of one reading directly after one word:
+/// a lesson that holds only there. Kept with the reading of the word it is
+/// about, like a [`Lesson`].
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PairLesson {
+    /// The reading and spelling of the word before.
+    pub before: (String, String),
+    pub surface: String,
+    /// Cost change; negative is preferred.
+    pub weight: i32,
+    /// The commit clock when the lesson was last taught or used.
+    pub used: u32,
+}
+
+impl fmt::Debug for PairLesson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairLesson")
+            .field("surface_bytes", &self.surface.len())
+            .field("weight", &self.weight)
+            .field("used", &self.used)
+            .finish()
+    }
+}
+
+impl PairLesson {
+    /// The weight after fading, as [`Lesson::effective`].
+    pub fn effective(&self, clock: u32, half_life: u32) -> i32 {
+        faded(self.weight, self.used, clock, half_life)
+    }
+
+    /// Whether the lesson has faded to nothing.
+    pub fn is_spent(&self, clock: u32, params: &LearningParams) -> bool {
+        self.effective(clock, params.half_life).abs() < params.min_weight
+    }
+}
+
+fn faded(weight: i32, used: u32, clock: u32, half_life: u32) -> i32 {
+    let age = clock.saturating_sub(used);
+    if age == 0 || half_life == 0 {
+        return weight;
+    }
+    let factor = 0.5f64.powf(f64::from(age) / f64::from(half_life));
+    (f64::from(weight) * factor).round() as i32
+}
+
 /// One change made by a commit, kept so that the commit can be taken back.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Change {
@@ -192,6 +255,9 @@ pub(crate) struct Change {
     pub delta: i32,
     /// Whether the change created a learned word.
     pub word: bool,
+    /// For a lesson that holds after one word only: that word's reading and
+    /// spelling.
+    pub before: Option<(String, String)>,
 }
 
 /// The size of one learning step: how much each differing word changes so
