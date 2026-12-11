@@ -293,7 +293,8 @@ keep the keyboard), topmost, without an owner window.
   new text out yet) the window is placed at the last known position, else at
   the system caret, else at the corner of the application's window, and it is
   moved when the application announces a layout change
-  (`ITfTextLayoutSink`), through a read-only edit session.
+  (`ITfTextLayoutSink`), through a read-only edit session. For the list of
+  suggestions both happen after the key, from a timer (below).
 * **Mixed-DPI setups.** The window is created on the application's thread and
   so has the thread's DPI awareness; the rectangle the application reports
   and the coordinates the window is placed with are therefore in the same
@@ -307,7 +308,24 @@ keep the keyboard), topmost, without an owner window.
 * This reasoning has **not been checked on a multi-monitor machine**. The CI
   runner has one display at 100%.
 * **Suggestions** use the same window while typing, placed the same way
-  under the composition. Candidates and suggestions never show at once:
+  under the composition, but **drawn after the key, not in it**. The key's
+  edit session updates the composition and starts a timer (the second
+  timer of the text service's hidden window, next to the one that looks
+  for pushed updates); it reads no rectangle and touches no window. Windows
+  delivers the timer message once the thread has no key, posted message or
+  paint left, so the composition is on screen first and a burst of keys is
+  drawn once. The timer's read-only edit session reads the rectangle and
+  measures, places and shows the list, if the focused document still has
+  the composition; a layout change re-arms the same timer instead of
+  asking for a session of its own. The window is only repainted when it
+  stays in place at the same size, and keeps its width while the
+  composition grows from the same place. A key that leaves nothing to list,
+  or starts another composition, or ends a conversion, hides the window at
+  once, so no list stays up for text that is gone. Where the application's
+  loop never delivers the timer, a key draws the list itself once it has
+  waited 100 ms. What this saves and costs is in
+  [suggestions.md](suggestions.md#speed-does-it-slow-a-key-press).
+  Candidates and suggestions never show at once:
   Space replaces the suggestions with candidates. The list is numbered
   once it is entered. While the selected entry came from the history,
   the list ends with a line saying that Ctrl+Delete removes it. The state
@@ -1755,6 +1773,22 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   list then closes. This is checked in both controls, and the list is
   painted into a screenshot. The probe types with learning off, so the
   input history is not exercised there, and neither is Ctrl+Delete.
+  That the list is drawn after the key: the probe hands `arigatou` over
+  as a burst with no timer or painting between the keys (straight to the
+  framework's keystroke manager in the rich edit control; through the
+  input queue in the plain one, which takes its keys through IMM32). No
+  key draws the list, and it is drawn once afterwards
+  (`suggestions-after-keys`). With Tab and Enter in the same burst, the
+  suggestion is committed and nothing is drawn
+  (`suggestion-before-drawn`). A composition ended by Escape, or by the
+  focus moving to the other control, before the timer goes off gets no
+  list (`suggestions-gone`). With 150 ms of no messages before the last
+  key, as in a program that never delivers the timer, that key draws the
+  list itself (`suggestions-late-timer`). In the rich edit control, the
+  list follows the text when the control's margin grows and when the
+  control moves in its window; text the program puts in front of the
+  composition ends it there, so that case shows nothing
+  (`suggestions-follow-layout`).
 * *The host*: killed in the middle of a composition, the word is finished
   in kana once a new host is up, with the keys after the kill and Enter
   arriving while the text service starts it (`host-death`), and while a
@@ -1939,7 +1973,8 @@ it: with live conversion off they pass as before.
 
 **Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
 does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
-`no_layout` above zero; it has not), layout-change repositioning, an
+`no_layout` above zero; it has not), layout-change repositioning other
+than the list of suggestions in the rich edit control, an
 application that refuses edit sessions outright (three refusals in a row
 switch to direct input; no control in the probe refuses), re-entrancy, the
 poisoned state, the cursor in an application that will not have it inside

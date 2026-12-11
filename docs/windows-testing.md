@@ -622,6 +622,19 @@ they work and how they differ from Microsoft IME's)
     entry. With `keys preset kotoeri`: ↓, Tab or Ctrl+N enters it, and
     Shift+Enter commits the first suggestion. Is that what ATOK, Kotoeri or
     Google Japanese Input with that keymap does for you?
+1. **The list after the text.** The list is drawn just after the key, not
+    with it ([why](suggestions.md#drawn-after-the-key)): the text should
+    come first and the list about a hundredth of a second later. Does the
+    list flicker, trail behind, or jump while you type at your normal pace?
+    Type a long word as fast as you can: the list may wait until you
+    pause, and should then be in the right place. Type `arigatou` and
+    press Tab and Enter at once, before the list shows: the suggestion
+    should be committed all the same. Scroll the page or resize the window
+    while the list is up (Notepad, Word, a browser): it should follow the
+    text. Type a word and at once click into another window or press Esc:
+    no list should appear afterwards. In an old program (the 32-bit ones in
+    `C:\Windows\SysWOW64`, an installer, a program with its own toolkit),
+    the list should appear at the latest with the next key.
 
 Not in the build yet, so not worth reporting: thumb-shift input, modes and
 private mode in the indicator's menu, a key for private mode, clicking in
