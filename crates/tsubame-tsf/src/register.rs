@@ -21,17 +21,19 @@
 //!   compartment*), so that the system and applications can read and set
 //!   Japanese or direct input the standard way;
 //! * shows its mode in the taskbar's input indicator (*system tray
-//!   support*; the icon comes from `modebar`).
+//!   support*; the icon comes from `modebar`);
+//! * works in applications in an AppContainer sandbox (*immersive
+//!   support*): Store applications, the Start menu's search box, Settings.
+//!   Without it Windows does not offer tsubame there at all. The DLL
+//!   reaches the host from there through the sandboxed endpoint, where it
+//!   may only type (see `docs/ipc-security.md`), and its files are readable
+//!   by AppContainers (`packaging/windows/install.ps1`).
 //!
 //! It does **not** claim the following yet, and Windows therefore does not
 //! load it there:
 //!
 //! * *secure mode*: the sign-in screen and other secure desktops. An input
 //!   method that misbehaves there can lock the user out;
-//! * *immersive support*: applications in an AppContainer sandbox (the
-//!   Start menu's search box, Store applications). The DLL cannot reach
-//!   the engine host from there until the host accepts such clients, which
-//!   is planned; see `docs/windows-frontend.md`;
 //! * *UI-less mode*: applications that want to draw the candidate list
 //!   themselves (full-screen games). tsubame only has its own window yet.
 //!
@@ -47,8 +49,8 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 };
 
 use crate::com::{
@@ -61,12 +63,13 @@ use crate::guids::{
 use crate::host::module_path;
 
 /// What the text service is registered as.
-const CATEGORIES: [GUID; 5] = [
+const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS,
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
 ];
 
 fn class_key() -> String {

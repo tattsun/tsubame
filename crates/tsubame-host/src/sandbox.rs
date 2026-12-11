@@ -1,0 +1,465 @@
+//! What a sandboxed client may do, and how much of the host it may use.
+//!
+//! A connection that arrives through the sandboxed endpoint
+//! ([`tsubame_ipc::transport::Endpoint::sandboxed`]) comes from a process
+//! that Windows has put in a sandbox: a Store app, the Start menu's search,
+//! Settings, a browser's sandboxed parts. Whatever runs there may be
+//! hostile, so such a connection is *untrusted*: it gets the conversions the
+//! user would get anywhere else, with their dictionary and what they taught,
+//! and nothing else.
+//!
+//! * **Requests: an allow-list** ([`may`]). Typing, converting, committing
+//!   and taking a commit back, reconverting, reading the key table's
+//!   settings, plus the handshake and a reduced status. Everything else is
+//!   refused with `NotPermitted`, the connection staying usable: the user
+//!   dictionary and the learning data can be neither read as lists nor
+//!   changed, learning cannot be switched or cleared, no setting can be
+//!   changed and no romaji table set, the neural lane's status is not told.
+//!   A request or a setting added later is refused until it is added here,
+//!   with a test.
+//! * **No teaching.** A sandboxed connection's commits teach nothing and
+//!   renew nothing (see `docs/learning.md`); its left context is kept, for
+//!   that connection only.
+//! * **No other process.** Nothing of a sandboxed connection reaches the
+//!   neural lane's inference process or a source of late updates.
+//! * **Limits** ([`MAX_CONNECTIONS`], [`MAX_PER_APPLICATION`],
+//!   [`ACCEPTS_PER_SECOND`], [`MAX_READING_BYTES`], [`Budget`]), so that
+//!   sandboxed processes cannot take what ordinary typing needs: they have
+//!   connection slots of their own, cannot open them fast, and each
+//!   connection gets a bounded share of the host's time.
+//!
+//! The reasoning, and what an attacker in a sandbox still gets, are in
+//! `docs/ipc-security.md` ("Sandboxed processes").
+
+use std::time::{Duration, Instant};
+
+use tsubame_ipc::proto::{Request, Setting};
+use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+
+/// Whether a sandboxed connection may make `request`.
+///
+/// An allow-list: a request this function does not name, including every
+/// request added to the protocol after it was written, is refused. (The
+/// tests below do not compile until a new request is classified there.)
+///
+/// `Reconvert` (protocol 4) is allowed: reconversion is part of typing,
+/// the text it sends is the application's own document, which it has
+/// anyway, and what the reply tells about the user's data (the reading the
+/// user dictionary and the lessons give a written text) is the inverse of
+/// what a conversion tells, one guessed text at a time, under the same
+/// budget. A commit after it teaches nothing, like any commit here, and its
+/// reading is held to [`MAX_READING_BYTES`].
+///
+/// `GetSetting` (protocol 5) is allowed for the settings in
+/// [`READABLE_SETTINGS`] only; `SetSetting` never is.
+pub(crate) fn may(request: &Request) -> bool {
+    if let Request::GetSetting { name } = request {
+        return READABLE_SETTINGS.contains(&name.as_str());
+    }
+    matches!(
+        request,
+        Request::Hello { .. }
+            | Request::Status
+            | Request::Input { .. }
+            | Request::Backspace { .. }
+            | Request::SetReading { .. }
+            | Request::Candidates { .. }
+            | Request::Phrases { .. }
+            | Request::PhraseCandidates { .. }
+            | Request::Commit { .. }
+            | Request::Cancel
+            | Request::SetLeftContext { .. }
+            | Request::UndoCommit
+            | Request::Reconvert { .. }
+            | Request::Configure(Setting::LateUpdates(_) | Setting::SecureInput(_))
+    )
+}
+
+/// The user's settings a sandboxed connection may read: the key table's,
+/// which a text service needs to treat keys as it does in every other
+/// application. What they tell is which keys do what for this user. A
+/// setting added later is not readable from a sandbox until it is named
+/// here, with a test. No setting can be changed from a sandbox: a change
+/// holds for every application.
+pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE];
+
+/// Most sandboxed connections open at once, in addition to the ordinary
+/// ones (which they cannot take the place of).
+pub(crate) const MAX_CONNECTIONS: usize = 32;
+
+/// Most sandboxed connections of one application open at once: of one
+/// AppContainer package, or else of one process. A text service opens one
+/// per thread that has a focused text field, so a handful is plenty.
+pub(crate) const MAX_PER_APPLICATION: usize = 4;
+
+/// New sandboxed connections accepted per second, on average. Up to this
+/// many may arrive at once; after that the host takes its time accepting
+/// the next. Nobody is refused for arriving too fast, only made to wait.
+pub(crate) const ACCEPTS_PER_SECOND: u32 = 20;
+
+/// Longest reading of a sandboxed connection, in bytes: 512 kana, a third
+/// of what the protocol allows. It bounds the work and the memory of one
+/// request, and how long one request holds the user data for reading.
+pub(crate) const MAX_READING_BYTES: usize = 1536;
+
+/// A share of the host's time: a bucket that fills at a quarter of a second
+/// per second, up to one second, and from which every request takes the
+/// time it took to handle (and write the reply), at least a millisecond.
+/// While the bucket is in debt the connection's next request is not read.
+///
+/// One sandboxed connection therefore uses a quarter of one processor at
+/// most, after a burst of one second; [`MAX_CONNECTIONS`] and
+/// [`MAX_PER_APPLICATION`] bound how many such shares there are. Ordinary
+/// connections have no budget, and none of their time is counted here.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    /// Seconds of work the connection may still do; negative in debt.
+    balance: f64,
+    last: Instant,
+}
+
+impl Budget {
+    /// Seconds of work earned per second.
+    const RATE: f64 = 0.25;
+    /// Most seconds of work that can be saved up.
+    const BURST: f64 = 1.0;
+    /// Least a request costs, in seconds.
+    const MIN_CHARGE: f64 = 0.001;
+
+    pub(crate) fn new(now: Instant) -> Self {
+        Budget {
+            balance: Self::BURST,
+            last: now,
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now.max(self.last);
+        self.balance = (self.balance + elapsed * Self::RATE).min(Self::BURST);
+    }
+
+    /// How long the connection must wait before its next request.
+    pub(crate) fn wait(&mut self, now: Instant) -> Duration {
+        self.refill(now);
+        if self.balance >= 0.0 {
+            return Duration::ZERO;
+        }
+        Duration::from_secs_f64(-self.balance / Self::RATE)
+    }
+
+    /// Takes the cost of one request.
+    pub(crate) fn charge(&mut self, now: Instant, cost: Duration) {
+        self.refill(now);
+        self.balance -= cost.as_secs_f64().max(Self::MIN_CHARGE);
+    }
+}
+
+/// Paces accepting: at most [`ACCEPTS_PER_SECOND`] on average, that many
+/// at once.
+#[derive(Debug)]
+pub(crate) struct AcceptPace {
+    tokens: f64,
+    last: Instant,
+}
+
+impl AcceptPace {
+    pub(crate) fn new(now: Instant) -> Self {
+        AcceptPace {
+            tokens: f64::from(ACCEPTS_PER_SECOND),
+            last: now,
+        }
+    }
+
+    /// Takes one connection's worth; returns how long to wait before
+    /// accepting it.
+    pub(crate) fn take(&mut self, now: Instant) -> Duration {
+        let rate = f64::from(ACCEPTS_PER_SECOND);
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now.max(self.last);
+        self.tokens = (self.tokens + elapsed * rate).min(rate) - 1.0;
+        if self.tokens >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(-self.tokens / rate)
+        }
+    }
+}
+
+/// Which application a sandboxed connection belongs to, for
+/// [`MAX_PER_APPLICATION`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Application {
+    /// An AppContainer package (Windows): every process of a Store app.
+    Package(u64),
+    /// A process that is not in an AppContainer.
+    Process(u32),
+    /// The platform did not say. All such connections count as one
+    /// application.
+    Unknown,
+}
+
+impl Application {
+    pub(crate) fn of(peer: tsubame_ipc::transport::PeerInfo) -> Self {
+        match (peer.package, peer.pid) {
+            (Some(package), _) => Application::Package(package),
+            (None, Some(pid)) => Application::Process(pid),
+            (None, None) => Application::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::transport::PeerInfo;
+
+    fn every_request() -> Vec<(Request, bool)> {
+        let want = Want::NONE;
+        let entry = UserEntry {
+            reading: "つばめ".into(),
+            word: "燕".into(),
+            pos: "名詞".into(),
+            comment: String::new(),
+        };
+        vec![
+            (
+                Request::Hello {
+                    min_version: 1,
+                    max_version: 3,
+                },
+                true,
+            ),
+            (Request::Status, true),
+            (
+                Request::Input {
+                    keys: "a".into(),
+                    want,
+                },
+                true,
+            ),
+            (Request::Backspace { want }, true),
+            (
+                Request::SetReading {
+                    reading: "あ".into(),
+                    want,
+                },
+                true,
+            ),
+            (
+                Request::Candidates {
+                    want,
+                    prefix: String::new(),
+                },
+                true,
+            ),
+            (
+                Request::Phrases {
+                    fixed: vec![FixedPhrase {
+                        chars: 1,
+                        text: None,
+                    }],
+                },
+                true,
+            ),
+            (
+                Request::PhraseCandidates {
+                    fixed: Vec::new(),
+                    count: 1,
+                },
+                true,
+            ),
+            (Request::Commit { text: "亜".into() }, true),
+            (Request::Cancel, true),
+            (Request::SetLeftContext { text: "前".into() }, true),
+            (Request::UndoCommit, true),
+            (Request::Configure(Setting::LateUpdates(want)), true),
+            (Request::Configure(Setting::SecureInput(true)), true),
+            (
+                Request::Configure(Setting::RomajiTable("a\tあ".into())),
+                false,
+            ),
+            (Request::UserData, false),
+            (Request::SetLearning { on: false }, false),
+            (Request::ClearLearning, false),
+            (Request::AddEntry(entry), false),
+            (
+                Request::RemoveEntry {
+                    reading: "つばめ".into(),
+                    word: "燕".into(),
+                },
+                false,
+            ),
+            (Request::ListEntries { start: 0 }, false),
+            (Request::NeuralStatus, false),
+            (
+                Request::Reconvert {
+                    text: "今日は晴れ".into(),
+                    start: 0,
+                    end: 2,
+                },
+                true,
+            ),
+            (
+                Request::GetSetting {
+                    name: KEYS_PRESET.into(),
+                },
+                true,
+            ),
+            (
+                Request::GetSetting {
+                    name: KEYS_TABLE.into(),
+                },
+                true,
+            ),
+            (
+                Request::GetSetting {
+                    name: "no.such.setting".into(),
+                },
+                false,
+            ),
+            (
+                Request::SetSetting {
+                    name: KEYS_PRESET.into(),
+                    value: "atok".into(),
+                },
+                false,
+            ),
+            (
+                Request::SetSetting {
+                    name: KEYS_TABLE.into(),
+                    value: String::new(),
+                },
+                false,
+            ),
+        ]
+    }
+
+    /// A number for each kind of request and setting. No wildcard: a kind
+    /// added to the protocol does not compile here until it has a number,
+    /// and then the test below fails until `every_request` lists it with
+    /// the answer `may` must give.
+    fn kind(request: &Request) -> usize {
+        match request {
+            Request::Hello { .. } => 0,
+            Request::Status => 1,
+            Request::Input { .. } => 2,
+            Request::Backspace { .. } => 3,
+            Request::SetReading { .. } => 4,
+            Request::Candidates { .. } => 5,
+            Request::Commit { .. } => 6,
+            Request::Cancel => 7,
+            Request::SetLeftContext { .. } => 8,
+            Request::Configure(setting) => match setting {
+                Setting::LateUpdates(_) => 9,
+                Setting::RomajiTable(_) => 10,
+                Setting::SecureInput(_) => 11,
+            },
+            Request::UndoCommit => 12,
+            Request::Phrases { .. } => 13,
+            Request::PhraseCandidates { .. } => 14,
+            Request::UserData => 15,
+            Request::SetLearning { .. } => 16,
+            Request::ClearLearning => 17,
+            Request::AddEntry(_) => 18,
+            Request::RemoveEntry { .. } => 19,
+            Request::ListEntries { .. } => 20,
+            Request::NeuralStatus => 21,
+            Request::Reconvert { .. } => 22,
+            Request::GetSetting { .. } => 23,
+            Request::SetSetting { .. } => 24,
+        }
+    }
+    const KINDS: usize = 25;
+
+    #[test]
+    fn sandboxed_clients_may_type_and_nothing_else() {
+        let mut listed = [false; KINDS];
+        for (request, allowed) in every_request() {
+            assert_eq!(may(&request), allowed, "{request:?}");
+            listed[kind(&request)] = true;
+        }
+        let missing: Vec<usize> = (0..KINDS).filter(|&k| !listed[k]).collect();
+        assert!(missing.is_empty(), "kinds not classified: {missing:?}");
+    }
+
+    /// Every setting there is, with whether a sandboxed connection may
+    /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
+    /// test below until it is listed here.
+    const SETTINGS: &[(&str, bool)] = &[(KEYS_PRESET, true), (KEYS_TABLE, true)];
+
+    #[test]
+    fn every_setting_is_classified_and_none_can_be_changed() {
+        for spec in tsubame_ipc::settings::ALL {
+            let Some(&(_, readable)) = SETTINGS.iter().find(|(name, _)| *name == spec.name) else {
+                panic!(
+                    "setting {} is not classified for sandboxed clients",
+                    spec.name
+                );
+            };
+            let name = spec.name.to_string();
+            assert_eq!(
+                may(&Request::GetSetting { name: name.clone() }),
+                readable,
+                "{name}"
+            );
+            let value = spec.default.to_string();
+            assert!(!may(&Request::SetSetting { name, value }), "{}", spec.name);
+        }
+        assert_eq!(SETTINGS.len(), tsubame_ipc::settings::ALL.len());
+    }
+
+    #[test]
+    fn a_budget_lets_a_burst_through_then_paces() {
+        let start = Instant::now();
+        let mut budget = Budget::new(start);
+        assert_eq!(budget.wait(start), Duration::ZERO);
+        // A second of work in one go is the burst.
+        budget.charge(start, Duration::from_millis(1000));
+        assert_eq!(budget.wait(start), Duration::ZERO);
+        // Then 100 ms more is 100 ms in debt: 400 ms at a quarter.
+        budget.charge(start, Duration::from_millis(100));
+        let wait = budget.wait(start);
+        assert!(wait > Duration::from_millis(390) && wait <= Duration::from_millis(400));
+        let later = start + wait;
+        assert_eq!(budget.wait(later), Duration::ZERO);
+        // Saving up stops at the burst.
+        let much_later = later + Duration::from_secs(3600);
+        budget.charge(much_later, Duration::from_millis(1500));
+        assert!(budget.wait(much_later) > Duration::from_millis(1900));
+        // Even a request that took no time costs something.
+        let mut budget = Budget::new(start);
+        for _ in 0..1001 {
+            budget.charge(start, Duration::ZERO);
+        }
+        assert!(budget.wait(start) > Duration::ZERO);
+    }
+
+    #[test]
+    fn accepting_is_paced_after_a_burst() {
+        let start = Instant::now();
+        let mut pace = AcceptPace::new(start);
+        for _ in 0..ACCEPTS_PER_SECOND {
+            assert_eq!(pace.take(start), Duration::ZERO);
+        }
+        let wait = pace.take(start);
+        assert!(wait > Duration::from_millis(45) && wait <= Duration::from_millis(50));
+        let later = start + Duration::from_secs(10);
+        assert_eq!(pace.take(later), Duration::ZERO);
+    }
+
+    #[test]
+    fn applications_are_packages_or_processes() {
+        let peer = |pid, package| PeerInfo { pid, package };
+        assert_eq!(
+            Application::of(peer(Some(7), Some(42))),
+            Application::Package(42)
+        );
+        assert_eq!(
+            Application::of(peer(Some(7), None)),
+            Application::Process(7)
+        );
+        assert_eq!(Application::of(peer(None, None)), Application::Unknown);
+    }
+}
