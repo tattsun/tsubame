@@ -1526,3 +1526,46 @@ fn a_session_that_may_not_teach_learns_no_special_candidate() {
     assert_eq!(list(&mut session, "100えん", 1), ["100円"]);
     assert_eq!(list(&mut session, "ねこ", 1), ["猫"]);
 }
+
+/// Readings that share their first character, alternated with requests
+/// that add special words, must not grow the lattice's added words without
+/// bound: a sandboxed application could do this to the engine host
+/// (security review of 2026-12-12). Without the bound, each round adds
+/// about two words per run of digits again.
+#[test]
+fn added_words_stay_bounded_when_readings_alternate() {
+    let dict = dict();
+    let mut session = session(&dict);
+    let first = "1a".repeat(200);
+    let second = format!("1b{}", "1a".repeat(199));
+    let mut most = 0;
+    for _ in 0..30 {
+        for reading in [&first, &second] {
+            session.set_reading(reading);
+            let _ = session.candidates_with_prefix("1１", 1);
+            most = most.max(session.lattice.extra.len());
+        }
+    }
+    assert!(
+        most <= super::MAX_EXTRA_WORDS + 2 * 400,
+        "the lattice held {most} added words"
+    );
+    // The fixed phrases' search adds special words the same way.
+    for _ in 0..30 {
+        for reading in [&first, &second] {
+            session.set_reading(reading);
+            let _ = session.phrases(&[FixedPhrase {
+                chars: 1,
+                text: Some("１"),
+            }]);
+            most = most.max(session.lattice.extra.len());
+        }
+    }
+    assert!(
+        most <= super::MAX_EXTRA_WORDS + 2 * 400,
+        "the lattice held {most} added words"
+    );
+    // And conversion still works on what is left.
+    session.set_reading("1");
+    assert_eq!(session.candidates_with_prefix("1", 1)[0].text, "1");
+}

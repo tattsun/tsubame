@@ -180,6 +180,11 @@ pub const LIST_WORK_CHARS: usize = 8192;
 /// finite if a caller passes something much larger.
 pub const MAX_READING_CHARS: usize = 1000;
 
+/// How many words added to the lattice ([`Lattice::add_extra`]) a session
+/// holds before it builds the lattice from the start to drop those no
+/// longer in it ([`Session::set_reading`]).
+const MAX_EXTRA_WORDS: usize = 4 * MAX_READING_CHARS;
+
 /// The session keeps at most this many bytes of text before the cursor.
 pub const MAX_LEFT_CONTEXT_BYTES: usize = 4096;
 
@@ -572,6 +577,21 @@ impl Session {
             if generation != self.user_generation {
                 self.user_generation = generation;
                 added = self.lattice.extras_within(keep);
+                keep = 0;
+            }
+        }
+        // An added word keeps its slot until the lattice is built from the
+        // start (the tableau refers to words by id). Readings that share
+        // their first characters and differ after them would otherwise add
+        // the same words again and again: a client alternating two such
+        // readings with requests that add words grew the host's memory
+        // without bound (security review of 2026-12-12). Once there are
+        // many slots and most are no longer used, build from the start
+        // with the words still in use.
+        if keep > 0 && self.lattice.extra.len() > MAX_EXTRA_WORDS {
+            let live = self.lattice.extras_within(keep);
+            if live.len() * 2 < self.lattice.extra.len() {
+                added = live;
                 keep = 0;
             }
         }
