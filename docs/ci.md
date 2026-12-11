@@ -73,8 +73,13 @@ it had 97% among the first ten (`乞うた` was not) and 7 of 13 registered
 words first. The made-up dictionary and its readings
 (`crates/tsubame-cli/benchdata/user-words.tsv` and `user-words.json`) are
 described in [user-data.md](user-data.md), "Where a user's word stands".
-A change to how user words rank is meant to move these figures; a change
-that is not, and does, has a side effect on users with a dictionary. Floors just under the current figure are meant to be raised when the
+When one of these four trips, the order of candidates changed for users
+with registered words: either a registered word fell back where it is
+meant, or a user's word took over an ordinary sentence. The step prints
+every reading of the set with the place of the expected output and the
+first candidate, and every KNB sentence whose first candidate changed;
+look at those items and find what moved them. Do not lower a limit to make
+the run pass. Raise a floor when the figures improve. Floors just under the current figure are meant to be raised when the
 figure improves. The held-out floor was set from the figure recorded in the
 README when the set was introduced, not from a later run: its later figures
 were not looked at (see [evaluation.md](evaluation.md)). The start-up limit

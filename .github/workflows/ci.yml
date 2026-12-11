@@ -251,12 +251,16 @@ jobs:
       # sentences where it is not (`いく`, `こう`, `きた`). Fails if an
       # expected output is not among the first ten, if fewer of either kind
       # come out first than the floors, or if loading the dictionary changes
-      # the first candidate of any KNB dev sentence.
+      # the first candidate of any KNB dev sentence. Prints every reading of
+      # the set with the expected output's place, and every KNB sentence
+      # that changed: when a limit trips, look at those (docs/ci.md).
       - name: Accuracy with a user dictionary (made-up words)
         run: |
           d=crates/tsubame-cli/benchdata
           target/release/tsubame bench accuracy --data "$d/user-words.json" \
-            --user-dict "$d/user-words.tsv" | tee user-words.txt
+            --user-dict "$d/user-words.tsv" --dump user-words-items.tsv | tee user-words.txt
+          awk -F'\t' 'NR > 1 { printf "%s  %s -> %s  [%s]  place %s, first: %s\n", $1, $7, $9, $10, ($3 == 0 ? "not in the list" : $3), $8 }' \
+            user-words-items.tsv
           target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
             --summary --dump knbc-dev-plain.tsv > /dev/null
           target/release/tsubame bench accuracy --data data/eval/knbc-dev.json \
