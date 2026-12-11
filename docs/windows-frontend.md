@@ -1155,8 +1155,12 @@ program never writes the host's files.
 
 ### The windows
 
-* **Settings**, on six tabs, as Google Japanese Input's properties have
-  tabs. 全般 has the input method (romaji or kana, `input.method`), a
+* **Settings**, on six pages, as Google Japanese Input's properties have
+  tabs and Windows 11's Settings has pages: the list of pages on the left,
+  and on the right the page's title and its settings, each on a card with
+  its name, a line of help and its switch or drop-down list, as Windows
+  11's Settings shows them; a button that opens a window or asks before
+  clearing something is a whole card. 全般 has the input method (romaji or kana, `input.method`), a
   button for the user's romaji table, and private mode. キー操作 has the
   key preset (Microsoft IME, ATOK, Kotoeri or none, the setting
   `keys.preset`) and a button for the user's own key table. 入力 has live conversion: the switch
@@ -1187,13 +1191,16 @@ program never writes the host's files.
   is activated, so a change made elsewhere shows. With everything on one
   page the window was 844 pixels high at 100%: taller than a 1366x768
   laptop's display, and at 175% on a 1920x1080 display its lower part was
-  off the screen (CI's screenshots showed it). The tabs are only a row
-  above the pages, which lie on the dialog's background. Ctrl+Tab and
-  Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) change them, as in
-  Windows' property sheets; the tabs can also be reached with Tab and
-  changed with the arrow keys. A modal dialog's loop belongs to the dialog
-  manager, so the keys are seen through a message filter hook of the
-  program's own thread (`WH_MSGFILTER`).
+  off the screen (CI's screenshots showed it). Now the window is never
+  taller than the screen's working area, and a page that does not fit
+  scrolls (the scroll bar, the wheel, and the control that gets the focus
+  is scrolled into view; the wheel over a closed drop-down list scrolls
+  the page rather than changing the value). The list of pages is a list box
+  that Tab reaches and the arrow keys move through, and Ctrl+Tab and
+  Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) change the page from
+  anywhere in the window, as in Windows' property sheets. A modal dialog's
+  loop belongs to the dialog manager, so the keys are seen through a
+  message filter hook of the program's own thread (`WH_MSGFILTER`).
 * **Word registration**: word, reading, part of speech (Google's names, as
   the import uses them; one that the engine does not know is said to be
   converted as a noun), comment. It stays open after a word is registered,
@@ -1259,32 +1266,66 @@ program. Unlike the other settings it is kept in the host's memory only and
 is off whenever the host starts. Microsoft IME has private mode in its menu and on
 Ctrl+Shift+F10; tsubame has neither yet.
 
-### Plain Win32, done properly
+### Windows' controls, drawn in Windows 11's look
 
+The windows are Win32 dialogs whose controls are Windows' own (buttons,
+check boxes, edit fields, combo boxes, list boxes, a list view, a progress
+bar), so the dialog manager, UI Automation and input methods treat them
+as they treat any dialog. Only how they look is the program's
+(`src/win/look.rs`, `src/win/dialog.rs`, and the colours and shapes in
+`src/draw.rs`, which has tests):
+
+* **Drawing.** Push buttons, check boxes, switches, whole-card buttons,
+  labels, drop-down lists and their items, the progress bar and the list of
+  pages are painted by the program (the buttons through `NM_CUSTOMDRAW`,
+  the lists as owner-drawn, the rest by subclassing their `WM_PAINT`), with
+  the shapes and colours of Windows 11's Settings: rounded corners,
+  anti-aliased edges, the accent colour on the button that does the
+  window's job and on a switch that is on, a focus ring around the control
+  with the focus. The background, the cards, the frames around edit fields
+  and the footer with the window's buttons are one backdrop that the dialog
+  and each control paint the same way, so a control repaints alone without
+  a flicker. A switch is a check box (`BS_AUTOCHECKBOX`) drawn as a switch,
+  with オン or オフ beside it: UI Automation and a screen reader still see a
+  check box with the setting's name, and Space still changes it. Text is
+  drawn with GDI in the system's message font and size (scaled with the
+  text size in Windows' accessibility settings); the glyphs (the chevrons,
+  the page icons) come from Segoe Fluent Icons, or Segoe MDL2 Assets on
+  Windows 10. Edit fields and the dictionary tool's list are not painted
+  here: Windows draws their text, so the caret, selection and an input
+  method's composition are its own.
 * **DPI.** The program is per-monitor aware (version 2, in its manifest and
-  at start). Every window is a dialog template built in memory, in dialog
-  units, from the measured size of its texts in the system's message font;
-  the dialog manager scales it for the monitor, and again when it moves to
-  another one. No position is given in pixels; the dictionary tool, the one
-  window that can be resized, lays itself out from dialog units at the DPI
-  it is shown at.
-* **Dark mode, as far as Win32 goes.** The title bar through
-  `DWMWA_USE_IMMERSIVE_DARK_MODE` (documented); backgrounds and text through
-  the `WM_CTLCOLOR*` messages and the list view's colour messages
-  (documented); scroll bars, the list's header and the file dialogs through
-  the theme names `DarkMode_Explorer` and `DarkMode_CFD` (not documented;
-  Windows' own programs use them; a name Windows does not know is ignored,
-  so the worst case is a light scroll bar). Win32 has no dark push buttons,
-  check boxes or group boxes: check boxes and group boxes are drawn without
-  a theme in dark mode so that their text can be light, and push buttons
-  stay light. So does the settings window's row of tabs: Win32 has no dark
-  tab control either. Dark or light follows the user's choice for apps
-  (`AppsUseLightTheme`); in high contrast nothing is coloured at all.
-  `--theme dark` or `--theme light` overrides it, for screenshots.
-* **Keyboard and screen readers.** Only Windows' own controls. Every control
-  is reached with Tab, every label has an access key (a test checks that no
-  two in a window are the same), and every field is preceded by its label,
-  which UI Automation takes as the field's name. The list's sort order is
+  at start). Every window is a dialog template built in memory from the
+  measured size of its texts in the system's message font, in pixels at
+  100%; when it opens, and again when it moves to a monitor of another
+  scale (`WM_DPICHANGED`), every control is placed and every font made
+  again for that monitor's DPI, with the dialog manager's own scaling
+  turned off (`SetDialogDpiChangeBehavior`). The dictionary tool, the one
+  window that can be resized, lays itself out at the DPI it is shown at.
+* **Dark mode.** Light or dark follows the user's choice for apps
+  (`AppsUseLightTheme`), with the colours Windows 11 uses for each. The
+  title bar is dark through `DWMWA_USE_IMMERSIVE_DARK_MODE`, tinted by the
+  desktop's wallpaper as Mica (`DWMWA_SYSTEMBACKDROP_TYPE`, Windows 11
+  only; Windows 10 shows a plain title bar); edit fields through the
+  `WM_CTLCOLOR*` messages and the list view's colour messages (documented);
+  scroll bars, the list's header and the file dialogs through the theme
+  names `DarkMode_Explorer`, `DarkMode_ItemsView` and `DarkMode_CFD` (not
+  documented; Windows' own programs use them; a name Windows does not know
+  is ignored, so the worst case is a light scroll bar). Everything the
+  program draws is dark, push buttons included. `--theme dark` or `--theme
+  light` overrides the choice, for screenshots.
+* **High contrast.** With a high-contrast theme on, every colour is one of
+  the theme's system colours (window, text, button face and text, the
+  highlight, grey text), nothing is shaded or translucent, the cards and
+  buttons have outlines, and the title bar is left to Windows. The checker
+  switches high contrast on, photographs every window and switches it off
+  again.
+* **Keyboard and screen readers.** The dialog manager's, as before: every
+  control is reached with Tab, every label has an access key (a test checks
+  that no two in a window are the same), and every field is preceded by its
+  label, which UI Automation takes as the field's name. Access keys are
+  underlined, and the focus ring drawn, only once the keyboard is used, as
+  in Windows' own dialogs (`WM_QUERYUISTATE`). The list's sort order is
   shown in its header, where a screen reader finds it.
 * **Text.** Japanese, with names such as IME, UTF-8, SHA-256 and PowerShell
   as they are. All of it is in `text.rs`, one function per language: English
@@ -1330,8 +1371,7 @@ controls stay Windows' own (UI Automation, the keyboard and input methods
 work as before), Windows 10 keeps working, and so does
 `tsubame-settings-check`. The cost is that every control's look is drawn
 here, and every control drawn needs its accessibility checked by hand.
-The windows are being converted (TSU-53); until then they look as
-described above. The WinUI 3 prototype is kept on the branch
+The windows were converted in the same issue, as described above. The WinUI 3 prototype is kept on the branch
 `experiment-settings-winui3-not-adopted`, with these figures in its last
 commit. What would change the answer: a stable release that an offline
 installer can carry without tens of MB of runtime, or a control Win32 does
@@ -1981,14 +2021,15 @@ look at it, both written by the same AI model as the windows.
   start ends without a window); the settings (the language model's state
   is shown, the learning box agrees with the host, the private mode box
   switches the host's private mode on and off, so does the live conversion
-  box with the host's `live` on a tab not shown, the key preset list and
+  box with the host's `live` on a page not shown, the key preset list and
   the input method list show the host's value and choosing another changes
   it, then back; the suggestion count likewise, the settings under the
   suggestion switch are greyed out exactly while it is off, and the input
-  history's line says what the host counts; each tab,
-  chosen as a click chooses it, shows its own groups and no others; and
-  Ctrl+Tab, pressed as keys when the window is in the foreground, moves to
-  the next tab, which the log says was skipped otherwise); word
+  history's line says what the host counts; each page,
+  chosen in the list as a click chooses it, shows its own sections and no
+  others; and Ctrl+Tab, pressed as keys when the window is in the
+  foreground, moves to the next page, which the log says was skipped
+  otherwise); word
   registration with a
   selection on standard input (the word field holds it; registering adds
   the word to the host's user dictionary); the dictionary tool (as many
@@ -2015,8 +2056,11 @@ look at it, both written by the same AI model as the windows.
   display's resolution if 200% is not offered at the current one) or, if
   the display does not offer 200% at any resolution, to the largest scale
   it offers; it opens the windows again, checks the DPI they were made for
-  and photographs them. The step's log says what scale was reached: on the
-  hosted runner, whose largest mode is 1920x1080, that is 175%. If a
+  and photographs them, light and dark. The step's log says what scale was
+  reached: on the hosted runner, whose largest mode is 1920x1080, that is
+  175%. Last it switches high contrast on (`SPI_SETHIGHCONTRAST`, without
+  saving it to the profile), photographs every window in it (`-hc` in the
+  file names) and switches it off again. If a
   welcome is open before its check (the text service starts one by itself
   the first time it is used while the mark is not set), the log says which
   process started it. Everything it added is removed at the end.
@@ -2026,7 +2070,9 @@ screenshots, of one display, show that); the mouse; moving through a window
 with Tab and the access keys (they are only checked to be distinct); a
 screen reader reading the windows aloud (the names are what Narrator would
 read, nobody listened); dark mode chosen in Windows' own settings (it is
-forced with `--theme`) and high contrast; a window moved to a monitor with
+forced with `--theme`); high contrast beyond the screenshots (that the
+controls are still named in it is checked, that they are easy to see is
+for a person); a window moved to a monitor with
 another DPI; the file dialogs and the confirmation dialogs (exporting,
 deleting, clearing learning); the welcome started by the text service
 itself (the mark is set before the probe runs, so that it stays out of the
@@ -2266,8 +2312,16 @@ Stated plainly, for whoever reviews this:
   another program's window with the same title could be brought forward
   instead. Word registration opens a new window each time.
 * **Dark mode uses names Windows does not document** (`DarkMode_Explorer`,
-  `DarkMode_CFD`); a Windows that drops them shows light scroll bars and
-  file dialogs in a dark window. Push buttons stay light in any case.
+  `DarkMode_ItemsView`, `DarkMode_CFD`); a Windows that drops them shows
+  light scroll bars, a light list header and light file dialogs in a dark
+  window.
+* **The settings windows draw their own controls.** A control drawn here
+  looks right only as far as it was drawn and photographed: a state never
+  photographed (a button held down, a disabled switch with the focus) is
+  only as right as the code reads, and a change of Windows' own look
+  (a new accent shape, new colours) is not followed by itself. The
+  controls underneath are Windows' own, so what UI Automation and the
+  keyboard see does not depend on the drawing.
 * **Private mode ends when the host restarts**, which it does after a crash
   or at sign-in; the settings window shows the box unticked again, and
   nothing else tells the user.

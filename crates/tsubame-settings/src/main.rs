@@ -1,5 +1,6 @@
 //! `tsubame-settings.exe`: tsubame's settings window, word registration,
-//! dictionary tool and import window, as plain Win32 dialogs.
+//! dictionary tool and import window, as Win32 dialogs drawn in the look
+//! of Windows 11's Settings (`win::look`).
 //!
 //! ```text
 //! tsubame-settings                      the settings window

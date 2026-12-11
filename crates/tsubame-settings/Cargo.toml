@@ -10,7 +10,7 @@ repository.workspace = true
 publish = false
 
 # The model has no user interface and no operating-system calls: the
-# windows that show it (on Windows, plain Win32 windows in a program of its
+# windows that show it (on Windows, Win32 windows in a program of its
 # own) are a thin layer over it, so that a different toolkit, or another
 # platform, replaces only that layer. Everything it changes, it changes
 # through the engine host, as the command-line tool does.
