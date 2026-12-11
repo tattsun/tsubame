@@ -126,9 +126,8 @@ pub fn link_options() -> LinkOptions {
     // are pushed to this connection; the state machine decides whether one
     // may still replace what is on screen.
     options.settings = vec![HostEngine::update_setting()];
-    // In a sandboxed process `Endpoint::new()` is the sandboxed endpoint,
-    // and the host is not started from here (see the module's notes).
-    if !matches!(integrity_class(), Ok(IntegrityClass::Sandboxed)) {
+    let sandboxed = matches!(integrity_class(), Ok(IntegrityClass::Sandboxed));
+    if !sandboxed {
         // Suggestions come with each composition, as many as the user's
         // settings in the host allow (none if they are switched off); a
         // host older than suggestions is not asked. A sandboxed process
@@ -136,6 +135,13 @@ pub fn link_options() -> LinkOptions {
         // other applications, and the host refuses it there
         // (`docs/suggestions.md`).
         options.settings.push(HostEngine::suggestion_setting());
+    }
+    // In a sandboxed process `Endpoint::new()` is the sandboxed endpoint,
+    // and the host is not started from here (see the module's notes).
+    // Elsewhere, only where there is a host to start: the link counts a
+    // host it has asked for as on its way, and the state machine holds on
+    // to what is typed meanwhile.
+    if !sandboxed && install().is_some_and(|install| install.host.is_file()) {
         options.start_host = Some(Box::new(request_start));
     }
     options

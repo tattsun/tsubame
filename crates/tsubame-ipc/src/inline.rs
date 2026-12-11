@@ -794,6 +794,9 @@ pub struct Link {
     connected_at: Option<Instant>,
     last_spawn: Option<Instant>,
     spawn_pause: Duration,
+    /// When this link first lost its connection, or asked for a host to be
+    /// started, since it last had a connection; only if it may start one.
+    starting_since: Option<Instant>,
     /// The pause that followed the last time the host did not answer in
     /// time; zero if it has been answering.
     stall_pause: Duration,
@@ -833,6 +836,7 @@ impl Link {
             connected_at: None,
             last_spawn: None,
             spawn_pause: Duration::ZERO,
+            starting_since: None,
             stall_pause: Duration::ZERO,
             probation: false,
             stalls: 0,
@@ -956,6 +960,27 @@ impl Link {
         self.stalls
     }
 
+    /// Whether a host is on its way that is not connected yet: this link
+    /// may start one, and less than the grace period (three seconds) before
+    /// `now` it asked for one to be started, or lost its connection and
+    /// will ask for one within the grace period (the grace then counts from
+    /// when it will ask). A link that keeps losing young hosts asks for the
+    /// next one only after a pause that grows to a minute; while that pause
+    /// is longer than the grace, no host is on its way. A frontend can hold
+    /// on to what is typed meanwhile instead of letting it through as
+    /// direct input. Starting it again later does not make it any more
+    /// likely to come: that is not counted.
+    pub fn host_starting(&self, now: Instant) -> bool {
+        !self.forbidden
+            && self
+                .client
+                .as_ref()
+                .is_none_or(|client| !client.is_connected())
+            && self
+                .starting_since
+                .is_some_and(|at| now.saturating_duration_since(at) < SPAWN_GRACE)
+    }
+
     /// When a [`Link::poll`] would next try to connect: `None` while there
     /// is a connection, and also when the link is blocked for good. An
     /// instant that is not in the future means "at the next poll".
@@ -973,6 +998,7 @@ impl Link {
         self.last_error = None;
         self.not_before = None;
         self.connected_at = Some(now);
+        self.starting_since = None;
     }
 
     /// Forgets a connection that has ended and decides when the next one
@@ -982,29 +1008,49 @@ impl Link {
         if self.state == LinkState::Connected {
             self.state = LinkState::Connecting;
         }
-        let Some(since) = self.connected_at.take() else {
-            return;
-        };
-        if now.saturating_duration_since(since) >= HEALTHY_AFTER {
-            // The host that served it counts as healthy again.
-            self.short_lived = 0;
-            self.pause = self.options.retry_min;
-            self.spawn_pause = Duration::ZERO;
-            self.stall_pause = Duration::ZERO;
-            self.not_before = None;
-            return;
+        if let Some(since) = self.connected_at.take() {
+            if now.saturating_duration_since(since) >= HEALTHY_AFTER {
+                // The host that served it counts as healthy again.
+                self.short_lived = 0;
+                self.pause = self.options.retry_min;
+                self.spawn_pause = Duration::ZERO;
+                self.stall_pause = Duration::ZERO;
+                self.not_before = None;
+            } else {
+                // A connection that did not last. Once is an accident, and
+                // the frontend should have its host back at the next key.
+                // More often than that, a host that greets and then drops
+                // its frontends must not be reconnected to in a tight loop:
+                // wait, and longer each time.
+                if self.short_lived == 0 {
+                    self.not_before = None;
+                } else {
+                    self.not_before = Some(now + self.pause);
+                    self.pause = (self.pause * 2).min(self.options.retry_max);
+                }
+                self.short_lived = self.short_lived.saturating_add(1);
+            }
         }
-        // A connection that did not last. Once is an accident, and the
-        // frontend should have its host back at the next key. More often
-        // than that, a host that greets and then drops its frontends must
-        // not be reconnected to in a tight loop: wait, and longer each time.
-        if self.short_lived == 0 {
-            self.not_before = None;
-        } else {
-            self.not_before = Some(now + self.pause);
-            self.pause = (self.pause * 2).min(self.options.retry_max);
+        if self.options.start_host.is_some() {
+            // A host is started at an attempt to come, unless one is found
+            // first: soon, or after the pause between starts.
+            let start = self.next_start(now);
+            if start <= now + SPAWN_GRACE {
+                self.starting_since = Some(start);
+            }
         }
-        self.short_lived = self.short_lived.saturating_add(1);
+    }
+
+    /// When this link will next ask for a host to be started if it finds
+    /// none: at its next attempt to connect, but not within the grace
+    /// period of the last start, nor before the pause between starts is
+    /// over (see [`Link::failed`]).
+    fn next_start(&self, now: Instant) -> Instant {
+        let attempt = self.not_before.map_or(now, |at| at.max(now));
+        match self.last_spawn {
+            Some(at) => attempt.max(at + self.spawn_pause.max(SPAWN_GRACE)),
+            None => attempt,
+        }
     }
 
     /// The host is there and did not answer within the deadline. The
@@ -1058,6 +1104,7 @@ impl Link {
                 {
                     start_host();
                     self.last_spawn = Some(now);
+                    self.starting_since.get_or_insert(now);
                     self.spawn_pause =
                         (self.spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
                 }
@@ -1226,6 +1273,85 @@ mod tests {
             50 * MS
         );
         assert_eq!(starts.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_host_is_on_its_way_for_the_grace_period_after_it_was_started() {
+        let (mut link, _) = new_link(true);
+        let t = Instant::now();
+        let sec = Duration::from_secs(1);
+        assert!(!link.host_starting(t));
+        link.failed(t, &not_running());
+        assert!(link.host_starting(t));
+        assert!(link.host_starting(t + 2900 * MS));
+        assert!(!link.host_starting(t + 3 * sec));
+        // Started again, it is not counted as coming any more.
+        link.failed(t + 3 * sec, &not_running());
+        assert!(!link.host_starting(t + 3 * sec));
+        // A connection starts the count afresh; losing it starts one, also
+        // before the next attempt to connect, which may be a while (here:
+        // the second connection in a row that did not last), and the grace
+        // counts from when the link will ask for a host: here a second
+        // after the loss, when the pause between starts (two seconds after
+        // two starts, at least the grace) is over.
+        for at in [4, 5] {
+            link.connected_at = Some(t + at * sec);
+            link.state = LinkState::Connected;
+            link.starting_since = None;
+            link.connection_ended(t + 5 * sec);
+        }
+        assert!(link.host_starting(t + 5 * sec));
+        assert!(link.next_attempt().is_some_and(|at| at > t + 5 * sec));
+        link.failed(t + 6 * sec, &not_running());
+        assert!(link.host_starting(t + 8 * sec));
+        assert!(!link.host_starting(t + 9 * sec));
+
+        // A link that keeps losing hosts it started waits longer and longer
+        // before it starts the next one; while that wait is longer than
+        // the grace, a lost connection means that no host is on its way.
+        let (mut link, starts) = new_link(true);
+        link.failed(t, &not_running());
+        let mut now = t;
+        for _ in 0..4 {
+            // The host it asked for comes, lasts a second and dies; the
+            // link asks for the next one as soon as it may.
+            link.connected_at = Some(now + sec);
+            link.state = LinkState::Connected;
+            link.starting_since = None;
+            link.connection_ended(now + 2 * sec);
+            now = link.next_start(now + 2 * sec);
+            link.failed(now, &not_running());
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 5);
+        assert_eq!(link.spawn_pause, 16 * sec);
+        link.connected_at = Some(now + sec);
+        link.state = LinkState::Connected;
+        link.starting_since = None;
+        link.connection_ended(now + 2 * sec);
+        assert!(!link.host_starting(now + 2 * sec));
+        // When the pause is over it asks for one, and that one is on its
+        // way.
+        link.failed(now + 16 * sec, &not_running());
+        assert_eq!(starts.load(Ordering::SeqCst), 6);
+        assert!(link.host_starting(now + 16 * sec));
+
+        // Without a way to start one, none is ever on its way.
+        let (mut link, _) = new_link(false);
+        link.failed(t, &not_running());
+        assert!(!link.host_starting(t));
+        link.connected_at = Some(t);
+        link.state = LinkState::Connected;
+        link.connection_ended(t + sec);
+        assert!(!link.host_starting(t + sec));
+
+        // Nor for a process that may not use a host.
+        let (mut link, _) = new_link(true);
+        link.failed(t, &not_running());
+        link.failed(
+            t,
+            &ClientError::Connect(TransportError::Forbidden("the test says so")),
+        );
+        assert!(!link.host_starting(t));
     }
 
     #[test]

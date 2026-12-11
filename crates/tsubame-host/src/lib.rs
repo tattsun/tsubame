@@ -133,6 +133,11 @@ pub struct HostOptions {
     /// runs without it, says so in an event, and tries again from time to
     /// time.
     pub sandboxed_endpoint: bool,
+    /// Tests: called on the warm-up thread before the dictionary is
+    /// opened, which waits until it returns. The host listens and answers
+    /// meanwhile, as a host that is still loading does; a test decides
+    /// when it becomes ready. `None` (the default): no wait.
+    pub warm_up_gate: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl HostOptions {
@@ -150,6 +155,7 @@ impl HostOptions {
             events: None,
             user_data: UserDataOptions::default(),
             sandboxed_endpoint: false,
+            warm_up_gate: None,
         }
     }
 }
@@ -163,6 +169,7 @@ impl fmt::Debug for HostOptions {
             .field("neural", &self.neural.is_some())
             .field("timeouts", &self.timeouts)
             .field("sandboxed_endpoint", &self.sandboxed_endpoint)
+            .field("warm_up_gate", &self.warm_up_gate.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -435,9 +442,13 @@ impl Host {
         let user_data = options.user_data;
         let save_interval = user_data.save_interval;
         let keeps_data = user_data.dir.is_some();
+        let gate = options.warm_up_gate;
         let warm = {
             let shared = Arc::clone(&shared);
             spawn("tsubame-warm-up", move || {
+                if let Some(gate) = gate {
+                    gate();
+                }
                 warm_up(&shared, &dictionary, user_data.dir);
             })
         };

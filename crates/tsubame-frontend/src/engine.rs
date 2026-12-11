@@ -46,6 +46,16 @@ pub trait Engine {
     /// usual short deadline.
     fn ready(&mut self) -> bool;
 
+    /// Whether an engine that cannot convert right now is expected shortly:
+    /// a host was just started and does not listen yet, or it listens and
+    /// is still loading its dictionary. Asks nothing. While it holds, the
+    /// machine keeps what is typed in the composition instead of letting
+    /// it through as direct input. An engine that knows nothing of hosts
+    /// starting never says so.
+    fn coming(&mut self) -> bool {
+        false
+    }
+
     /// `INPUT`: appends typed keys.
     fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError>;
 
@@ -213,6 +223,11 @@ impl Engine for HostEngine {
                 )
             }
         }
+    }
+
+    fn coming(&mut self) -> bool {
+        self.link.host_starting(Instant::now())
+            || self.link.engine_state() == Some(EngineState::Warming)
     }
 
     fn input(&mut self, keys: &str, want: Want) -> Result<Composition, EngineError> {

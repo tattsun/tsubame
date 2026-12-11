@@ -419,3 +419,54 @@ fn tab_while_converting_is_the_next_candidate_in_atok_and_kotoeri() {
         assert_eq!(rig.preedit(), first, "{}", preset.name());
     }
 }
+
+/// While the host restarts, keys stay in the composition until it is back.
+/// The list the old host gave was for another composition and is not shown
+/// meanwhile; once the new host has caught up it lists again for what is
+/// there, and its keys work as before.
+#[test]
+fn the_list_comes_back_with_a_restarted_host() {
+    let patience = std::time::Duration::from_secs(20);
+    let mut rig = Rig::restarting_with_suggestions();
+    rig.type_keys("niho");
+    assert_eq!(listed(&rig), ["日本", "日本語"]);
+    rig.kill_host();
+    rig.key(Key::Char('n'));
+    assert_eq!(rig.preedit(), "にほn");
+    assert!(listed(&rig).is_empty());
+
+    rig.wait_for_retry();
+    rig.start_host();
+    assert!(rig.tick_until_done(patience));
+    assert_eq!(rig.preedit(), "にほn");
+    let shown = listed(&rig);
+    assert!(shown.contains(&"日本語".to_string()), "{shown:?}");
+    rig.key(Key::Tab);
+    assert!(
+        listed(&rig)
+            .first()
+            .is_some_and(|item| item.starts_with('['))
+    );
+}
+
+/// Enter pressed while the host is away waits for it (the keys are not yet
+/// kana), and then commits what was typed: never a suggestion, even if the
+/// host that is back has some for it.
+#[test]
+fn enter_while_the_host_restarts_commits_what_was_typed() {
+    let patience = std::time::Duration::from_secs(20);
+    let mut rig = Rig::restarting_with_suggestions();
+    rig.type_keys("niho");
+    assert!(!listed(&rig).is_empty());
+    rig.kill_host();
+    rig.key(Key::Char('n'));
+    rig.key(Key::Enter);
+    assert_eq!(rig.preedit(), "にほn", "the commit waits for the host");
+
+    rig.wait_for_retry();
+    rig.start_host();
+    assert!(rig.tick_until_done(patience));
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert!(rig.document.starts_with("にほ"), "{}", rig.document);
+    assert!(!rig.document.contains('日'), "{}", rig.document);
+}
