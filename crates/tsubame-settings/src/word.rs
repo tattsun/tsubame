@@ -10,7 +10,9 @@ use crate::host::{HostError, UserDataHost};
 /// The parts of speech the window offers, in its order: the ones people
 /// register most (names, places, abbreviations, emoticons) first, as
 /// Microsoft IME's window offers them, then the rest of the names Google
-/// Japanese Input uses, in its order. Every one is a name tsubame knows.
+/// Japanese Input uses, in its order, with tsubame's two verb types that
+/// Google Japanese Input does not have (`動詞ワ行ウ音便`, `動詞カ行促音便`)
+/// after their rows. Every one is a name tsubame knows.
 pub const POS_CHOICES: &[&str] = &[
     "名詞",
     "人名",
@@ -37,7 +39,9 @@ pub const POS_CHOICES: &[&str] = &[
     "接尾人名",
     "接尾地名",
     "動詞ワ行五段",
+    "動詞ワ行ウ音便",
     "動詞カ行五段",
+    "動詞カ行促音便",
     "動詞サ行五段",
     "動詞タ行五段",
     "動詞ナ行五段",

@@ -16,6 +16,7 @@
 
 use std::fmt;
 
+use crate::dict::source::{ConjugationType, MOZC_CONJUGATIONS};
 use crate::kana::to_hiragana;
 
 /// Longest reading or word of an entry, in bytes of UTF-8 (the limit Mozc
@@ -137,6 +138,66 @@ impl UserEntry {
     pub fn kind(&self) -> PosKind {
         pos_kind(&self.pos)
     }
+
+    /// How the entry conjugates, if it is a verb or an adjective whose word
+    /// and reading end as the dictionary form of its type does and are
+    /// longer than that ending. `None` for every other entry: a noun, or
+    /// `走り` given as `動詞ラ行五段`, which is converted as written only.
+    pub fn conjugation(&self) -> Option<&'static ConjugationType> {
+        let name = conjugation_name(&self.pos, &self.word, &self.reading)?;
+        let kind = MOZC_CONJUGATIONS.iter().find(|kind| kind.name == name)?;
+        let stem = |text: &str, ending: &str| {
+            text.strip_suffix(ending)
+                .is_some_and(|stem| !stem.is_empty())
+        };
+        (stem(&self.word, kind.value_ending) && stem(&self.reading, kind.key_ending))
+            .then_some(kind)
+    }
+
+    /// Whether the part of speech is a verb's or an adjective's.
+    pub fn is_verb_or_adjective(&self) -> bool {
+        conjugation_name(&self.pos, "", "").is_some()
+    }
+}
+
+/// The conjugation type ([`MOZC_CONJUGATIONS`]) of a verb or adjective of
+/// part of speech `pos` written `word` and read `reading`.
+fn conjugation_name(pos: &str, word: &str, reading: &str) -> Option<&'static str> {
+    Some(match pos {
+        "動詞ワ行五段" => "godan-wa",
+        "動詞ワ行ウ音便" => "godan-wa-u",
+        "動詞カ行五段" => "godan-ka",
+        "動詞カ行促音便" => "godan-ka-tsu",
+        "動詞サ行五段" => "godan-sa",
+        "動詞タ行五段" => "godan-ta",
+        "動詞ナ行五段" => "godan-na",
+        "動詞マ行五段" => "godan-ma",
+        "動詞ラ行五段" => "godan-ra",
+        "動詞ガ行五段" => "godan-ga",
+        "動詞バ行五段" => "godan-ba",
+        "動詞ハ行四段" => "yodan-ha",
+        "動詞一段" => "ichidan",
+        "動詞カ変" if word.ends_with("くる") => "kahen-kana",
+        "動詞カ変" => "kahen",
+        "動詞サ変" => "sahen",
+        "動詞ザ変" => "zahen",
+        "動詞ラ変" => "rahen",
+        // As the system dictionary has them: `美しい`, `大きい` (stem in
+        // `し`, `き`) are of the `イ段` type, `高い`, `青い` are not. The
+        // two differ in the form before ございます (`美しゅう`, `高う`) and
+        // in their classes.
+        "形容詞" => {
+            let stem_end = reading
+                .strip_suffix('い')
+                .and_then(|stem| stem.chars().last());
+            if stem_end.is_some_and(|c| "いきぎしじちぢにひびぴみりゐ".contains(c)) {
+                "adjective-i"
+            } else {
+                "adjective"
+            }
+        }
+        _ => return None,
+    })
 }
 
 /// What a part-of-speech name of a user dictionary means to tsubame.
@@ -166,10 +227,17 @@ pub enum PosKind {
 ///   other words that do not conjugate get the class Mozc gives them.
 /// * `品詞なし` is a noun that takes する and `短縮よみ` a plain noun, as in
 ///   Mozc; `顔文字` and `独立語` are general symbols, as in Mozc.
-/// * **Verbs and adjectives are registered in the form they are written in,
-///   with the class of the dictionary form.** Mozc generates every
-///   conjugated form from such an entry; tsubame does not, so `走る` entered
-///   as a verb converts as `走る` but does not make `走った` available.
+/// * **Verbs and adjectives conjugate**, as in Mozc: `走る` entered as
+///   `動詞ラ行五段` makes `走ら`, `走り`, `走っ`, `走れ`, `走ろ`… with the
+///   class of each form, so `走った` and `走らない` convert
+///   ([`UserEntry::conjugation`]). The dictionary form has the class of
+///   its row here; the other forms come from the dictionary's tables. A
+///   verb whose word or reading does not end as its dictionary form does
+///   is registered in the form written only.
+/// * `動詞カ行促音便` (`行く`: `行った`) and `動詞ワ行ウ音便` (`問う`:
+///   `問うた`) are tsubame's names for two types Microsoft IME has and
+///   Google Japanese Input does not (it conjugates them as `動詞カ行五段`
+///   and `動詞ワ行五段`, `行いた`, `問った`).
 /// * `サジェストのみ` is kept and not used; `抑制単語` hides system entries
 ///   ([`PosKind`]).
 /// * An empty name is a noun. **Any other name is kept as written and
@@ -198,12 +266,18 @@ pub fn pos_kind(name: &str) -> PosKind {
         "接尾一般" => "suffix",
         "接尾人名" => "person-suffix",
         "接尾地名" => "place-suffix",
-        "動詞ワ行五段" => "verb-wa",
+        "動詞ワ行五段" | "動詞ワ行ウ音便" => "verb-wa",
         // One class for these rows, as in Mozc.
-        "動詞カ行五段" | "動詞サ行五段" | "動詞タ行五段" | "動詞ナ行五段" | "動詞マ行五段"
-        | "動詞ラ行五段" | "動詞ガ行五段" | "動詞バ行五段" | "動詞ハ行四段" => {
-            "verb-godan"
-        }
+        "動詞カ行五段"
+        | "動詞カ行促音便"
+        | "動詞サ行五段"
+        | "動詞タ行五段"
+        | "動詞ナ行五段"
+        | "動詞マ行五段"
+        | "動詞ラ行五段"
+        | "動詞ガ行五段"
+        | "動詞バ行五段"
+        | "動詞ハ行四段" => "verb-godan",
         "動詞一段" => "verb-ichidan",
         "動詞カ変" => "verb-kuru",
         "動詞サ変" | "動詞ザ変" => "verb-suru",

@@ -129,8 +129,11 @@ pub struct ImportFile {
     pub suggestion_only: usize,
     /// `抑制単語`: hide words of the system dictionary.
     pub suppressions: usize,
-    /// Verbs and adjectives: registered in the form written only.
-    pub inflected: usize,
+    /// Verbs and adjectives whose word or reading does not end as the
+    /// dictionary form of their part of speech does (`走り` as
+    /// `動詞ラ行五段`): registered in the form written only. The others
+    /// conjugate ([`UserEntry::conjugation`]).
+    pub unconjugated: usize,
 }
 
 /// Counts and names only: the entries are the user's words.
@@ -285,8 +288,8 @@ fn parse(text: &str) -> ImportFile {
         match entry.kind() {
             PosKind::SuggestionOnly => file.suggestion_only += 1,
             PosKind::Suppress => file.suppressions += 1,
-            PosKind::Class(class) if class.starts_with("verb-") || class == "adjective" => {
-                file.inflected += 1;
+            PosKind::Class(_) if entry.is_verb_or_adjective() && entry.conjugation().is_none() => {
+                file.unconjugated += 1;
             }
             PosKind::Class(_) => {}
             PosKind::Unknown => count(&mut file.unmapped, &entry.pos),
@@ -323,6 +326,11 @@ fn count_renamed(renamed: &mut Vec<(String, &'static str, usize)>, from: &str, t
 /// IME uses internally, which Mozc reads from an installed Microsoft IME.
 /// Names Mozc writes with half-width katakana or full-width digits are
 /// listed in both forms, since Mozc folds them before looking them up.
+///
+/// Two names keep what Mozc's list drops: `か行促音便` (`行く`, `行った`)
+/// and `あわ行う音便` (`問う`, `問うた`) conjugate differently from the
+/// other verbs of their row, and get tsubame's names for those types
+/// (`動詞カ行促音便`, `動詞ワ行ウ音便`) where Mozc gives them the row's.
 pub fn msime_pos(name: &str) -> Option<&'static str> {
     Some(match name {
         // What its dictionary tool shows and writes.
@@ -331,8 +339,10 @@ pub fn msime_pos(name: &str) -> Option<&'static str> {
         "さ変名詞" | "ざ変名詞" => "名詞サ変",
         "副詞的名詞" | "その他自立語" => "名詞",
         "地名その他" => "地名",
-        "あわ行五段" | "あわ行" | "あわ行う音便" => "動詞ワ行五段",
-        "か行五段" | "か行" | "か行促音便" => "動詞カ行五段",
+        "あわ行五段" | "あわ行" => "動詞ワ行五段",
+        "あわ行う音便" => "動詞ワ行ウ音便",
+        "か行五段" | "か行" => "動詞カ行五段",
+        "か行促音便" => "動詞カ行促音便",
         "が行五段" | "が行" => "動詞ガ行五段",
         "さ行五段" | "さ行" => "動詞サ行五段",
         "た行五段" | "た行" => "動詞タ行五段",
@@ -341,6 +351,7 @@ pub fn msime_pos(name: &str) -> Option<&'static str> {
         "ま行五段" | "ま行" => "動詞マ行五段",
         "ら行五段" | "ら行" => "動詞ラ行五段",
         "ら行変格" => "動詞ラ変",
+        "ハ行四段" => "動詞ハ行四段",
         "一段動詞" => "動詞一段",
         "姓名接頭語" | "地名接頭語" | "人名接頭語" | "固有接頭語" | "前置助数詞" => {
             "接頭語"
@@ -470,7 +481,40 @@ mod tests {
             ]
         );
         assert_eq!(file.unmapped, [("ナ変動詞".to_string(), 1)]);
-        assert_eq!(file.inflected, 1);
+        // `走る` conjugates.
+        assert_eq!(file.unconjugated, 0);
+    }
+
+    #[test]
+    fn verbs_keep_the_conjugation_microsoft_ime_gives_them() {
+        let text = "!Microsoft IME Dictionary Tool\r\n\r\n\
+            いく\t行く\tか行促音便\r\n\
+            とう\t問う\tあわ行う音便\r\n\
+            かく\t書く\tか行五段\r\n\
+            かう\t買う\tあわ行五段\r\n\
+            はしり\t走り\tら行五段\r\n\
+            あかい\t赤い\t形容詞\r\n\
+            うつくしい\t美しい\t形容詞ｭｳ\r\n";
+        let file = read(text.as_bytes()).unwrap();
+        let found: Vec<(&str, Option<&str>)> = file
+            .entries
+            .iter()
+            .map(|e| (e.pos.as_str(), e.conjugation().map(|kind| kind.name)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("動詞カ行促音便", Some("godan-ka-tsu")),
+                ("動詞ワ行ウ音便", Some("godan-wa-u")),
+                ("動詞カ行五段", Some("godan-ka")),
+                ("動詞ワ行五段", Some("godan-wa")),
+                // Not the dictionary form: converted as written.
+                ("動詞ラ行五段", None),
+                ("形容詞", Some("adjective")),
+                ("形容詞", Some("adjective-i")),
+            ]
+        );
+        assert_eq!(file.unconjugated, 1);
     }
 
     #[test]
@@ -541,7 +585,7 @@ mod tests {
         assert_eq!(file.encoding, Some(Encoding::Utf8));
         assert_eq!(file.entries.len(), 2);
         assert!(file.renamed.is_empty() && file.unmapped.is_empty());
-        assert_eq!(file.inflected, 1);
+        assert_eq!(file.unconjugated, 0);
     }
 
     #[test]
@@ -615,6 +659,9 @@ mod tests {
             "ま行五段",
             "ら行五段",
             "ら行変格",
+            "ハ行四段",
+            "か行促音便",
+            "あわ行う音便",
             "一段動詞",
             "姓名接頭語",
             "丁寧１接頭語",

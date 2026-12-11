@@ -12,7 +12,8 @@
 //! resolved against the system dictionary:
 //!
 //! * `words`: words the system dictionary does not have (user-dictionary
-//!   entries, learned words), with their class ids and costs;
+//!   entries and the conjugated forms of their verbs and adjectives,
+//!   learned words), with their class ids and costs;
 //! * `adjusts`: cost changes of system-dictionary entries with that reading.
 //!
 //! The lattice copies both out when a reading matches, so a session never
@@ -36,6 +37,10 @@ pub(crate) struct Node {
     pub reading: String,
     /// User-dictionary entries with this reading.
     pub entries: Vec<UserEntry>,
+    /// Conjugated forms with this reading of user-dictionary verbs and
+    /// adjectives (`走っ` of `走る`), with their classes: one per form of
+    /// each entry, so that removing an entry removes exactly its own.
+    pub inflected: Vec<(Arc<str>, u16)>,
     /// What was learned about words with this reading.
     pub lessons: Vec<Lesson>,
     /// Derived from the above: see the module documentation.
@@ -47,7 +52,7 @@ impl Node {
     /// Whether the node holds anything (a node is never removed from the
     /// trie, only emptied).
     pub fn is_live(&self) -> bool {
-        !(self.entries.is_empty() && self.lessons.is_empty())
+        !(self.entries.is_empty() && self.lessons.is_empty() && self.inflected.is_empty())
     }
 }
 

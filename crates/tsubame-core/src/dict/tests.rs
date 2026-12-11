@@ -488,3 +488,69 @@ fn records_the_kind_of_each_class_and_the_parts_of_speech() {
     short.class_flags.pop();
     assert!(compile(short).is_err());
 }
+
+#[test]
+fn conjugation_tables_come_from_cforms_and_id_def() {
+    use super::Ending;
+    use super::source::parse_mozc_conjugations;
+    // Lines as Mozc writes them; the ids are made up.
+    let id_def = "\
+        1 動詞,自立,*,*,五段動詞,基本形,*\n\
+        2 動詞,自立,*,*,五段動詞,未然形,*\n\
+        3 動詞,自立,*,*,五段動詞,連用タ接続,*\n\
+        4 動詞,自立,*,*,五段・カ行促音便,基本形,行く\n\
+        5 動詞,自立,*,*,五段・カ行促音便,連用タ接続,行く\n\
+        6 動詞,自立,*,*,一段,基本形,*\n\
+        7 動詞,自立,*,*,一段,未然形,*\n\
+        0 動詞,自立,*,*,カ変・来ル,連用形,*\n";
+    let cforms = "# a comment\n\
+        五段・ラ行\t基本形\tる\tる\tる\n\
+        五段・ラ行\t未然形\tら\tら\tら\n\
+        五段・ラ行\t未然特殊\tん\tん\tん\n\
+        五段・ラ行\t連用タ接続\tっ\tっ\tっ\n\
+        五段・カ行促音便\t基本形\tく\tく\tく\n\
+        五段・カ行促音便\t連用タ接続\tっ\tっ\tっ\n\
+        一段\t基本形\tる\tる\tる\n\
+        一段\t未然形\t*\t*\t*\n\
+        カ変・来ル\t基本形\t来る\tくる\tくる\n\
+        カ変・来ル\t連用形\t来\tき\tき\n";
+    let lines = parse_mozc_conjugations(cforms, Path::new("cforms.def"), id_def).unwrap();
+    // A form without a class (未然特殊) is left out, and so is a type whose
+    // dictionary form has none (カ変). The 促音便 classes are `行く`'s.
+    assert_eq!(
+        lines,
+        "conj.godan-ka-tsu=く,く,4 っ,っ,5\n\
+         conj.godan-ra=る,る,1 ら,ら,2 っ,っ,3\n\
+         conj.ichidan=る,る,6 ,,7\n"
+    );
+    // A dictionary form that does not end as tsubame expects is an error.
+    let wrong = "五段・ラ行\t基本形\tれ\tれ\tれ\n";
+    assert!(matches!(
+        parse_mozc_conjugations(wrong, Path::new("cforms.def"), id_def),
+        Err(BuildError::Parse { .. })
+    ));
+    assert!(parse_mozc_conjugations("五段・ラ行\t基本形\n", Path::new("c"), id_def).is_err());
+
+    // Through a compiled dictionary.
+    let mut source = mini_source();
+    source.description.push_str(&lines);
+    source
+        .description
+        .push_str("conj.godan-sa=す,す,99\nconj.godan-ta=つ,つ\n");
+    let (bytes, _) = compile(source).unwrap();
+    let dict = Dictionary::from_bytes(bytes).unwrap();
+    let ending = |value: &str, key: &str, class| Ending {
+        value: value.into(),
+        key: key.into(),
+        class,
+    };
+    assert_eq!(
+        dict.conjugation("ichidan"),
+        Some(vec![ending("る", "る", 6), ending("", "", 7)])
+    );
+    assert_eq!(dict.conjugation("godan-ra").unwrap().len(), 3);
+    assert_eq!(dict.conjugation("kahen"), None);
+    // A class the dictionary does not have, a field missing.
+    assert_eq!(dict.conjugation("godan-sa"), None);
+    assert_eq!(dict.conjugation("godan-ta"), None);
+}

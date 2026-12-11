@@ -610,6 +610,11 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
 
     let started = Instant::now();
     let data = source.load().map_err(|e| e.to_string())?;
+    let conjugations = data
+        .description
+        .lines()
+        .filter(|line| line.starts_with("conj."))
+        .count();
     // Symbols, 顔文字 and emoji, if their files are next to the dictionary's.
     let mut extras = if args.flag("no-special") {
         Extras::default()
@@ -679,6 +684,20 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         stats.postal_rows,
         stats.postal_bytes as f64 / (1024.0 * 1024.0)
     );
+    if conjugations > 0 {
+        println!(
+            "  {conjugations} conjugation types for the user dictionary's verbs and adjectives"
+        );
+    } else {
+        println!(
+            "  no conjugation types ({} is not there): the user dictionary's verbs and \
+             adjectives will convert in the form written only",
+            source
+                .dir()
+                .join(tsubame_core::dict::source::MOZC_CONJUGATION_FILE)
+                .display()
+        );
+    }
     println!(
         "  read sources in {:.1} s, compiled in {:.1} s",
         loaded.as_secs_f64(),

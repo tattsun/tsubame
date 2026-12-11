@@ -248,6 +248,160 @@ pub const MOZC_POS_CLASSES: &[(&str, &str)] = &[
     ("punctuation", "記号,読点,"),
 ];
 
+/// A conjugation type of user-dictionary verbs and adjectives (see
+/// [`MOZC_CONJUGATIONS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConjugationType {
+    /// The name stored in the dictionary's metadata (`conj.<name>=`).
+    pub name: &'static str,
+    /// The type in Mozc's `cforms.def`.
+    pub mozc_type: &'static str,
+    /// The class name in `id.def`, with `<cform>` where the form's name goes.
+    pub class: &'static str,
+    /// The ending of the dictionary form, in the written word and in the
+    /// reading (`来る`, `くる`). A word that does not end so does not
+    /// conjugate.
+    pub value_ending: &'static str,
+    pub key_ending: &'static str,
+}
+
+const fn conj(
+    name: &'static str,
+    mozc_type: &'static str,
+    class: &'static str,
+    value_ending: &'static str,
+    key_ending: &'static str,
+) -> ConjugationType {
+    ConjugationType {
+        name,
+        mozc_type,
+        class,
+        value_ending,
+        key_ending,
+    }
+}
+
+/// The conjugation types a user-dictionary verb or adjective can have.
+/// [`parse_mozc_conjugations`] makes a table of endings from each.
+///
+/// The rows and classes are Mozc's own (`src/data/rules/user_pos.def`),
+/// with three differences: `カ変` has the class of each form (Mozc gives
+/// every form of a user's `カ変` verb the class of `仮定形`) and a kana
+/// table for verbs written `くる`; adjectives whose stem ends in an `い`-row
+/// kana (`美しい`) get the `イ段` table, as in the system dictionary; and
+/// `カ行促音便` (`行く`) and `ワ行ウ音便` (`問う`) are types of their own,
+/// which Microsoft IME distinguishes and Google Japanese Input does not.
+#[rustfmt::skip]
+pub const MOZC_CONJUGATIONS: &[ConjugationType] = &[
+    conj("godan-wa", "五段・ワ行促音便", "動詞,自立,*,*,五段・ワ行促音便,<cform>,*", "う", "う"),
+    conj("godan-wa-u", "五段・ワ行ウ音便", "動詞,自立,*,*,五段・ワ行ウ音便,<cform>,*", "う", "う"),
+    conj("godan-ka", "五段・カ行イ音便", GODAN_CLASS, "く", "く"),
+    // `id.def` has this type's classes only as those of `行く` itself.
+    conj("godan-ka-tsu", "五段・カ行促音便", "動詞,自立,*,*,五段・カ行促音便,<cform>,", "く", "く"),
+    conj("godan-sa", "五段・サ行", GODAN_CLASS, "す", "す"),
+    conj("godan-ta", "五段・タ行", GODAN_CLASS, "つ", "つ"),
+    conj("godan-na", "五段・ナ行", GODAN_CLASS, "ぬ", "ぬ"),
+    conj("godan-ma", "五段・マ行", GODAN_CLASS, "む", "む"),
+    conj("godan-ra", "五段・ラ行", GODAN_CLASS, "る", "る"),
+    conj("godan-ga", "五段・ガ行", GODAN_CLASS, "ぐ", "ぐ"),
+    conj("godan-ba", "五段・バ行", GODAN_CLASS, "ぶ", "ぶ"),
+    conj("yodan-ha", "四段・ハ行", GODAN_CLASS, "ふ", "ふ"),
+    conj("ichidan", "一段", "動詞,自立,*,*,一段,<cform>,*", "る", "る"),
+    conj("kahen", "カ変・来ル", "動詞,自立,*,*,カ変・来ル,<cform>,*", "来る", "くる"),
+    conj("kahen-kana", "カ変・クル", "動詞,自立,*,*,カ変・クル,<cform>,*", "くる", "くる"),
+    conj("sahen", "サ変・−スル", "動詞,自立,*,*,サ変,<cform>,*", "する", "する"),
+    conj("zahen", "サ変・−ズル", "動詞,自立,*,*,サ変,<cform>,*", "ずる", "ずる"),
+    conj("rahen", "ラ変", "動詞,自立,*,*,ラ変,<cform>,*", "り", "り"),
+    conj("adjective", "形容詞・アウオ段", "形容詞,自立,*,*,形容詞・アウオ段,<cform>,*", "い", "い"),
+    conj("adjective-i", "形容詞・イ段", "形容詞,自立,*,*,形容詞・イ段,<cform>,*", "い", "い"),
+];
+
+/// The file of Mozc's conjugation endings (`src/data/rules/cforms.def`),
+/// read from the source directory if it is there.
+pub const MOZC_CONJUGATION_FILE: &str = "cforms.def";
+
+/// The classes Mozc gives the forms of most user `五段` verbs.
+const GODAN_CLASS: &str = "動詞,自立,*,*,五段動詞,<cform>,*";
+
+/// Makes the conjugation tables of [`MOZC_CONJUGATIONS`] from Mozc's
+/// `cforms.def` (`type form value-ending key-ending pronunciation`, `*`
+/// for no ending; the first form of a type is its dictionary form) and
+/// `id.def`: one metadata line `conj.<name>=` per type, with the endings of
+/// its forms separated by spaces, each `value-ending,key-ending,class`, the
+/// dictionary form first.
+///
+/// As in Mozc, a form's class is the first in `id.def` whose name starts
+/// with the pattern, and forms without a class are left out; so is a type
+/// whose dictionary form has none. A type whose dictionary form does not
+/// end as [`MOZC_CONJUGATIONS`] says is an error: the user dictionary
+/// relies on that ending.
+pub fn parse_mozc_conjugations(
+    cforms: &str,
+    path: &Path,
+    id_def: &str,
+) -> Result<String, BuildError> {
+    let classes: Vec<(&str, u16)> = id_def
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once(' ')?;
+            Some((name, id.parse().ok()?))
+        })
+        .collect();
+    let class_of = |name: &str| {
+        classes
+            .iter()
+            .find(|(class, _)| class.starts_with(name))
+            .map(|&(_, id)| id)
+    };
+    let mut rows: Vec<[&str; 4]> = Vec::new();
+    for (n, line) in cforms.lines().enumerate() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let &[kind, form, value, key, ..] = &fields[..] else {
+            return parse_error(path, n, "expected `type form value key …`");
+        };
+        let plain = |s: &str| !s.contains([',', '=']);
+        if !plain(value) || !plain(key) {
+            return parse_error(path, n, "an ending has `,` or `=`");
+        }
+        rows.push([kind, form, value, key]);
+    }
+    let unstar = |s: &str| if s == "*" { "" } else { s }.to_string();
+    let mut lines = String::new();
+    for kind in MOZC_CONJUGATIONS {
+        let mut endings: Vec<String> = Vec::new();
+        let forms = rows.iter().filter(|row| row[0] == kind.mozc_type);
+        for (index, [_, form, value, key]) in forms.enumerate() {
+            if index == 0 && (unstar(value) != kind.value_ending || unstar(key) != kind.key_ending)
+            {
+                return Err(BuildError::Parse(format!(
+                    "{}: the dictionary form of {} ends in {value} ({key}), not {} ({})",
+                    path.display(),
+                    kind.mozc_type,
+                    kind.value_ending,
+                    kind.key_ending
+                )));
+            }
+            let Some(class) = class_of(&kind.class.replace("<cform>", form)) else {
+                if index == 0 {
+                    break;
+                }
+                continue;
+            };
+            let ending = format!("{},{},{class}", unstar(value), unstar(key));
+            if !endings.contains(&ending) {
+                endings.push(ending);
+            }
+        }
+        if !endings.is_empty() {
+            lines.push_str(&format!("conj.{}={}\n", kind.name, endings.join(" ")));
+        }
+    }
+    Ok(lines)
+}
+
 /// What kind of word a class of Mozc's `id.def` is, from the first two
 /// fields of its name: bits of [`crate::dict::class`].
 fn mozc_class_flags(name: &str) -> u8 {
@@ -342,10 +496,19 @@ impl DictionarySource for MozcSource {
         let id_text = read_text(&id_path)?;
         let (bos_id, unknown_id) = parse_mozc_id_def(&id_text, &id_path)?;
         let (class_flags, pos_lines) = parse_mozc_class_info(&id_text, &id_path, num_classes)?;
+        // Optional: without it, user-dictionary verbs and adjectives are
+        // converted in the form they are written in only.
+        let cforms_path = self.dir.join(MOZC_CONJUGATION_FILE);
+        let conjugation_lines = if cforms_path.exists() {
+            parse_mozc_conjugations(&read_text(&cforms_path)?, &cforms_path, &id_text)?
+        } else {
+            String::new()
+        };
 
         let mut description = String::from("source=mozc-oss\n");
         description.push_str(&self.extra_description);
         description.push_str(&pos_lines);
+        description.push_str(&conjugation_lines);
         Ok(SourceData {
             entries,
             num_classes,

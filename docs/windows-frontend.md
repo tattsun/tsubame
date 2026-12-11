@@ -1155,10 +1155,11 @@ program never writes the host's files.
   import, and export to Google Japanese Input's format (UTF-8), which
   tsubame and Google Japanese Input read.
 * **Import**: Microsoft IME's export (UTF-16 or Shift-JIS; its parts of
-  speech mapped as Mozc maps them) and Google Japanese Input's. Before
-  anything is added the window says what the file holds: how many words,
-  lines that are not words, parts of speech that are renamed or that
-  tsubame does not have, verbs that are not conjugated, suppressed words.
+  speech mapped as Mozc maps them, keeping two verb types that Mozc folds
+  into their rows) and Google Japanese Input's. Before anything is added
+  the window says what the file holds: how many words, lines that are not
+  words, parts of speech that are renamed or that tsubame does not have,
+  verbs and adjectives that cannot be conjugated, suppressed words.
   Then a progress bar and a button to stop, and at the end what was added,
   what was there already and what the engine refused. Reading the file is
   the core's (`tsubame_core::user::import`), with its limits on size, line

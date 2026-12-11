@@ -175,6 +175,17 @@ pub struct Entry {
     pub cost: i16,
 }
 
+/// One form of a conjugation type ([`Dictionary::conjugation`]): what
+/// replaces the dictionary form's ending in the written word and in the
+/// reading, and the class of the form (`走る` → `走っ` with `っ`, `っ` and
+/// the class of `連用タ接続`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    pub value: Box<str>,
+    pub key: Box<str>,
+    pub class: u16,
+}
+
 /// A compiled dictionary, memory-mapped or held in memory.
 pub struct Dictionary {
     backing: Backing,
@@ -653,6 +664,37 @@ impl Dictionary {
             let id: u16 = value.parse().ok()?;
             (usize::from(id) < self.num_classes).then_some(id)
         })
+    }
+
+    /// The endings of a conjugation type of user-dictionary verbs and
+    /// adjectives (`godan-ra`, `adjective`, …; see
+    /// [`source::MOZC_CONJUGATIONS`]), the dictionary form first: the value
+    /// of the metadata line `conj.<name>=`. `None` if the dictionary has no
+    /// such line (it was built without Mozc's `cforms.def`, or before
+    /// tsubame read it) or the line is not well formed.
+    pub fn conjugation(&self, name: &str) -> Option<Vec<Ending>> {
+        let value = self.metadata().lines().find_map(|line| {
+            let (key, value) = line.strip_prefix("conj.")?.split_once('=')?;
+            (key == name).then_some(value)
+        })?;
+        let endings = value
+            .split(' ')
+            .map(|ending| {
+                let mut fields = ending.split(',');
+                let (Some(value), Some(key), Some(class), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                else {
+                    return None;
+                };
+                let class: u16 = class.parse().ok()?;
+                (usize::from(class) < self.num_classes).then(|| Ending {
+                    value: value.into(),
+                    key: key.into(),
+                    class,
+                })
+            })
+            .collect::<Option<Vec<Ending>>>()?;
+        (!endings.is_empty()).then_some(endings)
     }
 
     /// Sizes of the sections, for `dict info`.

@@ -1267,7 +1267,7 @@ what is left out are in
 is whatever the dictionary prefers (`さんびゃく` becomes `三百`; `300` is the
 second candidate); unknown words fall back to single kana
 rather than katakana runs (until one is committed once and learned as a
-word); user dictionary verbs are not conjugated; learning has no
+word); learning has no
 neighbouring context ([`docs/learning.md`](docs/learning.md)); the left
 context is used only as the class of the word tsubame itself committed
 last (the neural lane is what reads the text).
@@ -1540,7 +1540,7 @@ No code was taken from other input methods.
   low-integrity) applications are served too, tested by automation in a
   sandbox of its own and not yet in real Store applications
   ([`docs/windows-frontend.md`](docs/windows-frontend.md#sandboxed-applications)).
-* **Later:** conjugation of user dictionary verbs, learning that knows its
+* **Later:** learning that knows its
   context, the language model in sandboxed applications on Windows (its
   inference process runs in an AppContainer now; what else that needs is
   in [`docs/ipc-security.md`](docs/ipc-security.md#no-other-process-yet)),
