@@ -6,18 +6,31 @@
 //! the pages not chosen are hidden. The tab control is only the row of
 //! tabs, above the pages, so nothing overlaps it: the controls lie on the
 //! dialog's own background, in the light and the dark look alike.
+//!
+//! Ctrl+Tab and Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) change
+//! the tab, as in Windows' property sheets. The dialog manager's own loop
+//! runs a modal dialog, so the keys are seen through a message filter hook
+//! of this thread (`WH_MSGFILTER`), which Windows calls for the messages
+//! of that loop before the dialog manager handles them.
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Controls::{
-    NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW, TCN_SELCHANGE,
+    NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_INSERTITEMW, TCM_SETCURFOCUS,
+    TCN_SELCHANGE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL, ES_READONLY,
-    IDCANCEL, KillTimer, SW_HIDE, SW_SHOW, SendMessageW, SetTimer, ShowWindow, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CallNextHookEx, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL,
+    ES_READONLY, GA_ROOT, GetAncestor, GetClassNameW, GetDlgItem, IDCANCEL, IsWindowVisible,
+    KillTimer, MSG, MSGF_DIALOGBOX, SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowsHookExW,
+    ShowWindow, UnhookWindowsHookEx, WH_MSGFILTER, WM_KEYDOWN, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_settings::settings::{Action, Item, LaneSummary, PAGES, Settings};
@@ -79,7 +92,83 @@ pub fn show(ui: &Ui) {
             .neural()
             .is_some_and(|n| n.state == tsubame_ipc::proto::NeuralState::WrongModel);
     let template = window.template(ui, how_to);
+    // SAFETY: a hook of this thread only, removed before returning; the
+    // procedure touches nothing but the message it is shown.
+    let hook = unsafe {
+        SetWindowsHookExW(
+            WH_MSGFILTER,
+            Some(next_tab_key),
+            core::ptr::null_mut(),
+            GetCurrentThreadId(),
+        )
+    };
     dialog::run(ui, &template, core::ptr::null_mut(), &mut window);
+    if !hook.is_null() {
+        // SAFETY: the hook set above, removed once.
+        unsafe { UnhookWindowsHookEx(hook) };
+    }
+}
+
+/// The message filter hook: Ctrl+Tab and its companions change the tab of
+/// the settings window that has the keyboard. Any other message, and these
+/// keys in any other dialog of this thread (word registration, a message
+/// box), go on as usual.
+unsafe extern "system" fn next_tab_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == MSGF_DIALOGBOX as i32 && lparam != 0 {
+        // SAFETY: for WH_MSGFILTER, lparam points to the message, valid
+        // for the call.
+        let message = unsafe { &*(lparam as *const MSG) };
+        // SAFETY: plain queries of this thread's keyboard state and
+        // windows; messages to a control of this thread.
+        if message.message == WM_KEYDOWN && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0 {
+            let back = match message.wParam as u16 {
+                VK_TAB => Some(unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0),
+                VK_NEXT => Some(false),
+                VK_PRIOR => Some(true),
+                _ => None,
+            };
+            if let Some(back) = back {
+                let dialog = unsafe { GetAncestor(message.hwnd, GA_ROOT) };
+                let tabs = unsafe { GetDlgItem(dialog, i32::from(ID_TABS)) };
+                if is_tab_control(tabs) {
+                    let count = unsafe { SendMessageW(tabs, TCM_GETITEMCOUNT, 0, 0) };
+                    let current = unsafe { SendMessageW(tabs, TCM_GETCURSEL, 0, 0) };
+                    if count > 0 && (0..count).contains(&current) {
+                        let next = if back {
+                            (current + count - 1) % count
+                        } else {
+                            (current + 1) % count
+                        };
+                        // Moving the focus to a tab chooses it; the tab
+                        // control tells the dialog, which shows the page.
+                        unsafe { SendMessageW(tabs, TCM_SETCURFOCUS, next as usize, 0) };
+                        // The focus may have been on a control of the page
+                        // that is hidden now.
+                        let focus = unsafe { GetFocus() };
+                        if focus.is_null() || unsafe { IsWindowVisible(focus) } == 0 {
+                            unsafe { SetFocus(tabs) };
+                        }
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    // SAFETY: passing the message on, as every hook must.
+    unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// Whether `control` is a tab control: the settings window's row of tabs,
+/// not a control of another dialog that has the same identifier.
+fn is_tab_control(control: HWND) -> bool {
+    if control.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 32];
+    // SAFETY: the buffer is valid for its length.
+    let len = unsafe { GetClassNameW(control, class.as_mut_ptr(), class.len() as i32) };
+    let expected: Vec<u16> = "SysTabControl32".encode_utf16().collect();
+    usize::try_from(len).is_ok_and(|len| class[..len.min(class.len())] == expected[..])
 }
 
 fn label_style() -> u32 {

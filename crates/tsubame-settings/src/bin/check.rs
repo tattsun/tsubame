@@ -93,17 +93,21 @@ mod check {
         WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Controls::{
-        BST_CHECKED, BST_UNCHECKED, TCM_GETITEMCOUNT, TCM_SETCURFOCUS,
+        BST_CHECKED, BST_UNCHECKED, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_SETCURFOCUS,
     };
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+        VK_CONTROL, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
         EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
         GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, PW_RENDERFULLCONTENT,
-        PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_COMMAND, WM_GETTEXT,
-        WM_GETTEXTLENGTH, WM_SETTEXT,
+        PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_CLOSE,
+        WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
     };
 
     const LANG: Lang = Lang::Ja;
@@ -392,6 +396,34 @@ mod check {
             id | ((CBN_SELCHANGE as usize) << 16),
             combo as LPARAM,
         );
+    }
+
+    /// Presses and releases keys as the keyboard would, for the window in
+    /// the foreground: `(key, down)`.
+    fn press_keys(keys: &[(VIRTUAL_KEY, bool)]) {
+        let inputs: Vec<INPUT> = keys
+            .iter()
+            .map(|&(key, down)| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: key,
+                        wScan: 0,
+                        dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            })
+            .collect();
+        // SAFETY: the array is valid for its length and element size.
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32,
+            )
+        };
     }
 
     /// What a click on a check box does: the box changes, then the dialog
@@ -1327,6 +1359,57 @@ mod check {
                     self.names(opened, &picture);
                 }
             }
+            if names && !tabs.is_null() {
+                self.next_tab_key(opened, tabs, name);
+            }
+        }
+
+        /// Ctrl+Tab, pressed as a person would, chooses the next tab. Keys
+        /// go to the window in the foreground, so this is tried only if
+        /// the settings window is there (or can be brought there).
+        fn next_tab_key(&mut self, opened: &Opened, tabs: HWND, name: &str) {
+            let check = format!("{name}/ctrl-tab");
+            // SAFETY: plain window calls; Windows may refuse the first.
+            let front = unsafe {
+                SetForegroundWindow(opened.window);
+                sleep(Duration::from_millis(300));
+                GetForegroundWindow() == opened.window
+            };
+            if !front {
+                self.note(
+                    &check,
+                    "skipped: the window is not in the foreground, so keys pressed now would \
+                     go to another window",
+                );
+                return;
+            }
+            let before = send(tabs, TCM_GETCURSEL, 0, 0);
+            press_keys(&[
+                (VK_CONTROL, true),
+                (VK_TAB, true),
+                (VK_TAB, false),
+                (VK_CONTROL, false),
+            ]);
+            sleep(Duration::from_millis(300));
+            let after = send(tabs, TCM_GETCURSEL, 0, 0);
+            let expected = before.map(|index| (index + 1) % PAGES.len());
+            let shown = after
+                .and_then(|index| PAGES.get(index))
+                .is_some_and(|page| {
+                    page.groups.iter().all(|group| {
+                        let control = control_by_text(opened.window, "Button", t(group.title));
+                        // SAFETY: a query on a window handle.
+                        !control.is_null() && unsafe { IsWindowVisible(control) } != 0
+                    })
+                });
+            self.check(
+                &check,
+                after.is_some() && after == expected && shown,
+                format!(
+                    "Ctrl+Tab went from tab {before:?} to {after:?} (expected {expected:?}); \
+                     its groups are shown: {shown}"
+                ),
+            );
         }
 
         fn word(&mut self) {

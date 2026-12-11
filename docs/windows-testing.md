@@ -433,8 +433,8 @@ has opened these windows)
     what the program does with it.
 41. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-42. **The settings window.** Its three tabs (with the mouse, and with Tab
-    then the arrow keys). Learning on/off and clearing; private mode (type
+42. **The settings window.** Its three tabs (with the mouse, with Ctrl+Tab
+    and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
     and convert while it is on: nothing should be learned; restart the host
     and it is off again); the key preset (choose ATOK, then try ATOK's keys
     in a program you switch to); the language model's line, and the command

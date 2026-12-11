@@ -836,9 +836,12 @@ program never writes the host's files.
   page the window was 844 pixels high at 100%: taller than a 1366x768
   laptop's display, and at 175% on a 1920x1080 display its lower part was
   off the screen (CI's screenshots showed it). The tabs are only a row
-  above the pages, which lie on the dialog's background; they are reached
-  with Tab and changed with the arrow keys. Ctrl+Tab, which property sheets
-  have, does not change them.
+  above the pages, which lie on the dialog's background. Ctrl+Tab and
+  Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) change them, as in
+  Windows' property sheets; the tabs can also be reached with Tab and
+  changed with the arrow keys. A modal dialog's loop belongs to the dialog
+  manager, so the keys are seen through a message filter hook of the
+  program's own thread (`WH_MSGFILTER`).
 * **Word registration**: word, reading, part of speech (Google's names, as
   the import uses them; one that the engine does not know is said to be
   converted as a noun), comment. It stays open after a word is registered,
@@ -891,7 +894,8 @@ Ctrl+Shift+F10; tsubame has neither yet.
   so the worst case is a light scroll bar). Win32 has no dark push buttons,
   check boxes or group boxes: check boxes and group boxes are drawn without
   a theme in dark mode so that their text can be light, and push buttons
-  stay light. Dark or light follows the user's choice for apps
+  stay light. So does the settings window's row of tabs: Win32 has no dark
+  tab control either. Dark or light follows the user's choice for apps
   (`AppsUseLightTheme`); in high contrast nothing is coloured at all.
   `--theme dark` or `--theme light` overrides it, for screenshots.
 * **Keyboard and screen readers.** Only Windows' own controls. Every control
@@ -1483,7 +1487,10 @@ look at it, both written by the same AI model as the windows.
   start ends without a window); the settings (the language model's state
   is shown, the learning box agrees with the host, the private mode box
   switches the host's private mode on and off, the key preset list shows
-  the host's preset and choosing another changes it, then back); word
+  the host's preset and choosing another changes it, then back; each tab,
+  chosen as a click chooses it, shows its own groups and no others; and
+  Ctrl+Tab, pressed as keys when the window is in the foreground, moves to
+  the next tab, which the log says was skipped otherwise); word
   registration with a
   selection on standard input (the word field holds it; registering adds
   the word to the host's user dictionary); the dictionary tool (as many
