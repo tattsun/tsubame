@@ -28,6 +28,13 @@
 //! key event, so the request is handed to the process's thread pool: the
 //! DLL still owns no thread, and the key that found no host passes through
 //! as direct input.
+//!
+//! A DLL in a sandboxed process (an AppContainer or low integrity: a Store
+//! application, the Start menu's search box) never starts the host. The
+//! program would run in the same sandbox, which is not a host anyone should
+//! use, and an AppContainer may not start it anyway. Such a DLL waits for
+//! the ordinary host, which serves sandboxed processes through its
+//! sandboxed endpoint.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -39,7 +46,7 @@ use std::time::Duration;
 use core::ffi::c_void;
 use tsubame_frontend::HostEngine;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
-use tsubame_ipc::transport::{Endpoint, spawn_host};
+use tsubame_ipc::transport::{Endpoint, IntegrityClass, integrity_class, spawn_host};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
 
@@ -114,14 +121,19 @@ pub fn link_options() -> LinkOptions {
     // Better conversions that the host works out after it has answered
     // are pushed to this connection; the state machine decides whether one
     // may still replace what is on screen.
-    // Suggestions come with each composition, as many as the user's
-    // settings in the host allow (none if they are switched off); a host
-    // older than suggestions is not asked.
-    options.settings = vec![
-        HostEngine::update_setting(),
-        HostEngine::suggestion_setting(),
-    ];
-    options.start_host = Some(Box::new(request_start));
+    options.settings = vec![HostEngine::update_setting()];
+    // In a sandboxed process `Endpoint::new()` is the sandboxed endpoint,
+    // and the host is not started from here (see the module's notes).
+    if !matches!(integrity_class(), Ok(IntegrityClass::Sandboxed)) {
+        // Suggestions come with each composition, as many as the user's
+        // settings in the host allow (none if they are switched off); a
+        // host older than suggestions is not asked. A sandboxed process
+        // does not ask: the list would show it what the user typed in
+        // other applications, and the host refuses it there
+        // (`docs/suggestions.md`).
+        options.settings.push(HostEngine::suggestion_setting());
+        options.start_host = Some(Box::new(request_start));
+    }
     options
 }
 

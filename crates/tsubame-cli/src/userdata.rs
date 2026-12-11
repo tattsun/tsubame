@@ -10,7 +10,8 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use tsubame_core::user::dictionary::{MAX_FILE_BYTES, decode_text, parse_entries};
+use tsubame_core::user::dictionary::{MAX_ENTRIES, MAX_FILE_BYTES};
+use tsubame_core::user::import::{self, Encoding, ImportFile, ReadError, Source};
 use tsubame_core::{PosKind, UserEntry};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{self, ErrorCode};
@@ -74,113 +75,94 @@ fn to_proto(entry: &UserEntry) -> proto::UserEntry {
     }
 }
 
-/// What a file of entries contains, before any of it is added.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Contents {
-    pub entries: usize,
-    /// Numbers of the lines that are not entries.
-    pub invalid_lines: Vec<usize>,
-    /// `サジェストのみ`: kept, not used.
-    pub suggestion_only: usize,
-    /// `抑制単語`: hide system words.
-    pub suppressions: usize,
-    /// Verbs and adjectives: only the form written is registered.
-    pub inflected: usize,
-    /// Part-of-speech names that are not known, most frequent first.
-    pub unknown_pos: Vec<(String, usize)>,
-}
-
-impl Contents {
-    pub fn of(entries: &[UserEntry], invalid_lines: Vec<usize>) -> Contents {
-        let mut contents = Contents {
-            entries: entries.len(),
-            invalid_lines,
-            ..Contents::default()
+/// What a dictionary file contains, before any of it is added: the
+/// encoding and program it came from, and what needs saying about its
+/// entries. Counts and part-of-speech names only; the words are not
+/// echoed.
+pub fn render(file: &ImportFile, name: &str) -> String {
+    let mut out = String::new();
+    let from = match file.source {
+        Some(Source::MicrosoftIme) => ", exported by Microsoft IME",
+        _ => "",
+    };
+    let encoding = file.encoding.map(Encoding::name).unwrap_or("?");
+    let _ = writeln!(
+        out,
+        "{name}: {} entries ({encoding}{from})",
+        file.entries.len()
+    );
+    if file.beyond_limit > 0 {
+        let _ = writeln!(
+            out,
+            "  {} more entries are left out: a user dictionary holds at most {MAX_ENTRIES}",
+            file.beyond_limit
+        );
+    }
+    if file.invalid_lines > 0 {
+        let shown: Vec<String> = file
+            .invalid_line_numbers
+            .iter()
+            .take(20)
+            .map(usize::to_string)
+            .collect();
+        let more = if file.invalid_lines > shown.len() {
+            ", …"
+        } else {
+            ""
         };
-        for entry in entries {
-            match entry.kind() {
-                PosKind::SuggestionOnly => contents.suggestion_only += 1,
-                PosKind::Suppress => contents.suppressions += 1,
-                PosKind::Class(class) if class.starts_with("verb-") || class == "adjective" => {
-                    contents.inflected += 1;
-                }
-                PosKind::Class(_) => {}
-                PosKind::Unknown => {
-                    match contents
-                        .unknown_pos
-                        .iter_mut()
-                        .find(|(name, _)| *name == entry.pos)
-                    {
-                        Some((_, count)) => *count += 1,
-                        None => contents.unknown_pos.push((entry.pos.clone(), 1)),
-                    }
-                }
-            }
-        }
-        contents
-            .unknown_pos
-            .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        contents
+        let _ = writeln!(
+            out,
+            "  {} lines are not entries and are left out (line {}{more})",
+            file.invalid_lines,
+            shown.join(", ")
+        );
     }
-
-    pub fn render(&self, file: &str) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "{file}: {} entries", self.entries);
-        if !self.invalid_lines.is_empty() {
-            let shown: Vec<String> = self
-                .invalid_lines
-                .iter()
-                .take(20)
-                .map(usize::to_string)
-                .collect();
-            let more = if self.invalid_lines.len() > shown.len() {
-                ", …"
-            } else {
-                ""
-            };
-            let _ = writeln!(
-                out,
-                "  {} lines are not entries and are left out (line {}{more})",
-                self.invalid_lines.len(),
-                shown.join(", ")
-            );
+    if !file.renamed.is_empty() {
+        let total: usize = file.renamed.iter().map(|(_, _, n)| n).sum();
+        let _ = writeln!(
+            out,
+            "  {total} entries have a part of speech that Microsoft IME names differently; \
+             they get Google Japanese Input's name:"
+        );
+        for (from, to, count) in &file.renamed {
+            let _ = writeln!(out, "    {count:>6}  {from} -> {to}");
         }
-        if self.inflected > 0 {
-            let _ = writeln!(
-                out,
-                "  {} verbs and adjectives: registered in the form they are written in; \
-                 their other forms are not generated",
-                self.inflected
-            );
-        }
-        if self.suppressions > 0 {
-            let _ = writeln!(
-                out,
-                "  {} entries of 抑制単語: the system dictionary's words with that reading \
-                 and spelling are no longer offered",
-                self.suppressions
-            );
-        }
-        if self.suggestion_only > 0 {
-            let _ = writeln!(
-                out,
-                "  {} entries of サジェストのみ: kept, but not used (tsubame has no suggestions)",
-                self.suggestion_only
-            );
-        }
-        if !self.unknown_pos.is_empty() {
-            let total: usize = self.unknown_pos.iter().map(|(_, n)| n).sum();
-            let _ = writeln!(
-                out,
-                "  {total} entries with a part of speech tsubame does not know: \
-                 kept under that name, converted as nouns"
-            );
-            for (name, count) in &self.unknown_pos {
-                let _ = writeln!(out, "    {count:>6}  {name}");
-            }
-        }
-        out
     }
+    if file.inflected > 0 {
+        let _ = writeln!(
+            out,
+            "  {} verbs and adjectives: registered in the form they are written in; \
+             their other forms are not generated",
+            file.inflected
+        );
+    }
+    if file.suppressions > 0 {
+        let _ = writeln!(
+            out,
+            "  {} entries of 抑制単語: the system dictionary's words with that reading \
+             and spelling are no longer offered",
+            file.suppressions
+        );
+    }
+    if file.suggestion_only > 0 {
+        let _ = writeln!(
+            out,
+            "  {} entries of サジェストのみ: kept, but not used (tsubame has no suggestions)",
+            file.suggestion_only
+        );
+    }
+    if !file.unmapped.is_empty() {
+        let total: usize = file.unmapped.iter().map(|(_, n)| n).sum();
+        let _ = writeln!(
+            out,
+            "  {total} entries with a part of speech tsubame does not know: \
+             kept under that name, converted as nouns"
+        );
+        for (name, count) in &file.unmapped {
+            let _ = writeln!(out, "    {count:>6}  {name}");
+        }
+    }
+    out
 }
 
 pub fn userdict(raw: &[String]) -> Result<(), String> {
@@ -202,19 +184,16 @@ fn import(raw: &[String]) -> Result<(), String> {
         .map_err(|e| format!("{file}: {e}"))?
         .len();
     if size > MAX_FILE_BYTES as u64 {
-        return Err(format!("{file}: too large to be a user dictionary"));
+        return Err(format!("{file}: {}", ReadError::TooLarge));
     }
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    let text = decode_text(&bytes).ok_or_else(|| {
-        format!("{file}: not text (expected UTF-8, or UTF-16 with a byte order mark)")
-    })?;
-    let (entries, invalid_lines) = parse_entries(&text);
-    let contents = Contents::of(&entries, invalid_lines);
-    print!("{}", contents.render(file));
+    let contents = import::read(&bytes).map_err(|e| format!("{file}: {e}"))?;
+    print!("{}", render(&contents, file));
     if args.flag("dry-run") {
         println!("nothing was changed (--dry-run)");
         return Ok(());
     }
+    let entries = contents.entries;
 
     let client = connect(&args)?;
     let (mut added, mut duplicates, mut refused) = (0usize, 0usize, 0usize);
@@ -445,21 +424,21 @@ this line has no tab
 
 \tempty reading\t名詞\t
 ";
-        let (entries, invalid) = parse_entries(text);
-        let contents = Contents::of(&entries, invalid);
+        let file = import::read(text.as_bytes()).unwrap();
+        assert_eq!(file.entries.len(), 9);
+        assert_eq!(file.invalid_line_numbers, [11, 13]);
+        assert_eq!(file.suggestion_only, 1);
+        assert_eq!(file.suppressions, 1);
+        assert_eq!(file.inflected, 3);
         assert_eq!(
-            contents,
-            Contents {
-                entries: 9,
-                invalid_lines: vec![11, 13],
-                suggestion_only: 1,
-                suppressions: 1,
-                inflected: 3,
-                unknown_pos: vec![("謎の品詞".to_string(), 2), ("Noun".to_string(), 1)],
-            }
+            file.unmapped,
+            [("謎の品詞".to_string(), 2), ("Noun".to_string(), 1)]
         );
-        let report = contents.render("export.txt");
-        assert!(report.starts_with("export.txt: 9 entries\n"), "{report}");
+        let report = render(&file, "export.txt");
+        assert!(
+            report.starts_with("export.txt: 9 entries (UTF-8)\n"),
+            "{report}"
+        );
         assert!(report.contains("2 lines are not entries"), "{report}");
         assert!(report.contains("(line 11, 13)"), "{report}");
         assert!(report.contains("3 verbs and adjectives"), "{report}");
@@ -467,7 +446,35 @@ this line has no tab
         // The words themselves are not echoed.
         assert!(!report.contains('燕') && !report.contains("example.com"));
 
-        let nothing = Contents::of(&[], Vec::new());
-        assert_eq!(nothing.render("empty"), "empty: 0 entries\n");
+        let nothing = import::read(b"").unwrap();
+        assert_eq!(render(&nothing, "empty"), "empty: 0 entries (UTF-8)\n");
+    }
+
+    #[test]
+    fn a_microsoft_ime_export_says_where_it_came_from_and_what_was_renamed() {
+        let text = "!Microsoft IME Dictionary Tool\r\n\
+                    てすと\tテスト\tさ変名詞\r\n\
+                    いみ\t意味\tさ変名詞\r\n\
+                    しずか\t静か\t形容動詞\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let file = import::read(&bytes).unwrap();
+        let report = render(&file, "msime.txt");
+        assert!(
+            report.starts_with("msime.txt: 3 entries (UTF-16LE, exported by Microsoft IME)\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("3 entries have a part of speech that Microsoft IME names differently"),
+            "{report}"
+        );
+        assert!(
+            report.contains("     2  さ変名詞 -> 名詞サ変\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("     1  形容動詞 -> 名詞形動\n"),
+            "{report}"
+        );
     }
 }

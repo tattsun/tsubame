@@ -20,6 +20,13 @@
 //! reported as [`TransportError::Untrusted`]; it is never used and never
 //! silently replaced. `docs/ipc-security.md` has the reasoning and the gaps.
 //!
+//! The one exception is the *sandboxed endpoint* ([`Endpoint::sandboxed`]):
+//! a second way into the user's ordinary host, for processes of the same
+//! user and session that Windows has sandboxed (AppContainers, low
+//! integrity). Every connection it accepts is untrusted, and the host only
+//! lets it do what typing needs; see "Sandboxed processes" in
+//! `docs/ipc-security.md`.
+//!
 //! The API is the same on every platform: [`Listener::bind`] and
 //! [`Listener::accept`] for the host, [`Connection::connect`] for a
 //! frontend, and blocking reads and writes with timeouts on a
@@ -63,10 +70,15 @@ pub const MAX_INSTANCE_NAME_LEN: usize = 24;
 /// An *instance name* selects a second, independent endpoint under the same
 /// rules. It exists so that tests, benchmarks and development builds do not
 /// collide with the host a user is actually typing into.
+///
+/// Every endpoint has a *sandboxed* counterpart ([`Endpoint::sandboxed`]),
+/// served by the same host for processes that may only type. A sandboxed
+/// process on Windows always uses it, whether it asked for it or not.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Endpoint {
     instance: Option<String>,
     base_dir: Option<PathBuf>,
+    sandboxed: bool,
 }
 
 impl Endpoint {
@@ -111,7 +123,28 @@ impl Endpoint {
         self.base_dir.as_deref()
     }
 
+    /// The endpoint for sandboxed processes that belongs to this one: a
+    /// second way into the same host, through which a client may only type.
+    ///
+    /// On Windows the host serves it only while it runs at medium integrity,
+    /// and only sandboxed and ordinary processes may use it (an elevated
+    /// process gets [`TransportError::Forbidden`]). A sandboxed process
+    /// reaches it from [`Endpoint::new`] by itself. On macOS and Linux,
+    /// where nothing is sandboxed in this sense, it exists so that the
+    /// host's rules for sandboxed clients can be tested.
+    pub fn sandboxed(mut self) -> Self {
+        self.sandboxed = true;
+        self
+    }
+
+    /// Whether this is the endpoint for sandboxed processes.
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandboxed
+    }
+
     /// Command-line arguments that make `tsubame-host` serve this endpoint.
+    /// A host serves an endpoint and its sandboxed counterpart together, so
+    /// the arguments are the same for both.
     pub fn host_args(&self) -> Vec<OsString> {
         let mut args = Vec::new();
         if let Some(instance) = &self.instance {
@@ -141,8 +174,10 @@ pub enum TransportError {
     /// The process on the other end is not allowed to be there. For a
     /// listener this is one rejected client; accepting can continue.
     PeerRejected(&'static str),
-    /// This process must not use the engine host at all (for example a
-    /// sandboxed or system process on Windows).
+    /// This process must not use the engine host, or not this endpoint of
+    /// it (for example a system process on Windows, a process with a
+    /// restricted token, or an elevated process asking for the sandboxed
+    /// endpoint).
     Forbidden(&'static str),
     /// The operation did not finish in time.
     TimedOut,
@@ -198,9 +233,16 @@ impl From<io::Error> for TransportError {
 /// it passed the checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerInfo {
-    /// Process id of the peer, where the platform reports one. For
-    /// diagnostics only: nothing is decided from it.
+    /// Process id of the peer, where the platform reports one. Nothing
+    /// about trust is decided from it; a host may use it to share limits
+    /// among the connections of one process.
     pub pid: Option<u32>,
+    /// For a client in a Windows AppContainer: a number that is the same
+    /// for every process of the same package and differs between packages
+    /// (derived from the AppContainer's SID). A host uses it to share limits
+    /// among the connections of one sandboxed application, which may run as
+    /// several processes. `None` everywhere else.
+    pub package: Option<u64>,
 }
 
 /// The host's end of an endpoint: accepts connections from frontends.
@@ -484,6 +526,17 @@ mod tests {
                 "{bad:?} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn the_sandboxed_endpoint_is_a_counterpart_of_the_same_host() {
+        let endpoint = Endpoint::new().with_instance("t1").unwrap();
+        assert!(!endpoint.is_sandboxed());
+        let sandboxed = endpoint.clone().sandboxed();
+        assert!(sandboxed.is_sandboxed());
+        assert_ne!(sandboxed, endpoint);
+        assert_eq!(sandboxed.instance(), Some("t1"));
+        assert_eq!(sandboxed.host_args(), endpoint.host_args());
     }
 
     #[test]

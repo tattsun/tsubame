@@ -107,9 +107,10 @@ userdict, learning, suggest: the user's own words, what commits have taught,
     and the suggestions while typing.
     All are kept by the running engine host (tsubame-host); these commands
     talk to it. docs/user-data.md says where the files are.
-  userdict import     Add the entries of a file exported by Google Japanese
-                      Input or Mozc (tab-separated: reading, word, part of
-                      speech, comment) and report what was done with them
+  userdict import     Add the entries of a file exported by Microsoft IME,
+                      Google Japanese Input or Mozc (tab-separated: reading,
+                      word, part of speech, comment; UTF-8, UTF-16 or
+                      Shift_JIS) and report what was done with them
         --dry-run     Only report what the file contains
   userdict add        Add one word
         --pos <NAME>      Part of speech, as those programs name it [default: 名詞]

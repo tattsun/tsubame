@@ -178,6 +178,30 @@ behaviour here is not confirmed.
 **With learning off.** The system dictionary still suggests. The history
 and the user dictionary do not, and nothing is recorded.
 
+### Sandboxed applications
+
+Store applications, the Start menu's search box, Settings and
+low-integrity processes reach the host through an endpoint of their own,
+under stricter rules ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)).
+There, tsubame shows no suggestions at all, and nothing committed there is
+recorded in the history.
+
+The reason is that the list is the history. A process in a sandbox may be
+hostile. If it could ask for suggestions, it could type prefixes and read
+back what the user wrote in every other application. A list of the
+system dictionary's words alone would reveal nothing. It was left out
+anyway, because it would be a different list from the one the user knows,
+with nothing they typed in it. The host refuses these requests to a
+sandboxed connection:
+
+* the request for suggestions (`CONFIGURE` setting 8);
+* `SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`;
+* reading the `suggest.*` settings.
+
+The text service inside a sandbox does not ask. Whether Microsoft IME and
+Google Japanese Input show suggestions in Store applications was not
+checked.
+
 ## Settings
 
 The settings belong to the user, not to a program. They are settings of
@@ -552,6 +576,15 @@ Verified:
     that nothing of the rest reaches the history file;
   * that a frontend of protocol version 5 is refused the suggestion
     requests and keeps its connection.
+  * on the endpoint for sandboxed applications
+    (`crates/tsubame-host/tests/sandboxed.rs`), that no suggestions come,
+    that the suggestion requests are refused, and that a commit there
+    records nothing, while the same commit from an ordinary connection is
+    recorded; and that a frontend's link that asks every connection for
+    suggestions still connects there, without them.
+* **Sandboxed sessions, fuzzed.** The `sandboxed_session` fuzz target
+  checks after every input that no suggestion reached the sandbox and that
+  the history has as many entries as before.
 * **Frontend state machine** (`crates/tsubame-frontend/tests/suggestions.rs`).
   Tests check every key in the table above against a fake engine.
 * **Windows.** The probe on the CI runner checks, in a rich-edit control
@@ -562,7 +595,10 @@ Verified:
   * the list closes;
   * in a field with the private input scope, nothing is suggested.
 
-  It also takes a screenshot of the list.
+  It also takes a screenshot of the list. In an AppContainer and at low
+  integrity, it checks that the suggestion requests are refused, that
+  typing through the text service shows no list, and that the history has
+  as many entries afterwards.
 
 Not verified:
 

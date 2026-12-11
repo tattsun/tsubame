@@ -11,6 +11,8 @@
 //!   Japanese Input and Mozc export).
 //! * [`learning`]: the learning model and its file.
 //! * [`history`]: what the user committed, for suggestions while typing.
+//! * [`import`]: reading a file another input method exported (Microsoft
+//!   IME's, Google Japanese Input's), in the encodings they write.
 //!
 //! This module does no I/O. It turns text into state and state into text;
 //! where the text is stored, and who may read it, is decided by the engine
@@ -23,8 +25,10 @@
 //! system dictionary when they are *changed*, not when they are looked up.
 //! Changes take the lock exclusively for a few microseconds.
 
+pub mod cp932;
 pub mod dictionary;
 pub mod history;
+pub mod import;
 pub(crate) mod index;
 pub mod learning;
 

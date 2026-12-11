@@ -210,10 +210,9 @@ impl Session {
     /// the phrases (文節) the user changed.
     pub fn commit_reconversion(&mut self, text: &str, original: &str) -> CommitReport {
         self.refresh();
-        let learner = self
-            .user
-            .clone()
-            .filter(|user| user.learning_enabled() && !self.private && text != original);
+        let learner = self.user.clone().filter(|user| {
+            user.learning_enabled() && !self.private && self.teaching && text != original
+        });
         let (changes, recorded) = match &learner {
             Some(user) => {
                 let pairs = self.changed_history_pairs(text, original);

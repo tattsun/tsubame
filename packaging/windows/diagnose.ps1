@@ -74,6 +74,26 @@ foreach ($file in @('tsubame-host.exe', 'tsubame.dic', 'x64\tsubame_tsf.dll', 'x
             $signature = (Get-AuthenticodeSignature -LiteralPath $path).Status
         }
         Write-Output ("{0,-22} {1,12} bytes  sha256 {2}...  signature: {3}" -f $file, $item.Length, $hash, $signature)
+        # Sandboxed applications (Store applications, the Start menu's
+        # search, Settings) load the DLLs only if ALL APPLICATION PACKAGES
+        # may read them; install.ps1 makes sure of it.
+        if ($file -like '*.dll') {
+            $readable = 'no'
+            try {
+                $acl = [System.IO.File]::GetAccessControl($path, [System.Security.AccessControl.AccessControlSections]::Access)
+                $sid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-15-2-1'
+                $rights = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+                foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                    if ($rule.IdentityReference -eq $sid -and $rule.AccessControlType -eq 'Allow' -and
+                            (($rule.FileSystemRights -band $rights) -eq $rights)) {
+                        $readable = 'yes'
+                    }
+                }
+            } catch {
+                $readable = 'could not be read'
+            }
+            Write-Output ("{0,-22} readable by sandboxed applications: {1}" -f '', $readable)
+        }
     } else {
         Write-Output ("{0,-22} MISSING" -f $file)
     }
@@ -156,6 +176,10 @@ foreach ($view in @(@('64-bit', 'HKLM:\SOFTWARE'), @('32-bit', 'HKLM:\SOFTWARE\W
     }
     $tip = "$($view[1])\Microsoft\CTF\TIP\$Clsid"
     Write-Output ("{0} profile: {1}" -f $view[0], $(if (Test-Path -LiteralPath $tip) { 'registered' } else { 'not registered' }))
+    # Without this declaration Windows does not offer the text service in
+    # sandboxed applications at all.
+    $immersive = "$tip\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+    Write-Output ("{0} usable in sandboxed applications (immersive support): {1}" -f $view[0], $(if (Test-Path -LiteralPath $immersive) { 'declared' } else { 'not declared' }))
 }
 
 Section 'Keyboards of the current user'
@@ -189,6 +213,7 @@ try {
     foreach ($pipe in $pipes) {
         $kind = 'for ordinary programs'
         if ($pipe.EndsWith('-h')) { $kind = 'for elevated programs' }
+        if ($pipe.EndsWith('-s')) { $kind = 'for sandboxed programs' }
         Write-Output "pipe: present ($kind)"
     }
     if ($pipes.Count -eq 0) { Write-Output 'pipe: none' }

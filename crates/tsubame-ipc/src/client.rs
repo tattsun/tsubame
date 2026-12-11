@@ -837,7 +837,8 @@ pub struct SupervisorOptions {
     /// `--dict <file>`).
     pub host_args: Vec<OsString>,
     /// Settings applied to every new connection, in order. A setting that
-    /// is newer than the host's protocol is left out.
+    /// is newer than the host's protocol is left out, and so is one the host
+    /// refuses to this connection with [`ErrorCode::NotPermitted`].
     pub settings: Vec<Setting>,
     /// Shortest pause between attempts to connect.
     pub retry_min: Duration,
@@ -1160,10 +1161,14 @@ fn supervise(shared: &Arc<SupervisorShared>, options: SupervisorOptions) {
 
         let attempt = Client::connect(&options.endpoint, client_options).and_then(|client| {
             for setting in &options.settings {
-                // A host older than the setting goes without it.
+                // A host older than the setting goes without it, and so does a
+                // connection the host does not permit it (a sandboxed one).
                 let request = Request::Configure(setting.clone());
                 if request.min_version() <= client.protocol_version() {
-                    client.configure(setting.clone())?;
+                    match client.configure(setting.clone()) {
+                        Err(ClientError::Host(ErrorCode::NotPermitted)) => {}
+                        result => result?,
+                    }
                 }
             }
             Ok(client)

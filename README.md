@@ -10,8 +10,8 @@ the engine host, the process that frontends will talk to, with its IPC
 protocol, on Linux, macOS and Windows. Milestone 2 adds the neural lane: a
 small local language model, run through llama.cpp, verifies each draft and
 corrects it through constraints on the lattice. It also adds what makes an
-input method the user's own: a user dictionary (with import from Google
-Japanese Input and Mozc), learning from what the user commits, and editing
+input method the user's own: a user dictionary (with import from Microsoft
+IME, Google Japanese Input and Mozc), learning from what the user commits, and editing
 a conversion phrase by phrase. The engine host runs the neural lane too:
 the model lives in a separate process with reduced rights, and its results
 are pushed to frontends that ask for them. A first Windows frontend exists
@@ -204,8 +204,9 @@ the engine host, so these commands talk to a running host
 [Engine host](#engine-host)):
 
 ```sh
-# Bring a dictionary over from Google Japanese Input or Mozc
-# (Dictionary Tool → Tools → Export writes this tab-separated file).
+# Bring a dictionary over from Microsoft IME (user dictionary tool →
+# ツール → 一覧の出力), Google Japanese Input or Mozc (Dictionary Tool →
+# 管理 → 選択した辞書をエクスポート). UTF-8, UTF-16 and Shift_JIS are read.
 target/release/tsubame userdict import exported.txt --dry-run   # look first
 target/release/tsubame userdict import exported.txt
 target/release/tsubame userdict add つばめ 燕 --pos 名詞
@@ -213,8 +214,9 @@ target/release/tsubame userdict list
 target/release/tsubame learning status     # also: on, off, clear
 ```
 
-`import` reports what it did with every part of speech that does not map
-cleanly: verbs and adjectives are registered in the form written and their
+`import` reports the encoding it found and what it did with every part
+of speech that does not map cleanly: Microsoft IME's names are given
+Google Japanese Input's (`さ変名詞` becomes `名詞サ変`); verbs and adjectives are registered in the form written and their
 other forms are not generated; `サジェストのみ` is kept but not used; names
 tsubame does not know are kept and treated as nouns.
 [`docs/user-data.md`](docs/user-data.md) has the table, where the files are
@@ -289,8 +291,11 @@ background shows nothing; its output appears when redirected, for example
   credentials on Unix; an explicit security descriptor, integrity labels and
   token checks on Windows. An endpoint somebody else created first is
   detected and refused, never used. There is no TCP and no other network code.
-  On Windows, elevated applications get a host of their own and sandboxed
-  (AppContainer, low-integrity) applications get none in this version.
+  On Windows, elevated applications get a host of their own, and sandboxed
+  ones (Store applications, the Start menu's search, Settings, low-integrity
+  processes) reach the user's host through a second, untrusted endpoint
+  where they may convert and commit and nothing else: their commits teach
+  nothing, and the user's data can be neither read as lists nor changed.
   [`docs/ipc-security.md`](docs/ipc-security.md) has the reasoning, what is
   tested on which OS, and the known gaps.
 * **Hostile input.** Every message is bounded and strictly validated, every
@@ -1441,9 +1446,10 @@ No code was taken from other input methods.
 * **M3:** macOS frontend (Swift + InputMethodKit).
 * **M4:** Windows frontend (a Rust TSF DLL talking to the engine host).
   A first version exists and passes an automated end-to-end test on CI, but
-  has not been used by a person yet; the options for sandboxed
-  (AppContainer) applications are laid out in
-  [`docs/windows-frontend.md`](docs/windows-frontend.md) for a decision.
+  has not been used by a person yet. Sandboxed (AppContainer and
+  low-integrity) applications are served too, tested by automation in a
+  sandbox of its own and not yet in real Store applications
+  ([`docs/windows-frontend.md`](docs/windows-frontend.md#sandboxed-applications)).
 * **Later:** conjugation of user dictionary verbs, learning that knows its
   context, an AppContainer for the inference process on Windows, and
   training tsubame's own model.

@@ -1,5 +1,5 @@
-//! Private files on Windows: an owner check and a protected access-control
-//! list.
+//! Private files on Windows: an owner check, a protected access-control
+//! list, and an integrity label that keeps sandboxed processes from reading.
 //!
 //! Every `unsafe` block in this file is a call into the Windows API; each
 //! says what makes it sound.
@@ -17,8 +17,9 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+    ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl, GetSecurityDescriptorSacl,
+    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
@@ -46,8 +47,19 @@ fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
 /// The descriptor of a private directory: owned by the user, with a
 /// protected list whose one entry gives the user full control and is
 /// inherited by the files (`OI`) and folders (`CI`) inside.
+///
+/// And a medium integrity label that forbids reading and writing from
+/// below (`NRNW`), inherited the same way. The access list alone admits
+/// every process of the user, and a process at low integrity (a browser's
+/// sandbox, for one) is a process of the user: without the label it could
+/// read the user dictionary and what was learned straight from the files,
+/// whatever the host refuses it. Windows' default label for a file forbids
+/// writing from below, not reading. (AppContainers are not on the access
+/// list at all.)
 fn descriptor(sid: &str) -> io::Result<SecurityDescriptor> {
-    SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})"))
+    SecurityDescriptor::from_sddl(&format!(
+        "O:{sid}D:P(A;OICI;FA;;;{sid})S:(ML;OICI;NRNW;;;ME)"
+    ))
 }
 
 /// The SID of the local Administrators group, `S-1-5-32-544`, in binary
@@ -95,6 +107,48 @@ fn owned_by(path: &[u16], sid: &[u8]) -> io::Result<bool> {
         same
     };
     Ok(same)
+}
+
+/// Gives the directory at `path`, and what is in it, the integrity label in
+/// `descriptor`.
+fn set_label(path: &[u16], descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut sacl: *mut ACL = ptr::null_mut();
+    // SAFETY: `descriptor` owns a valid self-relative security descriptor;
+    // the out-parameters are valid for writes.
+    let ok = unsafe {
+        GetSecurityDescriptorSacl(
+            descriptor.as_ptr(),
+            &raw mut present,
+            &raw mut sacl,
+            &raw mut defaulted,
+        )
+    };
+    if ok == 0 || present == 0 || sacl.is_null() {
+        return Err(io::Error::other("the descriptor has no label"));
+    }
+    // SAFETY: `path` is NUL-terminated; `sacl` points into `descriptor`,
+    // which outlives the call; owner, group and DACL are not being set, so
+    // null is allowed for them. Only the label is set
+    // (LABEL_SECURITY_INFORMATION), which needs no privilege for a label
+    // at or below the caller's own level; the inheritable label is passed
+    // on to the files already in the directory.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            sacl,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(())
 }
 
 /// Replaces the access-control list of the directory at `path` by the one in
@@ -169,6 +223,12 @@ pub(super) fn open_dir(path: &Path) -> Result<(), StoreError> {
     }
     // The user's own directory, whatever access it had: close it.
     set_access(&wide, &descriptor)?;
+    // And label it, which directories made by earlier versions are not.
+    // Not a reason to refuse the directory if it fails: Windows refuses to
+    // replace a label above the caller's own level (which nothing of
+    // tsubame sets), and the directory is no more open than it was. The
+    // host's tests check that a directory it creates is labelled.
+    let _ = set_label(&wide, &descriptor);
     Ok(())
 }
 
@@ -237,10 +297,61 @@ pub(super) fn sync_dir(_dir: &Path) {}
 mod tests {
     use super::super::PrivateDir;
     use super::*;
-    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, GetAce};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount,
+        SYSTEM_MANDATORY_LABEL_ACE,
+    };
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
     const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
+    /// Medium integrity, forbidding reading and writing from below.
+    const MEDIUM_NO_READ_NO_WRITE_UP: (u32, u32) = (0x2000, 0x3);
+
+    /// The integrity label of `path`: its level and its policy (1 forbids
+    /// writing from below, 2 reading, 4 executing), if it has one.
+    fn label_of(path: &Path) -> Option<(u32, u32)> {
+        let wide = wide_path(path).unwrap();
+        let mut sacl: *mut ACL = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        // SAFETY: as in `owned_by`, asking for the label instead.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut sacl,
+                &raw mut descriptor,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+        let mut found = None;
+        // SAFETY: `sacl` (if not null) points into `descriptor`, alive until
+        // the LocalFree below; GetAce returns entries inside it; a label
+        // entry has the layout of SYSTEM_MANDATORY_LABEL_ACE with its SID
+        // at SidStart, and an integrity SID has one sub-authority.
+        unsafe {
+            if !sacl.is_null() {
+                for index in 0..u32::from((*sacl).AceCount) {
+                    let mut ace: *mut c_void = ptr::null_mut();
+                    assert_ne!(GetAce(sacl, index, &raw mut ace), 0);
+                    let ace = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                    if (*ace).Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+                        continue;
+                    }
+                    let sid: PSID = (&raw mut (*ace).SidStart).cast();
+                    let count = u32::from(*GetSidSubAuthorityCount(sid));
+                    let level = *GetSidSubAuthority(sid, count - 1);
+                    found = Some((level, (*ace).Mask));
+                }
+            }
+            LocalFree(descriptor);
+        }
+        found
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -310,6 +421,12 @@ mod tests {
             access_entries(&dir.path().join("learning.tsv"), &sid),
             [(true, FILE_ALL_ACCESS)]
         );
+        // So is the label.
+        assert_eq!(label_of(dir.path()), Some(MEDIUM_NO_READ_NO_WRITE_UP));
+        assert_eq!(
+            label_of(&dir.path().join("learning.tsv")),
+            Some(MEDIUM_NO_READ_NO_WRITE_UP)
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -325,10 +442,16 @@ mod tests {
         let dir = PrivateDir::open(&path).unwrap();
         assert_eq!(access_entries(&path, &sid), [(true, FILE_ALL_ACCESS)]);
         assert_eq!(dir.read("learning.tsv", 10).unwrap().unwrap(), b"x");
-        // The file that was already there now inherits the closed list.
+        // The file that was already there now inherits the closed list,
+        // and the label.
         assert_eq!(
             access_entries(&path.join("learning.tsv"), &sid),
             [(true, FILE_ALL_ACCESS)]
+        );
+        assert_eq!(label_of(&path), Some(MEDIUM_NO_READ_NO_WRITE_UP));
+        assert_eq!(
+            label_of(&path.join("learning.tsv")),
+            Some(MEDIUM_NO_READ_NO_WRITE_UP)
         );
         let _ = fs::remove_dir_all(&root);
     }

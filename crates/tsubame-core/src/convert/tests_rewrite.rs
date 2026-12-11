@@ -1077,3 +1077,43 @@ fn a_prefix_in_digits_finds_a_number_that_is_spelled_out() {
     let _ = session.candidates_with_prefix("100", 1);
     assert_eq!(session.best().unwrap().text, "百円");
 }
+
+/// A session that may not teach (a sandboxed application's) still gets the
+/// rewriting stage's candidates, and committing one of them teaches nothing:
+/// not a number form, not a symbol, not a number changed by reconversion.
+#[test]
+fn a_session_that_may_not_teach_learns_no_special_candidate() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    session.set_teaching(false);
+    let untaught = CommitReport {
+        recognized: true,
+        learned: 0,
+    };
+
+    let forms = list(&mut session, "2026ねん", 10);
+    assert_eq!(forms[0], "2026年");
+    assert!(forms.iter().any(|text| text == "２０２６年"), "{forms:?}");
+    assert_eq!(session.commit("２０２６年"), untaught);
+
+    assert_eq!(
+        strs(&list(&mut session, "やじるし", 4)),
+        ["矢印", "→", "←", "↑"]
+    );
+    assert_eq!(session.commit("↑"), untaught);
+    session.set_reading("ねこ");
+    assert_eq!(session.commit("🐱"), untaught);
+
+    session.reconvert("100円").expect("read back");
+    assert_eq!(session.commit_reconversion("百円", "100円"), untaught);
+
+    assert_eq!(user.lesson_count(), 0);
+    assert_eq!(list(&mut session, "2026ねん", 1), ["2026年"]);
+    assert_eq!(
+        strs(&list(&mut session, "やじるし", 4)),
+        ["矢印", "→", "←", "↑"]
+    );
+    assert_eq!(list(&mut session, "100えん", 1), ["100円"]);
+    assert_eq!(list(&mut session, "ねこ", 1), ["猫"]);
+}
