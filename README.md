@@ -369,15 +369,20 @@ updates, and stays what it was for those that do not.
 * **It may fail.** If the inference process crashes, hangs or is killed,
   conversion goes on with the dictionary and the host starts another, with
   growing pauses. Without a model file, with a file that is not the pinned
-  one, on a processor too old for the program or a machine too slow for the
-  model, the host converts with the dictionary alone and says which it is
-  (`tsubame-host status`); none of them is an error. The host never
+  one or on a processor too old for the program, the host converts with the
+  dictionary alone and says which it is (`tsubame-host status`); none of
+  them is an error. The host never
   downloads a model: `scripts/fetch-model.sh` and, in the Windows package,
   `fetch-model.ps1` do, when a person runs them.
 * **It yields.** The inference threads run at lowered priority, on half the
-  processors and at most four; a verification gets 500 ms and is given up
-  when the reading changes. When verifications keep running out of time
-  (the machine is busy with something else) the lane rests.
+  processors and at most four, and on fewer when they do not all get to
+  run: the process times its own passes and computes with as many threads
+  as are fastest at the moment, down to one. A verification gets 500 ms;
+  it is given up when the reading changes, and a pass that would end after
+  that is not started. When verifications keep running out of time (the
+  machine is busy with something else), or the pass at start-up already
+  does not fit, the lane rests a few seconds and tries again: a slow or
+  busy machine gets fewer verified conversions, not none for good.
 * **It forgets nothing the user taught.** The loop reads the same lattice
   as the connection: the user's dictionary and what they taught are in it,
   a word the user corrected away from is not brought back, and a correction
