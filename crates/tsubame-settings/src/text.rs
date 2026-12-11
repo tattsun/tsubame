@@ -162,8 +162,8 @@ impl T {
             }
             T::LivePresetLabel => "変換する時機(&S):",
             T::LivePresetHelp => {
-                "標準では、入力している語は、次の語を入力し始めるか手を止めると変換されます。コマンド\
-                 tsubame live policy で細かく決めた設定は、ここで選び直すと消えます。"
+                "標準では、入力している語は、次の語を入力し始めるか手を止めると変換されます。\
+                 コマンド tsubame live policy で細かく決めた設定は、ここで選び直すと消えます。"
             }
             T::LiveEnterLabel => "Enter キー(&E):",
             T::LiveEnterHelp => "かなのままの部分が残っているときに Enter を押したときの動きです。",
