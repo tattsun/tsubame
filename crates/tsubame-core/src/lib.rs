@@ -49,7 +49,7 @@ pub use dict::builder::{
 };
 pub use dict::source::{DictionarySource, MozcSource, RawEntry, SourceData};
 pub use dict::special::{Extras, PostalEntry, SpecialEntry};
-pub use dict::{DictError, Dictionary, Entry};
+pub use dict::{DictError, Dictionary, Entry, VerifyPart};
 pub use rewrite::Rewriter;
 pub use rewrite::date::{Clock, Date, DateTime, FixedClock};
 pub use romaji::{Composer, RomajiTable};

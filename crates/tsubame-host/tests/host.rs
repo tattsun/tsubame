@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{Fixture, client_options, wait_for};
-use tsubame_core::{Composer, Request, Session};
+use tsubame_core::{Composer, Request, Session, VerifyPart};
 use tsubame_host::event::Event;
 use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostError};
@@ -457,6 +457,98 @@ fn a_missing_or_corrupt_dictionary_never_reaches_conversion() {
             .any(|e| matches!(e, Event::DictionaryFailed { error } if error.contains("checksum"))),
         "{events:?}"
     );
+}
+
+/// The section `tag` of a dictionary file: its offset and length.
+fn section(bytes: &[u8], tag: &[u8; 4]) -> (usize, usize) {
+    let count = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    (0..count)
+        .map(|i| 64 + i * 24)
+        .find(|&at| &bytes[at..at + 4] == tag)
+        .map(|at| {
+            let word = |from: usize| u64::from_le_bytes(bytes[from..from + 8].try_into().unwrap());
+            (word(at + 8) as usize, word(at + 16) as usize)
+        })
+        .expect("the section exists")
+}
+
+/// Writes the checksum the header holds (FNV-1a 64 of everything after the
+/// header), so that only the other checks can find what is wrong.
+fn reseal(bytes: &mut [u8]) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &bytes[64..] {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    bytes[24..32].copy_from_slice(&hash.to_le_bytes());
+}
+
+#[test]
+fn the_host_waits_for_every_part_of_the_check_and_says_how_long_each_took() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    assert_eq!(
+        host.wait_until_warm(Duration::from_secs(30)),
+        EngineState::Ready
+    );
+    // The event follows the state.
+    let ready = |e: &Event| matches!(e, Event::DictionaryReady { .. });
+    assert!(wait_for(Duration::from_secs(10), || {
+        fixture.events().iter().any(ready)
+    }));
+    let events = fixture.events();
+    let Some(Event::DictionaryReady {
+        verify_micros,
+        parts,
+        predictions_micros,
+        ..
+    }) = events.iter().find(|e| ready(e))
+    else {
+        panic!("{events:?}");
+    };
+    let named: Vec<VerifyPart> = parts.iter().map(|(part, _)| *part).collect();
+    assert_eq!(named, VerifyPart::ALL);
+    // The whole took at least as long as its longest part, and the index
+    // of prediction was built within it.
+    assert!(
+        parts.iter().all(|(_, took)| took <= verify_micros),
+        "{parts:?}"
+    );
+    assert!(predictions_micros <= verify_micros, "{events:?}");
+
+    // A file whose checksum is right but whose structure is not: each lane
+    // that is not the checksum's finds it, and conversion never starts.
+    for (tag, problem) in [
+        (b"CHLD", "child range"),
+        (b"ESRF", "invalid surface"),
+        (b"RVRS", "reverse index"),
+    ] {
+        let fixture = Fixture::new();
+        let mut bytes = std::fs::read(&fixture.dictionary).unwrap();
+        let (offset, len) = section(&bytes, tag);
+        // The last word of the section: where the last node's children
+        // end, the surface of the last entry, the last id of the reverse
+        // index.
+        bytes[offset + len - 4..offset + len].copy_from_slice(&u32::MAX.to_le_bytes());
+        reseal(&mut bytes);
+        std::fs::write(&fixture.dictionary, &bytes).unwrap();
+        let host = Host::start(fixture.options()).unwrap();
+        assert_eq!(
+            host.wait_until_warm(Duration::from_secs(30)),
+            EngineState::Failed,
+            "{tag:?}"
+        );
+        let failed =
+            |e: &Event| matches!(e, Event::DictionaryFailed { error } if error.contains(problem));
+        assert!(
+            wait_for(Duration::from_secs(10), || fixture
+                .events()
+                .iter()
+                .any(failed)),
+            "{tag:?}: {:?}",
+            fixture.events()
+        );
+    }
 }
 
 /// While the dictionary is still being opened the host answers, and says

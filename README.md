@@ -822,6 +822,62 @@ the engine is warming up; the Windows text service keeps the keys typed
 meanwhile in the composition as typed and turns them into kana once the host
 can convert ([docs/windows-frontend.md](docs/windows-frontend.md)).
 
+### Host start-up
+
+The engine host converts nothing until it has verified the whole dictionary:
+the checksum of every byte, the reading trie, every entry, the tables
+(metadata, symbols and emoji by reading, postal codes) and the index of
+reverse lookup. The parts do not depend on each other, so the host runs them
+at the same time on three threads (the checksum; the trie, the entries and
+the tables; the reverse index) and converts once every one has passed. The
+checksum, FNV-1a over the 62.5 MiB file, is a chain of multiplications that
+one core runs in order, so it alone is what the start waits for. A faster
+checksum would need a new dictionary format; that was not done. The index
+that suggestions search by beginning of reading
+([suggestions.md](docs/suggestions.md)) is built in the second lane, once
+the trie, the entries and the tables have passed (it walks the trie), so it
+is ready before the checksum is; the host's log gives its time as
+`prediction index`, beside the parts.
+
+From the CI runs of the pull request that made the change (`tsubame bench
+ipc --starts 5`; the parts are the host's own account, from its log):
+
+| | Linux (`INTEL(R) XEON(R) PLATINUM 8573C`, 4 logical cores) | Windows, the installed host (`AMD64 Family 25 Model 1`, 4 logical cores) |
+| --- | --- | --- |
+| The parts one after the other (`dict info --verify`) | 148.6 ms: checksum 89.0, reverse index 26.2, entries 23.9, trie 7.3, tables 2.2 | 166.1 ms: checksum 107.6, reverse index 29.3, entries 20.6, trie 6.0, tables 2.5 |
+| Launch until the host accepts connections | 1.4 to 3.6 ms | 7.1 to 9.3 ms |
+| Launch until it converts (five starts) | 90.9 to 92.8 ms | 100.0 to 104.4 ms |
+| of which verifying, the parts at the same time | 89.2 to 90.9 ms | 91.4 to 95.2 ms |
+| warm-up conversion; loading user data (empty) | 0.2 ms; 0.1 to 0.2 ms | 0.2 to 0.3 ms; 0.8 to 0.9 ms |
+| Reference: one pass of FNV-1a over 64 MiB in the benchmark's process | 90.4 ms | 83.8 ms |
+| Start divided by the reference; the CI limit | 1.01 to 1.03; 1.3 | 1.19 to 1.25; 1.5 |
+
+Before the change the host ran the parts one after the other, so it
+converted after about their sum: 118 to 151 ms on the Linux runners in the
+last runs before it (see [the neural lane](#through-the-engine-host)), and
+182 to 199 ms in the Windows job's start-up with the neural lane on
+(`AMD64 Family 25 Model 17`), where this pull request's run measured 102.0
+and 103.6 ms (`AMD64 Family 25 Model 1`). Those are other runs on other
+processors; the first row of the table against the third is the comparison
+on one machine.
+
+**The limit.** CI fails if the fastest of five starts, from launch until the
+host converts, takes longer than a multiple of a fixed piece of work timed
+in the same process just before: one pass of FNV-1a over 64 MiB in memory.
+That work is the kind the start waits for, but its size does not grow with
+the dictionary, so a larger dictionary, or more work in front of the first
+conversion, raises the ratio on a slow runner as on a fast one. The limits
+are a fifth to a quarter above the highest the runners measured; the host
+before the change would have been at about 1.7 (Linux) and 2.1 (Windows). Both checks
+run on every pull request, in a few seconds each;
+[docs/ci.md](docs/ci.md#the-hosts-start-up) has the runs they were set from
+and what they cannot see.
+
+The user's data is loaded before the first conversion too. CI starts the
+host with none, so how long a large user dictionary or a full learning file
+takes there is not measured.
+
+### Time to a verified result
 ### Time to a verified result
 
 What the user feels is the time from a key to the moment the verified
@@ -985,16 +1041,19 @@ processors are a range, not a distribution.
 **Start-up** (three starts per run). The host accepts connections after
 1.0 to 3.7 ms and converted with the dictionary after 88 to 124 ms in those
 runs, as before the lane; it does not wait for the model. Most of that time
-is reading the whole dictionary to verify it, and the dictionary has grown
+was reading the whole dictionary to verify it (since then the parts of that
+check run at the same time, see [Host start-up](#host-start-up)), and the
+dictionary has grown
 since, from 56.4 to 62.5 MiB (the index for reverse lookup, symbols and
 emoji by reading, postal codes): in the run on `main` after those were
 merged the host converted after 118 to 121 ms on an `Intel Xeon 6975P-C`
 (four starts), and after 139 to 151 ms on an `AMD EPYC 7763` in the last run
 of the pull request merged there, which had the same files. Suggestions
-while typing add to this: the host builds the index of its search by
-beginning of reading before it says it is ready, two bytes per node of the
-dictionary's trie (about 3.5 MB), and `tsubame bench latency` prints how long
-that takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
+while typing need an index of the search by beginning of reading, two bytes
+per node of the dictionary's trie (about 3.5 MB), which the host builds
+before it says it is ready, beside the checksum (see
+[Host start-up](#host-start-up)); `tsubame bench latency` prints how long it
+takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
 Conversions are also verified after
 463 to 646 ms: 264 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
 15 ms loading it, 87 to 103 ms one pass over a long sentence, which the

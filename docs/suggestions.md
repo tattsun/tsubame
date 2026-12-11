@@ -404,15 +404,20 @@ wrote this document.
 
 **Starting the host.** The host builds the index of the search by
 beginning of reading while it starts, before it says it is ready, so that
-no keystroke waits for it. That makes the host ready later; `tsubame
-bench latency` prints how long the index takes on the machine it runs on
-(in CI, in the run's summary). It happens once each time the host
-starts. In CI run 48659558466 it took 16.6 ms on Linux. On Windows, with
-the full dictionary (the probe's runs, 48658468303 for main and
-48659558464 for this change), the host converted its first keys 14 to
-22 ms later after its launch than main's did (204 and 212 ms against
-190 ms), and used 3.5 MiB more memory when ready (71.6 against
-68.1 MiB).
+no keystroke waits for it. `tsubame bench latency` prints how long the
+index takes on the machine it runs on (in CI, in the run's summary). It
+happens once each time the host starts. In CI run 48659558466 it took
+16.6 ms on Linux. The host then built it after verifying the dictionary,
+so it was ready that much later: on Windows, with the full dictionary (the
+probe's runs, 48658468303 for main and 48659558464 for this change), the
+host converted its first keys 14 to 22 ms later after its launch than
+main's did (204 and 212 ms against 190 ms), and used 3.5 MiB more memory
+when ready (71.6 against 68.1 MiB). Since the parts of that verification
+run at the same time (README, "Host start-up"), the index is built in the
+lane that checks the trie it walks, after that check, while the checksum
+is still running: the start waits for it only if that lane finishes after
+the checksum. The host's log gives both times (`prediction index` and
+`checksum`).
 
 **Inside the Windows text service.** The list is drawn at most keys,
 where main draws a window only for the candidate list. The probe measures
