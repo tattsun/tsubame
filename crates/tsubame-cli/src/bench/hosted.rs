@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::accuracy::{Options, Outcome, Report, min_cer};
@@ -567,18 +567,25 @@ pub struct TypingOptions {
 }
 
 /// Threads that do nothing useful as fast as they can: the other programs
-/// of a busy machine.
+/// of a busy machine. They count what they get done, so that what the lane
+/// takes from them can be measured: the same keys at the same pace are
+/// typed on a connection that is verified for and on one that is not, and
+/// the work the threads did per second is compared.
 struct Load {
     stop: Arc<AtomicBool>,
+    /// Blocks of work done, all threads together.
+    done: Arc<AtomicU64>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Load {
     fn start(threads: usize) -> Load {
         let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicU64::new(0));
         let threads = (0..threads)
             .map(|_| {
                 let stop = Arc::clone(&stop);
+                let done = Arc::clone(&done);
                 std::thread::spawn(move || {
                     let mut x = 1u64;
                     while !stop.load(Ordering::Relaxed) {
@@ -587,12 +594,76 @@ impl Load {
                                 x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
                             );
                         }
+                        done.fetch_add(1, Ordering::Relaxed);
                     }
                 })
             })
             .collect();
-        Load { stop, threads }
+        Load {
+            stop,
+            done,
+            threads,
+        }
     }
+
+    fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+/// Work done by the busy threads, and processor time used by the engine
+/// host and the inference process, over the parts of a paced run that typed
+/// on one connection.
+#[derive(Default)]
+struct Spent {
+    /// Blocks of the busy threads' work.
+    work: u64,
+    wall: Duration,
+    /// Processor time of the host and of the inference process (Linux).
+    host: Option<Duration>,
+    infer: Option<Duration>,
+}
+
+impl Spent {
+    fn rate(&self) -> f64 {
+        self.work as f64 / self.wall.as_secs_f64().max(1e-9)
+    }
+}
+
+/// Processor time a process has used so far (user and system), where the
+/// system says (Linux).
+fn cpu_time(pid: u32) -> Option<Duration> {
+    if !cfg!(target_os = "linux") || pid == 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name, in parentheses, may contain spaces.
+    let rest = stat.rsplit_once(')')?.1;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // After the name: state is field 3 of the line, utime 14, stime 15.
+    let ticks: u64 = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    // The kernel's USER_HZ is 100 on every Linux a runner uses.
+    Some(Duration::from_millis(ticks * 10))
+}
+
+/// Measures `body` into `spent`.
+fn spending<T>(spent: &mut Spent, load: &Load, pids: (u32, u32), body: impl FnOnce() -> T) -> T {
+    let (work, began) = (load.done(), Instant::now());
+    let (host, infer) = (cpu_time(pids.0), cpu_time(pids.1));
+    let result = body();
+    spent.wall += began.elapsed();
+    spent.work += load.done() - work;
+    let add = |total: &mut Option<Duration>, before: Option<Duration>, pid: u32| {
+        *total = match (before, cpu_time(pid)) {
+            (Some(before), Some(after)) => {
+                Some(total.unwrap_or_default() + after.saturating_sub(before))
+            }
+            _ => None,
+        };
+    };
+    add(&mut spent.host, host, pids.0);
+    add(&mut spent.infer, infer, pids.1);
+    result
 }
 
 impl Drop for Load {
@@ -924,34 +995,41 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
     let mut rows: Vec<(String, Typed, Typed)> = Vec::new();
     for &load in &options.loads {
         let busy = Load::start(load);
+        let before = status()?;
+        let pids = (running.host_pid(), before.worker_pid);
         // The same keys at the same pace on a connection that is not
-        // verified for: what the load alone does to the keystroke path.
+        // verified for: what the load alone does to the keystroke path, and
+        // how much the busy threads get done without the lane. The two
+        // connections take turns, sentence by sentence, so that a runner
+        // that slows down or speeds up meanwhile affects both alike.
         let mut idle = Typed {
             verified: vec![Samples::default(); BUCKETS.len()],
             ..Typed::default()
         };
-        for item in paced {
-            type_sentence(
-                &plain,
-                &keys_of(item),
-                Some(options.key_interval),
-                Duration::ZERO,
-                &mut idle,
-            )?;
-        }
-        let before = status()?;
         let mut pass = Typed {
             verified: vec![Samples::default(); BUCKETS.len()],
             ..Typed::default()
         };
+        let (mut spent_idle, mut spent_lane) = (Spent::default(), Spent::default());
         for item in paced {
-            let (draft, shown) = type_sentence(
-                &client,
-                &keys_of(item),
-                Some(options.key_interval),
-                patience,
-                &mut pass,
-            )?;
+            spending(&mut spent_idle, &busy, pids, || {
+                type_sentence(
+                    &plain,
+                    &keys_of(item),
+                    Some(options.key_interval),
+                    Duration::ZERO,
+                    &mut idle,
+                )
+            })?;
+            let (draft, shown) = spending(&mut spent_lane, &busy, pids, || {
+                type_sentence(
+                    &client,
+                    &keys_of(item),
+                    Some(options.key_interval),
+                    patience,
+                    &mut pass,
+                )
+            })?;
             pass.correct_draft += usize::from(item.expected.contains(&draft));
             pass.correct_shown += usize::from(item.expected.contains(&shown));
         }
@@ -995,6 +1073,28 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
             percent(pass.correct_draft, pass.sentences),
             percent(pass.correct_shown, pass.sentences)
         );
+        if load > 0 && spent_idle.rate() > 0.0 {
+            println!(
+                "  busy threads' work while typing on the verified connection: {:.1}% of their \
+                 work while typing on the other",
+                100.0 * spent_lane.rate() / spent_idle.rate()
+            );
+        }
+        let per_key = |time: Option<Duration>, keys: usize| {
+            time.map_or_else(
+                || "not available".to_string(),
+                |time| format!("{:.1} ms", time.as_secs_f64() * 1000.0 / keys.max(1) as f64),
+            )
+        };
+        if before.worker_pid == after.worker_pid {
+            println!(
+                "  processor time per key typed, verified connection: inference process {}, \
+                 engine host {} (other connection: engine host {})",
+                per_key(spent_lane.infer, pass.keys),
+                per_key(spent_lane.host, pass.keys),
+                per_key(spent_idle.host, idle.keys),
+            );
+        }
         rows.push((label, idle, pass));
     }
 

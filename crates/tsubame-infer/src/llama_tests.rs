@@ -248,6 +248,80 @@ fn a_cancelled_pass_stops_and_the_scorer_stays_usable() {
 }
 
 #[test]
+fn a_stopped_pass_keeps_what_was_cached_before_it() {
+    let (Some(mut scorer), Some(mut fresh)) = (scorer(true), scorer(false)) else {
+        return;
+    };
+    let first = request("きょうはいいてんき", "今日はいい天気");
+    let second = request("きょうはいいてんきですね", "今日はいい天気ですね");
+    scorer.score(&first).unwrap();
+    // The next key's pass is stopped (here before its first step).
+    scorer.canceller().cancel();
+    assert_eq!(scorer.score(&second), Err(ScoreError::Cancelled));
+    scorer.canceller().reset();
+    // The pass after it starts where the two prompts part, not from the
+    // beginning, and answers as a scorer with nothing cached does.
+    let score = scorer.score(&second).unwrap();
+    assert!(score.usage.reused > 0, "{:?}", score.usage);
+    let expected = fresh.score(&second).unwrap();
+    assert_eq!(score.disagreements, expected.disagreements);
+    assert_eq!(score.log_prob, expected.log_prob);
+}
+
+#[test]
+fn the_thread_count_does_not_change_the_answer() {
+    let Some(model) = model() else { return };
+    let with = |threads: usize| {
+        let options = LlamaOptions {
+            threads,
+            reuse_cache: false,
+            ..LlamaOptions::default()
+        };
+        LlamaScorer::with_model(Arc::clone(&model), spec().format, options)
+            .expect("a context is created")
+    };
+    let (mut one, mut two, mut four) = (with(1), with(2), with(4));
+    for (reading, draft) in [
+        ("きょうはいいてんきですね", "今日は良い天気ですね"),
+        (
+            "きしゃのきしゃがきしゃできしゃした",
+            "記者の汽車が帰社で帰社した",
+        ),
+        ("にほんごをべんきょうする", "日本語を勉強する"),
+    ] {
+        let request = request(reading, draft);
+        let expected = one.score(&request).unwrap();
+        assert_eq!(two.score(&request).unwrap(), expected, "{reading}");
+        assert_eq!(four.score(&request).unwrap(), expected, "{reading}");
+    }
+}
+
+#[test]
+fn calibration_times_every_thread_count_and_changes_no_answer() {
+    let Some(model) = model() else { return };
+    let options = LlamaOptions {
+        threads: 2,
+        adapt_threads: true,
+        ..LlamaOptions::default()
+    };
+    let Some(mut plain) = scorer(true) else {
+        return;
+    };
+    let mut adapting = LlamaScorer::with_model(Arc::clone(&model), spec().format, options)
+        .expect("a context is created");
+    let request = request("きょうはいいてんきですね", "今日は良い天気ですね");
+    let took = adapting.calibrate(&request).unwrap();
+    assert!(took > std::time::Duration::ZERO);
+    assert!([1, 2].contains(&adapting.threads()));
+    let (score, expected) = (
+        adapting.score(&request).unwrap(),
+        plain.score(&request).unwrap(),
+    );
+    assert_eq!(score.disagreements, expected.disagreements);
+    assert_eq!(score.log_prob, expected.log_prob);
+}
+
+#[test]
 fn the_model_completes_a_conversion() {
     let Some(mut scorer) = scorer(true) else {
         return;

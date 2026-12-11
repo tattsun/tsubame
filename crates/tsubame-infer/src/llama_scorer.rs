@@ -21,8 +21,10 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::llama::{Context, EvalError, Model};
+use crate::threads::{Outcome, ThreadPlan};
 use tsubame_neural::model::{ModelError, ModelSpec};
 use tsubame_neural::prompt::{PromptFormat, tail_chars};
 use tsubame_neural::scorer::{
@@ -45,6 +47,10 @@ pub struct LlamaOptions {
     pub left_context_chars: usize,
     /// Reuse cached state between requests. Only benchmarks turn this off.
     pub reuse_cache: bool,
+    /// Run each forward pass on as many of `threads` as are fast right now
+    /// (`crate::threads`). Off, every pass runs on `threads`; the
+    /// inference process turns it on.
+    pub adapt_threads: bool,
 }
 
 impl Default for LlamaOptions {
@@ -56,6 +62,7 @@ impl Default for LlamaOptions {
             context_tokens: 512,
             left_context_chars: 40,
             reuse_cache: true,
+            adapt_threads: false,
         }
     }
 }
@@ -81,6 +88,14 @@ pub struct LlamaScorer {
     /// `rows[p]`: log-probabilities of the token after `cached[..=p]`, where
     /// they have been computed.
     rows: Vec<Option<Box<[f32]>>>,
+    /// With [`LlamaOptions::adapt_threads`]: how many threads the next pass
+    /// runs on.
+    plan: Option<ThreadPlan>,
+    /// The thread count the context is set to.
+    threads: usize,
+    /// Tokens evaluated and time spent in evaluations since this was last
+    /// reset (see `calibrate`).
+    spent: (usize, Duration),
 }
 
 impl LlamaScorer {
@@ -124,6 +139,10 @@ impl LlamaScorer {
             let special = [&b"[UNK]"[..], b"[PAD]", b"<s>", b"</s>"].contains(&piece.as_slice());
             not_text[token] = special || piece.is_empty() || Some(token as i32) == end;
         }
+        let plan = options
+            .adapt_threads
+            .then(|| ThreadPlan::new(options.threads));
+        let threads = options.threads.max(1);
         Ok(LlamaScorer {
             format,
             options,
@@ -135,7 +154,73 @@ impl LlamaScorer {
             not_text,
             cached: Vec::new(),
             rows: Vec::new(),
+            plan,
+            threads,
+            spent: (0, Duration::ZERO),
         })
+    }
+
+    /// Times one pass over `request`, with nothing cached, on every thread
+    /// count the scorer may use (after one pass on the configured count
+    /// that pages the weights in), and starts on the fastest. Returns that
+    /// pass's time. Without [`LlamaOptions::adapt_threads`] there is one
+    /// count, the configured one.
+    ///
+    /// What this is for: the time a pass takes on this machine right now,
+    /// which the host compares with the time a verification may take; and
+    /// with adapted threads, the first choice of thread count and the times
+    /// later passes are compared with.
+    pub fn calibrate(&mut self, request: &ScoreRequest) -> Result<Duration, ScoreError> {
+        // The plan is set aside, so that these passes run on the counts
+        // given here and are not taken for ordinary ones.
+        let plan = self.plan.take();
+        let counts = plan
+            .as_ref()
+            .map_or_else(|| vec![self.options.threads], |plan| plan.counts().to_vec());
+        let mut timings = Vec::with_capacity(counts.len());
+        let mut tokens = 0;
+        let mut fastest = Duration::MAX;
+        let mut outcome = Ok(());
+        for (index, &threads) in std::iter::once(&counts[0]).chain(&counts).enumerate() {
+            self.clear_cache();
+            self.set_threads(threads);
+            self.spent = (0, Duration::ZERO);
+            let started = Instant::now();
+            if let Err(error) = self.score(request) {
+                outcome = Err(error);
+                break;
+            }
+            let took = started.elapsed();
+            // The first pass reads the weights from the file.
+            if index > 0 {
+                tokens = self.spent.0;
+                timings.push((threads, self.spent.1));
+                fastest = fastest.min(took);
+            }
+        }
+        self.clear_cache();
+        match plan {
+            Some(plan) => {
+                let plan = ThreadPlan::calibrated(plan.counts()[0], tokens, &timings);
+                self.set_threads(plan.threads());
+                self.plan = Some(plan);
+            }
+            None => self.set_threads(self.options.threads),
+        }
+        outcome.map(|()| fastest)
+    }
+
+    /// The thread count passes run on now.
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    fn set_threads(&mut self, threads: usize) {
+        let threads = threads.max(1);
+        if threads != self.threads {
+            self.context.set_threads(threads);
+            self.threads = threads;
+        }
     }
 
     pub fn options(&self) -> &LlamaOptions {
@@ -192,17 +277,39 @@ impl LlamaScorer {
             None => shared,
         };
         let first_row = need_from.max(start);
-        let logits = match self
+        if let Some(threads) = self.plan.as_mut().map(ThreadPlan::choose) {
+            self.set_threads(threads);
+        }
+        let evaluated = tokens.len() - start;
+        let began = Instant::now();
+        let result = self
             .context
-            .eval(start, &tokens[start..], first_row - start)
-        {
+            .eval(start, &tokens[start..], first_row - start);
+        let took = began.elapsed();
+        self.spent.0 += evaluated;
+        self.spent.1 += took;
+        let outcome = match &result {
+            Ok(_) => Some(Outcome::Finished),
+            Err(EvalError::Cancelled) => Some(Outcome::Stopped),
+            Err(_) => None,
+        };
+        if let (Some(plan), Some(outcome)) = (self.plan.as_mut(), outcome) {
+            plan.record(evaluated, took, outcome, Instant::now());
+        }
+        let logits = match result {
             Ok(logits) => logits,
+            // What was cached before `start` is still there: the next
+            // request, which usually shares it, does not evaluate it again.
+            Err(EvalError::Cancelled) => {
+                self.cached.truncate(start);
+                self.rows.truncate(start);
+                return Err(ScoreError::Cancelled);
+            }
             Err(error) => {
                 self.clear_cache();
                 return Err(match error {
-                    EvalError::Cancelled => ScoreError::Cancelled,
                     EvalError::NoRoom => ScoreError::TooLong,
-                    EvalError::Failed => ScoreError::Backend("evaluation failed".to_string()),
+                    _ => ScoreError::Backend("evaluation failed".to_string()),
                 });
             }
         };
