@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use tsubame_core::user::dictionary::{MAX_ENTRIES, MAX_FILE_BYTES};
+use tsubame_core::user::dictionary::{MAX_ENTRIES, MAX_FILE_BYTES, export_entry};
 use tsubame_core::user::import::{self, Encoding, ImportFile, ReadError, Source};
 use tsubame_core::{PosKind, UserEntry};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
@@ -271,17 +271,19 @@ fn remove(raw: &[String]) -> Result<(), String> {
 }
 
 /// Prints the dictionary in the format `import` reads, which is also the
-/// one Google Japanese Input and Mozc import.
+/// one Google Japanese Input and Mozc import ([`export_entry`]).
 fn list(raw: &[String]) -> Result<(), String> {
     let args = Args::parse(raw, &spec(&[]))?;
     let client = connect(&args)?;
     let mut out = String::new();
     for entry in client.entries().map_err(explain)? {
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{}\t{}",
-            entry.reading, entry.word, entry.pos, entry.comment
-        );
+        let entry = UserEntry {
+            reading: entry.reading,
+            word: entry.word,
+            pos: entry.pos,
+            comment: entry.comment,
+        };
+        export_entry(&mut out, &entry);
     }
     print!("{out}");
     Ok(())

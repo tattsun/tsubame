@@ -442,7 +442,8 @@ Start menu. Also the command line. Only automation has used it
 engine: every form of an entry, each with the system dictionary's class
 for that form, from Mozc's tables; three of Mozc's choices done otherwise
 (`カ変` forms each with their own class, `イ段` adjectives, and Microsoft
-IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own). A form
+IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own, exported
+under Google's names with a comment that tsubame reads back). A form
 costs what a user's word costs and can lose to the system dictionary's
 words for its reading. Tested by the test suite and on lists of made-up
 verbs by the AI model that built it; **used by nobody**

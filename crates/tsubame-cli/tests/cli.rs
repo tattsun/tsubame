@@ -825,6 +825,20 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
         stdout(&run(&["userdict", "add", "サカナ", "鮭", "--comment=x"])).trim(),
         "already there"
     );
+    assert_eq!(
+        stdout(&run(&[
+            "userdict",
+            "add",
+            "いく",
+            "行く",
+            "--pos",
+            "動詞カ行促音便"
+        ]))
+        .trim(),
+        "added"
+    );
+    // Under Google Japanese Input's name for the type, after a comment it
+    // skips that gives tsubame's.
     let listed = stdout(&run(&["userdict", "list"]));
     assert_eq!(
         listed,
@@ -832,7 +846,9 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
          ねこ\tネコ\t抑制単語\t\n\
          はしる\t走る\t動詞ラ行五段\t\n\
          ほげ\tホゲ\t謎の品詞\t\n\
-         さかな\t鮭\t名詞\tx\n"
+         さかな\t鮭\t名詞\tx\n\
+         #tsubame-pos\t動詞カ行促音便\n\
+         いく\t行く\t動詞カ行五段\t\n"
     );
     assert_eq!(
         stdout(&run(&["userdict", "remove", "ほげ", "ホゲ"])).trim(),
@@ -855,6 +871,9 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
         assert!(std::time::Instant::now() < deadline, "nothing was saved");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // The host's own file keeps tsubame's name.
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains("いく\t行く\t動詞カ行促音便\t\n"), "{text}");
 
     assert!(stdout(&run(&["learning", "off"])).contains("learning is off"));
     assert!(stdout(&run(&["learning", "status"])).contains("learning            off"));

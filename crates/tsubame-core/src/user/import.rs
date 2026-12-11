@@ -26,7 +26,7 @@
 use std::fmt;
 
 use super::cp932;
-use super::dictionary::{Line, MAX_ENTRIES, MAX_FILE_BYTES, PosKind, UserEntry, parse_line};
+use super::dictionary::{Line, LineReader, MAX_ENTRIES, MAX_FILE_BYTES, PosKind, UserEntry};
 
 /// How many line numbers of lines that are not entries are kept for the
 /// report. The rest are counted.
@@ -258,13 +258,14 @@ fn source_of(text: &str) -> Result<Source, ReadError> {
     Ok(Source::Tabbed)
 }
 
-/// Parses decoded text. Lines are read as [`parse_line`] reads them (the
+/// Parses decoded text. Lines are read as [`LineReader`] reads them (the
 /// host reads its own file the same way); then part-of-speech names that
 /// tsubame does not know but Microsoft IME uses are given tsubame's name.
 fn parse(text: &str) -> ImportFile {
     let mut file = ImportFile::default();
+    let mut reader = LineReader::default();
     for (number, line) in text.lines().enumerate() {
-        let mut entry = match parse_line(line) {
+        let mut entry = match reader.read(line) {
             Line::Skip => continue,
             Line::Invalid => {
                 file.invalid_lines += 1;
@@ -515,6 +516,19 @@ mod tests {
             ]
         );
         assert_eq!(file.unconjugated, 1);
+    }
+
+    #[test]
+    fn tsubame_exports_keep_the_two_types_google_lacks() {
+        let entries = [
+            UserEntry::new("いく", "行く", "動詞カ行促音便").unwrap(),
+            UserEntry::new("とう", "問う", "動詞ワ行ウ音便").unwrap(),
+        ];
+        let text = super::super::dictionary::export_entries(entries.iter());
+        let file = read(text.as_bytes()).unwrap();
+        assert_eq!(file.source, Some(Source::Tabbed));
+        assert_eq!(file.entries, entries);
+        assert!(file.renamed.is_empty() && file.unmapped.is_empty());
     }
 
     #[test]
