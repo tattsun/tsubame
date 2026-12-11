@@ -34,6 +34,13 @@ path = "src/main.rs"
 name = "tsubame-settings-check"
 path = "src/bin/check.rs"
 
+[[bin]]
+# A prototype for TSU-53: the first page in the style of Windows 11's
+# Settings, still plain Win32 (owner draw and custom draw over Windows' own
+# controls). Not in the package; changes nothing (made-up values).
+name = "tsubame-settings-prototype-win32"
+path = "src/bin/prototype_win32.rs"
+
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 # The key table's reader, which the text service uses: a key table the

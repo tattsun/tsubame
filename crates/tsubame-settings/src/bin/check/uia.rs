@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::UI::Accessibility::{
-    CUIAutomation, TreeScope, TreeScope_Children, UIA_CONTROLTYPE_ID,
+    CUIAutomation, TreeScope, TreeScope_Children, TreeScope_Descendants, UIA_CONTROLTYPE_ID,
 };
 use windows_sys::core::{BOOL, BSTR, GUID, HRESULT};
 
@@ -48,6 +48,17 @@ pub struct Control {
 /// Automation clients should: the windows asked about belong to another
 /// process, and nothing here pumps messages.
 pub fn controls(window: HWND) -> Result<Vec<Control>, String> {
+    in_thread(window, TreeScope_Children)
+}
+
+/// Every element under `window`, at any depth: for windows whose controls
+/// have no windows of their own (WinUI's), which are not `window`'s
+/// children for UI Automation but its descendants.
+pub fn descendants(window: HWND) -> Result<Vec<Control>, String> {
+    in_thread(window, TreeScope_Descendants)
+}
+
+fn in_thread(window: HWND, scope: TreeScope) -> Result<Vec<Control>, String> {
     let window = window as usize;
     std::thread::spawn(move || {
         // SAFETY: initialises COM for this thread; undone below.
@@ -55,7 +66,7 @@ pub fn controls(window: HWND) -> Result<Vec<Control>, String> {
         if hr < 0 {
             return Err(format!("CoInitializeEx failed: {hr:#010x}"));
         }
-        let result = in_apartment(window as HWND);
+        let result = in_apartment(window as HWND, scope);
         // SAFETY: balances the successful CoInitializeEx above; every COM
         // pointer of `in_apartment` has been released by now.
         unsafe { CoUninitialize() };
@@ -65,7 +76,7 @@ pub fn controls(window: HWND) -> Result<Vec<Control>, String> {
     .map_err(|_| "the UI Automation thread panicked".to_string())?
 }
 
-fn in_apartment(window: HWND) -> Result<Vec<Control>, String> {
+fn in_apartment(window: HWND, scope: TreeScope) -> Result<Vec<Control>, String> {
     let automation: IUIAutomation = create(&CUIAutomation, "CUIAutomation")?;
     let mut raw = null_mut();
     // SAFETY: a live interface; the out-pointer is valid.
@@ -86,7 +97,7 @@ fn in_apartment(window: HWND) -> Result<Vec<Control>, String> {
     let mut raw = null_mut();
     // SAFETY: as above; the condition is alive for the call.
     check(
-        unsafe { root.FindAll(TreeScope_Children, all.as_raw(), &mut raw) },
+        unsafe { root.FindAll(scope, all.as_raw(), &mut raw) },
         "FindAll",
     )?;
     // SAFETY: as above.

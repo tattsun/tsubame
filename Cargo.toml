@@ -11,8 +11,9 @@ members = [
     "crates/tsubame-tsf",
     "crates/tsubame-settings",
 ]
-# A workspace of its own: fuzzing tools stay out of this one's lockfile.
-exclude = ["fuzz"]
+# Workspaces of their own: fuzzing tools, and the dependencies of the
+# settings window's prototypes (TSU-53), stay out of this one's lockfile.
+exclude = ["fuzz", "prototypes"]
 
 [workspace.package]
 version = "0.1.0"

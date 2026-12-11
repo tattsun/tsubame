@@ -15,7 +15,15 @@
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
 //!                        [--scale <percent>]
 //!                        [--integrity medium]
+//!                        [--look <name>=<program> ... [--high-contrast on]]
 //! ```
+//!
+//! With `--look` (TSU-53), it checks nothing of the above: it opens the
+//! settings window and each prototype of another look for it (programs
+//! that show the first page with made-up values), light and dark, at this
+//! scale and at `--scale`, and in high contrast if asked, and saves their
+//! pictures (`look-<name>-<theme>[-<scale>].bmp`), what UI Automation sees
+//! of them, and how long each took to show.
 //!
 //! `--integrity medium` makes an elevated checker start itself again at the
 //! integrity level of an ordinary program and report that run's result: the
@@ -95,6 +103,7 @@ mod check {
         OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
         WaitForSingleObject,
     };
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::Controls::{
         BST_CHECKED, BST_UNCHECKED, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_SETCURFOCUS,
     };
@@ -109,8 +118,9 @@ mod check {
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
         EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
         GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, PW_RENDERFULLCONTENT,
-        PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_CLOSE,
-        WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+        PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE,
+        SendMessageTimeoutW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+        WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
     };
 
     const LANG: Lang = Lang::Ja;
@@ -931,6 +941,40 @@ mod check {
                 );
             }
         }
+    }
+
+    /// Switches high contrast on or off for the user, as the Settings app
+    /// does, with the scheme Windows has as the default one. On a thread of
+    /// its own, given a minute: Windows tells every window and waits.
+    fn set_high_contrast(on: bool) -> bool {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut info = HIGHCONTRASTW {
+                cbSize: size_of::<HIGHCONTRASTW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: the structure is valid for reading and writing and its
+            // size is given; the scheme name it gets points into memory
+            // Windows keeps, and is handed back to Windows unchanged.
+            let ok = unsafe {
+                SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, (&raw mut info).cast(), 0);
+                if on {
+                    info.dwFlags |= HCF_HIGHCONTRASTON;
+                } else {
+                    info.dwFlags &= !HCF_HIGHCONTRASTON;
+                }
+                SystemParametersInfoW(
+                    SPI_SETHIGHCONTRAST,
+                    info.cbSize,
+                    (&raw mut info).cast(),
+                    SPIF_SENDCHANGE,
+                ) != 0
+            };
+            let _ = send.send(ok);
+        });
+        receive
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or(false)
     }
 
     // -- The checks -------------------------------------------------------------
@@ -1856,8 +1900,11 @@ mod check {
             let _ = std::fs::remove_file(&file);
         }
 
-        /// The windows again at another display scale, for the pictures.
-        fn at_scale(&mut self, percent: u32) {
+        /// Sets the display to `percent` (or the largest scale it offers,
+        /// if that is less), changing the display mode first if the
+        /// display is too small for it. Returns the scale set and what puts
+        /// the display back when dropped; `None` if it could not be set.
+        fn enter_scale(&mut self, percent: u32) -> Option<(u32, DisplayRestore)> {
             let before = current_scale();
             let mut restore = DisplayRestore {
                 scale: None,
@@ -1933,8 +1980,16 @@ mod check {
                         "no pictures at {percent}%: the display of this machine does not go there"
                     ),
                 );
-                return;
+                return None;
             }
+            Some((percent, restore))
+        }
+
+        /// The windows again at another display scale, for the pictures.
+        fn at_scale(&mut self, percent: u32) {
+            let Some((percent, restore)) = self.enter_scale(percent) else {
+                return;
+            };
             self.suffix = format!("-{percent}");
             if let Some(opened) = self.open("settings", &[], None, t(T::SettingsTitle)) {
                 // SAFETY: a query on a window handle.
@@ -1987,6 +2042,194 @@ mod check {
             drop(restore);
         }
 
+        /// For TSU-53: the settings window and prototypes of another look
+        /// for it, one after the other, light and dark, at this scale and
+        /// at `scale`, and (with `high_contrast`) in high contrast,
+        /// photographed as the other pictures are; with how long each took
+        /// to show its window and its first page, and what UI Automation
+        /// sees of it. Nothing is clicked or changed.
+        fn looks(&mut self, looks: &[(String, PathBuf)], scale: Option<u32>, high_contrast: bool) {
+            let mut programs = vec![("current".to_string(), self.program.clone())];
+            programs.extend(looks.iter().cloned());
+            for (name, program) in &programs {
+                let size = std::fs::metadata(program).map(|m| m.len()).unwrap_or(0);
+                self.note(
+                    &format!("look/{name}/program"),
+                    format!("{} ({size} bytes)", program.display()),
+                );
+            }
+            let themes = [Some("light"), Some("dark")];
+            for (name, program) in &programs {
+                for theme in themes {
+                    self.look(name, program, theme);
+                }
+            }
+            if let Some(percent) = scale
+                && let Some((percent, restore)) = self.enter_scale(percent)
+            {
+                self.suffix = format!("-{percent}");
+                for (name, program) in &programs {
+                    for theme in themes {
+                        self.look(name, program, theme);
+                    }
+                }
+                self.suffix.clear();
+                drop(restore);
+            }
+            if high_contrast {
+                let on = set_high_contrast(true);
+                self.note("look/high-contrast", format!("switched on: {on}"));
+                if on {
+                    sleep(Duration::from_secs(5));
+                    for (name, program) in &programs {
+                        self.look(name, program, None);
+                    }
+                    let off = set_high_contrast(false);
+                    self.note("look/high-contrast", format!("switched off again: {off}"));
+                    sleep(Duration::from_secs(5));
+                }
+            }
+        }
+
+        /// One program in one theme (`None`: as the system is, for high
+        /// contrast).
+        fn look(&mut self, name: &str, program: &Path, theme: Option<&str>) {
+            let label = format!("{name}-{}{}", theme.unwrap_or("hc"), self.suffix);
+            let check = format!("look/{label}");
+            let started = Instant::now();
+            let mut command = Command::new(program);
+            if let Some(theme) = theme {
+                command.args(["--theme", theme]);
+            }
+            let spawned = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let mut child = match spawned {
+                Ok(child) => child,
+                Err(error) => {
+                    self.check(&check, false, format!("could not start: {error}"));
+                    return;
+                }
+            };
+            let pid = child.id();
+            let mut window = None;
+            let shown = wait_for(Duration::from_secs(60), || {
+                window = window_of(pid, t(T::SettingsTitle));
+                window.is_some()
+            });
+            let to_window = started.elapsed();
+            let (true, Some(window)) = (shown, window) else {
+                let status = child.try_wait().ok().flatten();
+                self.check(
+                    &check,
+                    false,
+                    format!(
+                        "no window in {} ms; {}",
+                        to_window.as_millis(),
+                        match status {
+                            Some(status) => format!("it ended ({status})"),
+                            None => "it is still running".to_string(),
+                        }
+                    ),
+                );
+                let _ = child.kill();
+                return;
+            };
+            // Ready when UI Automation sees the first page's combo box.
+            let mut ready = None;
+            wait_for(Duration::from_secs(30), || {
+                let seen = crate::uia::descendants(window)
+                    .is_ok_and(|all| all.iter().any(|c| c.kind == "ComboBox"));
+                if seen {
+                    ready = Some(started.elapsed());
+                }
+                seen
+            });
+            // Let it finish drawing (and the backdrop come in).
+            sleep(Duration::from_millis(1500));
+            let path = self.out.join(format!("look-{label}.bmp"));
+            // SAFETY: a query on a window handle.
+            let dpi = unsafe { GetDpiForWindow(window) };
+            let picture = screenshot(window, &path);
+            let mut report = String::new();
+            let mut operable = 0;
+            let mut unnamed = Vec::new();
+            let tree = crate::uia::descendants(window);
+            if let Ok(all) = &tree {
+                for control in all {
+                    let _ = writeln!(
+                        report,
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        control.kind,
+                        control.automation_id,
+                        control.class,
+                        control.focusable,
+                        control.enabled,
+                        control.name.replace(['\r', '\n', '\t'], " ")
+                    );
+                    let operated = matches!(
+                        control.kind.as_str(),
+                        "Button"
+                            | "CheckBox"
+                            | "ComboBox"
+                            | "Edit"
+                            | "List"
+                            | "ListItem"
+                            | "RadioButton"
+                            | "Slider"
+                            | "SplitButton"
+                            | "Hyperlink"
+                            | "Tab"
+                            | "TabItem"
+                    );
+                    if operated && control.enabled {
+                        operable += 1;
+                        if control.name.trim().is_empty() {
+                            unnamed.push(format!("{} {}", control.kind, control.class));
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::write(self.out.join(format!("look-{label}-uia.txt")), &report);
+            self.check(
+                &check,
+                picture.is_ok() && ready.is_some(),
+                format!(
+                    "window after {} ms, its first page (a combo box seen by UI Automation) \
+                     after {}; picture {}; {dpi} dpi; UI Automation: {} element(s), {operable} \
+                     operable, without a name: {}",
+                    to_window.as_millis(),
+                    ready.map_or("—".to_string(), |r| format!("{} ms", r.as_millis())),
+                    match &picture {
+                        Ok((w, h)) => format!("{w}x{h}"),
+                        Err(error) => format!("failed ({error})"),
+                    },
+                    tree.as_ref()
+                        .map_or_else(|e| format!("error: {e}"), |all| all.len().to_string()),
+                    if unnamed.is_empty() {
+                        "none".to_string()
+                    } else {
+                        unnamed.join(", ")
+                    }
+                ),
+            );
+            // SAFETY: a posted message; a window that has gone ignores it.
+            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            let ended = wait_for(Duration::from_secs(10), || {
+                child.try_wait().ok().flatten().is_some()
+            });
+            if !ended {
+                self.note(
+                    &check,
+                    "it did not end when its window was closed; ended by force",
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
         /// Removes what the checks added, and leaves private mode off.
         fn clean_up(&mut self) {
             let Some(host) = self.host() else {
@@ -2030,6 +2273,8 @@ mod check {
         let mut scale = None;
         let mut medium = false;
         let mut expect_medium = false;
+        let mut looks: Vec<(String, PathBuf)> = Vec::new();
+        let mut high_contrast = false;
         let mut passed_on = Vec::new();
         for pair in arguments.chunks(2) {
             let [option, value] = pair else {
@@ -2042,6 +2287,13 @@ mod check {
                     Ok(percent) => scale = Some(percent),
                     Err(_) => return usage(),
                 },
+                "--look" => match value.split_once('=') {
+                    Some((name, path)) if !name.is_empty() && !path.is_empty() => {
+                        looks.push((name.to_string(), PathBuf::from(path)));
+                    }
+                    _ => return usage(),
+                },
+                "--high-contrast" => high_contrast = value == "on",
                 "--integrity" if value == "medium" => {
                     medium = true;
                     continue;
@@ -2094,17 +2346,21 @@ mod check {
             let _ = host.set_setting(PRIVATE, "");
         }
 
-        check.welcome();
-        check.settings();
-        check.word();
-        check.dictionary(None);
-        check.dictionary(Some("dark"));
-        check.import();
-        check.tables();
-        if let Some(percent) = scale {
-            check.at_scale(percent);
+        if !looks.is_empty() {
+            check.looks(&looks, scale, high_contrast);
+        } else {
+            check.welcome();
+            check.settings();
+            check.word();
+            check.dictionary(None);
+            check.dictionary(Some("dark"));
+            check.import();
+            check.tables();
+            if let Some(percent) = scale {
+                check.at_scale(percent);
+            }
+            check.clean_up();
         }
-        check.clean_up();
 
         if check.failures.is_empty() {
             println!("check: all checks passed");
@@ -2122,7 +2378,8 @@ mod check {
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
-             [--scale <percent>] [--integrity medium]"
+             [--scale <percent>] [--integrity medium] \
+             [--look <name>=<program> ... [--high-contrast on]]"
         );
         2
     }

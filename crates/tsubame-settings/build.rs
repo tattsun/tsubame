@@ -14,13 +14,17 @@ fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if os == "windows" && env == "msvc" {
-        println!("cargo:rustc-link-arg-bin=tsubame-settings=/MANIFEST:EMBED");
-        println!(
-            "cargo:rustc-link-arg-bin=tsubame-settings=/MANIFESTINPUT:{}",
-            manifest.display()
-        );
-        // The execution level is in the manifest; the linker is not to add
-        // a second one.
-        println!("cargo:rustc-link-arg-bin=tsubame-settings=/MANIFESTUAC:NO");
+        // The prototype of TSU-53 needs the same: common controls 6 (custom
+        // draw of buttons) and per-monitor DPI awareness.
+        for bin in ["tsubame-settings", "tsubame-settings-prototype-win32"] {
+            println!("cargo:rustc-link-arg-bin={bin}=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-bin={bin}=/MANIFESTINPUT:{}",
+                manifest.display()
+            );
+            // The execution level is in the manifest; the linker is not to
+            // add a second one.
+            println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTUAC:NO");
+        }
     }
 }

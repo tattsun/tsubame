@@ -1,0 +1,38 @@
+# A prototype for TSU-53, not shipped and not in the package: the first page
+# (全般) of the settings window in WinUI 3, through Microsoft's
+# windows-reactor (a preview). A workspace of its own, like `fuzz/`, so that
+# its dependencies stay out of the main lockfile and its cargo-deny check:
+# they are not accepted, only tried out (see prototypes/README.md).
+[package]
+name = "tsubame-settings-prototype-winui3"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "tsubame-settings-prototype-winui3"
+path = "src/main.rs"
+
+[dependencies]
+# The texts and the pages of the real settings window.
+tsubame-settings = { path = "../../crates/tsubame-settings" }
+
+[target.'cfg(windows)'.dependencies]
+windows-reactor = "=0.101.0"
+# High contrast is read with the call the real window uses.
+windows-sys = { version = "0.101", features = ["Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+# Stages the Windows App Runtime next to the program (self-contained) and
+# embeds its manifest. It downloads the runtime from nuget.org unless its
+# cache has it; CI puts it there first, checked against a pinned SHA-512
+# (.github/workflows/windows.yml).
+windows-reactor-setup = "=0.101.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -116,6 +116,42 @@ jobs:
             -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
+      # TSU-53, prototypes of another look for the settings window (draft,
+      # not shipped): WinUI 3 through Microsoft's windows-reactor, in a
+      # workspace of its own (prototypes/winui3). Its build stages the
+      # Windows App Runtime next to the program and would download it from
+      # nuget.org unchecked; it is fetched here first, checked against the
+      # SHA-512 nuget.org publishes for it, and put where the build looks.
+      - name: "Prototypes (TSU-53): the Windows App Runtime, checked"
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $cache = Join-Path $env:LOCALAPPDATA 'windows-reactor-setup\temp\v1'
+          $packages = @(
+            @{ Id = 'Microsoft.WindowsAppSDK.Runtime'; Version = '2.6.4';
+               Sha512 = '5e0c53b983ab10f010bb2d637e0ff19927b2b2e7ca17816e0a27c5d5eb9ee316ea1579ee15728fc029317730e87a92182b6a8b40ea8761013c900a4e93e3adba' },
+            @{ Id = 'Microsoft.Web.WebView2'; Version = '1.0.4078.44';
+               Sha512 = '307eca883211dd75cf6c90887482bfa7385ce4351df20b0905b172b0815591a9120421068e2b39fd4b720aa9558906c2d45b574d887f94b64deaf1c93721a8dd' }
+          )
+          foreach ($p in $packages) {
+            $id = $p.Id.ToLowerInvariant()
+            $file = Join-Path $env:RUNNER_TEMP "$id.$($p.Version).nupkg"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/$id/$($p.Version)/$id.$($p.Version).nupkg" -OutFile $file
+            $hash = (Get-FileHash -Algorithm SHA512 -LiteralPath $file).Hash.ToLowerInvariant()
+            if ($hash -ne $p.Sha512) { Write-Host "$($p.Id) $($p.Version): SHA-512 $hash is not the pinned one"; exit 1 }
+            $dest = Join-Path $cache "$($p.Id)-$($p.Version)"
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+            & "$env:SystemRoot\System32\tar.exe" -xf $file -C $dest --strip-components=1
+            if ($LASTEXITCODE) { exit 1 }
+            Write-Host "$($p.Id) $($p.Version): $((Get-Item -LiteralPath $file).Length) bytes, SHA-512 as pinned"
+          }
+      - name: "Build (x64: the WinUI 3 prototype, TSU-53)"
+        working-directory: prototypes/winui3
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          out=target/x86_64-pc-windows-msvc/release
+          ls -la "$out" | head -60
       # On demand: the text service of the version keys are timed against
       # (`compare`, see "Time keys" below), from that version's own source,
       # lock file, toolchain and build settings. Built here, before the
@@ -546,6 +582,69 @@ jobs:
           $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
           if ($code -or -not $shortcuts) { exit 1 }
+      # TSU-53: the settings window and two prototypes of another look for
+      # its first page (made-up values; neither prototype talks to the host),
+      # opened one after the other, light and dark, at 100% and at the
+      # largest scale up to 200%, and in high contrast; photographed as
+      # above, with the time each took to show and what UI Automation sees
+      # (evidence/look-*). The Visual C++ runtime is still taken away: the
+      # WinUI 3 prototype is first started on its own to see whether it
+      # needs it. A draft: a failure here is reported, not fatal.
+      - name: "Prototypes (TSU-53): the first page in three looks"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $win32 = (Resolve-Path 'target\x86_64-pc-windows-msvc\release\tsubame-settings-prototype-win32.exe').Path
+          $winui = (Resolve-Path 'prototypes\winui3\target\x86_64-pc-windows-msvc\release\tsubame-settings-prototype-winui3.exe').Path
+          $dir = Split-Path $winui
+          # Without the Visual C++ runtime (hidden above): does it start?
+          $p = Start-Process -FilePath $winui -ArgumentList '--theme', 'light' -PassThru
+          $deadline = (Get-Date).AddSeconds(45)
+          $shown = $false
+          while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $shown = $true; break }
+            Start-Sleep -Milliseconds 200
+          }
+          if ($shown) {
+            $vc = "the WinUI 3 prototype shows its window without the Visual C++ runtime"
+            Stop-Process -Id $p.Id -Force
+          } else {
+            $code = if ($p.HasExited) { '0x{0:X8}' -f $p.ExitCode } else { 'still running' }
+            $vc = "the WinUI 3 prototype showed no window without the Visual C++ runtime ($code); retried with the runtime's DLLs next to it"
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Get-ChildItem -Path "$env:SystemRoot\System32\*" -Include 'vcruntime140*.dll.hidden', 'msvcp140*.dll.hidden' | ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dir ($_.Name -replace '\.hidden$', ''))
+            }
+          }
+          Write-Host $vc
+          # Size on disk: the program, and for WinUI 3 everything staged
+          # next to it (not Cargo's own directories).
+          $cargo = 'build', 'deps', 'examples', 'incremental', '.fingerprint'
+          $staged = Get-ChildItem -LiteralPath $dir -Force | Where-Object { $cargo -notcontains $_.Name -and $_.Extension -notin '.pdb', '.d' }
+          $bytes = 0
+          foreach ($item in $staged) {
+            if ($item.PSIsContainer) { $bytes += (Get-ChildItem -LiteralPath $item.FullName -Recurse -File | Measure-Object Length -Sum).Sum }
+            else { $bytes += $item.Length }
+          }
+          $files = @($staged).Count
+          $sizes = "size on disk: tsubame-settings.exe $((Get-Item "$env:ProgramFiles\tsubame\tsubame-settings.exe").Length) bytes; " +
+            "Win32 prototype $((Get-Item $win32).Length) bytes; " +
+            "WinUI 3 prototype $((Get-Item $winui).Length) bytes, with its runtime $bytes bytes in $files files and directories"
+          Write-Host $sizes
+          & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
+              --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
+              --look "win32=$win32" --look "winui3=$winui" --scale 200 --high-contrast on |
+            Tee-Object -FilePath evidence\look-check.txt
+          $code = $LASTEXITCODE
+          $lines = @($vc, $sizes) + @(Get-Content evidence\look-check.txt | Where-Object { $_ -match '^check: ' })
+          $summary = "### Prototypes of another look (TSU-53)`n`n``````n" + ($lines -join "`n") + "`n``````n"
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
+          if ($code) { Write-Host '::warning::a look check failed (see the step summary)'; exit 1 }
       # The installed host's start, from launch until it converts, against a
       # fixed piece of work timed on the same runner (see `tsubame bench ipc
       # --help`), the fastest of five starts against a limit. On an endpoint
