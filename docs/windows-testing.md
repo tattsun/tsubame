@@ -221,9 +221,13 @@ Please try, and note:
   seconds of your typing again. `tsubame-host.exe status` counts it under
   `processes`.
 * **Something heavy beside it** (a build, a video export on all cores):
-  typing must stay as fast as without the model. The model's results will
-  arrive late or not at all (status: `out of time` counts up, then
-  `paused after repeated time-outs`); that is intended.
+  typing must stay as fast as without the model, and the heavy work must
+  not get noticeably slower than with the model's lane switched off. The
+  model's results arrive later and fewer of them, rather than suddenly
+  none; with every core busy they may stop (status: `out of time` counts
+  up, then `resting: verifications did not fit their time`, a few seconds
+  at a time). Within a few seconds of the heavy work ending and your
+  typing again, they must be back.
 * **A password field and a private browser window**: `verified` in the
   status output must not grow while you type there. Nothing typed in such
   a place is given to the inference program.

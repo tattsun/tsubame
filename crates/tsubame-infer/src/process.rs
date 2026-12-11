@@ -114,10 +114,9 @@ fn serve_model(
     arguments: &Arguments,
 ) -> ExitCode {
     use std::sync::Arc;
-    use std::time::Instant;
 
     use tsubame_neural::wire::{MAX_RUNTIME_BYTES, Ready, WIRE_VERSION};
-    use tsubame_neural::{ModelError, ModelSpec, ScoreRequest, Scorer};
+    use tsubame_neural::{ModelError, ModelSpec, ScoreRequest};
 
     use crate::llama::{self, Model};
     use crate::{LlamaOptions, LlamaScorer};
@@ -131,6 +130,7 @@ fn serve_model(
     let options = LlamaOptions {
         threads: arguments.threads,
         gpu_layers: 0,
+        adapt_threads: true,
         ..LlamaOptions::default()
     };
     let model = match Model::load_file(file, &spec, options.gpu_layers) {
@@ -148,22 +148,17 @@ fn serve_model(
     };
 
     // A fixed sentence of the size of a long composition. The first pass
-    // pages the weights in; the second is what a pass costs here.
+    // pages the weights in; then a pass on each thread count the scorer
+    // may use tells what a pass costs here, on the fastest of them.
     let warm = ScoreRequest {
         left_context: "きのうは雨が降っていたので、家で本を読んでいました。".to_string(),
         reading: "きょうはてんきがいいのでこうえんまでさんぽにいきます".to_string(),
         draft: "今日は天気がいいので公園まで散歩に行きます".to_string(),
     };
-    let mut warm_micros = u32::MAX;
-    for _ in 0..2 {
-        scorer.clear_cache();
-        let started = Instant::now();
-        if scorer.score(&warm).is_err() {
-            return refuse(channel, StartFailure::Backend, 8);
-        }
-        warm_micros = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
-    }
-    scorer.clear_cache();
+    let warm_micros = match scorer.calibrate(&warm) {
+        Ok(took) => u32::try_from(took.as_micros()).unwrap_or(u32::MAX),
+        Err(_) => return refuse(channel, StartFailure::Backend, 8),
+    };
 
     let commit = llama::llama_commit();
     let mut runtime: String = format!(

@@ -21,7 +21,7 @@ mod ffi {
     use std::ffi::c_char;
 
     /// Must equal `TSU_LLAMA_ABI` in `native/tsubame_llama.h`.
-    pub const ABI: i32 = 2;
+    pub const ABI: i32 = 3;
 
     pub const EVAL_OK: i32 = 0;
     pub const EVAL_CANCELLED: i32 = 1;
@@ -85,6 +85,7 @@ mod ffi {
             err_cap: usize,
         ) -> *mut Context;
         pub fn tsu_context_free(ctx: *mut Context);
+        pub fn tsu_context_set_threads(ctx: *mut Context, n_threads: i32);
         pub fn tsu_context_eval(
             ctx: *mut Context,
             keep: i32,
@@ -454,12 +455,20 @@ impl Context {
         self.capacity
     }
 
+    /// Evaluations from now on run on `threads` threads (at least one).
+    pub fn set_threads(&mut self, threads: usize) {
+        let n = i32::try_from(threads.max(1)).unwrap_or(i32::MAX);
+        // SAFETY: the context is live and exclusively borrowed.
+        unsafe { ffi::tsu_context_set_threads(self.ptr.as_ptr(), n) };
+    }
+
     /// Keeps the first `keep` cached positions, evaluates `tokens` after
     /// them, and returns the logits that follow each token from index
     /// `logits_from` on: `(tokens.len() - logits_from) * vocab_size` values,
     /// row by row.
     ///
-    /// After an error the cache is empty.
+    /// After [`EvalError::Cancelled`] the cache holds the first `keep`
+    /// positions; after any other error it is empty.
     pub fn eval(
         &mut self,
         keep: usize,

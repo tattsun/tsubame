@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::llama::{self, Model};
 use crate::{LlamaOptions, LlamaScorer};
@@ -245,6 +246,184 @@ fn a_cancelled_pass_stops_and_the_scorer_stays_usable() {
     let score = scorer.score(&request).unwrap();
     assert!(score.disagreements.is_empty());
     assert_eq!(score.usage.reused, 0);
+}
+
+#[test]
+fn a_stopped_pass_keeps_what_was_cached_before_it() {
+    let (Some(mut scorer), Some(mut fresh)) = (scorer(true), scorer(false)) else {
+        return;
+    };
+    let first = request("きょうはいいてんき", "今日はいい天気");
+    let second = request("きょうはいいてんきですね", "今日はいい天気ですね");
+    scorer.score(&first).unwrap();
+    // The next key's pass is stopped (here before its first step).
+    scorer.canceller().cancel();
+    assert_eq!(scorer.score(&second), Err(ScoreError::Cancelled));
+    scorer.canceller().reset();
+    // The pass after it starts where the two prompts part, not from the
+    // beginning, and answers as a scorer with nothing cached does.
+    let score = scorer.score(&second).unwrap();
+    assert!(score.usage.reused > 0, "{:?}", score.usage);
+    let expected = fresh.score(&second).unwrap();
+    assert_eq!(score.disagreements, expected.disagreements);
+    assert_eq!(score.log_prob, expected.log_prob);
+}
+
+/// The case a wrong cache would hide: a pass stopped in the middle of its
+/// computation, with some of its positions written. llama.cpp removes the
+/// stopped batch's positions; the pass after it must answer exactly as one
+/// that was never stopped, also after two stops in a row.
+///
+/// The reference is the same scorer's pass from the same cached prefix with
+/// no stop. For the short pair that is also what a scorer with nothing
+/// cached answers, and the test checks it. For the long pair it is not, stop
+/// or no stop: a pass that continues a cached prefix computes the prefix in
+/// another batch than a pass over everything, and the rounding differs in
+/// the last digits (margin 1.69067 against 1.71241 here, and the same on
+/// `main` before the cache was kept on a stop). The long pair is there so
+/// that stops land in the middle of a pass on a fast machine too.
+#[test]
+fn a_pass_stopped_part_way_leaves_nothing_of_itself_in_the_cache() {
+    let (Some(mut scorer), Some(mut fresh)) = (scorer(true), scorer(false)) else {
+        return;
+    };
+    let pairs = [
+        (
+            request("きょうはいいてんき", "今日はいい天気"),
+            request("きょうはいいてんきですね", "今日はいい天気ですね"),
+            true,
+        ),
+        (
+            request("きょうは", "今日は"),
+            request(
+                "きょうはいいてんきですねあしたはあめがふるそうですがかさをもっていきますか",
+                "今日はいい天気ですね明日は雨が降るそうですが傘を持って行きますか",
+            ),
+            false,
+        ),
+    ];
+    let canceller = scorer.canceller();
+    let mut part_way = 0;
+    for (first, second, as_fresh) in &pairs {
+        // The pass over `second` after `first`, when nothing stops it: its
+        // answer, the same every time, and how long it takes.
+        let mut whole = Duration::MAX;
+        let mut unstopped = None;
+        for _ in 0..3 {
+            scorer.clear_cache();
+            scorer.score(first).unwrap();
+            let began = Instant::now();
+            let score = scorer.score(second).unwrap();
+            whole = whole.min(began.elapsed());
+            assert_eq!(unstopped.get_or_insert_with(|| score.clone()), &score);
+        }
+        let expected = unstopped.unwrap();
+        if *as_fresh {
+            let nothing_cached = fresh.score(second).unwrap();
+            assert_eq!(nothing_cached.disagreements, expected.disagreements);
+            assert_eq!(nothing_cached.log_prob, expected.log_prob);
+        }
+        let same = |score: &tsubame_neural::scorer::Score, what: &str| {
+            assert_eq!(score.disagreements, expected.disagreements, "{what}");
+            assert_eq!(score.log_prob, expected.log_prob, "{what}");
+        };
+        for round in 0..3u32 {
+            for tenths in 1..=9u32 {
+                scorer.score(first).unwrap();
+                // One stop, or two in a row, then a pass to the end.
+                for stop in 0..1 + (round + tenths) % 2 {
+                    let delay = whole * tenths / 10;
+                    let began = Instant::now();
+                    let stopper = {
+                        let canceller = canceller.clone();
+                        std::thread::spawn(move || {
+                            // Spinning: a sleep may wake up far later than
+                            // asked.
+                            while began.elapsed() < delay {
+                                std::hint::spin_loop();
+                            }
+                            canceller.cancel();
+                        })
+                    };
+                    let result = scorer.score(second);
+                    let took = began.elapsed();
+                    stopper.join().unwrap();
+                    canceller.reset();
+                    match result {
+                        // Still running when stopped, a fifth of a pass or
+                        // more after it began: stopped part-way, not before
+                        // its first step.
+                        Err(ScoreError::Cancelled) => {
+                            if tenths >= 2 && took >= delay {
+                                part_way += 1;
+                            }
+                        }
+                        Ok(score) => same(&score, &format!("ended before the stop at {tenths}/10")),
+                        Err(error) => panic!("stop {stop} at {tenths}/10: {error:?}"),
+                    }
+                }
+                let score = scorer.score(second).unwrap();
+                assert!(score.usage.reused > 0, "{:?}", score.usage);
+                same(&score, &format!("after a stop at {tenths}/10 of a pass"));
+            }
+        }
+        eprintln!("a pass over {:?} takes {whole:?}", second.reading);
+    }
+    assert!(part_way > 0, "no pass was stopped part-way");
+    eprintln!("{part_way} passes stopped part-way");
+}
+
+#[test]
+fn the_thread_count_does_not_change_the_answer() {
+    let Some(model) = model() else { return };
+    let with = |threads: usize| {
+        let options = LlamaOptions {
+            threads,
+            reuse_cache: false,
+            ..LlamaOptions::default()
+        };
+        LlamaScorer::with_model(Arc::clone(&model), spec().format, options)
+            .expect("a context is created")
+    };
+    let (mut one, mut two, mut four) = (with(1), with(2), with(4));
+    for (reading, draft) in [
+        ("きょうはいいてんきですね", "今日は良い天気ですね"),
+        (
+            "きしゃのきしゃがきしゃできしゃした",
+            "記者の汽車が帰社で帰社した",
+        ),
+        ("にほんごをべんきょうする", "日本語を勉強する"),
+    ] {
+        let request = request(reading, draft);
+        let expected = one.score(&request).unwrap();
+        assert_eq!(two.score(&request).unwrap(), expected, "{reading}");
+        assert_eq!(four.score(&request).unwrap(), expected, "{reading}");
+    }
+}
+
+#[test]
+fn calibration_times_every_thread_count_and_changes_no_answer() {
+    let Some(model) = model() else { return };
+    let options = LlamaOptions {
+        threads: 2,
+        adapt_threads: true,
+        ..LlamaOptions::default()
+    };
+    let Some(mut plain) = scorer(true) else {
+        return;
+    };
+    let mut adapting = LlamaScorer::with_model(Arc::clone(&model), spec().format, options)
+        .expect("a context is created");
+    let request = request("きょうはいいてんきですね", "今日は良い天気ですね");
+    let took = adapting.calibrate(&request).unwrap();
+    assert!(took > std::time::Duration::ZERO);
+    assert!([1, 2].contains(&adapting.threads()));
+    let (score, expected) = (
+        adapting.score(&request).unwrap(),
+        plain.score(&request).unwrap(),
+    );
+    assert_eq!(score.disagreements, expected.disagreements);
+    assert_eq!(score.log_prob, expected.log_prob);
 }
 
 #[test]

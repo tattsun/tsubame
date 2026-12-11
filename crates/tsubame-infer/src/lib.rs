@@ -10,6 +10,9 @@
 //!   host passed down (`tsubame_ipc::worker`), give up every right that is
 //!   not needed, check the model's hash, load it, and then answer the
 //!   host's questions (`tsubame_neural::wire`) until the pipe closes.
+//! * [`threads`] decides how many threads each forward pass runs on, from
+//!   how fast the passes ran: fewer when the processors are wanted
+//!   elsewhere.
 //! * `llama` and `LlamaScorer` (feature `llama`) are the binding to the
 //!   pinned llama.cpp and the scorer built on it. The command-line tool
 //!   links them directly for its in-process `--neural` mode and for the
@@ -30,6 +33,7 @@ mod llama_scorer;
 #[cfg(all(test, feature = "llama"))]
 mod llama_tests;
 pub mod process;
+pub mod threads;
 
 #[cfg(feature = "llama")]
 pub use llama_scorer::{LlamaOptions, LlamaScorer};
