@@ -89,9 +89,10 @@ in the tables):
 
 1. The conversion is the dictionary lane's until the model is fetched by
    hand: the neural lane, which is where tsubame's measured accuracy comes
-   from, is in the engine host, but the 74 MB model is not in the package,
-   and its result shows only after Space, on a conversion the user has not
-   touched.
+   from, is in the engine host, but the 74 MB model is only in the release
+   package ([release.md](release.md); none published yet), not in builds
+   from `main`, and its result shows only after Space, on a conversion the
+   user has not touched.
 
 1. Settings, word registration and the dictionary tool are plain Windows
    dialogs that only automation has opened. Nearly every setting tsubame
@@ -669,7 +670,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | Packaging: an MSIX package may not contain modules that are loaded into processes outside the package; the access list of a package's folder keeps its DLLs from loading anywhere else, and packaged COM does not serve components found through the registry. No Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | general rule; for tsubame, verified on the CI runner | ✅ not an MSIX package: the experiment found that no process outside the package could load the text service, and nothing registered it | P-msix (2025-06-10), P-com4 (2026-06-17), P-distribution-path (2026-10-07); R-msix |
 | Smart App Control: in enforcement mode, code runs only if Microsoft's service recognises it or it is signed with a certificate from the Trusted Root Program; unknown unsigned code is blocked. | stated behaviour | ❌ tsubame does not load there | P-smart-app-control (2026-10-06) |
 | SmartScreen reputation is earned per signing identity and per file; unsigned files start again with every release. An EV certificate no longer gives reputation at once (changed in 2024). | stated behaviour | no identity yet | P-smartscreen (2026-08-17, 2026-08-24) |
-| Microsoft's signing service (Artifact Signing, formerly Trusted Signing): public-trust certificates for organisations in a list of countries that includes Japan; "individual developers must be located in the United States or Canada". | eligibility | a decision for the owner: an organisation in Japan qualifies, an individual in Japan does not | P-artifact-signing (2026-11-20) |
+| Microsoft's signing service (Artifact Signing, formerly Trusted Signing): public-trust certificates for organisations in a list of countries that includes Japan; "individual developers must be located in the United States or Canada". | eligibility | decided by the owner (2026-12-12): the organisation, through this service; being set up ([release.md](release.md#signing)). An organisation in Japan qualifies, an individual in Japan does not | P-artifact-signing (2026-11-20) |
 | Some processes load only Microsoft-signed (optionally Store-signed) code. A third-party text service cannot be loaded there. Which shipped applications do this, and what the user then gets, is ❓. | stated mitigation | not looked at | P-signature-policy (2024-02-22, 2026-12-05) |
 | ARM64: an ARM64 process loads only ARM64 code, and x64 and ARM64 processes share one registry view, so one registered path must serve both: an ARM64X binary or an ARM64X forwarder to two DLLs. | hard constraint | ❌ as described in [windows-frontend.md](windows-frontend.md); Mozc uses the forwarder | P-arm64x (2025-11-07, 2026-03-25); Z `win32/tip/build_tip_forwarder_dll.py`; R-windows-frontend |
 | Windows versions receiving updates on 2026-12-09: Windows 11 26H2, 26H1 (new devices only), 25H2; 24H2 for Enterprise and Education only; 23H2 has ended. Windows 10 ended on 2025-10-14, with paid or enrolled extended updates until 2027-10-12 for consumers and up to three years for organisations. | lifecycle | no supported versions stated | P-windows-releases (2026-12-09, 2026-11-12) |
@@ -786,8 +787,9 @@ candidate window and has not been tried on a real machine.)
    live conversion is on (by default since TSU-51;
    [live-conversion.md](live-conversion.md)). What is missing before the
    installed product has the accuracy this project reports: people typing
-   with it, and the model on the machine. *Depends on:* how the 74 MB model is delivered (*decision*:
-   today a script the user runs).
+   with it, and the model on the machine. *Depends on:* the first release, whose package carries the
+   74 MB model ([release.md](release.md)); until then a script the user
+   runs.
 
 1. <a id="next-suggestions"></a>**Suggestions while typing: what is left.** The list is built: from
    the input history, the user dictionary and the system dictionary,
