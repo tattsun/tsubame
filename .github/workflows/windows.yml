@@ -307,6 +307,41 @@ jobs:
           dist/tsubame-windows/tools/tsubame-tsf-probe.exe exports "$out\\x64\\tsubame_tsf.dll"
           dist/tsubame-windows/tools/x86/tsubame-tsf-probe.exe exports "$out\\x86\\tsubame_tsf.dll"
 
+      # The installer (docs/installer.md). Its custom actions run elevated
+      # inside Windows Installer on users' machines: linted, and checked for
+      # their imports like the programs in the package.
+      - name: "Installer: build its custom actions (x64)"
+        id: setup-dll
+        run: |
+          set -euo pipefail
+          cargo clippy -p tsubame-setup --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-setup
+          python -I scripts/check-pe-imports.py target/x86_64-pc-windows-msvc/release/tsubame_setup.dll
+      # Three builds from the package above, none with the model: the one
+      # that is uploaded, an earlier build to upgrade from, and one whose
+      # 64-bit text service is the control DLL that needs the Visual C++
+      # runtime (it cannot be registered on the fresh Windows below).
+      - name: "Installer: build it (no model)"
+        id: msi
+        if: ${{ steps.setup-dll.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $dll = "$PWD\target\x86_64-pc-windows-msvc\release\tsubame_setup.dll"
+          $work = "$env:RUNNER_TEMP\installer"
+          & .\scripts\build-installer.ps1 -Package "$PWD\dist\tsubame-windows" -SetupDll $dll `
+            -Output "$PWD\dist\tsubame.msi" -Work "$work\current"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wix = "$work\current\wix.5.0.2.nupkg"
+          & .\scripts\build-installer.ps1 -Package "$PWD\dist\tsubame-windows" -SetupDll $dll `
+            -Output "$work\earlier.msi" -Work "$work\earlier" -Compression mszip -WixPackage $wix
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $broken = "$work\broken-package"
+          Copy-Item -LiteralPath "$PWD\dist\tsubame-windows" -Destination $broken -Recurse
+          Copy-Item -LiteralPath "$PWD\target\control\needs-runtime.dll" -Destination "$broken\x64\tsubame_tsf.dll" -Force
+          & .\scripts\build-installer.ps1 -Package $broken -SetupDll $dll `
+            -Output "$work\broken.msi" -Work "$work\broken" -Compression none -WixPackage $wix
+          exit $LASTEXITCODE
+
       # From here to "Put the Visual C++ runtime back", this machine is made
       # to look like a fresh Windows in the one respect that broke the first
       # package: the Visual C++ runtime DLLs are renamed away, and the steps
@@ -977,6 +1012,62 @@ jobs:
           Write-Host 'uninstalled cleanly'
           exit 0
 
+      # The installer, on the same fresh Windows, after install.ps1's
+      # installation has gone: scripts/ci-installer-checks.ps1 says what
+      # each step checks. Silent, as an administrator or management
+      # software would run it.
+      - name: "Installer: a failed installation is taken back"
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step rollback -Msi "$env:RUNNER_TEMP\installer\broken.msi"
+          exit $LASTEXITCODE
+      - name: "Installer: install (an earlier build)"
+        id: msi-install
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step install -Msi "$env:RUNNER_TEMP\installer\earlier.msi"
+          exit $LASTEXITCODE
+      - name: "Installer: upgrade while programs have the text service loaded"
+        id: msi-upgrade
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi"
+          exit $LASTEXITCODE
+      - name: "Installer: repair"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step repair -Msi "$PWD\dist\tsubame.msi"
+          exit $LASTEXITCODE
+      - name: "Installer: what it installed"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step installed -Package "$PWD\dist\tsubame-windows"
+          exit $LASTEXITCODE
+      - name: "Installer: type through what it installed"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step type
+          exit $LASTEXITCODE
+      - name: "Installer: uninstall"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step uninstall
+          exit $LASTEXITCODE
+
       - name: Put the Visual C++ runtime back
         if: ${{ always() && steps.hide.outcome != 'skipped' }}
         shell: powershell
@@ -994,6 +1085,16 @@ jobs:
         with:
           name: tsubame-windows
           path: dist/tsubame-windows
+          if-no-files-found: error
+          retention-days: 30
+      # What a tester installs with a double click: the installer, without
+      # the model (fetch-model.ps1 is installed with it).
+      - name: Upload the installer
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-windows-installer
+          path: dist/tsubame.msi
           if-no-files-found: error
           retention-days: 30
       - name: Upload what the probe saw

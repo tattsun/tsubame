@@ -103,7 +103,7 @@ in the tables):
 1. tsubame is absent from the Start menu's search box and from Store
    applications.
 
-1. It is installed by an unsigned script, and nothing updates it.
+1. Its installer is unsigned, and nothing updates it.
 
 The items on the mode, on widths and Latin words, and on editing inside
 the composition describe the first milestone of the Windows frontend. Its
@@ -598,12 +598,12 @@ measured against.
 
 | Feature | Microsoft IME | Google / Mozc | macOS built-in | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ❌ a zip file and PowerShell scripts run as administrator | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-windows-testing |
+| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ◐ an MSI package (per machine, silent if asked), built and tested by automation for every change; unsigned, no dialogs of its own, no release yet. The zip file and PowerShell scripts remain for development | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-installer, R-windows-testing |
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
-| Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ registered but not enabled; the user adds it in Settings, or the script does it for the installing account | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-windows-frontend, R-windows-testing |
+| Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
 | Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-windows-testing |
-| Uninstalling | — | ✅ | — | ◐ a script, tested by automation; running programs keep the DLL until they exit | P2 | Z `win32/installer/installer_64bit.wxs`; R-windows-testing |
+| Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
 | Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ❌ none stated; has run only on Windows Server 2025 runners | P2 | M-ime-support; G-help (166752); Z `win32/installer/installer_64bit.wxs`; R-windows-frontend |
@@ -664,7 +664,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P-ime-requirements; R-windows-frontend, R-source `tsubame-tsf/src/window.rs` |
 | Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P-ime-requirements |
 | UI-less mode (games, full-screen programs): implement `ITfTextInputProcessorEx` and show UI through `ITfUIElementMgr`. | required to work there | ◐ the first is implemented, the second is not | P-uiless (2025-03-11); R-source `tsubame-tsf/src/service.rs` |
-| Register with `ITfInputProcessorProfileMgr::RegisterProfile`, not by writing the registry. To be usable at once, enable it for the user with `InstallLayoutOrTip`. Do not set the default keyboard through the registry. | required / recommended | ✅ registers through the API. Enabling is done by a PowerShell command in the install script, not `InstallLayoutOrTip` | P-ime-requirements, P-installlayoutortip (2022-03-18); R-source `register.rs`, `packaging/windows/install.ps1` |
+| Register with `ITfInputProcessorProfileMgr::RegisterProfile`, not by writing the registry. To be usable at once, enable it for the user with `InstallLayoutOrTip`. Do not set the default keyboard through the registry. | required / recommended | ✅ registers through the API; the installer enables tsubame for the installing user with `InstallLayoutOrTip` (the development script `install.ps1` still uses a PowerShell command) | P-ime-requirements, P-installlayoutortip (2022-03-18); R-source `register.rs`, `packaging/windows/setup`; R-installer |
 | Install both the 64-bit and the 32-bit text service; do not install into `%WINDIR%\IME`. | required | ✅ | P-64-bit (2025-03-11, content from the Vista era); R-windows-frontend |
 | Packaging: an MSIX package may not contain modules that are loaded into processes outside the package. Applied to a text service this rules MSIX out; no Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | inference from a general rule | no installer yet | P-msix (2025-06-10), P-distribution-path (2026-10-07) |
 | Smart App Control: in enforcement mode, code runs only if Microsoft's service recognises it or it is signed with a certificate from the Trusted Root Program; unknown unsigned code is blocked. | stated behaviour | ❌ tsubame does not load there | P-smart-app-control (2026-10-06) |
@@ -1093,6 +1093,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | Key | Source |
 |---|---|
 | R-convert-runs | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
+| R-installer | [installer.md](installer.md) |
 | R-ipc-protocol | [ipc-protocol.md](ipc-protocol.md) |
 | R-ipc-security | [ipc-security.md](ipc-security.md) |
 | R-learning | [learning.md](learning.md) |

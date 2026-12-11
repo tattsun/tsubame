@@ -62,6 +62,15 @@ ALLOWED = {
     "userenv.dll",
 }
 
+# DLLs that only the files named with them may use.
+ALLOWED_FOR = {
+    # Windows Installer: the installer's custom actions (tsubame_setup.dll,
+    # packaging/windows/setup) read their data and write to the log through
+    # it. They run inside Windows Installer, which has it loaded already.
+    # Nothing that is installed has a reason to.
+    "msi.dll": {"tsubame_setup.dll"},
+}
+
 # What a binary linked with the dynamic C or C++ runtime imports. These get
 # their own message, because the cure is known: link the static runtime.
 FORBIDDEN = re.compile(
@@ -186,10 +195,14 @@ def main(arguments):
                     "(see .cargo/config.toml)"
                 )
                 failed += 1
-            elif not forbid_only and name not in ALLOWED:
+            elif (
+                not forbid_only
+                and name not in ALLOWED
+                and os.path.basename(path).lower() not in ALLOWED_FOR.get(name, ())
+            ):
                 print(
                     f"  error: imports {name}, which is not on the list of Windows DLLs "
-                    "in scripts/check-pe-imports.py"
+                    "(for this file) in scripts/check-pe-imports.py"
                 )
                 failed += 1
     if checked == 0:
