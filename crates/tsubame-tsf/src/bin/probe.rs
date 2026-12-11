@@ -54,15 +54,17 @@
 //! program's exit code.
 //!
 //! `sandboxed` checks what a sandboxed application gets. As an ordinary
-//! program it adds a made-up word to the user dictionary and teaches the
-//! user's host one lesson, then starts itself in a sandbox: in an
+//! program it adds a made-up word to the user dictionary, teaches the
+//! user's host one lesson and switches live conversion on, then starts
+//! itself in a sandbox: in an
 //! AppContainer of its own (as Store applications run) or at low integrity
 //! (as some browsers' sandboxes run). In there it talks to the host
 //! through the sandboxed endpoint (the word and the lesson must be there; a
 //! commit must teach nothing; every request that reads or changes the
-//! user's data must be refused) and types through the text service. Back
-//! outside it checks that the user's data is as it left it, then takes the
-//! word and the lesson back. The AppContainer needs the probe to be
+//! user's data, and live conversion's, must be refused) and types through
+//! the text service, which must not be live. Back outside it checks that
+//! the user's data is as it left it, then takes the word, the lesson and
+//! the live conversion settings back. The AppContainer needs the probe to be
 //! installed (in `%ProgramFiles%`, which AppContainers can read).
 
 #[cfg(not(windows))]
@@ -90,9 +92,13 @@ mod probe {
     use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
-    use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
+    use tsubame_ipc::proto::{
+        Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, Setting, UserDataStatus, UserEntry,
+        Want,
+    };
     use tsubame_ipc::settings::{
-        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, PRIVATE, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
+        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
+        ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
@@ -1174,6 +1180,35 @@ mod probe {
     fn user_data() -> Option<UserDataStatus> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
         client.user_data().ok()
+    }
+
+    /// Live conversion's settings, each with its value if the user set it
+    /// (`None`: the default).
+    type LiveSettings = Vec<(&'static str, Option<String>)>;
+
+    /// The live conversion settings of the host of this process's kind.
+    fn live_settings() -> Option<LiveSettings> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        [LIVE, LIVE_PRESET, LIVE_POLICY, LIVE_ENTER]
+            .into_iter()
+            .map(|name| {
+                let setting = client.setting(name).ok()?;
+                Some((name, setting.user_set.then_some(setting.value)))
+            })
+            .collect()
+    }
+
+    /// Sets the live conversion settings of the host of this process's
+    /// kind, as `tsubame settings set` does; `None` puts one back to its
+    /// default.
+    fn set_live(settings: &LiveSettings) -> bool {
+        Client::connect(&Endpoint::new(), ClientOptions::default()).is_ok_and(|client| {
+            settings.iter().all(|(name, value)| {
+                client
+                    .set_setting(name, value.as_deref().unwrap_or(""))
+                    .is_ok()
+            })
+        })
     }
 
     /// How the user's suggestions are set in the host of this process's
@@ -4388,6 +4423,186 @@ mod probe {
             );
         }
 
+        /// Live conversion, switched on for the test and back to what it
+        /// was afterwards: what the host converts shows while typing, a
+        /// pause converts through the text service's timer, and a
+        /// candidate chosen by hand, or a reconversion, is not replaced by
+        /// anything the host does afterwards. The text service reads the setting when the
+        /// focus comes to a control: after each change the focus goes to
+        /// `other` and back, as when the user comes back from the terminal.
+        fn live(&mut self, kind: &str, control: HWND, other: HWND) {
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(
+                    &format!("{kind}/live-settings"),
+                    "skipped: this host keeps nothing for the user, settings included".into(),
+                );
+                return;
+            }
+            let Some(was) = live_settings() else {
+                self.check(
+                    &format!("{kind}/live-settings"),
+                    false,
+                    "the host did not say what its live conversion settings are".into(),
+                );
+                return;
+            };
+            self.focus(control);
+            self.japanese();
+            let live = |policy: &str, enter: EnterMode| -> LiveSettings {
+                vec![
+                    (LIVE, Some("on".to_string())),
+                    (LIVE_PRESET, None),
+                    (LIVE_POLICY, Some(policy.to_string())),
+                    (LIVE_ENTER, Some(enter.name().to_string())),
+                ]
+            };
+
+            // Everything at once: the conversion is in the document before
+            // Enter.
+            let on = set_live(&live("eager,burst=off", EnterMode::Shown));
+            self.focus(other);
+            self.focus(control);
+            self.japanese();
+            let left = counter("left_live");
+            self.clear(control);
+            type_text("nihongo");
+            let shown = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == "日本語" && self.phase() == "composing"
+            });
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-shown-while-typing"),
+                on && shown,
+                format!(
+                    "switched on: {on}; the composition shows {} before Enter",
+                    code_points(&got)
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/live-commit"), control, "日本語");
+            self.check(
+                &format!("{kind}/live-stayed-live"),
+                counter("left_live") == left,
+                format!(
+                    "compositions that went on as ordinary ones: {}",
+                    counter("left_live") - left
+                ),
+            );
+
+            // The word at the caret stays kana until a pause, which the
+            // host pushes and the timer picks up. (Not `nihongo`: with the
+            // full dictionary `steady` shows it converted on its last key,
+            // and nothing is left for a pause.)
+            let steady = set_live(&live(
+                "steady,burst=off,adapt=off,pause=400",
+                EnterMode::Shown,
+            ));
+            self.focus(other);
+            self.focus(control);
+            self.japanese();
+            let displays = counter("live_displays");
+            self.clear(control);
+            type_text("sakana");
+            let kana = text_of(control);
+            let converted = wait_for(Duration::from_secs(3), || text_of(control) == "魚");
+            self.check(
+                &format!("{kind}/live-pause"),
+                steady && converted && counter("live_displays") > displays,
+                format!(
+                    "{} right after the keys, {} after the pause; displays taken by the \
+                     timer: {}",
+                    code_points(&kana),
+                    code_points(&text_of(control)),
+                    counter("live_displays") - displays
+                ),
+            );
+            press(VK_RETURN);
+            self.expect_text(&format!("{kind}/live-pause-commit"), control, "魚");
+
+            // A choice made by hand: the pause passes, the timer runs, and
+            // the choice stands until it is committed.
+            self.clear(control);
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_DOWN);
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            pump(Duration::from_millis(1000));
+            let after = text_of(control);
+            let phase = self.phase();
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let kept = text_of(control);
+            self.check(
+                &format!("{kind}/live-choice-kept"),
+                chosen != "日本語"
+                    && after == chosen
+                    && phase == "converting"
+                    && committed
+                    && kept == chosen,
+                format!(
+                    "chosen {}, a second later {} ({phase}), committed {}",
+                    code_points(&chosen),
+                    code_points(&after),
+                    code_points(&kept)
+                ),
+            );
+
+            // A reconversion is a conversion asked for by hand, never a
+            // live one: the timer takes nothing for it while the pause
+            // passes, and a candidate chosen in it stands.
+            self.clear(control);
+            put_text(control, "日本語", 0, -1);
+            let made = counter("reconversions");
+            let displays = counter("live_displays");
+            press(VK_CONVERT);
+            let made = counter("reconversions") - made;
+            pump(Duration::from_millis(1000));
+            let waited = text_of(control);
+            let phase = self.phase();
+            press(VK_DOWN);
+            pump(Duration::from_millis(100));
+            let chosen = text_of(control);
+            pump(Duration::from_millis(1000));
+            let after = text_of(control);
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let kept = text_of(control);
+            let taken = counter("live_displays") - displays;
+            self.check(
+                &format!("{kind}/live-reconversion-kept"),
+                made == 1
+                    && waited == "日本語"
+                    && phase == "converting"
+                    && after == chosen
+                    && committed
+                    && kept == chosen
+                    && taken == 0,
+                format!(
+                    "reconverted: {made}; a second later {} ({phase}); chosen {}, a second \
+                     later {}, committed {}; displays taken by the timer: {taken}",
+                    code_points(&waited),
+                    code_points(&chosen),
+                    code_points(&after),
+                    code_points(&kept)
+                ),
+            );
+
+            self.clear(control);
+            let restored = set_live(&was);
+            self.focus(other);
+            self.focus(control);
+            let on = was
+                .first()
+                .and_then(|(_, value)| value.as_deref())
+                .unwrap_or("off (the default)");
+            self.check(
+                &format!("{kind}/live-settings-restored"),
+                restored && live_settings().as_ref() == Some(&was),
+                format!("live conversion's settings back as they were (live: {on})"),
+            );
+        }
+
         /// Starts the installed host the way the text service does, but
         /// held: it listens and answers at once and loads its dictionary
         /// only once its standard input is closed.
@@ -5497,6 +5712,7 @@ mod probe {
         probe.kana_input(rich);
         probe.romaji_table(rich);
         probe.secrets();
+        probe.live("richedit", rich, plain);
         // Before the tools, whose windows take the foreground: these two
         // require that it never moves while they run.
         probe.host_held("richedit", rich);
@@ -6020,6 +6236,22 @@ mod probe {
             ),
         );
         let prepared_status = client.user_data().ok();
+        // Live conversion on for the user, converting everything at once:
+        // the sandboxed process must still type as with it off.
+        let live_was = live_settings();
+        let live_on = live_was.is_some()
+            && set_live(&vec![
+                (LIVE, Some("on".to_string())),
+                (LIVE_PRESET, None),
+                (LIVE_POLICY, Some("eager,burst=off".to_string())),
+                (LIVE_ENTER, None),
+            ]);
+        check(
+            "setup-live",
+            live_on,
+            format!("live conversion switched on for the user: {live_on}"),
+        );
+
         // The input history's size: suggestions are never shown in a
         // sandbox, and its commits record nothing.
         let history = |client: &Client| client.suggestion_status().ok().map(|s| s.history);
@@ -6074,6 +6306,12 @@ mod probe {
             .remove_entry(SANDBOX_WORD_READING, SANDBOX_WORD)
             .is_ok();
         let restored = client.set_learning(before.learning).is_ok();
+        let live_back = live_was.as_ref().is_some_and(set_live) && live_settings() == live_was;
+        check(
+            "cleanup-live",
+            live_back,
+            format!("live conversion's settings as they were: {live_back}"),
+        );
         let now = client.user_data().ok();
         check(
             "cleanup",
@@ -6214,7 +6452,7 @@ mod probe {
                     [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].map(|name| client.setting(name).ok())
                 };
                 let settings_before = settings(&client);
-                let attempts: [(&str, Result<(), ClientError>); 15] = [
+                let attempts: [(&str, Result<(), ClientError>); 21] = [
                     ("list-entries", client.list_entries(0).map(|_| ())),
                     ("user-data", client.user_data().map(|_| ())),
                     ("add-entry", client.add_entry(&entry).map(|_| ())),
@@ -6231,6 +6469,25 @@ mod probe {
                     ("neural-status", client.neural_status().map(|_| ())),
                     ("set-key-preset", client.set_setting(KEYS_PRESET, "atok")),
                     ("set-key-table", client.set_setting(KEYS_TABLE, "")),
+                    // No live conversion in a sandbox, though the user has
+                    // it on (the orchestrator switched it on).
+                    ("live-status", client.live_status().map(|_| ())),
+                    ("get-live", client.setting(LIVE).map(|_| ())),
+                    ("set-live", client.set_setting(LIVE, "off")),
+                    (
+                        "live-edit",
+                        client.edit(Edit::Insert("n".to_string())).map(|_| ()),
+                    ),
+                    ("live-converting", client.converting(true).map(|_| ())),
+                    (
+                        "live-decide",
+                        client
+                            .decide(&[FixedPhrase {
+                                chars: 1,
+                                text: Some(taught.clone()),
+                            }])
+                            .map(|_| ()),
+                    ),
                     ("set-input-method", client.set_setting(INPUT_METHOD, "kana")),
                     // Suggestions would show the input history: what the
                     // user typed in other applications.
@@ -6327,6 +6584,29 @@ mod probe {
                 press(VK_SPACE);
                 press(VK_RETURN);
                 probe.expect_text(&format!("{prefix}/typed"), rich, "日本語");
+
+                // Live conversion is on for the user, and not here: the
+                // reading stays kana while nothing is pressed.
+                probe.clear(rich);
+                let displays = counter("live_displays");
+                type_text("nihongo");
+                let kana = wait_for(TEXT_TIMEOUT, || text_of(rich) == "にほんご");
+                pump(Duration::from_millis(500));
+                let shown = text_of(rich);
+                probe.check(
+                    &format!("{prefix}/not-live"),
+                    kana && shown == "にほんご" && counter("live_displays") == displays,
+                    format!(
+                        "half a second after the keys the composition shows {}; live \
+                         displays: {}",
+                        code_points(&shown),
+                        counter("live_displays") - displays
+                    ),
+                );
+                press(VK_SPACE);
+                press(VK_RETURN);
+                probe.expect_text(&format!("{prefix}/not-live-commit"), rich, "日本語");
+
                 let shown = counter("suggestions_shown");
                 probe.check(
                     &format!("{prefix}/no-suggestions"),

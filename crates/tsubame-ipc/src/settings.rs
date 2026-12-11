@@ -26,6 +26,18 @@ pub const KEYS_PRESET: &str = "keys.preset";
 pub const KEYS_TABLE: &str = "keys.table";
 /// Longest key table, in bytes.
 pub const MAX_KEY_TABLE_BYTES: usize = 32 * 1024;
+/// Name of the setting that switches live conversion on (`on`) or off.
+pub const LIVE: &str = "live";
+/// Name of the setting that chooses live conversion's preset.
+pub const LIVE_PRESET: &str = "live.preset";
+/// Name of the setting that gives live conversion's display policy in full
+/// (`calm,pause=500`), in place of the preset when it is not empty.
+pub const LIVE_POLICY: &str = "live.policy";
+/// Name of the setting that says what Enter does while part of a live
+/// conversion is still kana.
+pub const LIVE_ENTER: &str = "live.enter";
+/// Longest display policy, in bytes.
+pub const MAX_LIVE_POLICY_BYTES: usize = 512;
 /// Name of the setting that chooses how keys type kana: `romaji` (the
 /// default) or `kana`, the kana printed on the keys of a Japanese
 /// keyboard.
@@ -60,6 +72,13 @@ pub const PRIVATE: &str = "private";
 pub enum Kind {
     /// One of these words.
     Choice(&'static [&'static str]),
+    /// One line of printable ASCII (spaces included) of at most
+    /// `max_bytes` bytes, kept with the choices. What it means is checked
+    /// by whoever uses it.
+    Line {
+        /// Longest value.
+        max_bytes: usize,
+    },
     /// A table: text of at most `max_bytes` bytes, without control
     /// characters other than tabs and line ends. The host keeps it in a
     /// file of its own, `file`, so that it can be read and edited there.
@@ -130,6 +149,36 @@ pub const ALL: &[Spec] = &[
         default: "off",
         summary: "private mode: nothing typed anywhere is learned or kept, until it is switched off or the host restarts",
         saved: false,
+    },
+    Spec {
+        name: LIVE,
+        kind: Kind::Choice(&["off", "on"]),
+        default: "off",
+        summary: "live conversion: the text converts while it is typed",
+        saved: true,
+    },
+    Spec {
+        name: LIVE_PRESET,
+        kind: Kind::Choice(&["steady", "eager", "calm", "held", "raw"]),
+        default: "steady",
+        summary: "how live conversion shows what it converts (docs/live-conversion.md)",
+        saved: true,
+    },
+    Spec {
+        name: LIVE_POLICY,
+        kind: Kind::Line {
+            max_bytes: MAX_LIVE_POLICY_BYTES,
+        },
+        default: "",
+        summary: "live conversion's display policy in full, in place of the preset (calm,pause=500)",
+        saved: true,
+    },
+    Spec {
+        name: LIVE_ENTER,
+        kind: Kind::Choice(&["shown", "convert", "twice"]),
+        default: "shown",
+        summary: "Enter while part of a live conversion is kana: commit it as shown, convert and commit, or convert and commit at a second Enter",
+        saved: true,
     },
     Spec {
         name: SUGGEST_SHOW,
@@ -222,6 +271,8 @@ pub fn spec(name: &str) -> Option<&'static Spec> {
 pub enum Invalid {
     /// Not one of the setting's words.
     NotAChoice,
+    /// Not one line of printable ASCII.
+    NotALine,
     /// Longer than the setting allows.
     TooLong,
     /// A control character other than a tab or a line end.
@@ -232,6 +283,7 @@ impl fmt::Display for Invalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Invalid::NotAChoice => "not one of the values the setting takes",
+            Invalid::NotALine => "not one line of printable ASCII",
             Invalid::TooLong => "longer than the setting allows",
             Invalid::ControlCharacter => "contains a control character",
         })
@@ -250,6 +302,15 @@ impl Spec {
                     Err(Invalid::NotAChoice)
                 }
             }
+            Kind::Line { max_bytes } => {
+                if value.len() > max_bytes {
+                    Err(Invalid::TooLong)
+                } else if !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+                    Err(Invalid::NotALine)
+                } else {
+                    Ok(())
+                }
+            }
             Kind::Table { max_bytes, .. } => {
                 if value.len() > max_bytes {
                     Err(Invalid::TooLong)
@@ -265,12 +326,18 @@ impl Spec {
         }
     }
 
-    /// The words of a choice; empty for a table.
+    /// The words of a choice; empty for a line or a table.
     pub fn choices(&self) -> &'static [&'static str] {
         match self.kind {
             Kind::Choice(words) => words,
-            Kind::Table { .. } => &[],
+            Kind::Line { .. } | Kind::Table { .. } => &[],
         }
+    }
+
+    /// Whether its value is kept in the settings file with the others, on
+    /// a line of its own: a choice or a line, not a table.
+    pub fn is_inline(&self) -> bool {
+        !matches!(self.kind, Kind::Table { .. })
     }
 }
 
@@ -284,9 +351,13 @@ mod tests {
         for spec in ALL {
             assert!(spec.name.len() <= MAX_SETTING_NAME_BYTES);
             assert!(spec.name.bytes().all(|b| b.is_ascii_graphic()));
-            if let Kind::Table { max_bytes, file } = spec.kind {
-                assert!(max_bytes <= MAX_SETTING_VALUE_BYTES);
-                assert!(file.ends_with(".tsv"));
+            match spec.kind {
+                Kind::Table { max_bytes, file } => {
+                    assert!(max_bytes <= MAX_SETTING_VALUE_BYTES);
+                    assert!(file.ends_with(".tsv"));
+                }
+                Kind::Line { max_bytes } => assert!(max_bytes <= MAX_SETTING_VALUE_BYTES),
+                Kind::Choice(words) => assert!(words.contains(&spec.default)),
             }
             assert!(spec.default.is_empty() || spec.check(spec.default).is_ok());
             assert_eq!(super::spec(spec.name), Some(spec));
@@ -347,6 +418,20 @@ mod tests {
         assert_eq!(
             table.check(&"x".repeat(MAX_KEY_TABLE_BYTES + 1)),
             Err(Invalid::TooLong)
+        );
+        let policy = spec(LIVE_POLICY).unwrap();
+        assert_eq!(policy.check("calm,pause=500"), Ok(()));
+        assert_eq!(policy.check("calm\npause=500"), Err(Invalid::NotALine));
+        assert_eq!(policy.check("ていねい"), Err(Invalid::NotALine));
+        assert_eq!(
+            policy.check(&"x".repeat(MAX_LIVE_POLICY_BYTES + 1)),
+            Err(Invalid::TooLong)
+        );
+        assert_eq!(spec(LIVE).unwrap().check("on"), Ok(()));
+        assert_eq!(spec(LIVE_ENTER).unwrap().check("twice"), Ok(()));
+        assert_eq!(
+            spec(LIVE_PRESET).unwrap().check("fast"),
+            Err(Invalid::NotAChoice)
         );
     }
 }

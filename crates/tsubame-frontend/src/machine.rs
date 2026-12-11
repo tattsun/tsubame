@@ -157,8 +157,50 @@
 //! answered. [`Machine::poll`] applies one to a conversion on screen only
 //! while the user has done nothing to that conversion: no candidate
 //! chosen, no focus moved, nothing resized. From the first such key on,
-//! nothing the user sees is replaced. While typing (before Space) updates
-//! are not looked at: live conversion is not built here.
+//! nothing the user sees is replaced.
+//!
+//! # Live conversion
+//!
+//! If the user has switched live conversion on (the setting `live`, which
+//! the host keeps; `docs/live-conversion.md`), a composition typed in
+//! hiragana mode that starts with a small letter, a digit or a symbol is a
+//! *live* one: the host converts while the
+//! user types, and says what to show. The machine then keeps no reading of
+//! its own: every key goes to the host as an edit at the caret (`EDIT`),
+//! and the reply is what is displayed, word by word. Between keys the host
+//! pushes new displays (a pause converted the last word, the model
+//! answered), which [`Machine::poll`] takes. The keys are the key table's
+//! for a composition, and do what they do in one:
+//!
+//! * characters, Backspace, Delete and the caret moves act at the caret;
+//! * Convert (Space) opens the conversion of what is displayed, phrase by
+//!   phrase, as it is on screen: from there everything is as above, and
+//!   Cancel or step back (Escape, Backspace) goes back to live typing.
+//!   Typing on commits the conversion, as Windows input methods do: what
+//!   the user chose is committed, never replaced;
+//! * Commit (Enter) commits what is shown, or first converts what is still
+//!   kana, as the setting `live.enter` says ([`EnterMode`]);
+//! * Cancel (Escape) abandons the composition.
+//!
+//! Writing the reading another way (F6 to F10, 無変換) ends live
+//! conversion for the composition: it continues as an ordinary one, from
+//! its reading (what was converted shows as kana again; Space converts
+//! it). So do switching to another input mode, and losing the host; the
+//! keys are kept as above and sent when it is back. A capital letter
+//! starts a Latin run as above, which goes into the reading as typed
+//! (`SET_READING` edits) and is converted with it.
+//!
+//! Whether live conversion is on is asked (`GET_SETTING` of `live`, and of
+//! `live.enter` when the settings' generation moved) when the focus comes
+//! to a place and when a key is released with nothing composed, once per
+//! composition: the key that starts a composition does not wait for it. A
+//! change of the setting therefore takes effect from the composition after
+//! the next key released with nothing composed. A host without live
+//! conversion (protocol 5 and older) is not asked again on that
+//! connection. A sandboxed process ([`Engine::sandboxed`]: a Store
+//! application, the Start menu) is never asked and has no live
+//! conversion, whatever the setting says: the host does not serve it to
+//! sandboxed connections (`docs/ipc-security.md`).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -167,9 +209,10 @@ use std::sync::Arc;
 
 use tsubame_ipc::proto::codec::is_reconvert_range;
 use tsubame_ipc::proto::{
-    Candidate, Composition, FixedPhrase, MAX_READING_BYTES, MAX_RECONVERT_BYTES, Phrase,
-    Suggestion, SuggestionSource, Update, Want,
+    Candidate, Composition, Display, Edit, EnterMode, FixedPhrase, MAX_READING_BYTES,
+    MAX_RECONVERT_BYTES, Phrase, PieceState, Suggestion, SuggestionSource, Update, Want,
 };
+use tsubame_ipc::settings::{LIVE, LIVE_ENTER};
 
 use crate::engine::{Engine, EngineError};
 use crate::kana::{
@@ -417,6 +460,11 @@ pub struct Stats {
     pub resizes: u32,
     /// Commits made a composition again (Ctrl+Backspace).
     pub retractions: u32,
+    /// Displays of a live composition pushed by the host and taken.
+    pub displays: u32,
+    /// Live compositions that ended as ordinary ones (a Latin run, a
+    /// function key, the host gone).
+    pub left_live: u32,
     /// Texts of the document made a composition again (再変換).
     pub reconversions: u32,
     /// Suggestions committed.
@@ -1002,6 +1050,9 @@ struct Conversion {
     plain: bool,
     /// The host may still push something for this conversion.
     awaiting: bool,
+    /// Opened from live typing, to go back to on Escape (boxed: most
+    /// conversions have none).
+    live: Option<Box<Live>>,
 }
 
 impl Conversion {
@@ -1060,11 +1111,273 @@ impl Conversion {
     }
 }
 
+/// A live composition: the host has the reading and says what to show.
+#[derive(Clone, PartialEq, Eq)]
+struct Live {
+    /// What the host said to show, last.
+    display: Display,
+    /// The connection that has the composition.
+    connection: u64,
+    /// What Enter does while part of the text is still kana.
+    enter: EnterMode,
+    /// Enter converted what was left (with [`EnterMode::Twice`]): the next
+    /// Enter commits.
+    flushed: bool,
+    /// A Latin run is being typed: keys go into the reading as they are.
+    latin: Option<Latin>,
+    /// The entry of the list of suggestions (`display.suggestions`) that is
+    /// selected, as [`Typing::chosen`].
+    chosen: Option<usize>,
+}
+
+impl Live {
+    fn chars(&self) -> usize {
+        count(&self.display.reading)
+    }
+
+    fn caret(&self) -> usize {
+        usize::from(self.display.caret).min(self.chars())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.display.reading.is_empty() && self.display.pending.is_empty()
+    }
+
+    /// Whether there is nothing in front of the caret.
+    fn at_start(&self) -> bool {
+        self.caret() == 0 && self.display.pending.is_empty()
+    }
+
+    /// Takes what the host says to show in reply to a request. The entry
+    /// selected in the list of suggestions stays selected while the list
+    /// is the same; the list is one page, as while typing.
+    fn show(&mut self, mut display: Display) {
+        display.suggestions.truncate(PAGE_SIZE);
+        if display.suggestions != self.display.suggestions {
+            self.chosen = None;
+        }
+        self.display = display;
+    }
+
+    /// Takes a display the host pushed for the current revision. Its list
+    /// of suggestions is the reply's again: the one here is kept as the
+    /// user has it (an entry selected, one forgotten). Whether anything
+    /// shown changed.
+    fn show_pushed(&mut self, mut display: Display) -> bool {
+        display.suggestions.clone_from(&self.display.suggestions);
+        let changed = display != self.display;
+        self.display = display;
+        changed
+    }
+
+    /// The suggestion selected in the list, if one is.
+    fn suggestion(&self) -> Option<&Suggestion> {
+        self.display.suggestions.get(self.chosen?)
+    }
+
+    /// The text of each piece as shown, and whether it is shown as typed:
+    /// a piece in kana, or converted to its own reading. Digits shown as
+    /// typed are full-width, as while composing.
+    fn texts(&self) -> Vec<(String, bool)> {
+        let mut at = 0;
+        self.display
+            .pieces
+            .iter()
+            .map(|piece| {
+                let chars = usize::from(piece.chars);
+                let typed = piece.state == PieceState::Kana
+                    || piece.text == slice(&self.display.reading, at, at + chars);
+                at += chars;
+                let text = if typed {
+                    widen_digits(&piece.text)
+                } else {
+                    piece.text.clone()
+                };
+                (text, typed)
+            })
+            .collect()
+    }
+
+    /// The spans to display and where the caret is in them, in characters:
+    /// the pieces in order, the pending keys at the caret.
+    fn spans(&self) -> (Vec<Span>, usize) {
+        fn push(spans: &mut Vec<Span>, text: String, kana: bool) {
+            if text.is_empty() {
+                return;
+            }
+            let style = if kana {
+                SpanStyle::Input
+            } else {
+                SpanStyle::Converted
+            };
+            match spans.last_mut() {
+                Some(last) if last.style == style && style == SpanStyle::Input => {
+                    last.text.push_str(&text);
+                }
+                _ => spans.push(Span { text, style }),
+            }
+        }
+        let caret = self.caret();
+        let pending = &self.display.pending;
+        let mut spans: Vec<Span> = Vec::new();
+        let mut at = 0;
+        let mut shown = 0;
+        let mut caret_at = None;
+        for ((text, kana), piece) in self.texts().into_iter().zip(&self.display.pieces) {
+            let chars = usize::from(piece.chars);
+            if caret_at.is_none() && at < caret && caret < at + chars {
+                // The caret is inside a word (shown as kana, as the host
+                // shows a word the caret is in).
+                let split = caret - at;
+                push(&mut spans, text.chars().take(split).collect(), kana);
+                push(&mut spans, pending.clone(), true);
+                caret_at = Some(shown + split + count(pending));
+                push(&mut spans, text.chars().skip(split).collect(), kana);
+            } else {
+                if caret_at.is_none() && at == caret {
+                    push(&mut spans, pending.clone(), true);
+                    caret_at = Some(shown + count(pending));
+                }
+                push(&mut spans, text, kana);
+            }
+            at += chars;
+            shown = spans.iter().map(|span| count(&span.text)).sum();
+        }
+        let caret_at = match caret_at {
+            Some(caret_at) => caret_at,
+            None => {
+                push(&mut spans, pending.clone(), true);
+                spans.iter().map(|span| count(&span.text)).sum()
+            }
+        };
+        (spans, caret_at)
+    }
+
+    /// The edit that puts `c` into the reading as it is, if it belongs to a
+    /// Latin run (as in [`Machine::type_char`]: a capital letter starts
+    /// one; after two capitals or more a small letter is kana again).
+    /// `None` if it is typed as any other key.
+    fn latin_edit(&mut self, c: char) -> Option<Edit> {
+        let caret = self.caret();
+        let mut before = slice(&self.display.reading, 0, caret);
+        let after = slice(&self.display.reading, caret, usize::MAX);
+        if !self.display.pending.is_empty() {
+            before.push_str(resolved(&self.display.pending));
+        }
+        if self.latin.is_none() && c.is_ascii_uppercase() {
+            self.latin = Some(Latin {
+                start: count(&before),
+                capitals: 0,
+            });
+        }
+        let mut latin = self.latin.take()?;
+        if !c.is_ascii_graphic() || (c.is_ascii_lowercase() && latin.capitals >= 2) {
+            return None;
+        }
+        latin.capitals = if c.is_ascii_uppercase() {
+            latin.capitals + 1
+        } else {
+            0
+        };
+        self.latin = Some(latin);
+        before.push(c);
+        let caret = u16::try_from(count(&before)).unwrap_or(u16::MAX);
+        before.push_str(&after);
+        Some(Edit::SetReading {
+            reading: before,
+            caret,
+        })
+    }
+
+    /// Where an arrow key, Home or End puts the caret, as `EDIT` counts:
+    /// the pending keys are settled first, as far as they make kana (the
+    /// host keeps the rest as typed). `None` if the key changes nothing.
+    fn caret_target(&self, action: Action) -> Option<u16> {
+        let pending = &self.display.pending;
+        let settled = if pending.is_empty() {
+            0
+        } else {
+            count(resolved(pending))
+        };
+        let here = self.caret() + settled;
+        let end = self.chars() + settled;
+        let to = match action {
+            Action::CursorLeft => here.checked_sub(1)?,
+            Action::CursorRight => (here + 1).min(end),
+            Action::CursorHome => 0,
+            _ => end,
+        };
+        if to == here && settled == 0 {
+            return None;
+        }
+        Some(u16::try_from(to).unwrap_or(u16::MAX))
+    }
+
+    /// What Enter commits without converting: what is shown, the pending
+    /// keys resolved as far as they go.
+    fn shown_text(&self) -> String {
+        let mut live = self.clone();
+        live.display.pending = resolved(&self.display.pending).to_string();
+        let (spans, _) = live.spans();
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    /// The same composition as an ordinary one, for when live conversion
+    /// ends in the middle of it. The host does not have it as such.
+    fn to_typing(&self) -> Typing {
+        let caret = self.caret();
+        let kana = slice(&self.display.reading, 0, caret);
+        let after = slice(&self.display.reading, caret, self.chars());
+        let pending = self.display.pending.clone();
+        let total = count(&kana) + count(&after);
+        Typing {
+            reading: format!("{kana}{}{after}", resolved(&pending)),
+            kana,
+            loose: pending.clone(),
+            pending,
+            revision: None,
+            // The keys behind the kana are not known.
+            chunks: if total > 0 {
+                vec![Chunk {
+                    keys: String::new(),
+                    kana: total,
+                }]
+            } else {
+                Vec::new()
+            },
+            after,
+            latin: None,
+            source: None,
+            commit_waiting: false,
+            // The host suggested for the live composition, which it no
+            // longer has as such.
+            suggestions: Vec::new(),
+            chosen: None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum State {
     Idle,
     Composing(Typing),
     Converting(Conversion),
+    Live(Live),
+}
+
+/// What a host said about live conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LiveKnown {
+    /// The connection it was asked on.
+    connection: u64,
+    /// The generation of the settings it was read at.
+    generation: u32,
+    /// Whether the user has switched it on.
+    enabled: bool,
+    enter: EnterMode,
+    /// False for a host without live conversion (protocol 6 or older),
+    /// which is not asked again.
+    supported: bool,
 }
 
 /// What the host has been told about secure input on a connection.
@@ -1122,6 +1435,11 @@ pub struct Machine {
     undo: Option<Undo>,
     /// Set by Enter, gone with the next key.
     last: Option<Last>,
+    /// What the host last said about live conversion.
+    live_known: Option<LiveKnown>,
+    /// [`Machine::live_known`] was asked for since the last composition
+    /// started.
+    live_fresh: bool,
     stats: Stats,
     /// What the keys do.
     keymap: Arc<Keymap>,
@@ -1167,12 +1485,42 @@ fn acts_on_list(action: Action) -> bool {
     )
 }
 
+/// What a key of the list of suggestions does while entry `at` of `total`
+/// is selected, in an ordinary or a live composition.
+enum ListStep {
+    /// Another entry is selected, or none (back to what was typed).
+    Select(Option<usize>),
+    /// The entry is committed.
+    Commit,
+    /// The entry is removed from the input history.
+    Forget,
+    /// Nothing: the list is one page.
+    Stay,
+}
+
+fn list_step(action: Action, at: usize, total: usize) -> ListStep {
+    match action {
+        Action::ConvertNext | Action::CandidateNext | Action::PredictAndConvert => {
+            ListStep::Select(Some((at + 1) % total))
+        }
+        Action::ConvertPrev | Action::CandidatePrev | Action::PredictAndConvertPrev => {
+            ListStep::Select(Some((at + total - 1) % total))
+        }
+        Action::Commit => ListStep::Commit,
+        // Back to what was typed.
+        Action::Cancel | Action::StepBack => ListStep::Select(None),
+        Action::DeleteSelectedCandidate => ListStep::Forget,
+        _ => ListStep::Stay,
+    }
+}
+
 impl fmt::Debug for Machine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match &self.state {
             State::Idle => "idle",
             State::Composing(_) => "composing",
             State::Converting(_) => "converting",
+            State::Live(_) => "live",
         };
         f.debug_struct("Machine")
             .field("open", &self.open)
@@ -1212,6 +1560,8 @@ impl Machine {
             secure: None,
             undo: None,
             last: None,
+            live_known: None,
+            live_fresh: false,
             stats: Stats::default(),
             keymap: Preset::default().keymap(),
             kana_input: false,
@@ -1260,7 +1610,12 @@ impl Machine {
                 Some(_) => Stage::Prediction,
                 None => Stage::Suggestion,
             },
-            State::Composing(_) => Stage::Composing,
+            State::Live(live) if self.listing_live(live) => match live.chosen {
+                Some(_) => Stage::Prediction,
+                None => Stage::Suggestion,
+            },
+            // A live composition takes the keys of any composition.
+            State::Composing(_) | State::Live(_) => Stage::Composing,
             State::Converting(_) => Stage::Converting,
         }
     }
@@ -1269,6 +1624,16 @@ impl Machine {
     /// there are some, in an ordinary field, typing hiragana.
     fn listing(&self, typing: &Typing) -> bool {
         !typing.suggestions.is_empty()
+            && self.policy == Policy::Normal
+            && self.mode == InputMode::Hiragana
+    }
+
+    /// The same for a live composition: the host sends a list only while
+    /// the caret is at the end, and none goes with a Latin run.
+    fn listing_live(&self, live: &Live) -> bool {
+        !live.display.suggestions.is_empty()
+            && live.latin.is_none()
+            && live.caret() >= live.chars()
             && self.policy == Policy::Normal
             && self.mode == InputMode::Hiragana
     }
@@ -1373,7 +1738,7 @@ impl Machine {
     pub fn phase(&self) -> Phase {
         match self.state {
             State::Idle => Phase::Idle,
-            State::Composing(_) => Phase::Composing,
+            State::Composing(_) | State::Live(_) => Phase::Composing,
             State::Converting(_) => Phase::Converting,
         }
     }
@@ -1429,6 +1794,20 @@ impl Machine {
                     .collect(),
                 None,
             ),
+            State::Live(live) => match live.suggestion() {
+                // As in an ordinary composition.
+                Some(suggestion) => (
+                    vec![Span {
+                        text: suggestion.text.clone(),
+                        style: SpanStyle::Converted,
+                    }],
+                    None,
+                ),
+                None => {
+                    let (spans, caret) = live.spans();
+                    (spans, Some(caret))
+                }
+            },
         };
         Some(Preedit { spans, caret })
     }
@@ -1453,21 +1832,22 @@ impl Machine {
     /// The suggestions to display under the composition, if there are any.
     /// Only while typing in an ordinary field: never in a private one.
     pub fn suggestions(&self) -> Option<SuggestionList> {
-        let State::Composing(typing) = &self.state else {
-            return None;
+        let (suggestions, chosen) = match &self.state {
+            State::Composing(typing) if self.listing(typing) => {
+                (&typing.suggestions, typing.chosen)
+            }
+            State::Live(live) if self.listing_live(live) => {
+                (&live.display.suggestions, live.chosen)
+            }
+            _ => return None,
         };
-        if !self.listing(typing) {
-            return None;
-        }
         Some(SuggestionList {
-            items: typing
-                .suggestions
+            items: suggestions
                 .iter()
                 .map(|suggestion| suggestion.text.clone())
                 .collect(),
-            selected: typing.chosen,
-            removable: typing
-                .suggestions
+            selected: chosen,
+            removable: suggestions
                 .iter()
                 .map(|suggestion| suggestion.source == SuggestionSource::History)
                 .collect(),
@@ -1543,6 +1923,7 @@ impl Machine {
                     State::Converting(conversion) => {
                         self.key_converting(conversion, input, engine, &mut out)
                     }
+                    State::Live(live) => self.key_live(live, input, engine, &mut out),
                 };
             }
         }
@@ -1556,6 +1937,17 @@ impl Machine {
     pub fn key_up(&mut self, engine: &mut dyn Engine) {
         if self.policy != Policy::Disabled && self.open && !self.engine_ok {
             self.ask_engine(engine);
+        }
+        // The live conversion setting, for the next composition: asked
+        // here, once per composition, so that the key that starts one does
+        // not wait for it.
+        if self.policy != Policy::Disabled
+            && self.open
+            && self.engine_ok
+            && !self.live_fresh
+            && self.state == State::Idle
+        {
+            let _ = self.ask_live(engine);
         }
     }
 
@@ -1612,13 +2004,21 @@ impl Machine {
         }
     }
 
+    /// Whether a live composition is on screen (and not converted with
+    /// Space).
+    pub fn is_live(&self) -> bool {
+        matches!(self.state, State::Live(_))
+    }
+
     /// Whether [`Machine::poll`] has something to wait for: a conversion on
     /// screen that the user has not worked on, for which the host may still
-    /// push a better answer; or a composition that waits for an engine on
-    /// its way ([`Machine::waits_for_engine`]).
+    /// push a better answer; a live composition whose display the host may
+    /// still change; or a composition that waits for an engine on its way
+    /// ([`Machine::waits_for_engine`]).
     pub fn wants_poll(&self) -> bool {
         match &self.state {
             State::Converting(conversion) => conversion.awaiting && !conversion.touched,
+            State::Live(live) => live.display.more,
             State::Composing(_) => self.waits_for_engine(),
             State::Idle => false,
         }
@@ -1628,7 +2028,8 @@ impl Machine {
     /// were typed while there was none, or for a commit that was asked for
     /// meanwhile to be made: until the engine is caught up, as long as it
     /// can convert or one is on its way ([`Engine::coming`]: a host is
-    /// starting, or loading its dictionary).
+    /// starting, or loading its dictionary). A live composition that lost
+    /// its host goes on as such a composition.
     pub fn waits_for_engine(&self) -> bool {
         match &self.state {
             State::Composing(typing) => {
@@ -1643,17 +2044,34 @@ impl Machine {
 
     /// Looks for what a timer is for, without waiting: in a conversion the
     /// user has not worked on, a pushed update, which replaces it; in a
-    /// composition that waits for an engine, whether the engine is there
-    /// now, which is then given what it missed (the composition shows its
-    /// kana) and makes the commit that was asked for. Call it from a timer
-    /// while [`Machine::wants_poll`] holds. Otherwise it does nothing, and
-    /// takes nothing from the engine.
+    /// live composition, a pushed display; in a composition that waits for
+    /// an engine, whether the engine is there now, which is then given what
+    /// it missed (the composition shows its kana) and makes the commit that
+    /// was asked for. Call it from a timer while [`Machine::wants_poll`]
+    /// holds. Otherwise it does nothing, and takes nothing from the engine.
     pub fn poll(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
         if self.waits_for_engine() {
             self.catch_up(engine, &mut out);
-        } else if let State::Converting(conversion) = &mut self.state {
-            Self::take_update(&mut self.stats, self.synced, conversion, engine, &mut out);
+            return out;
+        }
+        match &mut self.state {
+            State::Converting(conversion) => {
+                Self::take_update(&mut self.stats, self.synced, conversion, engine, &mut out);
+            }
+            State::Live(live) => {
+                if let Some((connection, display)) = engine.poll_display()
+                    && connection == live.connection
+                    && self.synced == Some(connection)
+                    && display.revision == live.display.revision
+                {
+                    self.stats.displays += 1;
+                    if live.show_pushed(display) {
+                        out.changed = true;
+                    }
+                }
+            }
+            _ => {}
         }
         out
     }
@@ -1708,6 +2126,9 @@ impl Machine {
         self.last = None;
         if policy != Policy::Disabled {
             self.ask_engine(engine);
+            if self.engine_ok {
+                let _ = self.ask_live(engine);
+            }
         }
         out
     }
@@ -1724,6 +2145,10 @@ impl Machine {
             }
             State::Composing(typing) => self.commit_typing(typing, engine, &mut out),
             State::Converting(conversion) => self.commit_conversion(conversion, engine, &mut out),
+            State::Live(live) if live.chosen.is_some() => {
+                self.commit_suggestion_live(live, engine, &mut out);
+            }
+            State::Live(live) => self.commit_live(&live, live.shown_text(), engine, &mut out),
         }
         out
     }
@@ -1750,6 +2175,10 @@ impl Machine {
             State::Converting(mut conversion) => {
                 let _ = self.synchronise(&mut conversion.typing, engine);
                 (conversion.text(), teaches(&conversion.typing, self.synced))
+            }
+            State::Live(live) => {
+                self.sync_live(&live, engine);
+                (live.shown_text(), true)
             }
         };
         self.tell_committed(&text, teach, engine);
@@ -1854,6 +2283,24 @@ impl Machine {
         }
         self.mode = mode;
         out.mode_changed = true;
+        if mode != InputMode::Hiragana {
+            // Live conversion is for hiragana: a live composition goes on
+            // as an ordinary one, shown in the new mode.
+            match &mut self.state {
+                State::Live(live) => {
+                    self.state = State::Composing(live.to_typing());
+                    self.synced = None;
+                    self.stats.left_live += 1;
+                }
+                State::Converting(conversion) if conversion.live.is_some() => {
+                    // Escape goes back to ordinary typing.
+                    conversion.live = None;
+                    self.synced = None;
+                    self.stats.left_live += 1;
+                }
+                _ => {}
+            }
+        }
         if let State::Composing(typing) = &mut self.state {
             if mode != InputMode::FullAlphanumeric {
                 // Keys are kana again from here.
@@ -1913,7 +2360,7 @@ impl Machine {
 
     fn key_idle(&mut self, input: Input, engine: &mut dyn Engine, out: &mut Outcome) -> State {
         match input {
-            Input::Type(c, kana) => self.type_char(Typing::default(), c, kana, engine, out),
+            Input::Type(c, kana) => self.start_typing(c, kana, engine, out),
             Input::Act(Action::InsertSpace) => {
                 out.add_commit(FULL_WIDTH_SPACE);
                 State::Idle
@@ -2001,6 +2448,11 @@ impl Machine {
             plain: false,
             // The host pushes nothing for it.
             awaiting: false,
+            // Not live, whatever the setting: the user asked for this
+            // conversion, and nothing automatic rewrites it. Escape and
+            // Backspace do what they do in any reconversion; they never
+            // lead to a live composition.
+            live: None,
         };
         // The candidates of the first phrase, on screen at once.
         self.step(&mut conversion, 0, engine, &mut out);
@@ -2048,8 +2500,14 @@ impl Machine {
                 // Nothing is pushed for it any more.
                 conversion.touched = true;
                 conversion.awaiting = false;
+                // The host has forgotten the live composition: Escape goes
+                // back to ordinary typing.
+                conversion.live = None;
                 State::Converting(conversion)
             }
+            // The host has forgotten it: it comes back as an ordinary
+            // composition, with the text as it was.
+            State::Live(live) => State::Composing(live.to_typing()),
             State::Idle => State::Idle,
         }
     }
@@ -2202,6 +2660,7 @@ impl Machine {
                     touched: true,
                     plain: true,
                     awaiting: false,
+                    live: None,
                 })
             }
             // What only means something while converting, and the keys of
@@ -2222,24 +2681,16 @@ impl Machine {
         let Some(at) = typing.chosen.filter(|&at| at < total) else {
             return State::Composing(typing);
         };
-        match action {
-            Action::ConvertNext | Action::CandidateNext | Action::PredictAndConvert => {
-                typing.chosen = Some((at + 1) % total);
+        match list_step(action, at, total) {
+            ListStep::Select(to) => {
+                typing.chosen = to;
                 out.changed = true;
             }
-            Action::ConvertPrev | Action::CandidatePrev | Action::PredictAndConvertPrev => {
-                typing.chosen = Some((at + total - 1) % total);
-                out.changed = true;
+            ListStep::Commit => return self.commit_chosen(typing, engine, out),
+            ListStep::Forget => {
+                self.forget(&mut typing.suggestions, &mut typing.chosen, at, engine, out);
             }
-            Action::Commit => return self.commit_chosen(typing, engine, out),
-            // Back to what was typed.
-            Action::Cancel | Action::StepBack => {
-                typing.chosen = None;
-                out.changed = true;
-            }
-            Action::DeleteSelectedCandidate => self.forget(&mut typing, at, engine, out),
-            // The list is one page.
-            _ => {}
+            ListStep::Stay => {}
         }
         State::Composing(typing)
     }
@@ -2310,12 +2761,13 @@ impl Machine {
     /// history, and from the list. A suggestion from a dictionary stays.
     fn forget(
         &mut self,
-        typing: &mut Typing,
+        suggestions: &mut Vec<Suggestion>,
+        chosen: &mut Option<usize>,
         at: usize,
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) {
-        let Some(suggestion) = typing.suggestions.get(at) else {
+        let Some(suggestion) = suggestions.get(at) else {
             return;
         };
         if suggestion.source != SuggestionSource::History {
@@ -2326,8 +2778,8 @@ impl Machine {
             return;
         }
         self.stats.suggestions_forgotten += 1;
-        typing.suggestions.remove(at);
-        typing.chosen = match typing.suggestions.len() {
+        suggestions.remove(at);
+        *chosen = match suggestions.len() {
             0 => None,
             left => Some(at.min(left - 1)),
         };
@@ -2535,11 +2987,474 @@ impl Machine {
             touched: false,
             plain: false,
             awaiting: true,
+            live: None,
         };
         // A better answer that arrived while the user was still typing
         // this reading is used from the start.
         Self::take_update(&mut self.stats, self.synced, &mut conversion, engine, out);
         State::Converting(conversion)
+    }
+
+    // -- Live ---------------------------------------------------------------
+
+    /// The first key of a composition: a live one if the user has switched
+    /// live conversion on and the host has it, an ordinary one otherwise.
+    fn start_typing(
+        &mut self,
+        c: char,
+        kana: Option<char>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        if let Some(live) = self.start_live(engine) {
+            return match self.key_live(live, Input::Type(c, kana), engine, out) {
+                // The key made nothing (a limit): nothing is composed.
+                State::Live(live) if live.is_empty() => {
+                    self.abandon(engine);
+                    State::Idle
+                }
+                state => state,
+            };
+        }
+        self.type_char(Typing::default(), c, kana, engine, out)
+    }
+
+    /// An empty live composition, if live conversion is on. `None` if it is
+    /// not, if the input mode is not hiragana, or if the host cannot be
+    /// asked: the key is then typed as in any other composition.
+    fn start_live(&mut self, engine: &mut dyn Engine) -> Option<Live> {
+        if self.mode != InputMode::Hiragana {
+            return None;
+        }
+        let connection = engine.connection()?;
+        // As asked when a key was last released with nothing composed, or
+        // when the focus came here; asked now only on a new connection.
+        let known = match self.live_known {
+            Some(known) if known.connection == connection => known,
+            _ => self.ask_live(engine)?,
+        };
+        self.live_fresh = false;
+        if !known.enabled {
+            return None;
+        }
+        self.prepare(connection, engine).ok()?;
+        if self.synced != Some(connection) {
+            // The host may still have a composition of its own.
+            self.synced = None;
+            engine.cancel().ok()?;
+            self.synced = Some(connection);
+        }
+        Some(Live {
+            display: Display::default(),
+            connection,
+            enter: known.enter,
+            flushed: false,
+            latin: None,
+            chosen: None,
+        })
+    }
+
+    /// Asks the host whether live conversion is on (the settings `live`
+    /// and `live.enter`), unless it is a host without it. Enter is asked
+    /// for only when the settings' generation says they changed.
+    fn ask_live(&mut self, engine: &mut dyn Engine) -> Option<LiveKnown> {
+        let connection = engine.connection()?;
+        let before = self
+            .live_known
+            .filter(|known| known.connection == connection);
+        if let Some(known) = before
+            && !known.supported
+        {
+            return Some(known);
+        }
+        // A sandboxed process has no live conversion, whatever the user's
+        // setting says, and may not read it: not asked.
+        let asked = if engine.sandboxed() {
+            Err(EngineError::Unsupported)
+        } else {
+            engine.setting(LIVE)
+        };
+        let known = match asked {
+            Ok(live) => {
+                let enter = match before {
+                    // Nothing has changed since: Enter is as it was.
+                    Some(known) if known.generation == live.generation => known.enter,
+                    _ => match engine.setting(LIVE_ENTER) {
+                        Ok(enter) if enter.generation == live.generation => {
+                            EnterMode::from_name(&enter.value).unwrap_or_default()
+                        }
+                        // Changed between the two answers, or not
+                        // answered: asked again at the next moment.
+                        Ok(_) | Err(_) => return None,
+                    },
+                };
+                LiveKnown {
+                    connection,
+                    generation: live.generation,
+                    enabled: live.value == "on",
+                    enter,
+                    supported: true,
+                }
+            }
+            // A host without settings, or without live conversion
+            // (protocol 5 and older), or a sandboxed process.
+            Err(EngineError::Unsupported) => LiveKnown {
+                connection,
+                generation: 0,
+                enabled: false,
+                enter: EnterMode::default(),
+                supported: false,
+            },
+            Err(_) => return None,
+        };
+        self.live_known = Some(known);
+        self.live_fresh = true;
+        Some(known)
+    }
+
+    fn key_live(
+        &mut self,
+        mut live: Live,
+        input: Input,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        // The list of suggestions, as in an ordinary composition.
+        if let Input::Listed(action) = input {
+            return self.key_listed_live(live, action, engine, out);
+        }
+        if live.chosen.is_some() {
+            if let Input::Type(c, kana) = input {
+                return self.type_listed_live(live, c, kana, engine, out);
+            }
+            // Any other key leaves the list, then does what it does while
+            // typing.
+            live.chosen = None;
+            out.changed = true;
+        }
+        let action = match input {
+            // Kana input: the key's kana, never a Latin run; the host joins
+            // a sound mark to the kana before it.
+            Input::Type(_, Some(kana)) => {
+                live.latin = None;
+                let edit = Edit::Insert(kana.to_string());
+                return self.live_edit(live, edit, input, engine, out);
+            }
+            Input::Type(c, None) => {
+                let edit = match live.latin_edit(c) {
+                    Some(edit) => edit,
+                    // Symbols are typed in their full-width forms.
+                    None => Edit::Insert(full_width_symbol(c).unwrap_or(c).to_string()),
+                };
+                return self.live_edit(live, edit, input, engine, out);
+            }
+            Input::Act(action) => action,
+            // No shortcuts inside a composition.
+            Input::Pass | Input::Swallow | Input::Listed(_) => return State::Live(live),
+        };
+        let edit = match action {
+            Action::Backspace if live.at_start() => return State::Live(live),
+            Action::Backspace => Edit::Backspace,
+            Action::Delete if live.caret() >= live.chars() => return State::Live(live),
+            Action::Delete => Edit::Delete,
+            Action::CursorLeft | Action::CursorRight | Action::CursorHome | Action::CursorEnd => {
+                match live.caret_target(action) {
+                    Some(to) => {
+                        // A Latin run ends where the caret moves.
+                        live.latin = None;
+                        Edit::Caret(to)
+                    }
+                    None => return State::Live(live),
+                }
+            }
+            // Into the list of suggestions, at its first or last entry.
+            Action::PredictAndConvert | Action::PredictAndConvertPrev
+                if self.listing_live(&live) =>
+            {
+                live.chosen = Some(match action {
+                    Action::PredictAndConvert => 0,
+                    _ => live.display.suggestions.len() - 1,
+                });
+                out.changed = true;
+                return State::Live(live);
+            }
+            Action::CommitFirstSuggestion if self.listing_live(&live) => {
+                live.chosen = Some(0);
+                return self.commit_chosen_live(live, engine, out);
+            }
+            Action::Commit => return self.live_enter(live, engine, out),
+            Action::Cancel | Action::StepBack => {
+                self.abandon(engine);
+                out.changed = true;
+                return State::Idle;
+            }
+            Action::Convert => return self.live_convert(live, input, engine, out),
+            // The reading written another way: as in any composition.
+            Action::ToHiragana
+            | Action::ToKatakana
+            | Action::ToHalfKatakana
+            | Action::ToFullAlphanumeric
+            | Action::ToHalfAlphanumeric
+            | Action::CycleKana => return self.leave_live(live, input, engine, out),
+            // What only means something while converting.
+            _ => return State::Live(live),
+        };
+        self.live_edit(live, edit, input, engine, out)
+    }
+
+    /// Sends `edit`, made of `input`, for the live composition.
+    fn live_edit(
+        &mut self,
+        mut live: Live,
+        edit: Edit,
+        input: Input,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        match self.live_call(&mut live, engine, |engine| engine.edit(edit)) {
+            Ok(()) => {
+                live.flushed = false;
+                out.changed = true;
+                if live.latin.is_some_and(|latin| live.caret() <= latin.start) {
+                    // Deleted back to where the run started.
+                    live.latin = None;
+                }
+            }
+            // A limit of the composition: the key is dropped.
+            Err(EngineError::Refused | EngineError::Unsupported) => return State::Live(live),
+            // The key goes on as in an ordinary composition, which keeps
+            // it until there is a host again.
+            Err(EngineError::Unavailable) => return self.leave_live(live, input, engine, out),
+        }
+        if live.is_empty() {
+            self.abandon(engine);
+            return State::Idle;
+        }
+        State::Live(live)
+    }
+
+    /// A request about the live composition, on the connection that has
+    /// it. Its reply is what to show.
+    fn live_call(
+        &mut self,
+        live: &mut Live,
+        engine: &mut dyn Engine,
+        request: impl FnOnce(&mut dyn Engine) -> Result<Display, EngineError>,
+    ) -> Result<(), EngineError> {
+        if self.synced != Some(live.connection) || engine.connection() != Some(live.connection) {
+            // The host no longer has the composition.
+            self.synced = None;
+            return Err(EngineError::Unavailable);
+        }
+        match request(engine) {
+            Ok(display) => {
+                live.show(display);
+                Ok(())
+            }
+            Err(EngineError::Unavailable) => {
+                self.synced = None;
+                Err(EngineError::Unavailable)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ends live conversion for this composition and handles `event` as in
+    /// an ordinary one, with the text as it was. The host is given the
+    /// reading again with the next request.
+    fn leave_live(
+        &mut self,
+        live: Live,
+        input: Input,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        self.synced = None;
+        self.stats.left_live += 1;
+        out.changed = true;
+        self.key_composing(live.to_typing(), input, engine, out)
+    }
+
+    /// Enter in a live composition: commits what is shown, or first
+    /// converts what is still kana, as the user's setting says.
+    fn live_enter(&mut self, mut live: Live, engine: &mut dyn Engine, out: &mut Outcome) -> State {
+        let before = State::Live(live.clone());
+        let convert = match live.enter {
+            EnterMode::Shown => false,
+            EnterMode::Convert => true,
+            EnterMode::Twice => !live.flushed,
+        };
+        if convert {
+            let shown = live.shown_text();
+            let flushed = self.live_call(&mut live, engine, |engine| engine.edit(Edit::Flush));
+            if flushed.is_ok() && live.enter == EnterMode::Twice && live.shown_text() != shown {
+                // Shown converted; the next Enter commits.
+                live.flushed = true;
+                out.changed = true;
+                return State::Live(live);
+            }
+            // Otherwise (also without a host) committed as it is shown.
+        }
+        let text = live.shown_text();
+        self.commit_live(&live, text, engine, out);
+        self.remember(before, out);
+        State::Idle
+    }
+
+    /// Space in a live composition: the conversion of what is displayed,
+    /// phrase by phrase, with the candidates of each, as an ordinary
+    /// conversion. Escape comes back.
+    fn live_convert(
+        &mut self,
+        mut live: Live,
+        input: Input,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        // The whole reading in front of the caret, as an ordinary
+        // conversion has it.
+        if !live.display.pending.is_empty() || live.caret() < live.chars() {
+            match self.live_call(&mut live, engine, |engine| {
+                engine.edit(Edit::Caret(u16::MAX))
+            }) {
+                Ok(()) => live.flushed = false,
+                Err(EngineError::Unavailable) => return self.leave_live(live, input, engine, out),
+                Err(_) => return State::Live(live),
+            }
+        }
+        // Nothing automatic changes the display while it is converted.
+        match self.live_call(&mut live, engine, |engine| engine.converting(true)) {
+            Ok(()) => {}
+            Err(EngineError::Unavailable) => return self.leave_live(live, input, engine, out),
+            Err(_) => return State::Live(live),
+        }
+        // The host answers PHRASES for a live composition with what it
+        // shows, the words still kana converted.
+        match self.convert(live.to_typing(), engine, out) {
+            State::Converting(mut conversion) => {
+                // Nothing is pushed for it: the display stands still.
+                conversion.awaiting = false;
+                conversion.live = Some(Box::new(live));
+                State::Converting(conversion)
+            }
+            state => {
+                self.synced = None;
+                self.stats.left_live += 1;
+                state
+            }
+        }
+    }
+
+    /// Commits `text`, made from a live composition. A host that lost the
+    /// composition is given its reading first, as for any commit.
+    fn commit_live(
+        &mut self,
+        live: &Live,
+        text: String,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        self.sync_live(live, engine);
+        // A live composition is typed, never reconverted: it teaches.
+        self.commit_as(text, true, engine, out);
+    }
+
+    /// A key of the list of suggestions of a live composition while an
+    /// entry is selected: as [`Machine::key_listed`].
+    fn key_listed_live(
+        &mut self,
+        mut live: Live,
+        action: Action,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        let total = live.display.suggestions.len();
+        let Some(at) = live.chosen.filter(|&at| at < total) else {
+            return State::Live(live);
+        };
+        match list_step(action, at, total) {
+            ListStep::Select(to) => {
+                live.chosen = to;
+                out.changed = true;
+            }
+            ListStep::Commit => return self.commit_chosen_live(live, engine, out),
+            ListStep::Forget => {
+                self.forget(
+                    &mut live.display.suggestions,
+                    &mut live.chosen,
+                    at,
+                    engine,
+                    out,
+                );
+            }
+            ListStep::Stay => {}
+        }
+        State::Live(live)
+    }
+
+    /// A character typed while a suggestion of a live composition is
+    /// selected: as [`Machine::type_listed`], the next composition live
+    /// again.
+    fn type_listed_live(
+        &mut self,
+        mut live: Live,
+        c: char,
+        kana: Option<char>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        match c.to_digit(10) {
+            Some(digit) if (1..=live.display.suggestions.len()).contains(&(digit as usize)) => {
+                live.chosen = Some(digit as usize - 1);
+                self.commit_chosen_live(live, engine, out)
+            }
+            _ => {
+                self.commit_suggestion_live(live, engine, out);
+                self.start_typing(c, kana, engine, out)
+            }
+        }
+    }
+
+    /// Commits the selected suggestion of a live composition, as Enter
+    /// does.
+    fn commit_chosen_live(
+        &mut self,
+        live: Live,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) -> State {
+        let before = State::Live(Live {
+            chosen: None,
+            ..live.clone()
+        });
+        self.commit_suggestion_live(live, engine, out);
+        self.remember(before, out);
+        State::Idle
+    }
+
+    /// Commits the selected suggestion of a live composition (what is
+    /// shown if none is). The host takes it for the reading it suggested
+    /// it for, as outside live conversion.
+    fn commit_suggestion_live(&mut self, live: Live, engine: &mut dyn Engine, out: &mut Outcome) {
+        let Some(text) = live.suggestion().map(|suggestion| suggestion.text.clone()) else {
+            let text = live.shown_text();
+            self.commit_live(&live, text, engine, out);
+            return;
+        };
+        self.commit_live(&live, text, engine, out);
+        self.stats.suggestions_committed += 1;
+    }
+
+    /// Gives the host the reading of a live composition it lost, so that a
+    /// commit is told against it.
+    fn sync_live(&mut self, live: &Live, engine: &mut dyn Engine) {
+        if self.synced == Some(live.connection) && engine.connection() == Some(live.connection) {
+            return;
+        }
+        self.synced = None;
+        let mut typing = live.to_typing();
+        typing.gather();
+        let _ = self.synchronise(&mut typing, engine);
     }
 
     // -- Converting ---------------------------------------------------------
@@ -2622,6 +3537,16 @@ impl Machine {
             }
             Action::StepBack | Action::Cancel => {
                 out.changed = true;
+                if let Some(mut live) = conversion.live.take() {
+                    // Back to live typing, as the host shows it again.
+                    let back = self.live_call(&mut live, engine, |engine| engine.converting(false));
+                    if back.is_ok() && !live.is_empty() {
+                        return State::Live(*live);
+                    }
+                    // As an ordinary composition, given to the host again.
+                    self.synced = None;
+                    self.stats.left_live += 1;
+                }
                 return State::Composing(conversion.typing);
             }
             // What only means something while typing.
@@ -2661,7 +3586,7 @@ impl Machine {
         // Typing on accepts the conversion and starts the next
         // composition.
         self.commit_conversion(conversion, engine, out);
-        self.type_char(Typing::default(), c, kana, engine, out)
+        self.start_typing(c, kana, engine, out)
     }
 
     /// Moves the selection of the focused segment by one, opening the
@@ -3378,6 +4303,7 @@ mod tests {
                 touched: false,
                 plain: false,
                 awaiting: false,
+                live: None,
             }),
         };
         if last {

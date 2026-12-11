@@ -14,14 +14,15 @@
 use std::fmt;
 
 use super::{
-    Candidate, CandidateList, Composition, EngineState, EntryList, ErrorCode, FRAME_HEADER_LEN,
-    FixedPhrase, HELLO_MAGIC, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
-    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
-    MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
-    MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
-    MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES,
-    MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase,
-    PhraseList, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
+    Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
+    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveStatus, MAX_CANDIDATES,
+    MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
+    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES,
+    MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_RECONVERT_BYTES,
+    MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS,
+    MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS,
+    MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, PieceState,
+    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
     SuggestionSource, SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
     Want,
 };
@@ -49,6 +50,12 @@ const T_REMOVE_ENTRY: u8 = 0x24;
 const T_LIST_ENTRIES: u8 = 0x25;
 // Protocol 3.
 const T_NEURAL_STATUS: u8 = 0x26;
+// Protocol 7. (0x28 was a request of this protocol before it was
+// released, and is free.)
+const T_LIVE_STATUS: u8 = 0x27;
+const T_EDIT: u8 = 0x29;
+const T_DECIDE: u8 = 0x2a;
+const T_CONVERTING: u8 = 0x2b;
 // Protocol 4. Away from the next free numbers after 0x26 and 0x98, which
 // other additions take; the reply is the request's type with the high bit
 // set, as for HELLO and STATUS.
@@ -79,6 +86,9 @@ const T_ENTRY_LIST: u8 = 0x96;
 const T_USER_DATA_STATUS: u8 = 0x97;
 // Protocol 3.
 const T_NEURAL_STATUS_REPLY: u8 = 0x98;
+// Protocol 7.
+const T_LIVE_STATUS_REPLY: u8 = 0x99;
+const T_DISPLAY: u8 = 0x9a;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
 const T_RECONVERSION: u8 = 0xb0;
@@ -104,6 +114,19 @@ const FLAG_FOUND: u8 = 0x01;
 const FLAG_AVAILABLE: u8 = 0x01;
 const FLAG_LEARNING: u8 = 0x02;
 const FLAG_SECURE: u8 = 0x04;
+const FLAG_ENABLED: u8 = 0x01;
+const FLAG_CHANGED: u8 = 0x01;
+const FLAG_MORE: u8 = 0x02;
+const FLAG_LIVE: u8 = 0x04;
+const FLAG_SETTLED: u8 = 0x01;
+
+// Edit operations.
+const E_INSERT: u8 = 1;
+const E_BACKSPACE: u8 = 2;
+const E_DELETE: u8 = 3;
+const E_CARET: u8 = 4;
+const E_SET_READING: u8 = 5;
+const E_FLUSH: u8 = 6;
 const FLAG_USER_SET: u8 = 0x01;
 const FLAG_HISTORY_STORED: u8 = 0x01;
 const FLAG_HISTORY_SECURE: u8 = 0x02;
@@ -300,6 +323,8 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// The count, then the suggestions. A composition has the list only
+    /// when it is not empty; a display always has it, 0 for none.
     fn suggestions(&mut self, suggestions: &[Suggestion]) -> Result<(), EncodeError> {
         if suggestions.len() > MAX_SUGGESTIONS {
             return Err(EncodeError::FieldTooLong("suggestions"));
@@ -452,6 +477,48 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         }),
         Request::ListEntries { start } => framed(out, T_LIST_ENTRIES, seq, |w| {
             w.u32(*start);
+            Ok(())
+        }),
+        Request::LiveStatus => framed(out, T_LIVE_STATUS, seq, |_| Ok(())),
+        Request::Edit(edit) => framed(out, T_EDIT, seq, |w| match edit {
+            Edit::Insert(keys) => {
+                if keys.is_empty() || keys.chars().any(char::is_control) {
+                    return Err(EncodeError::InvalidValue("keys"));
+                }
+                w.u8(E_INSERT);
+                w.string("keys", keys, MAX_KEYS_BYTES)
+            }
+            Edit::Backspace => {
+                w.u8(E_BACKSPACE);
+                Ok(())
+            }
+            Edit::Delete => {
+                w.u8(E_DELETE);
+                Ok(())
+            }
+            Edit::Caret(to) => {
+                w.u8(E_CARET);
+                w.u16(*to);
+                Ok(())
+            }
+            Edit::SetReading { reading, caret } => {
+                w.u8(E_SET_READING);
+                w.u16(*caret);
+                w.string("reading", reading, MAX_READING_BYTES)
+            }
+            Edit::Flush => {
+                w.u8(E_FLUSH);
+                Ok(())
+            }
+        }),
+        Request::Decide { fixed } => framed(out, T_DECIDE, seq, |w| {
+            if fixed.iter().any(|phrase| phrase.text.is_none()) {
+                return Err(EncodeError::InvalidValue("fixed.text"));
+            }
+            w.fixed(fixed)
+        }),
+        Request::Converting { on } => framed(out, T_CONVERTING, seq, |w| {
+            w.u8(u8::from(*on));
             Ok(())
         }),
         Request::GetSetting { name } => framed(out, T_GET_SETTING, seq, |w| {
@@ -623,6 +690,46 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.label("model", &status.model, MAX_MODEL_NAME_BYTES)?;
             w.label("runtime", &status.runtime, MAX_RUNTIME_BYTES)
         }),
+        Reply::LiveStatus(status) => framed(out, T_LIVE_STATUS_REPLY, seq, |w| {
+            w.u8(if status.enabled { FLAG_ENABLED } else { 0 });
+            w.label("policy", &status.policy, MAX_POLICY_BYTES)?;
+            w.u32(status.patience_millis);
+            w.u32(status.pause_millis);
+            w.u16(status.answers);
+            w.u16(status.gaps);
+            Ok(())
+        }),
+        Reply::Display(display) => framed(out, T_DISPLAY, seq, |w| {
+            if display.pieces.len() > MAX_PIECES {
+                return Err(EncodeError::FieldTooLong("pieces"));
+            }
+            if !display_is_consistent(display) {
+                return Err(EncodeError::InvalidValue("pieces"));
+            }
+            w.u32(display.revision);
+            let mut flags = 0;
+            if display.changed {
+                flags |= FLAG_CHANGED;
+            }
+            if display.more {
+                flags |= FLAG_MORE;
+            }
+            if display.live {
+                flags |= FLAG_LIVE;
+            }
+            w.u8(flags);
+            w.u16(display.caret);
+            w.string("reading", &display.reading, MAX_READING_BYTES)?;
+            w.string("pending", &display.pending, MAX_TEXT_BYTES)?;
+            w.u16(display.pieces.len() as u16);
+            for piece in &display.pieces {
+                w.u16(piece.chars);
+                w.u8(piece_state_to_wire(piece.state));
+                w.u8(if piece.settled { FLAG_SETTLED } else { 0 });
+                w.string("piece.text", &piece.text, MAX_TEXT_BYTES)?;
+            }
+            w.suggestions(&display.suggestions)
+        }),
         Reply::Reconversion(reconversion) => framed(out, T_RECONVERSION, seq, |w| {
             if reconversion.phrases.len() > MAX_PHRASES {
                 return Err(EncodeError::FieldTooLong("phrases"));
@@ -650,6 +757,39 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u16(code.to_wire());
             Ok(())
         }),
+    }
+}
+
+/// Whether the pieces of `display` cover its reading exactly, each at least
+/// one character, and the caret lies within it.
+fn display_is_consistent(display: &Display) -> bool {
+    let chars = display.reading.chars().count();
+    let mut covered = 0usize;
+    for piece in &display.pieces {
+        if piece.chars == 0 {
+            return false;
+        }
+        covered += usize::from(piece.chars);
+    }
+    covered == chars && usize::from(display.caret) <= chars
+}
+
+fn piece_state_to_wire(state: PieceState) -> u8 {
+    match state {
+        PieceState::Kana => 0,
+        PieceState::Draft => 1,
+        PieceState::Verified => 2,
+        PieceState::Manual => 3,
+    }
+}
+
+fn piece_state_from_wire(value: u8) -> Result<PieceState, DecodeError> {
+    match value {
+        0 => Ok(PieceState::Kana),
+        1 => Ok(PieceState::Draft),
+        2 => Ok(PieceState::Verified),
+        3 => Ok(PieceState::Manual),
+        _ => Err(DecodeError::InvalidValue),
     }
 }
 
@@ -792,10 +932,36 @@ fn suggestions_len(suggestions: &[Suggestion]) -> usize {
     if suggestions.is_empty() {
         return 0;
     }
+    suggestion_list_len(suggestions)
+}
+
+fn suggestion_list_len(suggestions: &[Suggestion]) -> usize {
     1 + suggestions
         .iter()
         .map(|s| 2 + s.text.len() + 2 + s.reading.len() + 1)
         .sum::<usize>()
+}
+
+/// Encoded size of a [`Reply::Display`], frame header included, so that a
+/// host can leave the suggestions out of one that would not fit
+/// [`MAX_FRAME_LEN`] with them.
+pub fn display_len(display: &Display) -> usize {
+    FRAME_HEADER_LEN
+        + 5
+        + 4
+        + 1
+        + 2
+        + 2
+        + display.reading.len()
+        + 2
+        + display.pending.len()
+        + 2
+        + display
+            .pieces
+            .iter()
+            .map(|piece| 2 + 1 + 1 + 2 + piece.text.len())
+            .sum::<usize>()
+        + suggestion_list_len(&display.suggestions)
 }
 
 // ---------------------------------------------------------------------------
@@ -963,11 +1129,13 @@ impl<'a> Reader<'a> {
         Ok(phrases)
     }
 
-    fn suggestions(&mut self) -> Result<Vec<Suggestion>, DecodeError> {
+    /// The list of a `SUGGESTED`, which has at least one, or of a
+    /// `DISPLAY` (`may_be_empty`).
+    fn suggestions(&mut self, may_be_empty: bool) -> Result<Vec<Suggestion>, DecodeError> {
         let count = usize::from(self.u8()?);
-        // An empty list is sent as a plain composition, so here it is an
+        // An empty list is sent as a plain composition, so there it is an
         // error: every message has one encoding.
-        if count == 0 {
+        if count == 0 && !may_be_empty {
             return Err(DecodeError::InvalidValue);
         }
         if count > MAX_SUGGESTIONS {
@@ -1108,6 +1276,36 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
             word: r.string(MAX_ENTRY_FIELD_BYTES)?,
         },
         T_LIST_ENTRIES => Request::ListEntries { start: r.u32()? },
+        T_LIVE_STATUS => Request::LiveStatus,
+        T_EDIT => Request::Edit(match r.u8()? {
+            E_INSERT => {
+                let keys = r.string(MAX_KEYS_BYTES)?;
+                if keys.is_empty() || keys.chars().any(char::is_control) {
+                    return Err(DecodeError::InvalidValue);
+                }
+                Edit::Insert(keys)
+            }
+            E_BACKSPACE => Edit::Backspace,
+            E_DELETE => Edit::Delete,
+            E_CARET => Edit::Caret(r.u16()?),
+            E_SET_READING => {
+                let caret = r.u16()?;
+                Edit::SetReading {
+                    reading: r.string(MAX_READING_BYTES)?,
+                    caret,
+                }
+            }
+            E_FLUSH => Edit::Flush,
+            _ => return Err(DecodeError::InvalidValue),
+        }),
+        T_DECIDE => {
+            let fixed = r.fixed()?;
+            if fixed.iter().any(|phrase| phrase.text.is_none()) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Request::Decide { fixed }
+        }
+        T_CONVERTING => Request::Converting { on: r.boolean()? },
         T_RECONVERT => {
             let start = r.u16()?;
             let end = r.u16()?;
@@ -1170,7 +1368,7 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 suggestions: Vec::new(),
             };
             if message_type == T_SUGGESTED {
-                composition.suggestions = r.suggestions()?;
+                composition.suggestions = r.suggestions(false)?;
             }
             Reply::Composition(composition)
         }
@@ -1281,6 +1479,57 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             model: r.label(MAX_MODEL_NAME_BYTES)?,
             runtime: r.label(MAX_RUNTIME_BYTES)?,
         }),
+        T_LIVE_STATUS_REPLY => Reply::LiveStatus(LiveStatus {
+            enabled: r.flags(FLAG_ENABLED)? & FLAG_ENABLED != 0,
+            policy: r.label(MAX_POLICY_BYTES)?,
+            patience_millis: r.u32()?,
+            pause_millis: r.u32()?,
+            answers: r.u16()?,
+            gaps: r.u16()?,
+        }),
+        T_DISPLAY => {
+            let revision = r.u32()?;
+            let flags = r.flags(FLAG_CHANGED | FLAG_MORE | FLAG_LIVE)?;
+            let caret = r.u16()?;
+            let reading = r.string(MAX_READING_BYTES)?;
+            let pending = r.string(MAX_TEXT_BYTES)?;
+            let count = usize::from(r.u16()?);
+            if count > MAX_PIECES {
+                return Err(DecodeError::TooLong);
+            }
+            // A piece is at least 6 bytes.
+            if count > r.bytes.len() / 6 {
+                return Err(DecodeError::Truncated);
+            }
+            let mut pieces = Vec::with_capacity(count);
+            for _ in 0..count {
+                let chars = r.u16()?;
+                let state = piece_state_from_wire(r.u8()?)?;
+                let settled = r.flags(FLAG_SETTLED)? & FLAG_SETTLED != 0;
+                pieces.push(DisplayPiece {
+                    chars,
+                    state,
+                    settled,
+                    text: r.string(MAX_TEXT_BYTES)?,
+                });
+            }
+            let suggestions = r.suggestions(true)?;
+            let display = Display {
+                revision,
+                live: flags & FLAG_LIVE != 0,
+                changed: flags & FLAG_CHANGED != 0,
+                more: flags & FLAG_MORE != 0,
+                reading,
+                caret,
+                pending,
+                pieces,
+                suggestions,
+            };
+            if !display_is_consistent(&display) {
+                return Err(DecodeError::InvalidValue);
+            }
+            Reply::Display(display)
+        }
         T_RECONVERSION => {
             let revision = r.u32()?;
             let found = r.flags(FLAG_FOUND)? & FLAG_FOUND != 0;
@@ -1472,6 +1721,30 @@ mod tests {
             },
             Request::ListEntries { start: 0 },
             Request::ListEntries { start: u32::MAX },
+            Request::LiveStatus,
+            Request::Edit(Edit::Insert("ka".to_string())),
+            Request::Edit(Edit::Backspace),
+            Request::Edit(Edit::Delete),
+            Request::Edit(Edit::Caret(0)),
+            Request::Edit(Edit::Caret(u16::MAX)),
+            Request::Edit(Edit::SetReading {
+                reading: "きょうは".to_string(),
+                caret: 2,
+            }),
+            Request::Edit(Edit::SetReading {
+                reading: String::new(),
+                caret: 0,
+            }),
+            Request::Edit(Edit::Flush),
+            Request::Decide { fixed: Vec::new() },
+            Request::Decide {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some("京".to_string()),
+                }],
+            },
+            Request::Converting { on: true },
+            Request::Converting { on: false },
             Request::Reconvert {
                 text: "昨日は雨でした".to_string(),
                 start: 3,
@@ -1635,6 +1908,73 @@ mod tests {
                 model: "example-model-q5".to_string(),
                 runtime: "llama.cpp b1234 (cpu)".to_string(),
             }),
+            Reply::LiveStatus(LiveStatus::default()),
+            Reply::LiveStatus(LiveStatus {
+                enabled: true,
+                policy: "calm,pause=500,window=off".to_string(),
+                patience_millis: 210,
+                pause_millis: 350,
+                answers: 64,
+                gaps: 12,
+            }),
+            Reply::Display(Display::default()),
+            Reply::Display(Display {
+                revision: 9,
+                live: true,
+                changed: true,
+                more: true,
+                reading: "きょうはいい".to_string(),
+                caret: 4,
+                pending: "t".to_string(),
+                pieces: vec![
+                    DisplayPiece {
+                        chars: 3,
+                        state: PieceState::Verified,
+                        settled: true,
+                        text: "今日".to_string(),
+                    },
+                    DisplayPiece {
+                        chars: 1,
+                        state: PieceState::Manual,
+                        settled: true,
+                        text: "は".to_string(),
+                    },
+                    DisplayPiece {
+                        chars: 2,
+                        state: PieceState::Kana,
+                        settled: false,
+                        text: "いい".to_string(),
+                    },
+                ],
+                suggestions: Vec::new(),
+            }),
+            Reply::Display(Display {
+                revision: 2,
+                live: false,
+                changed: false,
+                more: false,
+                reading: "あ".to_string(),
+                caret: 0,
+                pending: String::new(),
+                pieces: vec![DisplayPiece {
+                    chars: 1,
+                    state: PieceState::Draft,
+                    settled: false,
+                    text: "亜".to_string(),
+                }],
+                suggestions: vec![
+                    Suggestion {
+                        text: "ありがとう".to_string(),
+                        reading: "ありがとう".to_string(),
+                        source: SuggestionSource::History,
+                    },
+                    Suggestion {
+                        text: "朝".to_string(),
+                        reading: "あさ".to_string(),
+                        source: SuggestionSource::Other(9),
+                    },
+                ],
+            }),
             Reply::Reconversion(Reconversion {
                 revision: 8,
                 found: true,
@@ -1700,6 +2040,9 @@ mod tests {
             let (seq, decoded) = decode_reply(body(&frame)).unwrap();
             assert_eq!(seq, n as u32);
             assert_eq!(&decoded, reply);
+            if let Reply::Display(display) = reply {
+                assert_eq!(display_len(display), frame.len(), "{display:?}");
+            }
         }
     }
 
@@ -2011,6 +2354,158 @@ mod tests {
     }
 
     #[test]
+    fn invalid_content_of_protocol_6_is_rejected() {
+        let with = |message_type: u8, rest: &[u8]| {
+            let mut body = vec![message_type, 1, 0, 0, 0];
+            body.extend_from_slice(rest);
+            body
+        };
+        // Unknown edit operations; keys that are empty or control
+        // characters; a decision without a text; a boolean out of range.
+        for body in [
+            with(T_EDIT, &[0]),
+            with(T_EDIT, &[7]),
+            with(T_EDIT, &[E_INSERT, 0, 0]),
+            with(T_EDIT, &[E_INSERT, 1, 0, b'\n']),
+            with(T_DECIDE, &[1, 0, 3, 0, 0]),
+            with(T_CONVERTING, &[2]),
+        ] {
+            assert_eq!(
+                decode_request(&body),
+                Err(DecodeError::InvalidValue),
+                "{body:?}"
+            );
+        }
+        // A live status with an unknown flag, or a policy that is not
+        // printable ASCII.
+        let numbers = [0u8; 12];
+        for head in [&[2u8, 0, 0][..], &[1, 1, 0, b'\t']] {
+            let mut rest = head.to_vec();
+            rest.extend_from_slice(&numbers);
+            assert_eq!(
+                decode_reply(&with(T_LIVE_STATUS_REPLY, &rest)),
+                Err(DecodeError::InvalidValue),
+                "{rest:?}"
+            );
+        }
+        assert_eq!(
+            decode_request(&with(T_EDIT, &[E_CARET, 1])),
+            Err(DecodeError::Truncated)
+        );
+        let mut out = Vec::new();
+        for bad in [
+            Request::Edit(Edit::Insert(String::new())),
+            Request::Decide {
+                fixed: vec![FixedPhrase {
+                    chars: 1,
+                    text: None,
+                }],
+            },
+        ] {
+            assert!(encode_request(1, &bad, &mut out).is_err(), "{bad:?}");
+        }
+        let bad = Reply::LiveStatus(LiveStatus {
+            policy: "ていねい".to_string(),
+            ..LiveStatus::default()
+        });
+        assert!(encode_reply(1, &bad, &mut out).is_err());
+        assert!(out.is_empty());
+
+        // A display whose pieces do not cover its reading, or have no
+        // characters, or an unknown state; a caret past the reading.
+        let display = |caret: u16, reading: &str, pieces: &[(u16, u8, u8, &str)]| {
+            let mut rest = vec![7, 0, 0, 0, FLAG_LIVE];
+            rest.extend_from_slice(&caret.to_le_bytes());
+            rest.extend_from_slice(&(reading.len() as u16).to_le_bytes());
+            rest.extend_from_slice(reading.as_bytes());
+            rest.extend_from_slice(&[0, 0]);
+            rest.extend_from_slice(&(pieces.len() as u16).to_le_bytes());
+            for (chars, state, flags, text) in pieces {
+                rest.extend_from_slice(&chars.to_le_bytes());
+                rest.extend_from_slice(&[*state, *flags]);
+                rest.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                rest.extend_from_slice(text.as_bytes());
+            }
+            // No suggestions.
+            rest.push(0);
+            with(T_DISPLAY, &rest)
+        };
+        assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 1, 1, "胃")])).is_ok());
+        for body in [
+            display(0, "あい", &[(1, 0, 0, "あ")]),
+            display(0, "あい", &[(3, 0, 0, "あい")]),
+            display(0, "あい", &[(0, 0, 0, ""), (2, 0, 0, "あい")]),
+            display(0, "あい", &[(2, 4, 0, "あい")]),
+            display(0, "あい", &[(2, 0, 2, "あい")]),
+            display(3, "あい", &[(2, 0, 0, "あい")]),
+        ] {
+            assert_eq!(
+                decode_reply(&body),
+                Err(DecodeError::InvalidValue),
+                "{body:?}"
+            );
+        }
+        let mut body = display(0, "", &[]);
+        let count_at = body.len() - 3;
+        body[count_at..count_at + 2].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(decode_reply(&body), Err(DecodeError::Truncated));
+        // The suggestions: none is a count of 0 here (not left out, so a
+        // display has one encoding); at most 16; each one's text and
+        // reading 1 to 1024 bytes; nothing after them.
+        let suggested = |list: &[(&str, &str)]| {
+            let mut body = display(1, "あ", &[(1, 1, 0, "亜")]);
+            let count_at = body.len() - 1;
+            body[count_at] = list.len() as u8;
+            for (text, reading) in list {
+                for field in [text, reading] {
+                    body.extend_from_slice(&(field.len() as u16).to_le_bytes());
+                    body.extend_from_slice(field.as_bytes());
+                }
+                body.push(1);
+            }
+            body
+        };
+        let Ok((_, Reply::Display(decoded))) = decode_reply(&suggested(&[("朝", "あさ")]))
+        else {
+            panic!("a display with a suggestion decodes");
+        };
+        assert_eq!(decoded.suggestions.len(), 1);
+        assert_eq!(decoded.suggestions[0].reading, "あさ");
+        assert!(decode_reply(&suggested(&[])).is_ok());
+        assert_eq!(
+            decode_reply(&suggested(&[("朝", "あさ"); MAX_SUGGESTIONS + 1])),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_reply(&suggested(&[("", "あさ")])),
+            Err(DecodeError::InvalidValue)
+        );
+        let long = "あ".repeat(MAX_SUGGESTION_BYTES / 3 + 1);
+        assert_eq!(
+            decode_reply(&suggested(&[("朝", &long)])),
+            Err(DecodeError::TooLong)
+        );
+        let mut trailing = suggested(&[("朝", "あさ")]);
+        trailing.push(0);
+        assert_eq!(decode_reply(&trailing), Err(DecodeError::TrailingBytes));
+        let mut missing = display(1, "あ", &[(1, 1, 0, "亜")]);
+        missing.pop();
+        assert_eq!(decode_reply(&missing), Err(DecodeError::Truncated));
+        let mut flags = display(0, "", &[]);
+        flags[9] = 0x08;
+        assert_eq!(decode_reply(&flags), Err(DecodeError::InvalidValue));
+        let inconsistent = Reply::Display(Display {
+            reading: "あい".to_string(),
+            ..Display::default()
+        });
+        assert_eq!(
+            encode_reply(1, &inconsistent, &mut out),
+            Err(EncodeError::InvalidValue("pieces"))
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn invalid_content_of_protocol_4_is_rejected() {
         let reconvert = |start: u16, end: u16, text: &str| {
             let mut body = vec![T_RECONVERT, 1, 0, 0, 0];
@@ -2240,6 +2735,34 @@ mod tests {
         };
         assert!(encode_request(1, &bad, &mut out).is_err());
         assert!(out.is_empty());
+    }
+
+    /// The fuzzers start from `fuzz/seeds`: every seed there must be a
+    /// message that decodes and encodes back to the same bytes, or the
+    /// fuzzer starts from noise.
+    #[test]
+    fn the_fuzz_seeds_are_valid_messages() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
+        for (dir, request) in [("decode_request", true), ("decode_reply", false)] {
+            let mut count = 0;
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                let body = std::fs::read(&path).unwrap();
+                let mut out = Vec::new();
+                if request {
+                    let (seq, message) =
+                        decode_request(&body).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    encode_request(seq, &message, &mut out).unwrap();
+                } else {
+                    let (seq, message) =
+                        decode_reply(&body).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    encode_reply(seq, &message, &mut out).unwrap();
+                }
+                assert_eq!(out[FRAME_HEADER_LEN..], body[..], "{}", path.display());
+                count += 1;
+            }
+            assert!(count > 10, "{dir}");
+        }
     }
 
     #[test]

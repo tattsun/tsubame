@@ -30,7 +30,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Composition, EngineState, NeuralState, NeuralStatus, Setting, Update, UpdateSource, Want,
+    Composition, Display, Edit, EngineState, NeuralState, NeuralStatus, PieceState, Setting,
+    Update, UpdateSource, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
@@ -132,6 +133,10 @@ fn main() {
         (
             "stopping_the_host_ends_the_inference_process",
             stopping_the_host_ends_the_inference_process,
+        ),
+        (
+            "a_live_composition_shows_what_the_model_read",
+            a_live_composition_shows_what_the_model_read,
         ),
     ];
     // Arguments that are not options select tests by substring, as with
@@ -1415,4 +1420,94 @@ fn stopping_the_host_ends_the_inference_process() {
         e,
         Event::NeuralStopped { .. }
     )));
+}
+
+/// Waits for a pushed display that satisfies `wanted`.
+fn pushed_display(client: &Client, wanted: impl Fn(&Display) -> bool) -> Display {
+    let mut found = None;
+    assert!(
+        wait_for(WAIT, || {
+            while let Some(display) = client.take_display() {
+                if wanted(&display) {
+                    found = Some(display);
+                }
+            }
+            found.is_some()
+        }),
+        "no such display was pushed"
+    );
+    found.unwrap()
+}
+
+fn a_live_composition_shows_what_the_model_read() {
+    let fixture = Fixture::new();
+    // Live conversion is a setting of the user's: a host with user data.
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    // A live frontend does not ask for late updates: the policy orders
+    // verifications.
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
+    client
+        .set_setting("live.policy", "steady,burst=off,pause=300,patience=5000")
+        .unwrap();
+    // What is committed below must not change what the dictionary says.
+    client.set_learning(false).unwrap();
+
+    // ねこ is the word at the caret: kana while typing. When the user
+    // pauses it converts, and it waits for the model, which reads ネコ.
+    let mut display = None;
+    for key in ["n", "e", "k", "o"] {
+        display = Some(client.edit(Edit::Insert(key.to_string())).unwrap());
+    }
+    let display = display.unwrap();
+    assert!(display.live);
+    assert_eq!(display.text(), "ねこ");
+    assert!(display.more);
+    let shown = pushed_display(&client, |display| display.text() == "ネコ");
+    assert_eq!(shown.pieces[0].state, PieceState::Verified);
+    // One verification per kana typed (ね, ねこ), or fewer if one waited
+    // while the other ran and was replaced.
+    // (The lane counts a delivery after making it.)
+    status_after(&client, 1);
+    std::thread::sleep(Duration::from_millis(200));
+    let verified = status(&client).verified;
+    // The answer was measured for the timing of the next composition.
+    assert!(client.live_status().unwrap().answers >= 1);
+    // A commit of what was shown: the model's reading, nothing to correct.
+    client.commit("ネコ").unwrap();
+
+    // In secure input the policy does not wait for the model and asks it
+    // nothing: the dictionary's draft shows after the pause.
+    client.configure(Setting::SecureInput(true)).unwrap();
+    for key in ["n", "e", "k", "o"] {
+        client.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(status(&client).verified, verified);
+
+    // Private mode is secure input for every connection: switched on from
+    // another one (the settings window), it holds for this one as well.
+    client.cancel().unwrap();
+    client.configure(Setting::SecureInput(false)).unwrap();
+    let settings = fixture.client();
+    settings.set_setting("private", "on").unwrap();
+    let before = status(&client);
+    for key in ["n", "e", "k", "o"] {
+        client.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    std::thread::sleep(Duration::from_millis(200));
+    let after = status(&client);
+    assert_eq!(
+        (after.verified, after.abandoned, after.timeouts),
+        (before.verified, before.abandoned, before.timeouts),
+        "the model was asked nothing"
+    );
+    settings.set_setting("private", "off").unwrap();
 }

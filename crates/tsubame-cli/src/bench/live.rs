@@ -29,10 +29,21 @@
 //! the reference's path through the lattice, so a sentence whose reference
 //! the lattice cannot write is left out of the time-based measures.
 //!
+//! Two typists ([`Typist`]): one types every reading right, the other
+//! mistypes now and then and fixes it, with Backspace at once or later by
+//! moving the caret back, and picks the right candidate for words it sees
+//! shown wrong. Displays the typist caused by moving the caret or choosing
+//! are not counted as rewrites; the time-based measures look only at the
+//! part of the reading that agrees with the reference.
+//!
+//! As in the engine host, the policy's time constants adapt to what was
+//! measured in the sentences typed before ([`Tuner`], when the policy has
+//! `adapt=on`).
+//!
 //! `docs/live-conversion.md` defines the measures precisely and says what
 //! this simulation cannot show.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,7 +51,7 @@ use super::Item;
 use super::accuracy::edit_distance;
 use super::simmodel::{Cost, SimScorer, VirtualTime};
 use super::stats::Rng;
-use tsubame_core::live::{Config, Live, Order, Piece, State};
+use tsubame_core::live::{Config, Decided, Live, Order, Piece, State, Tuner};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, RomajiTable, Session};
 use tsubame_neural::{Scorer, Status, Verified, Verifier, VerifyRequest};
@@ -91,7 +102,7 @@ impl Pace {
 
     /// The time after the last key at which a typist who does not wait
     /// would press Enter.
-    fn nominal(&self) -> Duration {
+    pub fn nominal(&self) -> Duration {
         match self {
             Pace::Even(interval) => *interval,
             Pace::Bursty => Duration::from_millis(100),
@@ -137,6 +148,272 @@ impl Speed {
     }
 }
 
+/// Who types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typist {
+    /// Types every reading right, key by key, and nothing else.
+    Exact,
+    /// Mistypes a vowel now and then: [`QUICK_TYPOS`] in 1,000 kana are
+    /// fixed at once with Backspace, [`LATE_TYPOS`] in 1,000 are noticed 3
+    /// to 8 kana later and fixed by moving the caret back to them. Looks at
+    /// the display after punctuation and before Enter and, where a word
+    /// before the caret is shown wrong, opens the candidates and picks the
+    /// reference's words up to it ([`CHOOSE`]).
+    Editing,
+}
+
+impl Typist {
+    pub fn parse(text: &str) -> Result<Typist, String> {
+        match text {
+            "exact" => Ok(Typist::Exact),
+            "editing" => Ok(Typist::Editing),
+            _ => Err(format!("`{text}` is not a typist: `exact` or `editing`")),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Typist::Exact => "exact typist",
+            Typist::Editing => "editing typist",
+        }
+    }
+}
+
+/// See [`Typist::Editing`].
+pub const QUICK_TYPOS: u64 = 40;
+/// See [`Typist::Editing`].
+pub const LATE_TYPOS: u64 = 15;
+/// Milliseconds from a typo to the Backspace that fixes it at once.
+const NOTICE: (u64, u64) = (250, 450);
+/// Milliseconds from the last key to the caret moving back to a typo.
+const NOTICE_LATE: (u64, u64) = (300, 600);
+/// Milliseconds between the keys that type a kana again.
+const RETYPE: (u64, u64) = (90, 130);
+/// How long the editing typist looks at the display after punctuation.
+const LOOK: Duration = Duration::from_millis(250);
+/// And after the last key, before Enter.
+const LOOK_AT_END: Duration = Duration::from_millis(400);
+/// How long choosing from the candidates takes the editing typist.
+pub const CHOOSE: Duration = Duration::from_millis(500);
+
+/// One thing the typist does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Act {
+    Key(char),
+    Back,
+    /// The caret to this character of the reading; past the end: the end.
+    Caret(usize),
+    /// The typist looks at the display and, if a word before the caret is
+    /// shown wrong, opens the candidates.
+    Look,
+    /// The typist picks these words from the start of the reading
+    /// (characters of the reading, text), and the candidates close.
+    Choose(Vec<(usize, String)>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Action {
+    pub at: Duration,
+    pub act: Act,
+}
+
+/// The reading being edited, as the engine host keeps it: kana before the
+/// caret, the keys being composed there, kana after the caret.
+#[derive(Debug, Clone)]
+pub(crate) struct Editor {
+    base: String,
+    composer: Composer,
+    after: String,
+}
+
+impl Editor {
+    pub fn new(table: &Arc<RomajiTable>) -> Editor {
+        Editor {
+            base: String::new(),
+            composer: Composer::with_table(Arc::clone(table)),
+            after: String::new(),
+        }
+    }
+
+    pub fn reading(&self) -> String {
+        format!("{}{}{}", self.base, self.composer.kana(), self.after)
+    }
+
+    pub fn pending(&self) -> &str {
+        self.composer.pending()
+    }
+
+    /// The caret in characters of the reading; `None` at the end.
+    pub fn caret(&self) -> Option<usize> {
+        (!self.after.is_empty())
+            .then(|| self.base.chars().count() + self.composer.kana().chars().count())
+    }
+
+    pub fn apply(&mut self, act: &Act) {
+        match act {
+            Act::Key(key) => self.composer.push(*key),
+            Act::Back => {
+                if !self.composer.backspace() {
+                    self.base.pop();
+                }
+            }
+            Act::Caret(to) => {
+                if !self.composer.is_empty() {
+                    self.base.push_str(&self.composer.reading());
+                    self.composer.clear();
+                }
+                let all = format!("{}{}", self.base, self.after);
+                let at = all.char_indices().nth(*to).map_or(all.len(), |(at, _)| at);
+                self.after = all[at..].to_string();
+                self.base = all[..at].to_string();
+            }
+            Act::Look | Act::Choose(_) => {}
+        }
+    }
+}
+
+/// A typo left in, to be fixed later.
+struct LateTypo {
+    /// The caret right after the wrong kana.
+    caret: usize,
+    /// The keys of the right kana.
+    keys: String,
+    /// Fixed once this many kana have been typed.
+    due: usize,
+}
+
+/// What the typist does to type `reading`, whose keys are `script` at
+/// `times`. Returns the actions and how many typos were fixed at once and
+/// later. Falls back to the keys alone if the edits would not end in the
+/// reading.
+pub(crate) fn actions(
+    table: &Arc<RomajiTable>,
+    script: &Script,
+    times: &[Duration],
+    typist: Typist,
+    seed: u64,
+    reading: &str,
+) -> (Vec<Action>, usize, usize) {
+    let exact: Vec<Action> = script
+        .keys
+        .iter()
+        .zip(times)
+        .map(|(key, at)| Action {
+            at: *at,
+            act: Act::Key(*key),
+        })
+        .collect();
+    if typist == Typist::Exact {
+        return (exact, 0, 0);
+    }
+    let mut rng = Rng::new(seed ^ 0x6564_6974);
+    let ms = |rng: &mut Rng, (low, high): (u64, u64)| {
+        Duration::from_millis(low + rng.below((high - low + 1) as usize) as u64)
+    };
+    // Each action with the time since the previous one.
+    let mut steps: Vec<(Duration, Act)> = Vec::new();
+    let fix_late = |steps: &mut Vec<(Duration, Act)>, rng: &mut Rng, typo: &LateTypo| {
+        steps.push((ms(rng, NOTICE_LATE), Act::Caret(typo.caret)));
+        steps.push((Duration::from_millis(150), Act::Back));
+        for key in typo.keys.chars() {
+            steps.push((ms(rng, RETYPE), Act::Key(key)));
+        }
+        steps.push((Duration::from_millis(200), Act::Caret(usize::MAX)));
+    };
+    let mut composer = Composer::with_table(Arc::clone(table));
+    let mut late: Option<LateTypo> = None;
+    let (mut quick_typos, mut late_typos, mut completed) = (0, 0, 0);
+    let mut previous = Duration::ZERO;
+    let mut owed = Duration::ZERO;
+    for (index, &key) in script.keys.iter().enumerate() {
+        let mut gap = times[index].saturating_sub(previous);
+        previous = times[index];
+        if !owed.is_zero() {
+            gap = gap.saturating_sub(owed).max(Duration::from_millis(100));
+            owed = Duration::ZERO;
+        }
+        if late
+            .as_ref()
+            .is_some_and(|typo| completed >= typo.due && composer.pending().is_empty())
+        {
+            let typo = late.take().expect("checked above");
+            fix_late(&mut steps, &mut rng, &typo);
+            gap = Duration::from_millis(150);
+        }
+        let kana_before = composer.kana().to_string();
+        let pending_before = composer.pending().to_string();
+        let mut wrong = None;
+        if script.completed[index].is_some() && "aiueo".contains(key) {
+            let roll = rng.below(1000) as u64;
+            let vowels = ['a', 'i', 'u', 'e', 'o'];
+            let other =
+                vowels[(vowels.iter().position(|v| *v == key).unwrap_or(0) + 1 + rng.below(4)) % 5];
+            if roll < QUICK_TYPOS + LATE_TYPOS {
+                let mut typo = composer.clone();
+                typo.push(other);
+                let mut right = composer.clone();
+                right.push(key);
+                let one_kana = typo.pending().is_empty()
+                    && typo
+                        .kana()
+                        .strip_prefix(kana_before.as_str())
+                        .is_some_and(|added| added.chars().count() == 1);
+                if one_kana && typo.kana() != right.kana() {
+                    wrong = Some((other, roll < QUICK_TYPOS));
+                }
+            }
+        }
+        composer.push(key);
+        if script.completed[index].is_some() {
+            completed += 1;
+        }
+        match wrong {
+            Some((other, true)) => {
+                quick_typos += 1;
+                steps.push((gap, Act::Key(other)));
+                steps.push((ms(&mut rng, NOTICE), Act::Back));
+                for key in pending_before.chars().chain([key]) {
+                    steps.push((ms(&mut rng, RETYPE), Act::Key(key)));
+                }
+            }
+            Some((other, false)) if late.is_none() => {
+                late_typos += 1;
+                steps.push((gap, Act::Key(other)));
+                late = Some(LateTypo {
+                    caret: kana_before.chars().count() + 1,
+                    keys: format!("{pending_before}{key}"),
+                    due: completed + 3 + rng.below(6),
+                });
+            }
+            _ => steps.push((gap, Act::Key(key))),
+        }
+        if let Some('、' | '。' | '！' | '？' | '!' | '?') = script.completed[index] {
+            steps.push((LOOK, Act::Look));
+            owed = LOOK;
+        }
+    }
+    if let Some(typo) = late {
+        fix_late(&mut steps, &mut rng, &typo);
+    }
+    steps.push((LOOK_AT_END, Act::Look));
+    let mut at = Duration::ZERO;
+    let edited: Vec<Action> = steps
+        .into_iter()
+        .map(|(gap, act)| {
+            at += gap;
+            Action { at, act }
+        })
+        .collect();
+    let mut editor = Editor::new(table);
+    for action in &edited {
+        editor.apply(&action.act);
+    }
+    if editor.reading() != reading || !editor.pending().is_empty() {
+        return (exact, 0, 0);
+    }
+    (edited, quick_typos, late_typos)
+}
+
 /// One simulated condition.
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -144,6 +421,7 @@ pub struct Scenario {
     pub config: Config,
     pub pace: Pace,
     pub speed: Speed,
+    pub typist: Typist,
 }
 
 /// The model of a simulation: a verifier over a remembered, virtually timed
@@ -201,27 +479,22 @@ impl<S: Scorer> Model<S> {
 
 /// The keys of one sentence and what the composer holds after each.
 #[derive(Debug, Clone)]
-struct Script {
-    keys: Vec<char>,
-    /// Whether the key changed the kana (as opposed to only the pending
-    /// romaji).
-    changes: Vec<bool>,
+pub(crate) struct Script {
+    pub keys: Vec<char>,
     /// The last kana after the key, if the key completed one.
     completed: Vec<Option<char>>,
 }
 
 impl Script {
-    fn new(table: &Arc<RomajiTable>, reading: &str) -> Script {
+    pub fn new(table: &Arc<RomajiTable>, reading: &str) -> Script {
         let keys: Vec<char> = kana_to_romaji(table, reading).chars().collect();
         let mut composer = Composer::with_table(Arc::clone(table));
-        let mut changes = Vec::with_capacity(keys.len());
         let mut completed = Vec::with_capacity(keys.len());
         let mut previous = String::new();
         for &key in &keys {
             composer.push(key);
             let kana = composer.kana();
             let changed = kana != previous;
-            changes.push(changed);
             completed.push(if changed && composer.pending().is_empty() {
                 kana.chars().last()
             } else {
@@ -229,15 +502,19 @@ impl Script {
             });
             previous = kana.to_string();
         }
-        Script {
-            keys,
-            changes,
-            completed,
-        }
+        Script { keys, completed }
+    }
+
+    /// The keys with their `times`.
+    pub fn keys_and_times<'a>(
+        &'a self,
+        times: &'a [Duration],
+    ) -> impl Iterator<Item = (char, Duration)> + 'a {
+        self.keys.iter().copied().zip(times.iter().copied())
     }
 
     /// When each key is pressed.
-    fn times(&self, pace: Pace, seed: u64) -> Vec<Duration> {
+    pub fn times(&self, pace: Pace, seed: u64) -> Vec<Duration> {
         let mut rng = Rng::new(seed);
         let mut at = Duration::ZERO;
         let mut times = Vec::with_capacity(self.keys.len());
@@ -265,15 +542,50 @@ impl Script {
     }
 }
 
+/// What caused a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// A key that changed the reading or the keys being composed
+    /// (Backspace included).
+    Key,
+    /// A result or a timer.
+    Between,
+    /// The typist moved the caret or chose from the candidates: not counted
+    /// as a rewrite.
+    User,
+}
+
 /// One display, and when it appeared.
 #[derive(Debug, Clone)]
-struct Frame {
-    at: Duration,
-    /// Kana typed so far.
-    n: usize,
-    pieces: Vec<Piece>,
-    /// Caused by a key, as opposed to a result or a timer.
-    key: bool,
+pub(crate) struct Frame {
+    pub at: Duration,
+    /// The reading (kana) at that moment.
+    pub reading: String,
+    /// Its length in characters.
+    pub n: usize,
+    pub pieces: Vec<Piece>,
+    /// The caret, in characters of the reading; `None` at the end.
+    pub caret: Option<usize>,
+    pub cause: Cause,
+}
+
+impl Frame {
+    pub fn new(
+        at: Duration,
+        reading: String,
+        pieces: Vec<Piece>,
+        caret: Option<usize>,
+        cause: Cause,
+    ) -> Frame {
+        Frame {
+            at,
+            n: reading.chars().count(),
+            reading,
+            pieces,
+            caret,
+            cause,
+        }
+    }
 }
 
 fn shown_text(pieces: &[Piece]) -> String {
@@ -360,83 +672,211 @@ impl<S: Scorer> Lane<'_, S> {
 
 /// The composition at the moment a typist who does not wait presses Enter.
 #[derive(Debug, Clone, Default)]
-struct AtEnter {
+pub(crate) struct AtEnter {
     /// What is displayed.
-    displayed: String,
+    pub displayed: String,
     /// What [`Live::flush`] would display: the words still in kana
     /// converted as planned.
-    planned: String,
+    pub planned: String,
 }
 
-/// Types one sentence under `scenario` and returns every display, and the
-/// composition at `enter_at`.
+/// What typing one sentence produced.
+struct Typed {
+    frames: Vec<Frame>,
+    at_enter: AtEnter,
+    /// When Enter follows: a moment after the typist's last action.
+    enter_at: Duration,
+    lane: LaneStats,
+    /// Times the typist chose from the candidates, and words chosen.
+    choices: usize,
+    words_chosen: usize,
+    /// Displays in which what the typist chose was not shown as chosen.
+    overwritten: usize,
+}
+
+/// What the editing typist chooses on looking at `pieces`: the reference's
+/// words from the start of the reading through the last word before the
+/// caret that is shown wrong. `None` if no complete word before the caret is
+/// wrong, or the reading does not agree with the reference there.
+pub(crate) fn choice(
+    pieces: &[Piece],
+    reading: &str,
+    caret: Option<usize>,
+    reference: &Reference,
+    item_reading: &str,
+) -> Option<Vec<(usize, String)>> {
+    let agree = agreeing(reading, item_reading);
+    let limit = caret.unwrap_or(usize::MAX).min(agree);
+    let shown: Vec<Piece> = pieces
+        .iter()
+        .filter(|piece| piece.end <= limit)
+        .cloned()
+        .collect();
+    let classes = classify(&shown, reference);
+    // The end of the last wrong word that is typed to its end.
+    let end = classes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, class)| **class == Class::Wrong)
+        .filter_map(|(at, _)| {
+            reference
+                .bounds
+                .iter()
+                .map(|(end, _)| *end)
+                .find(|end| *end > at)
+        })
+        .find(|end| *end <= limit)?;
+    Some(
+        reference
+            .bounds
+            .windows(2)
+            .take_while(|pair| pair[1].0 <= end)
+            .map(|pair| {
+                (
+                    pair[1].0 - pair[0].0,
+                    reference.text[pair[0].1..pair[1].1].to_string(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Characters at the start of `reading` that agree with `item_reading`.
+pub(crate) fn agreeing(reading: &str, item_reading: &str) -> usize {
+    reading
+        .chars()
+        .zip(item_reading.chars())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+/// Whether `pieces` show what the typist chose (`decided`: the reading it
+/// covers, and the text chosen). A display of a reading that no longer
+/// starts with it, or with the caret inside it, is not judged.
+pub(crate) fn shows_choice(
+    pieces: &[Piece],
+    reading: &str,
+    caret: Option<usize>,
+    decided: &(String, String),
+) -> bool {
+    let chars = decided.0.chars().count();
+    if !reading.starts_with(&decided.0) || caret.is_some_and(|caret| caret < chars) {
+        return true;
+    }
+    let text: String = pieces
+        .iter()
+        .filter(|piece| piece.end <= chars)
+        .map(|piece| piece.text.as_str())
+        .collect();
+    pieces.iter().any(|piece| piece.end == chars) && text == decided.1
+}
+
+/// Orders that went to the lane and have not been answered, as the engine
+/// host keeps them for the [`Tuner`]: an answer's time is measured from its
+/// order.
+#[derive(Debug, Default)]
+struct Ordered(VecDeque<(u64, Duration)>);
+
+impl Ordered {
+    fn answered(&mut self, revision: u64, now: Duration) -> Option<Duration> {
+        let took = self
+            .0
+            .iter()
+            .find(|(ordered, _)| *ordered == revision)
+            .map(|(_, at)| now.saturating_sub(*at));
+        self.0.retain(|(ordered, _)| *ordered > revision);
+        took
+    }
+}
+
+/// Types one sentence with `actions` under `config` and returns every
+/// display. `nominal` is how long after the last action Enter follows;
+/// `reference` is what the editing typist means to write.
 #[allow(clippy::too_many_arguments)]
 fn type_sentence<S: Scorer>(
     dict: &Arc<Dictionary>,
     table: &Arc<RomajiTable>,
     item: &Item,
-    script: &Script,
-    times: &[Duration],
-    enter_at: Duration,
-    scenario: &Scenario,
+    mut actions: Vec<Action>,
+    nominal: Duration,
+    config: Config,
+    speed: Speed,
+    reference: Option<&Reference>,
     model: Option<&mut Model<S>>,
-) -> (Vec<Frame>, AtEnter, LaneStats) {
+    tuner: &mut Tuner,
+) -> Typed {
     let mut session = Session::new(Arc::clone(dict));
-    let mut live = Live::new(scenario.config.clone(), model.is_some());
-    let mut composer = Composer::with_table(Arc::clone(table));
+    let interrupt = config.interrupt;
+    let mut live = Live::new(config, model.is_some());
+    let mut editor = Editor::new(table);
     let mut lane = model.map(|model| {
         model.verifier.reset();
         model.verifier.scorer_mut().forget_prompt();
-        let cost = match scenario.speed {
+        let cost = match speed {
             Speed::Times(factor) => model.reference.scaled(factor),
             Speed::NoModel => Cost::FREE,
         };
+        // When the reading changes: what interrupts a request.
+        let mut dry = Editor::new(table);
+        let mut change_times = Vec::new();
+        for action in &actions {
+            let before = dry.reading();
+            dry.apply(&action.act);
+            if dry.reading() != before {
+                change_times.push(action.at);
+            }
+        }
         Lane {
             model,
             cost,
-            interrupt: scenario.config.interrupt,
-            change_times: times
-                .iter()
-                .zip(&script.changes)
-                .filter(|(_, changed)| **changed)
-                .map(|(at, _)| *at)
-                .collect(),
+            interrupt,
+            change_times,
             running: None,
             queued: None,
             stats: LaneStats::default(),
         }
     });
 
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut kana = String::new();
+    let mut typed = Typed {
+        frames: Vec::new(),
+        at_enter: AtEnter::default(),
+        enter_at: actions.last().map_or(Duration::ZERO, |action| action.at) + nominal,
+        lane: LaneStats::default(),
+        choices: 0,
+        words_chosen: 0,
+        overwritten: 0,
+    };
     let mut revision = 0u64;
     let mut changed_at = Duration::ZERO;
     let mut wake: Option<Duration> = None;
-    let mut next_key = 0;
-    let last_key = times.last().copied().unwrap_or_default();
-    // Long enough for any model speed that is still worth simulating.
-    let give_up = last_key + Duration::from_secs(120);
+    let mut next = 0;
     let mut at_enter: Option<AtEnter> = None;
+    let mut ordered = Ordered::default();
+    let mut last_key: Option<Duration> = None;
+    let mut decided: Option<(String, String)> = None;
     let look = |live: &Live| AtEnter {
         displayed: live.text(),
         planned: live.planned_text(),
     };
 
     loop {
-        let key_at = times.get(next_key).copied();
+        let action_at = actions.get(next).map(|action| action.at);
         let result_at = lane
             .as_ref()
             .and_then(|lane| lane.running.as_ref().map(|(at, _)| *at));
-        let earliest = [result_at, wake, key_at].into_iter().flatten().min();
-        if at_enter.is_none() && earliest.is_none_or(|now| now > enter_at) {
+        let earliest = [result_at, wake, action_at].into_iter().flatten().min();
+        if at_enter.is_none() && earliest.is_none_or(|now| now > typed.enter_at) {
             at_enter = Some(look(&live));
         }
         let Some(now) = earliest else { break };
-        if now > give_up {
+        // Long enough for any model speed that is still worth simulating.
+        if now > typed.enter_at + Duration::from_secs(120) {
             break;
         }
 
-        if result_at == Some(now) {
+        let mut orders: Vec<Order> = Vec::new();
+        let cause = if result_at == Some(now) {
             let lane = lane.as_mut().expect("a result needs a lane");
             let (_, verified) = lane.running.take().expect("checked above");
             lane.stats.completed += 1;
@@ -447,70 +887,148 @@ fn type_sentence<S: Scorer>(
             } else {
                 lane.stats.stale += 1;
             }
+            if let Some(took) = ordered.answered(verified.revision, now) {
+                tuner.answered(took);
+            }
             verified.admit_into(&mut session);
-            if let Some(verification) = verified.verification() {
+            let shown = verified.verification().map(|verification| {
                 let step = live.verified(now, &mut session, &verification);
                 wake = step.wake;
-                frames.push(Frame {
-                    at: now,
-                    n: kana.chars().count(),
-                    pieces: live.pieces(),
-                    key: false,
-                });
-                if let Some(order) = step.verify {
-                    lane.submit(now, order, &item.context, &kana);
-                }
-            }
+                orders.extend(step.verify);
+            });
             if lane.running.is_none()
                 && let Some(request) = lane.queued.take()
             {
                 lane.start(now, request);
             }
+            if shown.is_none() {
+                continue;
+            }
+            Cause::Between
         } else if wake == Some(now) {
             let step = live.tick(now, &mut session);
             wake = step.wake.filter(|at| *at > now);
-            frames.push(Frame {
-                at: now,
-                n: kana.chars().count(),
-                pieces: live.pieces(),
-                key: false,
-            });
+            orders.extend(step.verify);
+            Cause::Between
         } else {
-            composer.push(script.keys[next_key]);
-            next_key += 1;
-            if composer.kana() != kana {
-                kana = composer.kana().to_string();
+            let act = actions[next].act.clone();
+            next += 1;
+            let before = editor.reading();
+            let pending_before = editor.pending().to_string();
+            editor.apply(&act);
+            let reading = editor.reading();
+            let changed = reading != before;
+            if changed {
                 revision += 1;
                 changed_at = now;
-                session.set_reading(&kana);
+                session.set_reading(&reading);
                 if let Some(lane) = lane.as_mut() {
                     lane.stats.changes += 1;
                 }
             }
-            let step = live.typed(now, &mut session, revision, composer.pending());
+            let step = match &act {
+                Act::Key(_) | Act::Back => {
+                    if let Some(last) = last_key {
+                        tuner.key_gap(now.saturating_sub(last));
+                    }
+                    last_key = Some(now);
+                    live.set_caret(editor.caret());
+                    live.typed(now, &mut session, revision, editor.pending())
+                }
+                Act::Caret(_) if changed || editor.pending() != pending_before => {
+                    live.set_caret(editor.caret());
+                    live.typed(now, &mut session, revision, editor.pending())
+                }
+                Act::Caret(_) => live.moved(now, &mut session, editor.caret()),
+                Act::Look => {
+                    let Some(words) = reference.and_then(|reference| {
+                        choice(
+                            &live.pieces(),
+                            &reading,
+                            editor.caret(),
+                            reference,
+                            &item.reading,
+                        )
+                    }) else {
+                        continue;
+                    };
+                    // Choosing takes time: what follows comes later.
+                    for later in &mut actions[next..] {
+                        later.at += CHOOSE;
+                    }
+                    typed.enter_at += CHOOSE;
+                    if let Some(lane) = lane.as_mut() {
+                        for at in lane.change_times.iter_mut().filter(|at| **at > now) {
+                            *at += CHOOSE;
+                        }
+                    }
+                    actions.insert(
+                        next,
+                        Action {
+                            at: now + CHOOSE,
+                            act: Act::Choose(words),
+                        },
+                    );
+                    live.set_selecting(now, &mut session, true)
+                }
+                Act::Choose(words) => {
+                    let phrases: Vec<Decided<'_>> = words
+                        .iter()
+                        .map(|(chars, text)| Decided {
+                            chars: *chars,
+                            text,
+                        })
+                        .collect();
+                    let step = live.decide(now, &mut session, &phrases);
+                    orders.extend(step.verify);
+                    typed.choices += 1;
+                    typed.words_chosen += words.len();
+                    let chars: usize = words.iter().map(|(chars, _)| chars).sum();
+                    decided = Some((
+                        reading.chars().take(chars).collect(),
+                        words.iter().map(|(_, text)| text.as_str()).collect(),
+                    ));
+                    live.set_selecting(now, &mut session, false)
+                }
+            };
             wake = step.wake;
-            frames.push(Frame {
-                at: now,
-                n: kana.chars().count(),
-                pieces: live.pieces(),
-                key: true,
-            });
-            if let (Some(order), Some(lane)) = (step.verify, lane.as_mut()) {
-                lane.submit(now, order, &item.context, &kana);
+            orders.extend(step.verify);
+            match act {
+                Act::Key(_) | Act::Back => Cause::Key,
+                _ => Cause::User,
+            }
+        };
+        let reading = editor.reading();
+        let pieces = live.pieces();
+        if let Some(decided) = &decided
+            && !shows_choice(&pieces, &reading, editor.caret(), decided)
+        {
+            typed.overwritten += 1;
+        }
+        typed.frames.push(Frame::new(
+            now,
+            reading.clone(),
+            pieces,
+            editor.caret(),
+            cause,
+        ));
+        if let Some(lane) = lane.as_mut() {
+            // The lane takes the newest order; one event rarely makes two.
+            if let Some(order) = orders.pop() {
+                ordered.0.push_back((order.revision, now));
+                lane.submit(now, order, &item.context, &reading);
             }
         }
     }
-    (
-        frames,
-        at_enter.unwrap_or_else(|| look(&live)),
-        lane.map(|lane| lane.stats).unwrap_or_default(),
-    )
+    typed.at_enter = at_enter.unwrap_or_else(|| look(&live));
+    typed.lane = lane.map(|lane| lane.stats).unwrap_or_default();
+    typed
 }
 
 /// The reference text laid along the reading: where its words begin, in
 /// characters of the reading and bytes of the text.
 #[derive(Debug, Clone)]
-struct Reference {
+pub(crate) struct Reference {
     text: String,
     bounds: Vec<(usize, usize)>,
     /// Per character of the reading: the reference writes it as something
@@ -521,7 +1039,7 @@ struct Reference {
 impl Reference {
     /// The first of `expected` (after `prefer`, if it is one of them) that
     /// the lattice can write.
-    fn find(
+    pub fn find(
         session: &mut Session,
         reading: &str,
         expected: &[String],
@@ -570,7 +1088,7 @@ impl Reference {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     /// Displayed as the reference writes it.
     Right,
     /// Still kana, where the reference writes something else.
@@ -580,7 +1098,7 @@ enum Class {
 }
 
 /// Judges every typed character of a display against the reference.
-fn classify(pieces: &[Piece], reference: &Reference) -> Vec<Class> {
+pub(crate) fn classify(pieces: &[Piece], reference: &Reference) -> Vec<Class> {
     let mut classes = Vec::new();
     let mut index = 0;
     while index < pieces.len() {
@@ -672,6 +1190,20 @@ pub struct Totals {
     pub has_offline: bool,
     lane: LaneStats,
     pub typing_time: Duration,
+    /// The editing typist: typos fixed at once and later, times it chose
+    /// from the candidates and words chosen, sentences typed without edits
+    /// because they would not have ended in the reading.
+    pub quick_typos: usize,
+    pub late_typos: usize,
+    pub choices: usize,
+    pub words_chosen: usize,
+    pub unedited: usize,
+    /// Displays that did not show what the typist chose. The policy
+    /// promises none.
+    pub overwritten: usize,
+    /// What the policy's time constants were adapted to by the end, and
+    /// from how many answers and key gaps.
+    pub adapted: Option<(Config, usize, usize)>,
 }
 
 impl Totals {
@@ -692,7 +1224,7 @@ impl Totals {
 }
 
 /// Measures the displays of one sentence.
-fn measure(
+pub(crate) fn measure(
     frames: &[Frame],
     reference: Option<&Reference>,
     item: &Item,
@@ -705,45 +1237,138 @@ fn measure(
     let Some(last) = frames.last() else { return };
     totals.kana += last.n;
 
-    // Rewrites and conversions, from one display to the next.
+    // Rewrites and conversions, from one display to the next: before the
+    // part of the reading that changed, and after it.
     for pair in frames.windows(2) {
         let (old, new) = (&pair[0], &pair[1]);
-        let surviving = old.n.min(new.n);
-        let old_pieces: Vec<&Piece> = old.pieces.iter().filter(|p| p.end <= surviving).collect();
-        let old_text: String = old_pieces.iter().map(|p| p.text.as_str()).collect();
-        let new_text = shown_text(&new.pieces);
-        let kept = old_text
-            .chars()
-            .zip(new_text.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let reach = old_text.chars().count() - kept;
-        if reach == 0 {
+        if new.cause == Cause::User {
             continue;
         }
-        // The displayed words from the first changed character on.
-        let mut seen = 0;
-        let touched: Vec<&&Piece> = old_pieces
+        let (same_start, same_end) = unchanged(&old.reading, &new.reading);
+        // Editing inside the reading, the words of the new display that
+        // hold the change or the caret are the word being edited: words
+        // that became part of it are the edit's doing (and a word holding
+        // the caret is shown in kana).
+        let inside = same_end > 0 || new.caret.is_some();
+        let edit_end = new.n - same_end;
+        let edited: Vec<(usize, usize)> = new
+            .pieces
             .iter()
             .filter(|piece| {
-                seen += piece.text.chars().count();
-                seen > kept
+                let holds_change = if same_start < edit_end {
+                    piece.start < edit_end && same_start < piece.end
+                } else {
+                    piece.start < same_start && same_start < piece.end
+                };
+                let holds_caret = new
+                    .caret
+                    .is_some_and(|caret| piece.start < caret && caret < piece.end);
+                inside && (holds_change || holds_caret)
             })
+            .map(|piece| (piece.start, piece.end))
             .collect();
-        if touched.iter().all(|piece| is_kana(piece)) {
-            totals.conversions += 1;
-            totals.conversion_reach.push(reach as u64);
-            continue;
+        let shift = new.n as isize - old.n as isize;
+        let absorbed = |piece: &Piece, shift: isize| {
+            let start = piece.start as isize + shift;
+            let end = piece.end as isize + shift;
+            edited
+                .iter()
+                .any(|(from, to)| start < *to as isize && (*from as isize) < end)
+        };
+        let new_text = shown_text(&new.pieces);
+        let new_chars: Vec<char> = new_text.chars().collect();
+        let mut rewrite: Option<(usize, String, String, Vec<&Piece>, isize)> = None;
+        for front in [true, false] {
+            let pieces: Vec<&Piece> = if front {
+                old.pieces
+                    .iter()
+                    .filter(|p| p.end <= same_start && !absorbed(p, 0))
+                    .collect()
+            } else {
+                old.pieces
+                    .iter()
+                    .filter(|p| p.start >= old.n - same_end && !absorbed(p, shift))
+                    .collect()
+            };
+            let old_text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+            let old_chars: Vec<char> = old_text.chars().collect();
+            let kept = if front {
+                old_chars
+                    .iter()
+                    .zip(&new_chars)
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            } else {
+                old_chars
+                    .iter()
+                    .rev()
+                    .zip(new_chars.iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            };
+            let reach = old_chars.len() - kept;
+            if reach == 0 {
+                continue;
+            }
+            // The displayed words with a changed character.
+            let mut seen = 0;
+            let touched: Vec<&Piece> = if front {
+                pieces
+                    .iter()
+                    .filter(|piece| {
+                        seen += piece.text.chars().count();
+                        seen > kept
+                    })
+                    .copied()
+                    .collect()
+            } else {
+                pieces
+                    .iter()
+                    .rev()
+                    .filter(|piece| {
+                        seen += piece.text.chars().count();
+                        seen > kept
+                    })
+                    .copied()
+                    .collect()
+            };
+            if touched.iter().all(|piece| is_kana(piece)) {
+                totals.conversions += 1;
+                totals.conversion_reach.push(reach as u64);
+                continue;
+            }
+            let (replaced, replacement): (String, String) = if front {
+                (
+                    old_chars[kept..].iter().collect(),
+                    new_chars.iter().skip(kept).take(reach).collect(),
+                )
+            } else {
+                (
+                    old_chars[..reach].iter().collect(),
+                    new_chars[..new_chars.len().saturating_sub(kept)]
+                        .iter()
+                        .rev()
+                        .take(reach)
+                        .rev()
+                        .collect(),
+                )
+            };
+            if rewrite.is_none() {
+                // Where the old words are in the new reading.
+                let shift = if front { 0 } else { shift };
+                rewrite = Some((reach, replaced, replacement, touched, shift));
+            }
         }
-        if new.key {
+        let Some((reach, replaced, replacement, touched, shift)) = rewrite else {
+            continue;
+        };
+        if new.cause == Cause::Key {
             totals.rewrites_on_key += 1;
         } else {
             totals.rewrites_between += 1;
         }
         totals.rewrite_reach.push(reach as u64);
         totals.far_rewrites += usize::from(reach as u64 >= FAR);
-        let replaced: String = old_text.chars().skip(kept).collect();
-        let replacement: String = new_text.chars().skip(kept).take(reach).collect();
         totals.rewrite_edits += edit_distance(&replaced, &replacement) as u64;
         // Did any of it go back to being unconverted? (A word the
         // dictionary writes in kana is a conversion like any other.)
@@ -754,7 +1379,15 @@ fn measure(
             .collect();
         totals.reverted += touched
             .iter()
-            .filter(|piece| !is_kana(piece) && now_kana[piece.start..piece.end].iter().all(|k| *k))
+            .filter(|piece| {
+                let start = piece.start as isize + shift;
+                let end = piece.end as isize + shift;
+                !is_kana(piece)
+                    && start >= 0
+                    && now_kana
+                        .get(start as usize..end as usize)
+                        .is_some_and(|chars| chars.iter().all(|k| *k))
+            })
             .count();
     }
 
@@ -778,17 +1411,29 @@ fn measure(
     let final_classes = classify(&last.pieces, reference);
     // Per character: when it was typed, when it was first displayed
     // converted, and since when it has been right without interruption.
+    // Characters typed again (after a deletion) start over.
     let mut typed: Vec<Duration> = Vec::new();
     let mut shown_since: Vec<Option<Duration>> = Vec::new();
     let mut right_since: Vec<Option<Duration>> = Vec::new();
+    let mut previous = "";
     for (index, frame) in frames.iter().enumerate() {
-        let classes = classify(&frame.pieces, reference);
-        typed.truncate(frame.n);
-        shown_since.truncate(frame.n);
-        right_since.truncate(frame.n);
-        typed.resize(frame.n, frame.at);
-        shown_since.resize(frame.n, None);
-        right_since.resize(frame.n, None);
+        // Only the part of the reading that agrees with the reference is
+        // judged.
+        let agree = agreeing(&frame.reading, &item.reading);
+        let judged: Vec<Piece> = frame
+            .pieces
+            .iter()
+            .filter(|piece| piece.end <= agree)
+            .cloned()
+            .collect();
+        let classes = classify(&judged, reference);
+        let (same_start, same_end) = unchanged(previous, &frame.reading);
+        let old_n = previous.chars().count();
+        let fresh = frame.n - same_start - same_end;
+        splice(&mut typed, same_start, old_n - same_end, fresh, frame.at);
+        splice(&mut shown_since, same_start, old_n - same_end, fresh, None);
+        splice(&mut right_since, same_start, old_n - same_end, fresh, None);
+        previous = &frame.reading;
         for (at, class) in classes.iter().enumerate() {
             if *class != Class::Waiting && shown_since[at].is_none() {
                 shown_since[at] = Some(frame.at);
@@ -822,6 +1467,9 @@ fn measure(
             }
         }
     }
+    if agreeing(&last.reading, &item.reading) < last.n {
+        return;
+    }
     for at in 0..last.n.min(reference.needs_converting.len()) {
         if !reference.needs_converting[at] {
             continue;
@@ -841,6 +1489,28 @@ fn measure(
     }
 }
 
+/// How many characters at the start and at the end of `old` are still
+/// there in `new`, not overlapping.
+fn unchanged(old: &str, new: &str) -> (usize, usize) {
+    let old: Vec<char> = old.chars().collect();
+    let new: Vec<char> = new.chars().collect();
+    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - start;
+    let end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start, end)
+}
+
+/// Replaces `values[from..to]` with `fresh` copies of `value`.
+fn splice<T: Clone>(values: &mut Vec<T>, from: usize, to: usize, fresh: usize, value: T) {
+    values.splice(from..to, std::iter::repeat_n(value, fresh));
+}
+
 /// Runs one scenario over `items`.
 pub fn run_scenario<S: Scorer>(
     dict: &Arc<Dictionary>,
@@ -852,12 +1522,26 @@ pub fn run_scenario<S: Scorer>(
     let mut totals = Totals::default();
     let mut scratch = Session::new(Arc::clone(dict));
     let with_model = scenario.speed != Speed::NoModel;
+    // As in the engine host: what was measured in the sentences before
+    // adapts the policy for the next one.
+    let mut tuner = Tuner::new();
     for (index, item) in items.iter().enumerate() {
         let script = Script::new(table, &item.reading);
         if script.keys.is_empty() {
             continue;
         }
-        let times = script.times(scenario.pace, 0x7473_7562 ^ index as u64);
+        let seed = 0x7473_7562 ^ index as u64;
+        let times = script.times(scenario.pace, seed);
+        let (actions, quick, late) =
+            actions(table, &script, &times, scenario.typist, seed, &item.reading);
+        totals.quick_typos += quick;
+        totals.late_typos += late;
+        let edited = actions.len() > script.keys.len();
+        totals.unedited += usize::from(scenario.typist == Typist::Editing && !edited);
+        totals.keys += actions
+            .iter()
+            .filter(|action| matches!(action.act, Act::Key(_) | Act::Back))
+            .count();
         let model = model.as_deref_mut().filter(|_| with_model);
         let offline = match model {
             Some(ref model_ref) if model_ref.offline.contains_key(&index) => {
@@ -870,26 +1554,45 @@ pub fn run_scenario<S: Scorer>(
             (None, Some(model)) => (Some(model.offline(index, item)), Some(model)),
             (None, None) => (None, None),
         };
-        let enter_at = times.last().copied().unwrap_or_default() + scenario.pace.nominal();
-        let (frames, at_enter, lane) = type_sentence(
-            dict, table, item, &script, &times, enter_at, scenario, model,
+        let intended = match scenario.typist {
+            Typist::Exact => None,
+            Typist::Editing => Reference::find(&mut scratch, &item.reading, &item.expected, ""),
+        };
+        let typed = type_sentence(
+            dict,
+            table,
+            item,
+            actions,
+            scenario.pace.nominal(),
+            tuner.tuned(&scenario.config),
+            scenario.speed,
+            intended.as_ref(),
+            model,
+            &mut tuner,
         );
-        totals.keys += script.keys.len();
-        totals.add_lane(&lane);
-        let settled = frames
+        totals.add_lane(&typed.lane);
+        totals.choices += typed.choices;
+        totals.words_chosen += typed.words_chosen;
+        totals.overwritten += typed.overwritten;
+        let settled = typed
+            .frames
             .last()
             .map(|frame| shown_text(&frame.pieces))
             .unwrap_or_default();
         let reference = Reference::find(&mut scratch, &item.reading, &item.expected, &settled);
         measure(
-            &frames,
+            &typed.frames,
             reference.as_ref(),
             item,
-            enter_at,
-            &at_enter,
+            typed.enter_at,
+            &typed.at_enter,
             offline.as_deref(),
             &mut totals,
         );
+    }
+    if scenario.config.adapt {
+        let tuning = tuner.tuning();
+        totals.adapted = Some((tuner.tuned(&scenario.config), tuning.answers, tuning.gaps));
     }
     totals
 }
@@ -1082,17 +1785,39 @@ pub fn trace<S: Scorer>(
     model: Option<&mut Model<S>>,
 ) {
     let script = Script::new(table, &item.reading);
-    let times = script.times(scenario.pace, 0x7473_7562 ^ index as u64);
+    let seed = 0x7473_7562 ^ index as u64;
+    let times = script.times(scenario.pace, seed);
+    let (actions, _, _) = actions(table, &script, &times, scenario.typist, seed, &item.reading);
     let model = model.filter(|_| scenario.speed != Speed::NoModel);
-    let enter_at = times.last().copied().unwrap_or_default() + scenario.pace.nominal();
-    let (frames, _, _) = type_sentence(
-        dict, table, item, &script, &times, enter_at, scenario, model,
+    let intended = match scenario.typist {
+        Typist::Exact => None,
+        Typist::Editing => Reference::find(
+            &mut Session::new(Arc::clone(dict)),
+            &item.reading,
+            &item.expected,
+            "",
+        ),
+    };
+    // A sentence on its own: the policy as configured, nothing adapted.
+    let typed = type_sentence(
+        dict,
+        table,
+        item,
+        actions,
+        scenario.pace.nominal(),
+        scenario.config.clone(),
+        scenario.speed,
+        intended.as_ref(),
+        model,
+        &mut Tuner::new(),
     );
+    let frames = typed.frames;
     println!(
-        "  {} | {} | {}",
+        "  {} | {} | {} | {}",
         scenario.label,
         scenario.pace.label(),
-        scenario.speed.label()
+        scenario.speed.label(),
+        scenario.typist.label()
     );
     let mut previous = String::new();
     for frame in &frames {
@@ -1115,11 +1840,12 @@ pub fn trace<S: Scorer>(
         if line == previous {
             continue;
         }
-        println!(
-            "  {:>7} ms {} {line}",
-            frame.at.as_millis(),
-            if frame.key { "key " } else { "    " }
-        );
+        let cause = match frame.cause {
+            Cause::Key => "key ",
+            Cause::User => "edit",
+            Cause::Between => "    ",
+        };
+        println!("  {:>7} ms {cause} {line}", frame.at.as_millis());
         previous = line;
     }
 }
@@ -1131,19 +1857,21 @@ pub struct Plan {
     pub policies: Vec<(String, Config)>,
     pub paces: Vec<Pace>,
     pub speeds: Vec<Speed>,
+    pub typists: Vec<Typist>,
     /// Sentences (by position) whose displays are printed one by one.
     pub trace: Vec<usize>,
 }
 
-/// Runs `plan` and prints one table per pace and model speed. Returns how
-/// often converted text went back to kana, which the policy promises never
+/// Runs `plan` and prints one table per pace, model speed and typist.
+/// Returns how often converted text went back to kana, and how often what
+/// the typist chose was shown otherwise: the policy promises neither
 /// happens.
 pub fn study<S: Scorer>(
     dict: &Arc<Dictionary>,
     items: &[Item],
     mut model: Option<&mut Model<S>>,
     plan: &Plan,
-) -> usize {
+) -> (usize, usize) {
     let table = Arc::new(RomajiTable::default_table());
     let mut reverted = 0;
     let mut last = None;
@@ -1154,24 +1882,39 @@ pub fn study<S: Scorer>(
         .max()
         .unwrap_or(0)
         .max(6);
+    let mut overwritten = 0;
     for pace in &plan.paces {
         for speed in &plan.speeds {
             if model.is_none() && *speed != Speed::NoModel {
                 continue;
             }
-            println!("\n{}, {}", pace.label(), speed.label());
-            print_header(width);
-            for (label, config) in &plan.policies {
-                let scenario = Scenario {
-                    label: label.clone(),
-                    config: config.clone(),
-                    pace: *pace,
-                    speed: *speed,
-                };
-                let totals = run_scenario(dict, &table, items, &scenario, model.as_deref_mut());
-                print_row(label, width, &totals);
-                reverted += totals.reverted;
-                last = Some(totals);
+            for typist in &plan.typists {
+                match typist {
+                    Typist::Exact => println!("\n{}, {}", pace.label(), speed.label()),
+                    Typist::Editing => {
+                        println!("\n{}, {}, {}", pace.label(), speed.label(), typist.label())
+                    }
+                }
+                print_header(width);
+                let mut notes = Vec::new();
+                for (label, config) in &plan.policies {
+                    let scenario = Scenario {
+                        label: label.clone(),
+                        config: config.clone(),
+                        pace: *pace,
+                        speed: *speed,
+                        typist: *typist,
+                    };
+                    let totals = run_scenario(dict, &table, items, &scenario, model.as_deref_mut());
+                    print_row(label, width, &totals);
+                    reverted += totals.reverted;
+                    overwritten += totals.overwritten;
+                    notes.extend(notes_on(label, &totals, *typist));
+                    last = Some(totals);
+                }
+                for note in notes {
+                    println!("  {note}");
+                }
             }
         }
     }
@@ -1179,6 +1922,12 @@ pub fn study<S: Scorer>(
         println!();
         print_legend(totals);
         println!("  converted text went back to kana {reverted} times (the policy promises 0)");
+        if plan.typists.contains(&Typist::Editing) {
+            println!(
+                "  what the editing typist chose was shown otherwise {overwritten} times (the \
+                 policy promises 0)"
+            );
+        }
     }
     for &index in &plan.trace {
         let Some(item) = items.get(index) else {
@@ -1190,19 +1939,55 @@ pub fn study<S: Scorer>(
                 if model.is_none() && *speed != Speed::NoModel {
                     continue;
                 }
-                for (label, config) in &plan.policies {
-                    let scenario = Scenario {
-                        label: label.clone(),
-                        config: config.clone(),
-                        pace: *pace,
-                        speed: *speed,
-                    };
-                    trace(dict, &table, item, index, &scenario, model.as_deref_mut());
+                for typist in &plan.typists {
+                    for (label, config) in &plan.policies {
+                        let scenario = Scenario {
+                            label: label.clone(),
+                            config: config.clone(),
+                            pace: *pace,
+                            speed: *speed,
+                            typist: *typist,
+                        };
+                        trace(dict, &table, item, index, &scenario, model.as_deref_mut());
+                    }
                 }
             }
         }
     }
-    reverted
+    (reverted, overwritten)
+}
+
+/// Lines printed under a table: what a policy adapted to, and what the
+/// editing typist did.
+fn notes_on(label: &str, totals: &Totals, typist: Typist) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some((config, answers, gaps)) = &totals.adapted {
+        let patience = config
+            .patience
+            .map_or("off".to_string(), |at| format!("{} ms", at.as_millis()));
+        notes.push(format!(
+            "{label}: adapted to patience {patience}, pause {} ms (from {answers} answers, \
+             {gaps} key gaps)",
+            config.pause.as_millis()
+        ));
+    }
+    if typist == Typist::Editing {
+        notes.push(format!(
+            "{label}: {} typos fixed at once, {} with the caret; chose from the candidates {} \
+             times ({} words); chosen text shown otherwise {} times{}",
+            totals.quick_typos,
+            totals.late_typos,
+            totals.choices,
+            totals.words_chosen,
+            totals.overwritten,
+            if totals.unedited > 0 {
+                format!("; {} sentences typed without edits", totals.unedited)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    notes
 }
 
 /// A stand-in model that knows the reference of every sentence *as it is
@@ -1326,12 +2111,9 @@ mod tests {
     }
 
     fn frame(at: u64, key: bool, pieces: Vec<Piece>) -> Frame {
-        Frame {
-            at: Duration::from_millis(at),
-            n: pieces.last().map_or(0, |p| p.end),
-            pieces,
-            key,
-        }
+        let reading = pieces.iter().map(|p| p.reading.as_str()).collect();
+        let cause = if key { Cause::Key } else { Cause::Between };
+        Frame::new(Duration::from_millis(at), reading, pieces, None, cause)
     }
 
     fn item() -> Item {
@@ -1454,6 +2236,137 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_in_the_middle_is_not_a_rewrite_of_what_follows() {
+        // 今日|は|いい: a typo き in the middle is deleted with the caret.
+        let frames = vec![
+            frame(
+                100,
+                true,
+                vec![
+                    piece(0, "きょう", "今日", State::Verified),
+                    piece(3, "き", "木", State::Verified),
+                    piece(4, "は", "は", State::Verified),
+                    piece(5, "いい", "井伊", State::Draft),
+                ],
+            ),
+            frame(
+                300,
+                true,
+                vec![
+                    piece(0, "きょう", "今日", State::Verified),
+                    piece(3, "は", "は", State::Verified),
+                    piece(4, "いい", "井伊", State::Draft),
+                ],
+            ),
+            // The words after the edit change between keys: a rewrite.
+            frame(
+                400,
+                false,
+                vec![
+                    piece(0, "きょう", "今日", State::Verified),
+                    piece(3, "は", "は", State::Verified),
+                    piece(4, "いい", "いい", State::Verified),
+                ],
+            ),
+        ];
+        let mut totals = Totals::default();
+        measure(
+            &frames,
+            Some(&reference()),
+            &item(),
+            Duration::from_millis(500),
+            &AtEnter::default(),
+            None,
+            &mut totals,
+        );
+        assert_eq!((totals.rewrites_on_key, totals.rewrites_between), (0, 1));
+        assert_eq!(totals.reverted, 0);
+        assert_eq!(unchanged("きょうきはいい", "きょうはいい"), (3, 3));
+        assert_eq!(unchanged("きょう", "きょうは"), (3, 0));
+        assert_eq!(unchanged("ああ", "あああ"), (2, 0));
+    }
+
+    #[test]
+    fn the_editing_typist_ends_with_the_reading_it_meant() {
+        let table = Arc::new(RomajiTable::default_table());
+        let reading = "きょうはいいてんきですね。あしたもはれるといいですね。";
+        let script = Script::new(&table, reading);
+        let (mut quick, mut late) = (0, 0);
+        for seed in 0..200 {
+            let times = script.times(Pace::Bursty, seed);
+            let (actions, q, l) = actions(&table, &script, &times, Typist::Editing, seed, reading);
+            quick += q;
+            late += l;
+            assert!(actions.windows(2).all(|pair| pair[0].at <= pair[1].at));
+            let mut editor = Editor::new(&table);
+            for action in &actions {
+                editor.apply(&action.act);
+            }
+            assert_eq!(editor.reading(), reading);
+            assert_eq!(editor.caret(), None);
+            // It looks after each 。.
+            let looks = actions.iter().filter(|a| a.act == Act::Look).count();
+            assert_eq!(looks, 3);
+        }
+        assert!(quick > 100 && late > 30, "{quick} {late}");
+        let (exact, q, l) = actions(
+            &table,
+            &script,
+            &script.times(Pace::Bursty, 1),
+            Typist::Exact,
+            1,
+            reading,
+        );
+        assert_eq!((exact.len(), q, l), (script.keys.len(), 0, 0));
+    }
+
+    #[test]
+    fn the_typist_chooses_up_to_the_last_wrong_word_before_the_caret() {
+        let reference = reference();
+        let pieces = [
+            piece(0, "きょう", "教", State::Draft),
+            piece(3, "は", "は", State::Draft),
+            piece(4, "いい", "良い", State::Draft),
+            piece(6, "てん", "点", State::Draft),
+        ];
+        let reading = "きょうはいいてん";
+        let words = |list: &[(usize, &str)]| -> Option<Vec<(usize, String)>> {
+            Some(list.iter().map(|(n, t)| (*n, t.to_string())).collect())
+        };
+        // てん is not typed to its end: up to いい.
+        assert_eq!(
+            choice(&pieces, reading, None, &reference, "きょうはいいてんき"),
+            words(&[(3, "今日"), (1, "は"), (2, "いい")])
+        );
+        // The caret after は: only 今日.
+        assert_eq!(
+            choice(&pieces, reading, Some(4), &reference, "きょうはいいてんき"),
+            words(&[(3, "今日")])
+        );
+        // Nothing wrong before the caret.
+        assert_eq!(
+            choice(&pieces[1..2], "は", None, &reference, "はいいてんき"),
+            None
+        );
+
+        let decided = ("きょうは".to_string(), "今日は".to_string());
+        let shown = [
+            piece(0, "きょう", "今日", State::Manual),
+            piece(3, "は", "は", State::Manual),
+            piece(4, "いい", "良い", State::Draft),
+        ];
+        assert!(shows_choice(&shown, "きょうはいい", None, &decided));
+        let otherwise = [
+            piece(0, "きょう", "今日", State::Manual),
+            piece(3, "はい", "肺", State::Draft),
+        ];
+        assert!(!shows_choice(&otherwise, "きょうはい", None, &decided));
+        // Deleted into, or the caret inside: not judged.
+        assert!(shows_choice(&otherwise, "きょう", None, &decided));
+        assert!(shows_choice(&otherwise, "きょうはい", Some(2), &decided));
+    }
+
+    #[test]
     fn paces_and_speeds_are_parsed() {
         assert_eq!(
             Pace::parse("120"),
@@ -1465,5 +2378,7 @@ mod tests {
         assert_eq!(Speed::parse("instant"), Ok(Speed::Times(0.0)));
         assert_eq!(Speed::parse("2.5"), Ok(Speed::Times(2.5)));
         assert!(Speed::parse("-1").is_err());
+        assert_eq!(Typist::parse("editing"), Ok(Typist::Editing));
+        assert!(Typist::parse("sloppy").is_err());
     }
 }

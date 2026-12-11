@@ -1,6 +1,7 @@
-//! `tsubame userdict`, `tsubame learning` and `tsubame suggest`: the user's
-//! dictionary, what was learned from their commits, and the suggestions
-//! while typing with the input history they come from.
+//! `tsubame userdict`, `tsubame learning`, `tsubame suggest` and `tsubame
+//! live`: the user's dictionary, what was learned from their commits, the
+//! suggestions while typing with the input history they come from, and the
+//! live conversion settings.
 //!
 //! Both are kept by the engine host, which holds them in memory and writes
 //! them to disk; these commands talk to the running host instead of editing
@@ -408,6 +409,107 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
         }
         _ => Err(SUGGEST_USAGE.to_string()),
     }
+}
+
+const LIVE_USAGE: &str =
+    "usage: tsubame live status|on|off|preset <NAME>|enter <shown|convert|twice>|policy <SPEC>";
+
+/// `tsubame live`: the live conversion settings, which are settings of the
+/// user's like the others (`tsubame settings`: `live`, `live.preset`,
+/// `live.policy`, `live.enter`), and what the running host makes of them.
+pub fn live(raw: &[String]) -> Result<(), String> {
+    use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET};
+
+    let command = raw.first().map(String::as_str);
+    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
+    let argument = || -> Result<&str, String> {
+        match args.positional.as_slice() {
+            [one] => Ok(one.as_str()),
+            _ => Err(LIVE_USAGE.to_string()),
+        }
+    };
+    let client = || -> Result<Client, String> {
+        let client = connect(&args)?;
+        if client.protocol_version() < 7 {
+            return Err("the running tsubame-host is too old for live conversion".to_string());
+        }
+        Ok(client)
+    };
+    // Each change is one setting, set as `tsubame settings set` would.
+    let set = |changes: &[(&str, &str)]| -> Result<(), String> {
+        let client = client()?;
+        for (name, value) in changes {
+            client
+                .set_setting(name, value)
+                .map_err(|error| match error {
+                    ClientError::Host(ErrorCode::InvalidSetting) => {
+                        format!("the host refused `{value}` for {name}")
+                    }
+                    ClientError::Host(ErrorCode::UserDataUnavailable) => {
+                        "the running tsubame-host keeps no user data, and so no settings"
+                            .to_string()
+                    }
+                    other => explain(other),
+                })?;
+        }
+        print_live(&client)
+    };
+    match command {
+        Some("status") if args.positional.is_empty() => print_live(&client()?),
+        Some(switch @ ("on" | "off")) if args.positional.is_empty() => set(&[(LIVE, switch)]),
+        Some("preset") => {
+            let name = argument()?;
+            if !tsubame_core::live::PRESETS.contains(&name) {
+                return Err(format!(
+                    "unknown preset `{name}` (presets: {})",
+                    tsubame_core::live::PRESETS.join(", ")
+                ));
+            }
+            // A policy in full would hide the preset: it goes.
+            set(&[(LIVE_PRESET, name), (LIVE_POLICY, "")])
+        }
+        Some("enter") => {
+            let name = argument()?;
+            if proto::EnterMode::from_name(name).is_none() {
+                return Err(format!("`{name}`: expected shown, convert or twice"));
+            }
+            set(&[(LIVE_ENTER, name)])
+        }
+        Some("policy") => {
+            let spec = argument()?;
+            // Checked here first, so that the message says what is wrong.
+            tsubame_core::live::Config::parse(spec)?;
+            set(&[(LIVE_POLICY, spec)])
+        }
+        _ => Err(LIVE_USAGE.to_string()),
+    }
+}
+
+fn print_live(client: &Client) -> Result<(), String> {
+    use tsubame_ipc::settings::LIVE_ENTER;
+
+    let status = client.live_status().map_err(explain)?;
+    let enter = client.setting(LIVE_ENTER).map_err(explain)?.value;
+    println!(
+        "live conversion     {}",
+        if status.enabled { "on" } else { "off" }
+    );
+    println!("enter               {enter}");
+    println!("policy              {}", status.policy);
+    if status.enabled {
+        match status.patience_millis {
+            0 => println!("waits for the model no: the host converts without one"),
+            ms => println!(
+                "waits for the model {ms} ms at most (from {} answers measured)",
+                status.answers
+            ),
+        }
+        println!(
+            "a pause is          {} ms (from {} gaps between keys measured)",
+            status.pause_millis, status.gaps
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

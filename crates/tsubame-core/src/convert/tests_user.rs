@@ -743,6 +743,41 @@ fn phrases_can_be_resized_and_respelled() {
 }
 
 #[test]
+fn a_shown_text_is_split_into_phrases_as_it_stands() {
+    let dict = mini_dict();
+    let mut session = Session::new(dict);
+    assert_eq!(session.phrases_spelled(&[], ""), Some(Vec::new()));
+    session.set_reading("きょうはいいてんきですね");
+    // Not the best conversion, but what a live conversion showed.
+    let phrases = session.phrases_spelled(&[], "京は良い転機ですね").unwrap();
+    assert_eq!(texts(&phrases), ["京は", "良い", "転機ですね"]);
+    let reading: String = phrases.iter().map(|p| p.reading.as_str()).collect();
+    assert_eq!(reading, session.reading());
+    // The best one comes out as phrases() has it.
+    let best = session.best().unwrap().text;
+    assert_eq!(session.phrases_spelled(&[], &best), session.phrases(&[]));
+    // With what the user decided kept as their phrases.
+    let phrases = session
+        .phrases_spelled(
+            &[fixed(3, Some("京")), fixed(1, Some("は"))],
+            "京は良い天気ですね",
+        )
+        .unwrap();
+    assert_eq!(texts(&phrases), ["京", "は", "良い", "天気ですね"]);
+    // What cannot be.
+    assert_eq!(session.phrases_spelled(&[], "明日は良い天気ですね"), None);
+    assert_eq!(
+        session.phrases_spelled(&[fixed(3, None)], "京は良い天気ですね"),
+        None
+    );
+    assert_eq!(
+        session.phrases_spelled(&[fixed(3, Some("今日"))], "京は良い天気ですね"),
+        None
+    );
+    assert_eq!(session.phrases_spelled(&[fixed(13, Some("x"))], "x"), None);
+}
+
+#[test]
 fn a_phrase_is_spelled_exactly_as_asked() {
     let dict = mini_dict();
     let mut session = Session::new(dict);

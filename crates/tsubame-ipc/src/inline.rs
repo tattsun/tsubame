@@ -56,20 +56,20 @@ use crate::client::{
 use crate::proto::codec::{decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, MIN_PROTOCOL_VERSION,
-    PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting, SettingValue, Status, TextList,
-    Update, UserDataStatus, Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
+    MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting,
+    SettingValue, Status, TextList, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
 /// 4: reconversion; version 5: the user's settings; version 6:
-/// suggestions) are answered with
+/// suggestions; version 7: live conversion) are answered with
 /// [`ErrorCode::Unsupported`] and the connection stays usable;
 /// [`InlineClient::protocol_version`] says which it is. Version 3 added
 /// nothing a frontend sends.
-const MAX_VERSION: u16 = 6;
+const MAX_VERSION: u16 = 7;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -116,6 +116,9 @@ pub struct InlineClient {
     revision: Option<u32>,
     /// The newest update for `revision` that has not been handed out.
     update: Option<Update>,
+    /// The newest pushed display for `revision` that has not been handed
+    /// out.
+    display: Option<Display>,
     stale_updates: u64,
     engine: EngineState,
 }
@@ -161,6 +164,7 @@ impl InlineClient {
             dead: None,
             revision: None,
             update: None,
+            display: None,
             stale_updates: 0,
             engine: EngineState::Warming,
         };
@@ -425,6 +429,62 @@ impl InlineClient {
     /// This is also where a host that died while the frontend was idle is
     /// noticed: afterwards [`InlineClient::is_connected`] is false.
     pub fn poll_update(&mut self) -> Option<Update> {
+        self.pump();
+        match &self.update {
+            Some(update) if Some(update.revision) == self.revision => self.update.take(),
+            _ => {
+                self.update = None;
+                None
+            }
+        }
+    }
+
+    /// Like [`InlineClient::poll_update`], for the displays of a live
+    /// conversion (protocol 7): the newest one pushed for the composition
+    /// as the frontend last saw it.
+    pub fn poll_display(&mut self) -> Option<Display> {
+        self.pump();
+        match &self.display {
+            Some(display) if Some(display.revision) == self.revision => self.display.take(),
+            _ => {
+                self.display = None;
+                None
+            }
+        }
+    }
+
+    /// Changes the composition at the caret (protocol 7). The reply says
+    /// what to show.
+    pub fn edit(&mut self, edit: Edit) -> Result<Display, ClientError> {
+        self.display(&Request::Edit(edit))
+    }
+
+    /// Tells the host how the user decided the start of the composition is
+    /// written (protocol 7).
+    pub fn decide(&mut self, fixed: &[FixedPhrase]) -> Result<Display, ClientError> {
+        self.display(&Request::Decide {
+            fixed: fixed.to_vec(),
+        })
+    }
+
+    /// Tells the host whether the candidate list of a live conversion is
+    /// open (protocol 7).
+    pub fn converting(&mut self, on: bool) -> Result<Display, ClientError> {
+        self.display(&Request::Converting { on })
+    }
+
+    fn display(&mut self, request: &Request) -> Result<Display, ClientError> {
+        match self.call(request)? {
+            Reply::Display(display) => {
+                self.engine = EngineState::Ready;
+                Ok(display)
+            }
+            _ => Err(self.protocol_error("unexpected reply to an edit")),
+        }
+    }
+
+    /// Reads, without waiting, what the host pushed since the last call.
+    fn pump(&mut self) {
         if self.dead.is_none() {
             // A call returns as soon as it has its reply; frames that came
             // in the same read are still in the buffer.
@@ -443,13 +503,6 @@ impl InlineClient {
             }
             if let Err(death) = outcome {
                 self.die(death);
-            }
-        }
-        match &self.update {
-            Some(update) if Some(update.revision) == self.revision => self.update.take(),
-            _ => {
-                self.update = None;
-                None
             }
         }
     }
@@ -488,6 +541,7 @@ impl InlineClient {
         if self.dead.is_none() {
             self.dead = Some(death);
             self.update = None;
+            self.display = None;
         }
         self.connection.shutdown();
     }
@@ -501,13 +555,15 @@ impl InlineClient {
     /// only if it is for the revision of the last reply, and no revision is
     /// current while a request that changes the reading is outstanding.
     fn pushed(&mut self, reply: Reply) -> Result<(), &'static str> {
-        let Reply::Update(update) = reply else {
-            return Err("the host pushed something that is not an update");
-        };
-        if Some(update.revision) == self.revision {
-            self.update = Some(update);
-        } else {
-            self.stale_updates += 1;
+        match reply {
+            Reply::Update(update) if Some(update.revision) == self.revision => {
+                self.update = Some(update);
+            }
+            Reply::Display(display) if Some(display.revision) == self.revision => {
+                self.display = Some(display);
+            }
+            Reply::Update(_) | Reply::Display(_) => self.stale_updates += 1,
+            _ => return Err("the host pushed something that is not an update"),
         }
         Ok(())
     }
@@ -562,6 +618,8 @@ impl InlineClient {
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
                 Reply::Phrases(list) => self.revision = Some(list.revision),
                 Reply::Texts(list) => self.revision = Some(list.revision),
+                Reply::Display(display) => self.revision = Some(display.revision),
+                Reply::LiveStatus(_) => {}
                 Reply::Reconversion(reconversion) => self.revision = Some(reconversion.revision),
                 Reply::HelloAck { .. }
                 | Reply::Status(_)
@@ -608,6 +666,7 @@ impl InlineClient {
             // composition the frontend is about to display.
             self.revision = None;
             self.update = None;
+            self.display = None;
         }
 
         if let Err(e) = self.connection.write_all(&self.frame, timeout) {
@@ -942,6 +1001,12 @@ impl Link {
     /// one.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Where the link connects: [`Endpoint::is_sandboxed`] tells whether
+    /// the host serves it as a sandboxed process.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.options.endpoint
     }
 
     /// Why the last attempt to connect failed, if it did. A fixed

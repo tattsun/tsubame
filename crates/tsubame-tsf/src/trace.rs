@@ -124,9 +124,15 @@ pub enum Counter {
     SuggestionsCommitted,
     /// A suggestion was removed from the input history (Ctrl+Delete).
     SuggestionsForgotten,
+    /// A display of a live composition pushed by the host was taken (a
+    /// pause converted, the model answered).
+    LiveDisplays,
+    /// A live composition went on as an ordinary one (a function key, a
+    /// mode switch, the host gone).
+    LeftLive,
 }
 
-const COUNTERS: usize = Counter::SuggestionsForgotten as usize + 1;
+const COUNTERS: usize = Counter::LeftLive as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -170,6 +176,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "suggestions_shown",
     "suggestions_committed",
     "suggestions_forgotten",
+    "live_displays",
+    "left_live",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

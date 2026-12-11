@@ -22,8 +22,10 @@ use tsubame_host::event::{CloseReason, Event};
 use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
-use tsubame_ipc::proto::{ErrorCode, Setting, UserEntry, Want};
-use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, ROMAJI_TABLE};
+use tsubame_ipc::proto::{Edit, ErrorCode, FixedPhrase, Setting, UserEntry, Want};
+use tsubame_ipc::settings::{
+    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, ROMAJI_TABLE,
+};
 use tsubame_ipc::transport::Endpoint;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -351,6 +353,54 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     // The ordinary connection still may.
     tool.set_setting(KEYS_PRESET, "").unwrap();
     assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
+}
+
+/// Live conversion (protocol 7) is refused to a sandboxed client, even
+/// with the user's setting on: its requests, its status and its settings.
+/// The client types as with live conversion off, nothing is pushed to it,
+/// and nothing it does reaches what the host measures for the others.
+#[test]
+fn a_sandboxed_client_has_no_live_conversion() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let tool = fixture.client();
+    tool.set_setting(LIVE, "on").unwrap();
+    tool.set_setting(LIVE_POLICY, "eager,burst=off,pause=100")
+        .unwrap();
+    let before = tool.live_status().unwrap();
+    assert!(before.enabled);
+
+    let client = sandboxed(&fixture);
+    assert!(client.protocol_version() >= 6);
+    assert!(refused(client.live_status()));
+    for name in [LIVE, LIVE_PRESET, LIVE_POLICY, LIVE_ENTER] {
+        assert!(refused(client.setting(name)), "{name}");
+        assert!(refused(client.set_setting(name, "")), "{name}");
+    }
+    for key in ["n", "e", "k", "o"] {
+        assert!(refused(client.edit(Edit::Insert(key.to_string()))));
+    }
+    assert!(refused(client.edit(Edit::Flush)));
+    assert!(refused(client.converting(true)));
+    assert!(refused(client.decide(&[FixedPhrase {
+        chars: 1,
+        text: Some("猫".to_string()),
+    }])));
+
+    // Typing as with live conversion off: the reading, converted on
+    // request, and nothing pushed however long the client waits.
+    for key in ["n", "e", "k", "o"] {
+        client.input(key, Want::NONE).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(client.take_display().is_none());
+    assert_eq!(best(&client, "ねこ"), "猫");
+    client.cancel().unwrap();
+
+    // The user's settings and what the host measured are as they were.
+    let after = tool.live_status().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(tool.setting(LIVE).unwrap().value, "on");
 }
 
 /// The user's romaji table is the host's to apply: a sandboxed connection
