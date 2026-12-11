@@ -529,13 +529,13 @@ impl Chord {
 
     /// Parses Google Japanese Input's notation: modifiers, then the key,
     /// separated by spaces (`Ctrl Shift Space`).
-    fn parse(text: &str) -> Result<Chord, String> {
+    fn parse(text: &str) -> Result<Chord, Why> {
         let words: Vec<&str> = text.split_whitespace().collect();
         let Some((name, modifiers)) = words.split_last() else {
-            return Err("no key".to_string());
+            return Err(Why::NoKey);
         };
         let mut chord = Chord {
-            key: key_named(name).ok_or_else(|| format!("unknown key `{name}`"))?,
+            key: key_named(name).ok_or_else(|| Why::UnknownKey(name.to_string()))?,
             shift: false,
             ctrl: false,
             alt: false,
@@ -545,7 +545,7 @@ impl Chord {
                 "shift" | "leftshift" | "rightshift" => chord.shift = true,
                 "ctrl" | "control" | "leftctrl" | "rightctrl" => chord.ctrl = true,
                 "alt" | "leftalt" | "rightalt" => chord.alt = true,
-                other => return Err(format!("unknown modifier `{other}`")),
+                other => return Err(Why::UnknownModifier(other.to_string())),
             }
         }
         // A capital letter is the letter with Shift.
@@ -565,12 +565,12 @@ impl Chord {
             && !normal.ctrl
             && !normal.alt
         {
-            return Err("a key that types a character cannot be bound without Ctrl".to_string());
+            return Err(Why::CharacterWithoutCtrl);
         }
         // Alt with a key is the application's (its menus), except with the
         // ON key, which Microsoft's template gives Alt+あ.
         if normal.alt && !matches!(normal.key, Key::ModeOn | Key::ModeOff) {
-            return Err("keys with Alt are the application's".to_string());
+            return Err(Why::WithAlt);
         }
         Ok(normal)
     }
@@ -672,8 +672,88 @@ fn key_name(key: Key) -> &'static str {
 pub struct Problem {
     /// 1-based line number; 0 for the table as a whole.
     pub line: usize,
-    /// What is wrong with it.
+    /// What is wrong with it, in English: what the command line prints.
     pub message: String,
+    /// The same, for a program that words it itself (the settings window,
+    /// in Japanese).
+    pub why: Why,
+}
+
+/// Why a line of a key table is left out. The texts it names come from the
+/// table: they are the user's, untrusted, and may be long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// The table is longer than [`MAX_TABLE_BYTES`]; the rest is left out.
+    TooLong,
+    /// The table has more than [`MAX_TABLE_LINES`] lines; the rest is left
+    /// out.
+    TooManyLines,
+    /// Not three fields separated by tabs.
+    NotThreeFields,
+    /// A stage (Google Japanese Input's "status") tsubame does not have.
+    UnknownStage(String),
+    /// `ZeroQuerySuggestion` (as the table writes it): tsubame suggests
+    /// nothing before a key is typed.
+    NoZeroQuery(String),
+    /// `ASCII` or `TextInput` bound to anything but `InsertCharacter`.
+    TypingKey,
+    /// No key in the key field.
+    NoKey,
+    /// A key name tsubame does not know.
+    UnknownKey(String),
+    /// A modifier tsubame does not know.
+    UnknownModifier(String),
+    /// A key that types a character, without Ctrl.
+    CharacterWithoutCtrl,
+    /// A key with Alt: the application's.
+    WithAlt,
+    /// A command of Google Japanese Input that tsubame does not have.
+    NotHere(String),
+    /// A command nobody has.
+    UnknownCommand(String),
+    /// A command that does nothing at the line's stage.
+    NothingAt {
+        /// The command, as the table writes it.
+        command: String,
+        /// The line's stage.
+        stage: Stage,
+    },
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Why::TooLong => write!(
+                f,
+                "the table is longer than {MAX_TABLE_BYTES} bytes; the rest is left out"
+            ),
+            Why::TooManyLines => write!(
+                f,
+                "the table has more than {MAX_TABLE_LINES} lines; the rest is left out"
+            ),
+            Why::NotThreeFields => {
+                f.write_str("expected three fields separated by tabs: status, key, command")
+            }
+            Why::UnknownStage(stage) => write!(f, "unknown status `{stage}`"),
+            Why::NoZeroQuery(stage) => write!(
+                f,
+                "tsubame has no `{stage}` stage (it suggests nothing before a key is typed)"
+            ),
+            Why::TypingKey => f.write_str("keys that type a character always type it"),
+            Why::NoKey => f.write_str("no key"),
+            Why::UnknownKey(key) => write!(f, "unknown key `{key}`"),
+            Why::UnknownModifier(modifier) => write!(f, "unknown modifier `{modifier}`"),
+            Why::CharacterWithoutCtrl => {
+                f.write_str("a key that types a character cannot be bound without Ctrl")
+            }
+            Why::WithAlt => f.write_str("keys with Alt are the application's"),
+            Why::NotHere(command) => write!(f, "tsubame does not have `{command}`"),
+            Why::UnknownCommand(command) => write!(f, "unknown command `{command}`"),
+            Why::NothingAt { command, stage } => {
+                write!(f, "`{command}` does nothing at `{}`", stage.name())
+            }
+        }
+    }
 }
 
 impl fmt::Display for Problem {
@@ -922,18 +1002,18 @@ impl Keymap {
     pub fn overlaid(&self, table: &str) -> (Keymap, Vec<Problem>) {
         let mut keymap = self.clone();
         let mut problems = Vec::new();
-        let report = |problems: &mut Vec<Problem>, line: usize, message: String| {
+        let report = |problems: &mut Vec<Problem>, line: usize, why: Why| {
             if problems.len() < MAX_PROBLEMS {
-                problems.push(Problem { line, message });
+                problems.push(Problem {
+                    line,
+                    message: why.to_string(),
+                    why,
+                });
             }
         };
         let mut text = table;
         if text.len() > MAX_TABLE_BYTES {
-            report(
-                &mut problems,
-                0,
-                format!("the table is longer than {MAX_TABLE_BYTES} bytes; the rest is left out"),
-            );
+            report(&mut problems, 0, Why::TooLong);
             let mut end = MAX_TABLE_BYTES;
             while !text.is_char_boundary(end) {
                 end -= 1;
@@ -943,13 +1023,7 @@ impl Keymap {
         for (index, line) in text.lines().enumerate() {
             let number = index + 1;
             if index >= MAX_TABLE_LINES {
-                report(
-                    &mut problems,
-                    0,
-                    format!(
-                        "the table has more than {MAX_TABLE_LINES} lines; the rest is left out"
-                    ),
-                );
+                report(&mut problems, 0, Why::TooManyLines);
                 break;
             }
             let line = line.trim_end_matches('\r');
@@ -958,43 +1032,33 @@ impl Keymap {
             }
             let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
             let [stage, key, command] = fields[..] else {
-                report(
-                    &mut problems,
-                    number,
-                    "expected three fields separated by tabs: status, key, command".to_string(),
-                );
+                report(&mut problems, number, Why::NotThreeFields);
                 continue;
             };
             if stage.eq_ignore_ascii_case("status") {
                 continue;
             }
             let Some(stage) = Stage::parse(stage) else {
-                let message = if stage.eq_ignore_ascii_case("ZeroQuerySuggestion") {
-                    format!(
-                        "tsubame has no `{stage}` stage (it suggests nothing before a key is typed)"
-                    )
+                let why = if stage.eq_ignore_ascii_case("ZeroQuerySuggestion") {
+                    Why::NoZeroQuery(stage.to_string())
                 } else {
-                    format!("unknown status `{stage}`")
+                    Why::UnknownStage(stage.to_string())
                 };
-                report(&mut problems, number, message);
+                report(&mut problems, number, why);
                 continue;
             };
             if key.eq_ignore_ascii_case("ASCII") || key.eq_ignore_ascii_case("TextInput") {
                 // Typing characters is not a binding in tsubame: they are
                 // always typed.
                 if !command.eq_ignore_ascii_case("InsertCharacter") {
-                    report(
-                        &mut problems,
-                        number,
-                        "keys that type a character always type it".to_string(),
-                    );
+                    report(&mut problems, number, Why::TypingKey);
                 }
                 continue;
             }
             let chord = match Chord::parse(key) {
                 Ok(chord) => chord,
-                Err(message) => {
-                    report(&mut problems, number, message);
+                Err(why) => {
+                    report(&mut problems, number, why);
                     continue;
                 }
             };
@@ -1003,20 +1067,20 @@ impl Keymap {
                 continue;
             }
             let Some(action) = Action::parse(command) else {
-                let message = if NOT_HERE.iter().any(|c| c.eq_ignore_ascii_case(command)) {
-                    format!("tsubame does not have `{command}`")
+                let why = if NOT_HERE.iter().any(|c| c.eq_ignore_ascii_case(command)) {
+                    Why::NotHere(command.to_string())
                 } else {
-                    format!("unknown command `{command}`")
+                    Why::UnknownCommand(command.to_string())
                 };
-                report(&mut problems, number, message);
+                report(&mut problems, number, why);
                 continue;
             };
             if !action.applies_at(stage) {
-                report(
-                    &mut problems,
-                    number,
-                    format!("`{command}` does nothing at `{}`", stage.name()),
-                );
+                let why = Why::NothingAt {
+                    command: command.to_string(),
+                    stage,
+                };
+                report(&mut problems, number, why);
                 continue;
             }
             keymap.bindings.insert((stage, chord), action);
@@ -1271,6 +1335,28 @@ mod tests {
         assert_eq!(keymap.len(), 1);
         let lines: Vec<usize> = problems.iter().map(|p| p.line).collect();
         assert_eq!(lines, [2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        let whys: Vec<&Why> = problems.iter().map(|p| &p.why).collect();
+        assert_eq!(
+            whys,
+            [
+                &Why::NotThreeFields,
+                &Why::UnknownStage("Nowhere".to_string()),
+                &Why::NoZeroQuery("ZeroQuerySuggestion".to_string()),
+                &Why::UnknownKey("Nothing".to_string()),
+                &Why::NotHere("Revert".to_string()),
+                &Why::UnknownCommand("FlyAway".to_string()),
+                &Why::NothingAt {
+                    command: "Commit".to_string(),
+                    stage: Stage::Direct
+                },
+                &Why::CharacterWithoutCtrl,
+                &Why::WithAlt,
+            ]
+        );
+        // The command line prints the message; the reason says the same.
+        for problem in &problems {
+            assert_eq!(problem.message, problem.why.to_string());
+        }
         assert!(
             problems[2].message.contains("ZeroQuerySuggestion"),
             "{}",

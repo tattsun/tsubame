@@ -336,12 +336,14 @@ number (CONTRIBUTING.md, "Shared files"). -->
    keys in Microsoft IME, or Google Japanese Input with its ATOK, MS-IME or
    Kotoeri keymap, choose that preset and type as you always do. Which key
    does something else, or nothing? If you have a keymap exported from
-   Google Japanese Input, import it: which lines does `keys import` leave
-   out, and do you miss them?
+   Google Japanese Input, read it in (the settings window: キー操作 →
+   自分のキー設定, or `keys import`): which lines does it leave out, and do
+   you miss them?
 
 1. <a id="kana-input"></a>**Kana input**, if you type with the kana printed on a Japanese
-   keyboard (or want to try): in PowerShell,
-   `& "$env:ProgramFiles\tsubame\tools\tsubame.exe" settings set input.method kana`,
+   keyboard (or want to try): in the settings window, 全般 →
+   ローマ字入力・かな入力 → かな入力; or in PowerShell,
+   `& "$env:ProgramFiles\tsubame\tools\tsubame.exe" settings set input.method kana`;
    or Alt+あ on a keyboard that has the あ key. Within about a second, in
    the program you are typing in, the keys type their kana. Please try:
    か then ゛ (the @ key) gives が; は then ゜ (the [ key) ぱ; う ゛ ゔ; the
@@ -357,20 +359,27 @@ number (CONTRIBUTING.md, "Shared files"). -->
    the `` ` `` key, ー is Shift+`-`, 「 」 are Shift+`[` and Shift+`]`. Is that
    what Microsoft IME does on your keyboard? With a keyboard layout that
    has no kana at all, tsubame places them the same way. Alt+あ switches back to
-   romaji in every program; nothing on screen shows which one is on. To go
-   back: `... tsubame.exe settings reset input.method`.
+   romaji in every program; nothing on screen shows which one is on (the
+   settings window shows it the next time it is opened, or within two
+   seconds if it is open). To go back: ローマ字入力 in the window, or
+   `... tsubame.exe settings reset input.method`.
 1. **The あ and A keys** (ImeOn and ImeOff, on newer Japanese keyboards
    only), with Shift, Ctrl and Alt, as in the table above: do they do what
    they do in Microsoft IME, with nothing typed, while typing and while
    converting?
 1. <a id="romaji-table"></a>**Your own romaji table**, if you changed yours in Google Japanese
-   Input (or want to try): export it from its romaji table editor, then
-   `& "$env:ProgramFiles\tsubame\tools\tsubame.exe" romaji import <the file>`
-   (`--dry-run` first only reports). Does it take the file? Lines it left
-   out or refused, and why? In the program you type in, the next word
-   should follow your rules, the symbol keys in them (`;`, `'`) included.
-   `... tsubame.exe romaji export` prints what is in use, `romaji reset`
-   goes back to the built-in table.
+   Input (or want to try): export it from its romaji table editor
+   (プロパティ → 一般 → ローマ字テーブル の 編集... → 編集 → エクスポート...),
+   then in the settings window 全般 → ローマ字テーブル... →
+   読み込むファイルを選ぶ. Before anything changes, the window says what is
+   in the file: how many rules, which lines it leaves out, and, for a table
+   it refuses, which lines and why. Is that clear, and right? Then
+   このテーブルを使う: in the program you type in, the next word should
+   follow your rules, the symbol keys in them (`;`, `'`) included.
+   書き出し... writes the table in use to a file (try reading it into Google
+   Japanese Input), 標準に戻す... goes back to the built-in table. The same
+   on the command line: `& "$env:ProgramFiles\tsubame\tools\tsubame.exe" romaji import <the file>`
+   (`--dry-run` first only reports), `romaji export`, `romaji reset`.
 
 **Typing**
 
@@ -557,15 +566,22 @@ has opened these windows)
     what the program does with it.
 1. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-1. **The settings window.** Its four tabs (with the mouse, with Ctrl+Tab
+1. **The settings window.** Its six tabs (with the mouse, with Ctrl+Tab
     and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
     and convert while it is on: nothing should be learned; restart the host
-    and it is off again); the key preset (choose ATOK, then try ATOK's keys
-    in a program you switch to); live conversion on the 入力 tab (switch it
-    on, then type in a program you switch to: see
-    [Live conversion](#live-conversion)); the language model's line, and the command
-    shown when there is no model. Change something with `tools\tsubame.exe` while
-    the window is open: the window should follow within two seconds.
+    and it is off again); romaji or kana input on 全般 (see
+    [Kana input](#kana-input)) and its ローマ字テーブル... window (see
+    [Your own romaji table](#romaji-table)); the key preset on キー操作
+    (choose ATOK, then try ATOK's keys in a program you switch to) and its
+    自分のキー設定... window (read a keymap exported from Google Japanese
+    Input; try キー設定に重ねず、このファイルだけを使う, and 標準に戻す...);
+    live conversion on the 入力 tab (switch it on, then type in a program
+    you switch to: see [Live conversion](#live-conversion)); suggestions on
+    the サジェスト tab (switch them off, change how many and from which
+    character, then type in a program you switch to; 入力履歴を消去...); the
+    language model's line, and the command shown when there is no model.
+    Change something with `tools\tsubame.exe` while the window is open: the
+    window should follow within two seconds.
 1. **The dictionary tool.** Search, sort by clicking a column, change a word
     (double-click or Enter), delete several, export, import the exported file
     again ("already registered").
@@ -601,10 +617,11 @@ they work and how they differ from Microsoft IME's)
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-1. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
-    next key there should be no list, in every program. `suggest on`
-    brings it back. Also try `settings set suggest.count 3`, `settings set
-    suggest.min-chars 2`, and `suggest status`.
+1. **Switching them off.** In the settings window's サジェスト tab, or
+    with `tools\tsubame.exe suggest off`: from the next key there should be
+    no list, in every program. Switching it on brings it back. Also try
+    表示する件数 3 and 表示するまでの文字数 2 (`settings set suggest.count
+    3`, `settings set suggest.min-chars 2`), and `suggest status`.
 1. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
     later. A password field should show no list. With private mode on (the
@@ -639,16 +656,17 @@ they work and how they differ from Microsoft IME's)
 Not in the build yet, so not worth reporting: thumb-shift input, modes and
 private mode in the indicator's menu, a key for private mode, clicking in
 the candidate window or the suggestion list, an × button on a suggestion,
-the suggestion list growing past its setting when entered, the suggestion
-settings in the settings window (they are on the command line). Live
+the suggestion list growing past its setting when entered. Live
 conversion is [below](#live-conversion).
 
 ### Other key tables
 
 tsubame starts with Microsoft IME's keys. ATOK's and Kotoeri's (the macOS
-input method's) can be chosen instead, in the settings window (キー設定) or
-on the command line, and you can lay keys of your own over any of them on
-the command line. With tsubame installed, in a PowerShell window:
+input method's) can be chosen instead, in the settings window (キー操作 →
+キー設定) or on the command line, and you can lay keys of your own over any
+of them: in the settings window (キー操作 → 自分のキー設定..., which says
+which lines it leaves out before it uses the file) or on the command line.
+With tsubame installed, in a PowerShell window:
 
 ```powershell
 & "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys preset atok    # or kotoeri, ms-ime
@@ -658,14 +676,15 @@ the command line. With tsubame installed, in a PowerShell window:
 & "$env:ProgramFiles\tsubame\tools\tsubame.exe" keys reset          # back to Microsoft IME's keys
 ```
 
-`keymap.txt` is a keymap exported from Google Japanese Input (the export
-command of the key settings editor in its properties; the exact menu names
-were not checked), or lines you write yourself, one per key, separated by tabs: the stage (`DirectInput`,
+`keymap.txt` is a keymap exported from Google Japanese Input (プロパティ →
+一般 → キー設定の選択 の 編集... → 編集 → エクスポート..., as Mozc's
+source names them), or lines you write yourself, one per key, separated by tabs: the stage (`DirectInput`,
 `Precomposition`, `Composition`, `Conversion`, and for the list of
 suggestions `Suggestion` and `Prediction`), the key (`Ctrl Shift Henkan`)
 and the command (`ConvertToHiragana`; `None` takes a key away).
-An exported keymap says every key: import it with `--complete` so that
-nothing of tsubame's preset is left under it. A program you are typing in
+An exported keymap says every key: import it with `--complete` (in the
+window: キー設定に重ねず、このファイルだけを使う) so that nothing of
+tsubame's preset is left under it. A program you are typing in
 takes the new keys within about a second; one that is open in the
 background when you switch to it.
 

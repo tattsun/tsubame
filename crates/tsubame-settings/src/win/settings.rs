@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use tsubame_settings::settings::{Action, Item, LaneSummary, PAGES, Settings};
+use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
@@ -585,8 +586,8 @@ impl Handler for Window {
                     }
                 }
             }
-            Item::Action(Action::ClearLearning) => {
-                let question = Settings::confirmation(Action::ClearLearning)
+            Item::Action(action @ (Action::ClearLearning | Action::ClearHistory)) => {
+                let question = Settings::confirmation(action)
                     .map(|t| ui.t(t))
                     .unwrap_or("");
                 if ask(
@@ -598,7 +599,7 @@ impl Handler for Window {
                     ui.t(T::No),
                 ) {
                     let result = match ui.host() {
-                        Ok(host) => self.settings.run(&*host, Action::ClearLearning),
+                        Ok(host) => self.settings.run(&*host, action),
                         Err(error) => Err(error),
                     };
                     match result {
@@ -606,7 +607,7 @@ impl Handler for Window {
                             ui,
                             dialog,
                             ui.t(T::SettingsTitle),
-                            ui.t(T::ClearLearningDone),
+                            Settings::done(action).map(|t| ui.t(t)).unwrap_or(""),
                         ),
                         Err(error) => {
                             ui.after(error);
@@ -619,6 +620,14 @@ impl Handler for Window {
                         }
                     }
                 }
+            }
+            Item::Action(Action::RomajiTable) => {
+                super::table::show(ui, dialog, Table::Romaji, None);
+                self.refresh(ui);
+            }
+            Item::Action(Action::KeyTable) => {
+                super::table::show(ui, dialog, Table::Keys, None);
+                self.refresh(ui);
             }
             Item::Action(Action::AddWord) => {
                 super::word::show(ui, dialog, WordForm::default());
