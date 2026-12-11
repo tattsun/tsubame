@@ -17,8 +17,10 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{
-    Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PieceState, Want,
+    Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PieceState, Setting,
+    SuggestionSource, Want,
 };
+use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -394,7 +396,7 @@ fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
         },
     )
     .unwrap();
-    assert_eq!(inline.protocol_version(), 6);
+    assert_eq!(inline.protocol_version(), 7);
     let mut display = None;
     for key in "nekoga".chars() {
         display = Some(inline.edit(Edit::Insert(key.to_string())).unwrap());
@@ -485,8 +487,97 @@ fn a_reconversion_is_not_live_and_nothing_rewrites_it() {
     host.shutdown();
 }
 
+/// The suggestions of a display, by text.
+fn suggested(display: &Display) -> Vec<&str> {
+    display
+        .suggestions
+        .iter()
+        .map(|suggestion| suggestion.text.as_str())
+        .collect()
+}
+
+/// Suggestions (protocol 6) come with a live composition's display as they
+/// come with a composition, while the caret is at the end; a commit of one
+/// is taken for its whole reading, learned and recorded, as outside live
+/// conversion.
+#[test]
+fn a_live_composition_carries_suggestions_and_a_commit_of_one_is_recorded() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = fixture.client();
+    enable(&client, "steady,burst=off,pause=300");
+
+    // A frontend that has not asked for suggestions gets none.
+    let display = typed(&client, "niho");
+    assert!(display.live);
+    assert!(display.suggestions.is_empty());
+    client.cancel().unwrap();
+
+    client.set_suggestions(9).unwrap();
+    let display = typed(&client, "niho");
+    assert!(display.live);
+    assert_eq!(suggested(&display), ["日本", "日本語"]);
+    for suggestion in &display.suggestions {
+        assert_eq!(suggestion.source, SuggestionSource::Dictionary);
+        assert!(suggestion.reading.starts_with("にほ"));
+    }
+    // The caret inside the reading: none, a suggestion completes what is
+    // typed. Back at the end, the same as before.
+    let display = client.edit(Edit::Caret(1)).unwrap();
+    assert!(display.suggestions.is_empty(), "{display:?}");
+    let display = client.edit(Edit::Caret(2)).unwrap();
+    assert_eq!(suggested(&display), ["日本", "日本語"]);
+    // Keys that are not a kana yet narrow them, as outside live conversion.
+    let display = typed(&client, "ng");
+    assert_eq!(
+        (display.reading.as_str(), display.pending.as_str()),
+        ("にほん", "g")
+    );
+    assert_eq!(suggested(&display), ["日本語"]);
+    // What the host pushes after the pause carries the same list.
+    let display = typed(&client, "o");
+    assert_eq!(display.reading, "にほんご");
+    let listed = suggested(&display)
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if display.more {
+        let later = pushed(&client, |pushed| !pushed.more);
+        assert_eq!(suggested(&later), listed);
+    }
+    client.cancel().unwrap();
+
+    // Committed in a live composition, 日本語 typed as にほ is learned and
+    // recorded for にほんご.
+    let display = typed(&client, "niho");
+    assert_eq!(display.reading, "にほ");
+    assert!(suggested(&display).contains(&"日本語"));
+    client.commit("日本語").unwrap();
+    assert_eq!(client.suggestion_status().unwrap().history, 1);
+    let display = typed(&client, "ni");
+    assert_eq!(suggested(&display), ["日本語"]);
+    assert_eq!(display.suggestions[0].source, SuggestionSource::History);
+    assert_eq!(display.suggestions[0].reading, "にほんご");
+    client.cancel().unwrap();
+
+    // Private mode: none, as outside live conversion.
+    client.set_setting(PRIVATE, "on").unwrap();
+    assert!(typed(&client, "niho").suggestions.is_empty());
+    client.cancel().unwrap();
+    client.set_setting(PRIVATE, "off").unwrap();
+
+    // The frontend's count limits the list.
+    client.configure(Setting::Suggestions(1)).unwrap();
+    assert_eq!(suggested(&typed(&client, "niho")), ["日本語"]);
+    client.cancel().unwrap();
+
+    drop(client);
+    host.shutdown();
+}
+
 /// A frontend of protocol 4 has reconversion but not live conversion: the
-/// requests of protocol 6 are refused and the connection stays usable.
+/// requests of protocol 7 are refused and the connection stays usable. So
+/// does one of protocol 6, which has suggestions.
 #[test]
 fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection() {
     let fixture = Fixture::new();
@@ -510,6 +601,19 @@ fn a_frontend_of_protocol_4_is_refused_live_conversion_and_keeps_its_connection(
     std::thread::sleep(Duration::from_millis(300));
     assert!(older.poll_display().is_none());
 
+    let mut suggesting = InlineClient::connect_up_to(&fixture.endpoint, options, 6).unwrap();
+    assert_eq!(suggesting.protocol_version(), 6);
+    suggesting.configure(Setting::Suggestions(5)).unwrap();
+    assert!(matches!(
+        suggesting.edit(Edit::Insert("n".to_string())),
+        Err(ClientError::Host(ErrorCode::Unsupported))
+    ));
+    let composition = suggesting.set_reading("にほ", Want::BEST).unwrap();
+    assert!(!composition.suggestions.is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(suggesting.poll_display().is_none());
+
+    drop(suggesting);
     drop(older);
     drop(client);
     host.shutdown();

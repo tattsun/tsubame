@@ -23,7 +23,9 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{Edit, ErrorCode, FixedPhrase, Setting, UserEntry, Want};
-use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET};
+use tsubame_ipc::settings::{
+    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
+};
 use tsubame_ipc::transport::Endpoint;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -295,9 +297,10 @@ fn a_sandboxed_client_may_reconvert_and_teaches_nothing_by_it() {
     assert_eq!(client.input("neko", Want::BEST).unwrap().reading, "ねこ");
 }
 
-/// The key table's settings (protocol 5) can be read, so that a sandboxed
-/// text service treats keys as it does everywhere else. No setting can be
-/// changed: a change holds for every application.
+/// The key table's settings and the input method (protocol 5) can be
+/// read, so that a sandboxed text service treats keys as it does
+/// everywhere else. No setting can be changed: a change holds for every
+/// application.
 #[test]
 fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     const TABLE: &str = "# the user's own keys\nComposition\tCtrl k\tCommit\n";
@@ -306,7 +309,8 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     let tool = fixture.client();
     tool.set_setting(KEYS_PRESET, "atok").unwrap();
     tool.set_setting(KEYS_TABLE, TABLE).unwrap();
-    let before: Vec<_> = [KEYS_PRESET, KEYS_TABLE]
+    tool.set_setting(INPUT_METHOD, "kana").unwrap();
+    let before: Vec<_> = [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD]
         .iter()
         .map(|name| tool.setting(name).unwrap())
         .collect();
@@ -315,7 +319,7 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     let client = sandboxed(&fixture);
     assert!(client.protocol_version() >= 5);
     // Read: what any other connection reads.
-    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].iter().zip(&before) {
         assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
     }
     assert_eq!(client.setting(KEYS_TABLE).unwrap().value, TABLE);
@@ -331,6 +335,9 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
         (KEYS_PRESET, "emacs"),
         (KEYS_TABLE, ""),
         (KEYS_TABLE, "Composition\tCtrl k\tCancel\n"),
+        // What the text service tries when the user presses Alt+ImeOn.
+        (INPUT_METHOD, "romaji"),
+        (INPUT_METHOD, "kana"),
         ("no.such.setting", "x"),
     ] {
         assert!(refused(client.set_setting(name, value)), "{name} {value:?}");
@@ -339,7 +346,7 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     }
 
     // Nothing changed, not even the count of changes.
-    for (name, expected) in [KEYS_PRESET, KEYS_TABLE].iter().zip(&before) {
+    for (name, expected) in [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].iter().zip(&before) {
         assert_eq!(&tool.setting(name).unwrap(), expected, "{name}");
         assert_eq!(&client.setting(name).unwrap(), expected, "{name}");
     }
@@ -348,7 +355,7 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
 }
 
-/// Live conversion (protocol 6) is refused to a sandboxed client, even
+/// Live conversion (protocol 7) is refused to a sandboxed client, even
 /// with the user's setting on: its requests, its status and its settings.
 /// The client types as with live conversion off, nothing is pushed to it,
 /// and nothing it does reaches what the host measures for the others.
@@ -532,4 +539,94 @@ fn many_sandboxed_connections_at_once_are_accepted_at_a_pace() {
     assert!(wait_for(WAIT, || host.stats().open == 0));
     let client = sandboxed(&fixture);
     assert_eq!(best(&client, "ねこ"), "猫");
+}
+
+/// The suggestions a client is sent after typing `keys` as romaji, one key
+/// at a time. The composition is then thrown away.
+fn suggested(client: &Client, keys: &str) -> Vec<String> {
+    let mut last = None;
+    for key in keys.chars() {
+        last = Some(client.input(&key.to_string(), Want::BEST).unwrap());
+    }
+    client.cancel().unwrap();
+    last.expect("at least one key")
+        .suggestions
+        .into_iter()
+        .map(|suggestion| suggestion.text)
+        .collect()
+}
+
+fn history(client: &Client) -> u32 {
+    client.suggestion_status().unwrap().history
+}
+
+/// Suggestions come from the input history: what the user wrote in other
+/// applications. A sandboxed client is shown none, can neither read the
+/// history's size nor change it, and its commits record nothing in it.
+#[test]
+fn a_sandboxed_client_is_shown_no_suggestions_and_records_nothing() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("猫").unwrap();
+    let before = history(&ordinary);
+    assert!(before > 0);
+    ordinary.set_suggestions(5).unwrap();
+    assert!(suggested(&ordinary, "ne").contains(&"猫".to_string()));
+
+    let sandboxed = sandboxed(&fixture);
+    assert!(refused(sandboxed.set_suggestions(5)));
+    assert!(suggested(&sandboxed, "ne").is_empty());
+    assert!(refused(sandboxed.suggestion_status()));
+    assert!(refused(sandboxed.forget_suggestion("ねこ", "猫")));
+    assert!(refused(sandboxed.clear_history()));
+    // A commit the history would keep from an ordinary application.
+    sandboxed.set_reading("さかな", Want::BEST).unwrap();
+    sandboxed.commit("肴").unwrap();
+    assert_eq!(
+        best(&sandboxed, "ねこ"),
+        "猫",
+        "the connection still converts"
+    );
+
+    assert_eq!(history(&ordinary), before);
+    assert!(suggested(&ordinary, "ne").contains(&"猫".to_string()));
+    assert!(!suggested(&ordinary, "sa").contains(&"肴".to_string()));
+    // The same commit from an ordinary application is recorded.
+    ordinary.set_reading("さかな", Want::BEST).unwrap();
+    ordinary.commit("肴").unwrap();
+    assert!(history(&ordinary) > before);
+    assert!(suggested(&ordinary, "sa").contains(&"肴".to_string()));
+}
+
+/// A frontend's link that asks every connection for suggestions still
+/// connects through the sandboxed endpoint: the host refuses the setting,
+/// and the link goes without it.
+#[test]
+fn a_link_that_asks_for_suggestions_connects_from_a_sandbox_without_them() {
+    use std::time::Instant;
+    use tsubame_ipc::client::LinkState;
+    use tsubame_ipc::inline::{Link, LinkOptions};
+
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("猫").unwrap();
+
+    let mut options = LinkOptions::new(sandboxed_endpoint(&fixture));
+    options.settings = vec![Setting::LateUpdates(Want::top(5)), Setting::Suggestions(5)];
+    let mut link = Link::new(options);
+    assert!(
+        wait_for(WAIT, || link.poll(Instant::now()) == LinkState::Connected),
+        "the link did not connect"
+    );
+    let typed = link
+        .with(Instant::now(), |client| {
+            client.input("n", Want::BEST)?;
+            client.input("e", Want::BEST)
+        })
+        .unwrap();
+    assert!(typed.suggestions.is_empty(), "{:?}", typed.suggestions);
 }

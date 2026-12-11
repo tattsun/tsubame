@@ -340,7 +340,7 @@ fn import(raw: &[String]) -> Result<(), String> {
     }
     println!(
         "the key table is now {file} over the {} preset; programs that are open pick it up \
-         when they are next switched to",
+         at the next key released in them or when they are next switched to",
         preset.name()
     );
     Ok(())

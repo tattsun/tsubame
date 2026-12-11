@@ -15,16 +15,21 @@
 //!   as an edit, the host also runs the display policy
 //!   ([`tsubame_core::live`]) and replies with what to display. In-process,
 //!   the policy's own share of that;
+//! * the same keystroke on a connection that shows suggestions, once every
+//!   reading has been committed, so that the input history has something to
+//!   offer at every key; the plain connection is timed in the same rounds;
 //! * asking for 10 candidates for a reading that is already typed.
 //!
-//! The host keeps no user data here: the benchmark switches live conversion
-//! on, which would otherwise be saved as the user's setting.
+//! The host keeps its user data in a directory of the benchmark's own,
+//! removed at the end: the commits never reach the user's, and neither does
+//! live conversion, which is a setting kept there and switched on here.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::hosted::Scratch;
 use super::latency::{
     Samples, TARGET, TARGET_MAX_KANA, bucket_of, format_ns, new_buckets, print_header, print_row,
     print_table,
@@ -135,11 +140,9 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         .with_instance(&format!("bench{}", std::process::id()))
         .map_err(|e| e.to_string())?;
 
-    // Live conversion is a setting, kept with the user data: the host gets a
-    // directory of this run's own (removed after the host stops), and
-    // learns nothing from the run.
-    let user_data = std::env::temp_dir().join(format!("tsubame-bench{}", std::process::id()));
-    let _scratch = super::hosted::Scratch(user_data.clone());
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("tsubame-bench{}", std::process::id())));
+
     let started = Instant::now();
     let child = Command::new(host)
         .arg("serve")
@@ -150,7 +153,7 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         // the host with its neural lane.
         .arg("--no-neural")
         .arg("--user-data-dir")
-        .arg(&user_data)
+        .arg(&scratch.0)
         .arg("-q")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -192,7 +195,6 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         }
     }
     let ready = started.elapsed();
-    call("learning switch", client.set_learning(false))?;
 
     let mut connects = Samples::default();
     for _ in 0..50 {
@@ -312,6 +314,7 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         "  policy: the display policy alone, in-process, with the conversions it makes; the \
          host runs it on the key's own request"
     );
+    let suggest_p95 = with_suggestions(&endpoint, &client, readings, &typed, rounds)?;
 
     let mut n_best = new_buckets();
     for _ in 0..rounds {
@@ -354,9 +357,20 @@ pub fn run(dict_path: &str, readings: &[String], rounds: usize, host: &Path) -> 
         "one keystroke",
         format_ns(live_p95)
     );
+    let verdict = if u128::from(suggest_p95) < TARGET.as_nanos() {
+        "met"
+    } else {
+        "NOT met"
+    };
+    println!(
+        "  {:<16} p95 {:>11}   {verdict} on this machine",
+        "with suggestions",
+        format_ns(suggest_p95)
+    );
 
     drop(client);
     drop(process);
+    drop(scratch);
     Ok(())
 }
 
@@ -436,4 +450,93 @@ fn live_keystrokes(
     }
     policy.sort();
     Ok((p95, policy))
+}
+
+/// Times keystrokes on a connection that shows suggestions against `plain`,
+/// one that does not, in the same rounds, after committing every reading
+/// once on the first. Returns the p95 with suggestions over the readings
+/// the latency goal covers.
+fn with_suggestions(
+    endpoint: &Endpoint,
+    plain: &Client,
+    readings: &[String],
+    typed: &[String],
+    rounds: usize,
+) -> Result<u64, String> {
+    let client = call(
+        "connecting a second time",
+        Client::connect(endpoint, client_options()),
+    )?;
+    // As many as the frontend can show; the user's setting (five, by
+    // default) decides how many come.
+    call("configure", client.set_suggestions(9))?;
+    for reading in readings {
+        call("set reading", client.set_reading(reading, Want::NONE))?;
+        let list = call("candidates", client.candidates(Want::top(1), ""))?;
+        if let Some(best) = list.candidates.first() {
+            call("commit", client.commit(&best.text))?;
+        }
+    }
+    let history = call("suggestion status", client.suggestion_status())?.history;
+
+    let mut suggesting = new_buckets();
+    let mut without = Samples::default();
+    let (mut keys, mut offered, mut shown) = (0usize, 0usize, 0usize);
+    let mut key = [0u8; 4];
+    for round in 0..=rounds.div_ceil(4) {
+        for keys_of_reading in typed {
+            for (connection, shows) in [(plain, false), (&client, true)] {
+                call("cancel", connection.cancel())?;
+                for ch in keys_of_reading.chars() {
+                    let started = Instant::now();
+                    let reply = connection.input(ch.encode_utf8(&mut key), Want::BEST);
+                    let elapsed = started.elapsed();
+                    let composition = call("input", reply)?;
+                    if round == 0 {
+                        continue;
+                    }
+                    if shows {
+                        suggesting[bucket_of(composition.reading.chars().count())].add(elapsed);
+                        keys += 1;
+                        offered += usize::from(!composition.suggestions.is_empty());
+                        shown += composition.suggestions.len();
+                    } else {
+                        without.add(elapsed);
+                    }
+                    std::hint::black_box(composition);
+                }
+            }
+        }
+    }
+    call("cancel", client.cancel())?;
+    let mut all = Samples::default();
+    for bucket in &suggesting {
+        all.extend(bucket);
+    }
+    all.sort();
+    println!(
+        "\nwith suggestions: every reading committed once first ({history} input history entries)"
+    );
+    let p95 = print_table(
+        "one keystroke through the host on a connection that shows suggestions (up to 5 with each key)",
+        "kana so far",
+        &mut suggesting,
+    );
+    print_row("without", &mut without);
+    println!(
+        "  suggestions came with {offered} of {keys} keystrokes ({:.1} on average)",
+        shown as f64 / keys.max(1) as f64
+    );
+    println!(
+        "  what suggestions cost per keystroke (difference of the p50s / p95s): {} / {}",
+        format_ns(
+            all.percentile(50.0)
+                .saturating_sub(without.percentile(50.0))
+        ),
+        format_ns(
+            all.percentile(95.0)
+                .saturating_sub(without.percentile(95.0))
+        )
+    );
+    Ok(p95)
 }

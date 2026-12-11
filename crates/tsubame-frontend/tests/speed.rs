@@ -37,6 +37,7 @@ impl Local {
             reading: self.composer.reading(),
             candidates: Vec::new(),
             truncated: false,
+            suggestions: Vec::new(),
         }
     }
 }

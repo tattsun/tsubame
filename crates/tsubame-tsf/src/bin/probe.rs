@@ -78,11 +78,13 @@ mod probe {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use tsubame_frontend::InputMode;
+    use tsubame_frontend::{InputMode, kana_input};
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+    use tsubame_ipc::settings::{
+        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, PRIVATE, SUGGEST_SHOW, Suggest,
+    };
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -131,8 +133,9 @@ mod probe {
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VSC_TO_VK,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
+        ToUnicode,
     };
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
@@ -162,6 +165,7 @@ mod probe {
 
     // Virtual-key codes the tests press.
     const VK_BACK: u16 = 0x08;
+    const VK_TAB: u16 = 0x09;
     const VK_RETURN: u16 = 0x0D;
     const VK_SHIFT: u16 = 0x10;
     const VK_CONTROL: u16 = 0x11;
@@ -184,16 +188,25 @@ mod probe {
     const VK_CAPITAL: u16 = 0x14;
     const VK_NONCONVERT: u16 = 0x1D;
     const VK_J: u16 = 0x4A;
+    /// The ImeOn (あ) and ImeOff (A) keys of newer Japanese keyboards.
+    const VK_IME_ON: u16 = 0x16;
+    const VK_IME_OFF: u16 = 0x1A;
+    const VK_KANA: u16 = 0x15;
     /// The keys of a Japanese keyboard: 英数, Shift+カタカナ (the
     /// katakana key), カタカナ・ひらがな.
     const VK_DBE_ALPHANUMERIC: u16 = 0xF0;
     const VK_DBE_KATAKANA: u16 = 0xF1;
     const VK_DBE_HIRAGANA: u16 = 0xF2;
-    /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
-    /// the key that switches Japanese input on and off.
     /// The key of `/` and `?`, on the American and the Japanese layout.
     const VK_OEM_2: u16 = 0xBF;
+    /// The key left of 1 on a US keyboard; with Alt, the usual stand-in for
+    /// the key that switches Japanese input on and off.
     const VK_OEM_3: u16 = 0xC0;
+    /// The Japanese layout's ¥ key and ろ key on a Japanese keyboard, and
+    /// the , key (ね in kana input).
+    const VK_OEM_5: u16 = 0xDC;
+    const VK_OEM_102: u16 = 0xE2;
+    const VK_OEM_COMMA: u16 = 0xBC;
     const EM_GETSEL: u32 = 0x00B0;
     const EM_SETSEL: u32 = 0x00B1;
     /// Asks a popup menu's window for its menu.
@@ -211,6 +224,20 @@ mod probe {
     const EM_SETEDITSTYLE: u32 = 0x0400 + 204;
     /// Makes a rich edit control use the Text Services Framework.
     const SES_USECTF: isize = 0x0001_0000;
+    // Character formats and the undo history of a rich edit control
+    // (richedit.h, winuser.h; values as in Microsoft's `windows` crate).
+    const EM_GETCHARFORMAT: u32 = 0x0400 + 58;
+    const EM_SETCHARFORMAT: u32 = 0x0400 + 68;
+    const EM_CANUNDO: u32 = 0x00C6;
+    const EM_UNDO: u32 = 0x00C7;
+    const EM_REPLACESEL: u32 = 0x00C2;
+    const EM_EMPTYUNDOBUFFER: u32 = 0x00CD;
+    const EM_STOPGROUPTYPING: u32 = 0x0400 + 88;
+    const SCF_SELECTION: WPARAM = 0x0001;
+    const CFM_BOLD: u32 = 0x0001;
+    const CFM_ITALIC: u32 = 0x0002;
+    const CFE_BOLD: u32 = CFM_BOLD;
+    const CFE_ITALIC: u32 = CFM_ITALIC;
     /// The input scope of a password field.
     const IS_PASSWORD: i32 = 31;
     /// The input scope of a field whose text must not be kept (a private
@@ -373,6 +400,52 @@ mod probe {
         }
     }
 
+    /// The arrangement of the kana of the Japanese layout this thread has:
+    /// a Japanese keyboard's if the layout has its ろ and ¥ keys.
+    fn layout_arrangement() -> kana_input::Arrangement {
+        // SAFETY: plain queries of the keyboard layout.
+        let (ro, yen) = unsafe {
+            (
+                MapVirtualKeyW(0x73, MAPVK_VSC_TO_VK),
+                MapVirtualKeyW(0x7D, MAPVK_VSC_TO_VK),
+            )
+        };
+        if ro == u32::from(VK_OEM_102) && yen == u32::from(VK_OEM_5) {
+            kana_input::Arrangement::Jis
+        } else {
+            kana_input::Arrangement::Us
+        }
+    }
+
+    /// What the keyboard layout types for a key with the kana lock on, and
+    /// the key's virtual-key code.
+    fn layout_kana(scan: u32, shift: bool) -> (u32, Option<char>) {
+        // SAFETY: plain queries with buffers of the sizes passed.
+        unsafe {
+            let vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+            let mut state = [0u8; 256];
+            state[usize::from(VK_KANA)] = 0x81;
+            if shift {
+                state[usize::from(VK_SHIFT)] = 0x80;
+            }
+            let mut units = [0u16; 8];
+            let count = ToUnicode(
+                vk,
+                scan,
+                state.as_ptr(),
+                units.as_mut_ptr(),
+                units.len() as i32,
+                1 << 2,
+            );
+            (
+                vk,
+                (count == 1)
+                    .then(|| char::from_u32(u32::from(units[0])))
+                    .flatten(),
+            )
+        }
+    }
+
     /// Types lower-case letters and digits.
     fn type_text(text: &str) {
         for c in text.chars() {
@@ -401,6 +474,116 @@ mod probe {
             SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
         }
         pump(Duration::from_millis(100));
+    }
+
+    /// `CHARFORMATW` of richedit.h, which the bindings used do not have:
+    /// as far as the probe sets and reads it (bold and italic).
+    #[repr(C)]
+    struct CharFormat {
+        size: u32,
+        mask: u32,
+        effects: u32,
+        height: i32,
+        offset: i32,
+        color: u32,
+        charset: u8,
+        pitch_and_family: u8,
+        face: [u16; 32],
+    }
+
+    impl CharFormat {
+        fn new(mask: u32, effects: u32) -> Self {
+            CharFormat {
+                size: size_of::<CharFormat>() as u32,
+                mask,
+                effects,
+                height: 0,
+                offset: 0,
+                color: 0,
+                charset: 0,
+                pitch_and_family: 0,
+                face: [0; 32],
+            }
+        }
+    }
+
+    /// Makes `from..to` (UTF-16 units) of a rich edit control plain,
+    /// bold or italic.
+    fn set_effects(control: HWND, from: isize, to: isize, effects: u32) {
+        let format = CharFormat::new(CFM_BOLD | CFM_ITALIC, effects);
+        // SAFETY: messages to our own control; the structure is
+        // initialized with its size and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_SETSEL, from as WPARAM, to as LPARAM);
+            SendMessageW(
+                control,
+                EM_SETCHARFORMAT,
+                SCF_SELECTION,
+                &format as *const CharFormat as LPARAM,
+            );
+        }
+    }
+
+    /// The bold and italic of each UTF-16 unit of a rich edit control:
+    /// `.` plain, `b` bold, `i` italic, `B` both. Moves the selection.
+    fn effects_of(control: HWND) -> String {
+        let units = text_of(control).encode_utf16().count();
+        (0..units)
+            .map(|at| {
+                let mut format = CharFormat::new(0, 0);
+                // SAFETY: messages to our own control; the structure is
+                // initialized with its size and valid for writes.
+                unsafe {
+                    SendMessageW(control, EM_SETSEL, at as WPARAM, (at + 1) as LPARAM);
+                    SendMessageW(
+                        control,
+                        EM_GETCHARFORMAT,
+                        SCF_SELECTION,
+                        &mut format as *mut CharFormat as LPARAM,
+                    );
+                }
+                match (
+                    format.effects & CFE_BOLD != 0,
+                    format.effects & CFE_ITALIC != 0,
+                ) {
+                    (false, false) => '.',
+                    (true, false) => 'b',
+                    (false, true) => 'i',
+                    (true, true) => 'B',
+                }
+            })
+            .collect()
+    }
+
+    /// Types `letter` at the end of a rich edit control as an edit the
+    /// control can undo, and closes it, so that nothing that comes after
+    /// is merged into it: the history that a reconversion must leave
+    /// alone.
+    fn type_undoable(control: HWND, letter: &str) {
+        let units = text_of(control).encode_utf16().count();
+        // SAFETY: messages to our own control; the string is
+        // NUL-terminated and outlives the call.
+        unsafe {
+            SendMessageW(control, EM_SETSEL, units as WPARAM, units as LPARAM);
+            SendMessageW(control, EM_REPLACESEL, 1, wide(letter).as_ptr() as LPARAM);
+            SendMessageW(control, EM_STOPGROUPTYPING, 0, 0);
+        }
+        pump(Duration::from_millis(50));
+    }
+
+    /// Whether the control has something to undo, then what undoing
+    /// once leaves: its text and its formatting.
+    fn undo_once(control: HWND) -> (bool, String, String) {
+        // SAFETY: messages to our own control.
+        let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+        if undoable {
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_UNDO, 0, 0);
+            }
+            pump(Duration::from_millis(100));
+        }
+        (undoable, text_of(control), effects_of(control))
     }
 
     /// Whether the candidate window comes up within a few seconds.
@@ -541,6 +724,74 @@ mod probe {
         }
         grab.done.set(true);
         0
+    }
+
+    /// What an [`Experiment`] does with the selection, given the edit
+    /// cookie; it says what happened.
+    type Work = Box<dyn Fn(u32, &ITfRange) -> String>;
+
+    /// A read-write edit session of the probe's own that does `work` with
+    /// the selection of a document, as another text service could: to see
+    /// what the control itself does with what a text service writes.
+    struct Experiment {
+        context: ITfContext,
+        work: Work,
+        result: Cell<Option<String>>,
+        done: Cell<bool>,
+    }
+
+    impl ComClass for Experiment {
+        type Vtbl = ITfEditSessionVtbl;
+        const VTBL: &'static ITfEditSessionVtbl = &ITfEditSessionVtbl {
+            base: IUnknownVtbl {
+                QueryInterface: object_query_interface::<Experiment>,
+                AddRef: object_add_ref::<Experiment>,
+                Release: object_release::<Experiment>,
+            },
+            DoEditSession: experiment_session,
+        };
+        const IIDS: &'static [GUID] = &[ITfEditSession::IID];
+    }
+
+    unsafe extern "system" fn experiment_session(this: *mut c_void, ec: u32) -> HRESULT {
+        // SAFETY: the framework calls this with the object it was given,
+        // which the probe keeps alive until the session has run.
+        let experiment = unsafe { object_data::<Experiment>(this) };
+        let mut selection = TF_SELECTION::default();
+        let mut fetched = 0;
+        // SAFETY: there is room for the one selection asked for; a
+        // returned range comes with a reference for us.
+        let said = unsafe {
+            let hr = experiment.context.GetSelection(
+                ec,
+                TF_DEFAULT_SELECTION,
+                1,
+                &mut selection,
+                &mut fetched,
+            );
+            match ITfRange::from_raw(selection.range) {
+                Some(range) if hr >= 0 && fetched == 1 => (experiment.work)(ec, &range),
+                _ => format!("the selection could not be read: {}", hex(hr)),
+            }
+        };
+        experiment.result.set(Some(said));
+        experiment.done.set(true);
+        0
+    }
+
+    /// The text of `range`, as code points.
+    fn range_text(ec: u32, range: &ITfRange) -> String {
+        let mut text = [0u16; 64];
+        let mut got = 0u32;
+        // SAFETY: the buffer is valid for the length passed; flags 0 do
+        // not move the range.
+        let hr = unsafe { range.GetText(ec, 0, text.as_mut_ptr(), text.len() as u32, &mut got) };
+        if hr < 0 {
+            return format!("unreadable ({})", hex(hr));
+        }
+        code_points(&String::from_utf16_lossy(
+            &text[..(got as usize).min(text.len())],
+        ))
     }
 
     /// Types `neko` and Enter, and says how many edit sessions the text
@@ -737,6 +988,42 @@ mod probe {
             }
         }
 
+        /// Runs `work` on the selection of `context` in a read-write edit
+        /// session of the probe's own ([`Experiment`]); what it says, or
+        /// why it did not run.
+        fn experiment(
+            &self,
+            context: &ITfContext,
+            work: impl Fn(u32, &ITfRange) -> String + 'static,
+        ) -> String {
+            let session = new_object(Experiment {
+                context: context.clone(),
+                work: Box::new(work),
+                result: Cell::new(None),
+                done: Cell::new(false),
+            });
+            let mut granted = -1;
+            // SAFETY: `session` is a live ITfEditSession that outlives the
+            // call and the wait below; `granted` is valid for writes.
+            unsafe {
+                let hr = context.RequestEditSession(
+                    self.client,
+                    session,
+                    TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+                    &mut granted,
+                );
+                if hr < 0 || granted < 0 {
+                    object_release::<Experiment>(session);
+                    return format!("no edit session: {}, {}", hex(hr), hex(granted));
+                }
+                let experiment = object_data::<Experiment>(session);
+                wait_for(Duration::from_secs(5), || experiment.done.get());
+                let said = experiment.result.take();
+                object_release::<Experiment>(session);
+                said.unwrap_or_else(|| "the session did not run".to_string())
+            }
+        }
+
         /// The item of the thread's language bar that shows the input
         /// mode: the one the taskbar's input indicator draws.
         fn mode_button(&self) -> Result<ITfLangBarItemButton, String> {
@@ -860,6 +1147,38 @@ mod probe {
     fn user_data() -> Option<UserDataStatus> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
         client.user_data().ok()
+    }
+
+    /// How the user's suggestions are set in the host of this process's
+    /// kind.
+    fn suggestion_settings() -> Option<Suggest> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        // A host that cannot say has no settings to read.
+        client.setting(SUGGEST_SHOW).ok()?;
+        Some(Suggest::read(|name| {
+            client.setting(name).ok().map(|setting| setting.value)
+        }))
+    }
+
+    /// Switches private mode (the user's setting `private`) in the host of
+    /// this process's kind, as the settings window does.
+    fn set_private_mode(on: bool) -> Result<(), String> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default())
+            .map_err(|error| error.to_string())?;
+        client
+            .set_setting(PRIVATE, if on { "on" } else { "off" })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the candidate window, which also lists the suggestions, is
+    /// on screen.
+    fn list_visible() -> bool {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: the class name is NUL-terminated.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            !window.is_null() && IsWindowVisible(window) != 0
+        }
     }
 
     /// Switches learning on or off in the host of this process's kind.
@@ -1307,7 +1626,8 @@ mod probe {
             }
             if self.input_mode() != "hiragana" {
                 let current = self.conversion().unwrap_or(0) as u32;
-                self.set_conversion(modes::with_mode(current, InputMode::Hiragana) as i32);
+                let kana = current & modes::ROMAN == 0 && self.conversion().is_some();
+                self.set_conversion(modes::with_mode(current, InputMode::Hiragana, kana) as i32);
                 wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
             }
         }
@@ -1512,6 +1832,122 @@ mod probe {
                 hidden,
                 format!("hidden={hidden}"),
             );
+        }
+
+        /// Suggestions while typing: listed under the composition without
+        /// Space, entered with Tab, committed with Enter. Which words they
+        /// are is the dictionary's business (and the user's history, which
+        /// is off while the probe types); that a list comes and that what
+        /// is committed is one of them and not what was typed is checked
+        /// here.
+        fn suggestions(&mut self, kind: &str, control: HWND) {
+            match suggestion_settings() {
+                Some(settings) if !settings.show => {
+                    self.note(
+                        &format!("{kind}/suggestions"),
+                        "skipped: suggestions are switched off for this user".into(),
+                    );
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    self.check(
+                        &format!("{kind}/suggestions"),
+                        false,
+                        "the host did not say how suggestions are set".into(),
+                    );
+                    return;
+                }
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let shown_before = counter("suggestions_shown");
+            let taken_before = counter("suggestions_committed");
+            type_text("arigatou");
+            let listed = wait_for(Duration::from_secs(3), list_visible);
+            let phase = self.phase();
+            let shown = counter("suggestions_shown") - shown_before;
+            self.check(
+                &format!("{kind}/suggestions-listed"),
+                listed && shown > 0 && phase == "composing",
+                format!(
+                    "the list is on screen: {listed}; shown {shown} time(s); the text service \
+                     is `{phase}`"
+                ),
+            );
+            if let Some(path) = self.screenshot.clone() {
+                self.paint_icons();
+                let path = path.with_file_name(format!(
+                    "{}-{kind}-suggestions.bmp",
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("probe")
+                ));
+                let mut rectangle = RECT::default();
+                let class = wide(CANDIDATE_WINDOW_CLASS);
+                // SAFETY: the class name is NUL-terminated; the rectangle
+                // is valid for writes.
+                unsafe {
+                    let window = FindWindowW(class.as_ptr(), null());
+                    if !window.is_null() {
+                        GetWindowRect(window, &mut rectangle);
+                    }
+                }
+                match screenshot(self.frame, listed.then_some(rectangle), &path) {
+                    Ok(()) => println!("probe: screenshot written to {}", path.display()),
+                    Err(error) => println!("probe: no screenshot: {error}"),
+                }
+            }
+            press(VK_TAB);
+            let entered = self.phase();
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            let got = text_of(control);
+            let taken = counter("suggestions_committed") - taken_before;
+            self.check(
+                &format!("{kind}/suggestion-commits"),
+                committed && taken == 1 && got != "ありがとう",
+                format!(
+                    "after Tab the text service is `{entered}`; {taken} suggestion(s) committed; \
+                     the control has {}",
+                    code_points(&got)
+                ),
+            );
+            let hidden = wait_for(Duration::from_secs(2), || !list_visible());
+            self.check(
+                &format!("{kind}/suggestions-close"),
+                hidden,
+                format!("hidden={hidden}"),
+            );
+
+            // Private mode, switched on for the whole host as the settings
+            // window does: no list at all, as in secure input.
+            let name = format!("{kind}/suggestions-private-mode");
+            match set_private_mode(true) {
+                Err(reason) => self.note(
+                    &name,
+                    format!("skipped: private mode could not be switched on: {reason}"),
+                ),
+                Ok(()) => {
+                    self.clear(control);
+                    let shown_before = counter("suggestions_shown");
+                    type_text("arigatou");
+                    let listed = wait_for(Duration::from_secs(1), list_visible);
+                    let shown = counter("suggestions_shown") - shown_before;
+                    press(VK_RETURN);
+                    let off = set_private_mode(false);
+                    self.check(
+                        &name,
+                        !listed && shown == 0 && off.is_ok(),
+                        format!(
+                            "with private mode on the list is on screen: {listed}; shown \
+                             {shown} time(s); private mode off again: {off:?}"
+                        ),
+                    );
+                    self.clear(control);
+                }
+            }
         }
 
         /// What the mode is when tsubame has just been selected, and
@@ -2069,6 +2505,255 @@ mod probe {
             if caps_after != caps_before {
                 press(VK_CAPITAL);
             }
+
+            // The ImeOn (あ) and ImeOff (A) keys with modifiers, as
+            // Microsoft's template has them: Shift+あ katakana, あ
+            // hiragana; while typing Ctrl+A the next kana type, Shift+A
+            // full-width letters.
+            self.clear(control);
+            chord(VK_SHIFT, VK_IME_ON);
+            let katakana = wait_for(Duration::from_secs(2), || {
+                self.input_mode() == "full-katakana"
+            });
+            press(VK_IME_ON);
+            let hiragana = wait_for(Duration::from_secs(2), || self.input_mode() == "hiragana");
+            self.check(
+                &format!("{kind}/mode-shift-ime-on"),
+                katakana && hiragana,
+                format!(
+                    "Shift+ImeOn gave full-width katakana: {katakana}; ImeOn then hiragana: \
+                     {hiragana} (`{}`)",
+                    self.input_mode()
+                ),
+            );
+            for (name, modifier, expected) in [
+                ("ctrl-ime-off-typing", VK_CONTROL, "ネコ"),
+                ("shift-ime-off-typing", VK_SHIFT, "ｎｅｋｏ"),
+            ] {
+                self.clear(control);
+                type_text("neko");
+                chord(modifier, VK_IME_OFF);
+                press(VK_RETURN);
+                self.expect_text(&format!("{kind}/mode-{name}"), control, expected);
+            }
+            self.clear(control);
+            self.japanese();
+        }
+
+        /// What the keyboard layout types with the kana lock on, compared
+        /// with tsubame's copy of the arrangement it has
+        /// ([`kana_input::Arrangement`]): the one for a Japanese keyboard,
+        /// or the one for a 101/102-key keyboard. The arrangement is
+        /// returned, for typing kana with it.
+        fn kana_layout(&mut self) -> Option<kana_input::Arrangement> {
+            let name = "kana-input/layout-table";
+            // SAFETY: a plain query of this thread's keyboard layout.
+            let layout = unsafe { GetKeyboardLayout(0) } as usize;
+            if layout & 0xFFFF != 0x0411 {
+                self.note(
+                    name,
+                    format!("skipped: keyboard layout {layout:#x} is not Japanese"),
+                );
+                return None;
+            }
+            let arrangement = layout_arrangement();
+            let mut differ = Vec::new();
+            let mut compared = 0;
+            for (scan, _, _) in arrangement.keys() {
+                for shift in [false, true] {
+                    let (vk, got) = layout_kana(scan, shift);
+                    compared += 1;
+                    let from_layout = got.and_then(kana_input::from_layout);
+                    let table = arrangement.kana(scan, shift);
+                    if from_layout != table {
+                        let show = |c: Option<char>| {
+                            c.map_or("nothing".to_string(), |c| code_points(&c.to_string()))
+                        };
+                        differ.push(format!(
+                            "scan {scan:#04x}{} (VK {vk:#04x}): the layout {}, the table {}",
+                            if shift { " with Shift" } else { "" },
+                            show(got),
+                            show(table)
+                        ));
+                    }
+                }
+            }
+            self.check(
+                name,
+                differ.is_empty(),
+                format!(
+                    "layout {layout:#x}, the arrangement for {}: {compared} keys and Shift \
+                     forms compared; {}",
+                    match arrangement {
+                        kana_input::Arrangement::Jis => "a Japanese keyboard (106/109 keys)",
+                        kana_input::Arrangement::Us => "a 101/102-key keyboard",
+                    },
+                    if differ.is_empty() {
+                        "all agree".to_string()
+                    } else {
+                        differ.join("; ")
+                    }
+                ),
+            );
+            Some(arrangement)
+        }
+
+        /// Kana input, switched on with the command-line tool: the keys
+        /// type the kana printed on them, the sound marks join the kana
+        /// before them, the ろ and ¥ keys type different kana, Shift types
+        /// the small kana, and Alt+あ switches back to romaji.
+        fn kana_input(&mut self, control: HWND) {
+            let arrangement = self.kana_layout().unwrap_or(kana_input::Arrangement::Jis);
+            let name = "kana-input/setting";
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(name, "skipped: this host keeps nothing for the user".into());
+                return;
+            }
+            let method = || {
+                Client::connect(&Endpoint::new(), ClientOptions::default())
+                    .ok()
+                    .and_then(|client| client.setting(INPUT_METHOD).ok())
+            };
+            match method() {
+                None => {
+                    self.note(name, "skipped: this host has no settings".into());
+                    return;
+                }
+                Some(setting) if setting.user_set => {
+                    // On a person's machine the choice is theirs.
+                    self.note(name, "skipped: the user has chosen an input method".into());
+                    return;
+                }
+                Some(_) => {}
+            }
+            let Some(tool) = command_line_tool() else {
+                self.note(name, "skipped: tsubame.exe is not next to the probe".into());
+                return;
+            };
+            let run = |arguments: &[&str]| {
+                std::process::Command::new(&tool)
+                    .args(arguments)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let tables = counter("key_tables");
+            let set = run(&["settings", "set", "input.method", "kana"]);
+            // Taken at a key release, at most a second later.
+            let taken = wait_for(Duration::from_secs(10), || {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
+                counter("key_tables") > tables
+            });
+            let conversion = self.conversion();
+            let roman = conversion.map(|bits| bits as u32 & modes::ROMAN != 0);
+            self.check(
+                name,
+                set && taken && roman == Some(false),
+                format!(
+                    "set: {set}; taken by the text service at a key release: {taken}; the \
+                     conversion compartment holds {conversion:#x?}, ROMAN set: {roman:?}"
+                ),
+            );
+
+            // か ゛ は ゜ う ゛ ろ ー ぁ を っ, on the keys the layout's
+            // arrangement has them on: ろ and ー are where the two differ.
+            self.clear(control);
+            let kana_keys = counter("kana_keys");
+            let mut keys = Vec::new();
+            for kana in "か゛は゜う゛ろーぁをっ".chars() {
+                let Some((scan, shift)) = arrangement.keys().find_map(|(scan, plain, shifted)| {
+                    (plain == kana)
+                        .then_some((scan, false))
+                        .or((shifted == kana).then_some((scan, true)))
+                }) else {
+                    continue;
+                };
+                // SAFETY: a plain query of the keyboard layout.
+                let vk = unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) } as u16;
+                keys.push(format!("{}{scan:#04x}", if shift { "Shift+" } else { "" }));
+                if shift {
+                    chord(VK_SHIFT, vk);
+                } else {
+                    press(vk);
+                }
+            }
+            let kana_keys = counter("kana_keys") - kana_keys;
+            press(VK_RETURN);
+            self.expect_text("kana-input/typed", control, "がぱゔろーぁをっ");
+            self.note(
+                "kana-input/typed-keys",
+                format!(
+                    "{kana_keys} of the {} keys typed a kana; by scan code: {}",
+                    keys.len(),
+                    keys.join(" ")
+                ),
+            );
+            // ね こ, converted.
+            self.clear(control);
+            press(VK_OEM_COMMA);
+            press(b'B' as u16);
+            press(VK_SPACE);
+            press(VK_RETURN);
+            self.expect_text("kana-input/converted", control, "猫");
+            // F10 writes the keys: ち か were A and T.
+            self.clear(control);
+            press(b'A' as u16);
+            press(b'T' as u16);
+            press(VK_F10);
+            if in_menu_mode() {
+                press(VK_ESCAPE);
+            }
+            press(VK_RETURN);
+            self.expect_text("kana-input/f10", control, "at");
+
+            // Alt+あ: back to romaji, kept as the user's setting.
+            self.clear(control);
+            let written = counter("settings_written");
+            watch_keys();
+            chord(VK_MENU, VK_IME_ON);
+            let passed = keys_arrived();
+            let menu = in_menu_mode();
+            if menu {
+                press(VK_ESCAPE);
+            }
+            let back = wait_for(Duration::from_secs(3), || {
+                method().is_some_and(|setting| setting.value == "romaji")
+            });
+            let written = counter("settings_written") - written;
+            let conversion = self.conversion();
+            let roman = conversion.map(|bits| bits as u32 & modes::ROMAN != 0);
+            self.check(
+                "kana-input/alt-ime-on",
+                back && written == 1 && roman == Some(true) && !menu,
+                format!(
+                    "the setting is romaji again: {back}; written by the text service: \
+                     {written}; the conversion compartment holds {conversion:#x?}, ROMAN set: \
+                     {roman:?}; the window got {passed}; a menu opened: {menu}"
+                ),
+            );
+            type_text("ka");
+            press(VK_RETURN);
+            self.expect_text("kana-input/romaji-again", control, "か");
+            let reset = run(&["settings", "reset", "input.method"]);
+            if !reset {
+                self.check(
+                    "kana-input/reset",
+                    false,
+                    "the setting could not be put back".into(),
+                );
+            }
+            // Taken before the next test types.
+            let tables = counter("key_tables");
+            wait_for(Duration::from_secs(5), || {
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
+                counter("key_tables") > tables
+            });
             self.clear(control);
             self.japanese();
         }
@@ -2133,21 +2818,24 @@ mod probe {
             let tables = counter("key_tables");
             let imported = run(&["keys".as_ref(), "import".as_ref(), file.as_os_str()]);
             let _ = std::fs::remove_file(&file);
-            // The text service asks again when the focus moves, at most
-            // once a second.
+            // The text service asks again after a key is released, at most
+            // once a second: the focus need not move.
+            let asked = Instant::now();
             let taken = wait_for(Duration::from_secs(10), || {
-                self.focus(other);
-                pump(Duration::from_millis(600));
-                self.focus(control);
+                press(VK_SHIFT);
+                pump(Duration::from_millis(200));
                 counter("key_tables") > tables
             });
+            let took = asked.elapsed();
             let after = typed(self);
             self.check(
                 name,
                 imported && taken && before == "ねこ" && after == "ネコ",
                 format!(
-                    "imported: {imported}; taken by the text service at a focus change: \
-                     {taken}; Ctrl+J while typing gave {} before and {} after",
+                    "imported: {imported}; taken by the text service at a key release, \
+                     without a focus change: {taken}, {} ms after the import; Ctrl+J while \
+                     typing gave {} before and {} after",
+                    took.as_millis(),
                     code_points(&before),
                     code_points(&after)
                 ),
@@ -2719,6 +3407,357 @@ mod probe {
                 );
             }
             self.clear(control);
+        }
+
+        /// Puts `日本語を話す` into a rich edit control with `effects` (bold
+        /// or italic, by UTF-16 unit) and nothing to undo, and selects
+        /// `0..select` of it. Returns the formatting: `.` plain, `b` bold,
+        /// `i` italic, `B` both.
+        fn lay_out(&self, control: HWND, effects: &[(isize, u32)], select: isize) -> String {
+            self.clear(control);
+            put_text(control, "日本語を話す", 0, 0);
+            set_effects(control, 0, -1, 0);
+            for &(at, effect) in effects {
+                set_effects(control, at, at + 1, effect);
+            }
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            let before = effects_of(control);
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, select as LPARAM);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// [`Probe::lay_out`], then a letter typed after the text that the
+        /// control can undo (the history a reconversion must keep), and
+        /// all of `日本語を話す` selected: two phrases, 日本語を | 話す.
+        fn formatted(&self, control: HWND, effects: &[(isize, u32)]) -> String {
+            self.lay_out(control, effects, 0);
+            type_undoable(control, "x");
+            let before = effects_of(control);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, 6);
+            }
+            pump(Duration::from_millis(100));
+            before
+        }
+
+        /// After a reconversion of [`Probe::formatted`] text that left the
+        /// text as it was: the reconversion added nothing to the control's
+        /// undo history, and took nothing out. One undo takes back the
+        /// letter typed before it and changes nothing else: the text and
+        /// its formatting are as they were just before the undo, without
+        /// the letter.
+        fn check_undo_history(&mut self, name: &str, control: HWND) {
+            let now = effects_of(control);
+            let (undoable, text, effects) = undo_once(control);
+            let ok = undoable && text == "日本語を話す" && now.get(..6) == Some(effects.as_str());
+            self.check(
+                name,
+                ok,
+                format!(
+                    "the control could undo: {undoable}; one undo left {} formatted {effects} \
+                     (before the undo: {now})",
+                    code_points(&text)
+                ),
+            );
+        }
+
+        /// What a reconversion does to the formatting of the text it takes,
+        /// and to the control's undo history: committed unchanged,
+        /// cancelled (Escape back through the reading to the original),
+        /// and committed with one phrase changed. The text is
+        /// `日本語を話す` and a letter typed after it that the control can
+        /// undo; the reconversion takes `日本語を話す`, whose first phrase is
+        /// formatted in one of two ways.
+        fn reconversion_formatting(&mut self, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            // The first character plain (本 bold, 語 italic, and 話 of the
+            // second phrase bold), and bold (日 bold, 本 italic). Text
+            // written over itself takes the format of its first character
+            // in this control, so each layout shows a rewrite in its own
+            // way.
+            let layouts: [(&str, &[(isize, u32)]); 2] = [
+                (
+                    "first-plain",
+                    &[(1, CFE_BOLD), (2, CFE_ITALIC), (4, CFE_BOLD)],
+                ),
+                ("first-bold", &[(0, CFE_BOLD), (1, CFE_ITALIC)]),
+            ];
+            for (layout, effects) in layouts {
+                // Committed unchanged: nothing may have been written.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let phase = self.phase();
+                press(VK_RETURN);
+                let back = wait_for(TEXT_TIMEOUT, || {
+                    text_of(control) == "日本語を話すx" && self.phase() == "idle"
+                });
+                let after = effects_of(control);
+                self.check(
+                    &format!("richedit/reconvert-unchanged-keeps-formatting-{layout}"),
+                    made == 1 && phase == "converting" && back && after == before,
+                    format!(
+                        "reconverted: {made}, the text service was `{phase}`; after Enter the \
+                         text is as it was: {back}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-unchanged-leaves-undo-history-{layout}"),
+                    control,
+                );
+
+                // Cancelled: the reading is written over the text, and the
+                // original over the reading.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                let (read, restored) =
+                    self.escape_back(control, "にほんごをはなすx", "日本語を話すx");
+                let after = effects_of(control);
+                self.check(
+                    &format!("richedit/reconvert-cancelled-keeps-formatting-{layout}"),
+                    made == 1 && read && restored && after == before,
+                    format!(
+                        "reconverted: {made}; Escape showed the reading: {read}, then the \
+                         original: {restored}; formatting before {before}, after {after}"
+                    ),
+                );
+                self.check_undo_history(
+                    &format!("richedit/reconvert-cancelled-leaves-undo-history-{layout}"),
+                    control,
+                );
+
+                // Changed: another candidate for the second phrase. Only
+                // that phrase is written; the first, which has the
+                // formatting, and the letter after are not touched.
+                let before = self.formatted(control, effects);
+                let made = counter("reconversions");
+                press(VK_CONVERT);
+                let made = counter("reconversions") - made;
+                press(VK_RIGHT);
+                press(VK_DOWN);
+                press(VK_RETURN);
+                let settled = wait_for(TEXT_TIMEOUT, || {
+                    self.phase() == "idle" && text_of(control) != "日本語を話すx"
+                });
+                let got = text_of(control);
+                let after = effects_of(control);
+                let kept = got.starts_with("日本語を")
+                    && got.ends_with('x')
+                    && after.get(..4) == before.get(..4)
+                    && after.chars().last() == before.chars().last();
+                self.check(
+                    &format!("richedit/reconvert-changed-keeps-the-rest-{layout}"),
+                    made == 1 && settled && kept,
+                    format!(
+                        "reconverted: {made}; after →, ↓ and Enter the control has {}, \
+                         formatted {after} (before: {before})",
+                        code_points(&got)
+                    ),
+                );
+                // Undo: the control may record the change as one step that
+                // brings the original back, or not record it at all; either
+                // way the letter typed before must still be undoable, and
+                // nothing may come back in parts.
+                let (once, text_once, effects_once) = undo_once(control);
+                let (twice, text_twice, effects_twice) = undo_once(control);
+                let changed = got.strip_suffix('x').unwrap_or_default();
+                let unrecorded = once && text_once == changed && !twice;
+                let one_step =
+                    once && text_once == "日本語を話すx" && twice && text_twice == "日本語を話す";
+                self.check(
+                    &format!("richedit/reconvert-changed-undo-{layout}"),
+                    made == 1 && settled && (unrecorded || one_step),
+                    format!(
+                        "could undo: {once}, which left {} formatted {effects_once}; could undo \
+                         again: {twice}, which left {} formatted {effects_twice} (before the \
+                         reconversion: {} formatted {before}); {}",
+                        code_points(&text_once),
+                        code_points(&text_twice),
+                        code_points("日本語を話すx"),
+                        if one_step {
+                            "the change was one undo step"
+                        } else if unrecorded {
+                            "the control did not record the change, and kept what it had"
+                        } else {
+                            "neither one step nor left out"
+                        }
+                    ),
+                );
+            }
+            // A change that makes the text longer (F7 writes the second
+            // phrase in katakana): whether the control records that as an
+            // undo step. Reported.
+            let before = self.formatted(control, layouts[0].1);
+            press(VK_CONVERT);
+            press(VK_RIGHT);
+            press(VK_F7);
+            press(VK_RETURN);
+            let settled = wait_for(TEXT_TIMEOUT, || {
+                self.phase() == "idle" && text_of(control) != "日本語を話すx"
+            });
+            let got = text_of(control);
+            let after = effects_of(control);
+            let (once, text_once, effects_once) = undo_once(control);
+            let (twice, text_twice, effects_twice) = undo_once(control);
+            self.note(
+                "richedit/reconvert-changed-longer-undo",
+                format!(
+                    "settled: {settled}; the control has {} formatted {after} (before: {before}); \
+                     could undo: {once}, which left {} formatted {effects_once}; could undo \
+                     again: {twice}, which left {} formatted {effects_twice}",
+                    code_points(&got),
+                    code_points(&text_once),
+                    code_points(&text_twice)
+                ),
+            );
+            self.formatting_experiments(control);
+            // Plain again, nothing to undo, for the checks that follow.
+            set_effects(control, 0, -1, 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+            self.clear(control);
+        }
+
+        /// What this control does when a text service writes, outside any
+        /// composition, through an edit session of the probe's own: the
+        /// facts behind what a reconversion can keep. `日本語を話す` with
+        /// `本` bold and `語` italic, `日本語` selected. Reported, not
+        /// judged.
+        fn formatting_experiments(&mut self, control: HWND) {
+            use windows_sys::Win32::UI::TextServices::{TF_IE_CORRECTION, TF_ST_CORRECTION};
+            let effects = [(1, CFE_BOLD), (2, CFE_ITALIC)];
+            let Some(context) = self
+                .framework
+                .as_ref()
+                .and_then(|framework| framework.focused_document())
+            else {
+                self.note(
+                    "richedit/control-experiments",
+                    "the framework would not say which document has the focus".to_string(),
+                );
+                return;
+            };
+            // The same text over itself, plainly and as a correction.
+            for (name, flags) in [
+                ("settext-same", 0),
+                ("settext-same-correction", TF_ST_CORRECTION),
+            ] {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let text: Vec<u16> = "日本語".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length.
+                            let hr = unsafe {
+                                range.SetText(ec, flags, text.as_ptr(), text.len() as i32)
+                            };
+                            format!("SetText: {}", hex(hr))
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    &format!("richedit/control-{name}"),
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
+            // The formatted text taken out as a data object, the reading
+            // written over it, and the data object put back over the
+            // reading: whether the formatting can be restored this way.
+            {
+                let before = self.lay_out(control, &effects, 3);
+                let said = self
+                    .framework
+                    .as_ref()
+                    .map_or_else(String::new, |framework| {
+                        framework.experiment(&context, move |ec, range| {
+                            let mut raw = null_mut();
+                            // SAFETY: the out-pointer is valid; a data object
+                            // comes with a reference for us.
+                            let (got, data) = unsafe {
+                                let got = range.GetFormattedText(ec, &mut raw);
+                                (got, IUnknown::from_raw(raw))
+                            };
+                            let Some(data) = data.filter(|_| got >= 0) else {
+                                return format!("GetFormattedText: {}, no data object", hex(got));
+                            };
+                            let reading: Vec<u16> = "にほんご".encode_utf16().collect();
+                            // SAFETY: the text is valid for its length; the data
+                            // object is live.
+                            unsafe {
+                                let set =
+                                    range.SetText(ec, 0, reading.as_ptr(), reading.len() as i32);
+                                let between = range_text(ec, range);
+                                let inserted =
+                                    range.InsertEmbedded(ec, TF_IE_CORRECTION, data.as_raw());
+                                format!(
+                                    "GetFormattedText: {}; the reading written: {}, the range \
+                                 holds {between}; InsertEmbedded: {}, the range holds {}",
+                                    hex(got),
+                                    hex(set),
+                                    hex(inserted),
+                                    range_text(ec, range)
+                                )
+                            }
+                        })
+                    });
+                pump(Duration::from_millis(100));
+                // SAFETY: a message to our own control.
+                let undoable = unsafe { SendMessageW(control, EM_CANUNDO, 0, 0) } != 0;
+                self.note(
+                    "richedit/control-embedded",
+                    format!(
+                        "{said}; the control has {}, formatted {} (before: {before}); it can \
+                         undo: {undoable}",
+                        code_points(&text_of(control)),
+                        effects_of(control)
+                    ),
+                );
+            }
+            // Whether this control can undo a composition at all: a word
+            // typed and converted as usual, then undone.
+            self.lay_out(control, &[], 0);
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 6, 6);
+            }
+            type_text("nihongo");
+            press(VK_SPACE);
+            press(VK_RETURN);
+            let typed = wait_for(TEXT_TIMEOUT, || {
+                text_of(control) == "日本語を話す日本語" && self.phase() == "idle"
+            });
+            let (undoable, undone, _) = undo_once(control);
+            self.note(
+                "richedit/control-undo-of-a-typed-word",
+                format!(
+                    "a word typed, converted and committed after the text: {typed}; the control \
+                     can undo: {undoable}, and one undo leaves {}",
+                    code_points(&undone)
+                ),
+            );
         }
 
         /// An application that is busy with its document when the keys
@@ -3440,6 +4479,7 @@ mod probe {
                         set_learning(true);
                     }
                     let before = user_data().filter(|status| status.available);
+                    let shown_before = counter("suggestions_shown");
                     // The second candidate: a choice an ordinary field
                     // would learn from.
                     type_text("sakana");
@@ -3451,6 +4491,7 @@ mod probe {
                         !text.is_empty() && !text.is_ascii() && self.phase() == "idle"
                     });
                     let got = text_of(private);
+                    let suggested = counter("suggestions_shown") - shown_before;
                     let after = user_data().filter(|status| status.available);
                     if self.learning_was.is_some() {
                         set_learning(false);
@@ -3461,9 +4502,10 @@ mod probe {
                     };
                     self.check(
                         "private-scope/converts-and-keeps-nothing",
-                        policy == "private" && converted && kept,
+                        policy == "private" && converted && kept && suggested == 0,
                         format!(
-                            "policy `{policy}`, the control has {}; lessons before: {}, after: {}",
+                            "policy `{policy}`, the control has {}; suggestions shown: \
+                             {suggested}; lessons before: {}, after: {}",
                             code_points(&got),
                             before
                                 .map_or("not kept by this host".into(), |s| s.lessons.to_string()),
@@ -4058,14 +5100,17 @@ mod probe {
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
+        probe.suggestions("richedit", rich);
         probe.modes("richedit", rich);
         probe.mode_keys("richedit", rich);
         probe.input_modes("richedit", rich);
         probe.keys("richedit", rich);
         probe.editing("richedit", rich);
         probe.reconversion("richedit", rich);
+        probe.reconversion_formatting(rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
+        probe.suggestions("edit", plain);
         probe.modes("edit", plain);
         probe.keys("edit", plain);
         probe.editing("edit", plain);
@@ -4078,6 +5123,7 @@ mod probe {
         probe.learning(rich);
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
+        probe.kana_input(rich);
         probe.secrets();
         // Before the tools, whose windows take the foreground: these two
         // require that it never moves while they run.
@@ -4602,6 +5648,10 @@ mod probe {
             ),
         );
         let prepared_status = client.user_data().ok();
+        // The input history's size: suggestions are never shown in a
+        // sandbox, and its commits record nothing.
+        let history = |client: &Client| client.suggestion_status().ok().map(|s| s.history);
+        let prepared_history = history(&client);
 
         if prepared && let Ok(exe) = std::env::current_exe() {
             let command = format!(
@@ -4629,13 +5679,16 @@ mod probe {
                 (Some(a), Some(b)) if a.lessons == b.lessons && a.entries == b.entries
                     && b.learning
             );
+            let after_history = history(&client);
+            let recorded_nothing = prepared_history.is_some() && after_history == prepared_history;
             let best = conversions(&client, LESSON_READING, 1);
             check(
                 "nothing-taught",
-                unchanged && best.first() == Some(&taught),
+                unchanged && recorded_nothing && best.first() == Some(&taught),
                 format!(
                     "lessons and entries before the sandboxed process: {:?}, after: {:?}; \
-                     the taught conversion is still first: {}",
+                     input history entries before: {prepared_history:?}, after: \
+                     {after_history:?}; the taught conversion is still first: {}",
                     prepared_status.as_ref().map(|s| (s.lessons, s.entries)),
                     after.as_ref().map(|s| (s.lessons, s.entries)),
                     best.first() == Some(&taught)
@@ -4782,13 +5835,14 @@ mod probe {
                     pos: "名詞".to_string(),
                     comment: String::new(),
                 };
-                // The key table's settings can be read, as the text service
-                // reads them; no setting can be changed.
+                // The key table's settings and the input method can be
+                // read, as the text service reads them; no setting can be
+                // changed.
                 let settings = |client: &Client| {
-                    [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).ok())
+                    [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD].map(|name| client.setting(name).ok())
                 };
                 let settings_before = settings(&client);
-                let attempts: [(&str, Result<(), ClientError>); 10] = [
+                let attempts: [(&str, Result<(), ClientError>); 15] = [
                     ("list-entries", client.list_entries(0).map(|_| ())),
                     ("user-data", client.user_data().map(|_| ())),
                     ("add-entry", client.add_entry(&entry).map(|_| ())),
@@ -4805,6 +5859,16 @@ mod probe {
                     ("neural-status", client.neural_status().map(|_| ())),
                     ("set-key-preset", client.set_setting(KEYS_PRESET, "atok")),
                     ("set-key-table", client.set_setting(KEYS_TABLE, "")),
+                    ("set-input-method", client.set_setting(INPUT_METHOD, "kana")),
+                    // Suggestions would show the input history: what the
+                    // user typed in other applications.
+                    ("suggestions", client.set_suggestions(5)),
+                    ("suggestion-status", client.suggestion_status().map(|_| ())),
+                    (
+                        "forget-suggestion",
+                        client.forget_suggestion(&lesson, &taught).map(|_| ()),
+                    ),
+                    ("clear-history", client.clear_history()),
                 ];
                 for (name, result) in attempts {
                     let refused = matches!(result, Err(ClientError::Host(ErrorCode::NotPermitted)));
@@ -4821,8 +5885,8 @@ mod probe {
                     &format!("{prefix}/settings"),
                     readable && unchanged,
                     format!(
-                        "the key table's settings are read: {readable}; and are as they were \
-                         after the refused changes: {unchanged}"
+                        "the key table's settings and the input method are read: {readable}; \
+                         and are as they were after the refused changes: {unchanged}"
                     ),
                 );
                 let status = client.status();
@@ -4891,6 +5955,12 @@ mod probe {
                 press(VK_SPACE);
                 press(VK_RETURN);
                 probe.expect_text(&format!("{prefix}/typed"), rich, "日本語");
+                let shown = counter("suggestions_shown");
+                probe.check(
+                    &format!("{prefix}/no-suggestions"),
+                    shown == 0,
+                    format!("suggestion lists shown while typing in the sandbox: {shown}"),
+                );
             }
             let starts = counter("host_starts");
             probe.check(

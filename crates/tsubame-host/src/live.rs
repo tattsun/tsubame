@@ -3,7 +3,7 @@
 //!
 //! The display policy itself is the core's [`Live`]: one per composition,
 //! kept in the connection's state and fed by its requests
-//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 6), by
+//! ([`tsubame_ipc::proto::Request::Edit`] and the others of protocol 7), by
 //! the neural lane's results and by the timer here. What this module adds:
 //!
 //! * **The settings** (`Chosen`): the user's settings `live`,
@@ -27,7 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use tsubame_core::live::{Config, Live, Tuner};
-use tsubame_ipc::proto::{Display, LiveStatus, MAX_POLICY_BYTES};
+use tsubame_ipc::proto::{Display, LiveStatus, MAX_POLICY_BYTES, Suggestion};
 use tsubame_ipc::settings::{self, LIVE, LIVE_POLICY, LIVE_PRESET};
 
 use crate::conn::Conn;
@@ -248,6 +248,9 @@ pub(crate) struct Composing {
     pub(crate) deferred: bool,
     /// The display the frontend was last given.
     pub(crate) shown: Option<Display>,
+    /// The suggestions of the last edit, which every display of the
+    /// composition carries until the next one.
+    pub(crate) suggestions: Vec<Suggestion>,
 }
 
 impl Composing {
@@ -260,6 +263,7 @@ impl Composing {
             wake: None,
             deferred: false,
             shown: None,
+            suggestions: Vec::new(),
         }
     }
 

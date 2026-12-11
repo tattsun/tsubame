@@ -1,7 +1,8 @@
 //! `tsubame`: command-line front end to the tsubame core.
 //!
 //! Converts readings, builds dictionaries, runs the benchmarks, and edits
-//! the user dictionary and the learning data of the running engine host.
+//! the user dictionary, the learning data and the suggestion settings of the
+//! running engine host.
 
 #![forbid(unsafe_code)]
 
@@ -54,11 +55,14 @@ USAGE:
     tsubame settings [list] | get <NAME> | set <NAME> <VALUE> | reset <NAME>
     tsubame keys show | preset [NAME] | import <FILE> [--complete] [--dry-run]
     tsubame keys export | reset
+    tsubame suggest status|on|off|clear
+    tsubame suggest forget <READING> <TEXT>
     tsubame live status|on|off|preset <NAME>|enter <MODE>|policy <SPEC>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
     tsubame bench reverse --data <FILE> [OPTIONS]
+    tsubame bench suggest --data <FILE> [OPTIONS]
     tsubame bench latency --data <FILE> [OPTIONS]
     tsubame bench ipc [OPTIONS]
     tsubame bench derive --knbc <DIR> --output <DIR>
@@ -77,6 +81,8 @@ convert: convert readings given as arguments, or one per line on standard input
                           forms, dates, symbols, ...; see docs/special-conversions.md)
     -c, --context <TEXT>  Text before the cursor
         --segments        Show how each candidate is split into words
+        --suggest         Show what would be suggested while typing TEXT, from
+                          the system dictionary (the history is the host's)
         --neural          Put the model-verified conversion first (see below)
 
 dict build: compile dictionary sources into one binary file
@@ -98,10 +104,10 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning, live: the user's own words, what commits have taught,
-    and live conversion. All are kept by the running engine host
-    (tsubame-host); these commands talk to it. docs/user-data.md says where
-    the files are.
+userdict, learning, suggest, live: the user's own words, what commits have
+    taught, the suggestions while typing, and live conversion.
+    All are kept by the running engine host (tsubame-host); these commands
+    talk to it. docs/user-data.md says where the files are.
   userdict import     Add the entries of a file exported by Microsoft IME,
                       Google Japanese Input or Mozc (tab-separated: reading,
                       word, part of speech, comment; UTF-8, UTF-16 or
@@ -115,7 +121,15 @@ userdict, learning, live: the user's own words, what commits have taught,
   learning status     Whether learning is on, and how much was learned
   learning on|off     Off: nothing is learned and nothing learned is applied;
                       what was learned is kept
-  learning clear      Forget everything that was learned
+  learning clear      Forget everything that was learned, and the input
+                      history suggestions come from
+  suggest status      The suggestion settings, and the size of the input history
+  suggest on|off      Show suggestions while typing, or not (the setting
+                      suggest.show; the others are suggest.count,
+                      suggest.min-chars, suggest.history and
+                      suggest.dictionary: see `tsubame settings`)
+  suggest clear       Forget the input history
+  suggest forget      Remove one entry, as Ctrl+Delete on it does
   live status         Whether text converts while it is typed, and how
                       (docs/live-conversion.md); what the host has measured
   live on|off         Switch live conversion on or off [default: off]
@@ -200,6 +214,17 @@ bench reverse: reverse lookup (for reconversion), measured by reading each
                           expected reading, reading found), tab-separated
         --fail-under <PCT>  Exit with an error if fewer readings than this
                           are exactly right
+bench suggest: how often the suggestions offer what the user goes on to type.
+    Each author's sentences in order: their phrases are typed kana by kana
+    and the suggestions checked, then the author's text is committed, which
+    puts it into the input history. The system dictionary alone, and every
+    source, on the same phrases.
+        --data <FILE>     A file written by `bench derive` (dev set only)
+        --as-one-user     Treat all items as one user's, in file order
+        --count <N>       Suggestions shown at a time [default: 5]
+        --fail-under <P>  Exit with an error if fewer than P percent of the
+                          phrases are offered whole, with every source, before
+                          their last kana
 
 bench latency: per-call latency percentiles and cold-start time
         --data <FILE>     AJIMEE-Bench evaluation_items.json (source of readings)
@@ -300,10 +325,12 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("settings"), _) => settings::settings(&raw[1..]),
         (Some("keys"), _) => settings::keys(&raw[1..]),
         (Some("live"), _) => userdata::live(&raw[1..]),
+        (Some("suggest"), _) => userdata::suggest(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
         (Some("bench"), Some("context")) => bench_context(&raw[2..]),
         (Some("bench"), Some("reverse")) => bench_reverse(&raw[2..]),
+        (Some("bench"), Some("suggest")) => bench_suggest(&raw[2..]),
         (Some("bench"), Some("latency")) => bench_latency(&raw[2..]),
         (Some("bench"), Some("ipc")) => bench_ipc(&raw[2..]),
         (Some("bench"), Some("derive")) => bench_derive(&raw[2..]),
@@ -375,6 +402,7 @@ fn convert(raw: &[String]) -> Result<(), String> {
             value("now", None),
             flag("no-rewrite"),
             flag("segments"),
+            flag("suggest"),
         ]
         .into_iter()
         .chain(neural::OPTIONS)
@@ -419,6 +447,29 @@ fn convert(raw: &[String]) -> Result<(), String> {
         let io = |e: std::io::Error| e.to_string();
         if args.flag("romaji") {
             writeln!(out, "# {reading}").map_err(io)?;
+        }
+        if args.flag("suggest") {
+            let started = Instant::now();
+            let options = tsubame_core::SuggestOptions {
+                count,
+                ..tsubame_core::SuggestOptions::default()
+            };
+            let suggestions = session.suggest(&reading, None, &options);
+            let texts: Vec<String> = suggestions
+                .iter()
+                .map(|s| format!("{} ({})", s.text, s.reading))
+                .collect();
+            writeln!(
+                out,
+                "# suggestions in {:.3} ms: {}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                if texts.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    texts.join(", ")
+                }
+            )
+            .map_err(io)?;
         }
         if let Some(verifier) = &mut verifier {
             // Each line is its own composition.
@@ -1046,6 +1097,54 @@ fn bench_reverse(raw: &[String]) -> Result<(), String> {
         Some(floor) if report.accuracy() < floor => Err(format!(
             "{:.1}% of readings are exactly right, below the required {floor:.1}%",
             report.accuracy()
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn bench_suggest(raw: &[String]) -> Result<(), String> {
+    let args = Args::parse(
+        raw,
+        &[
+            DICT,
+            value("data", None),
+            flag("as-one-user"),
+            value("count", None),
+            value("fail-under", None),
+        ],
+    )?;
+    let Some(data) = args.get("data") else {
+        return Err("`bench suggest` needs --data <file written by `bench derive`>".to_string());
+    };
+    let floor = match args.get("fail-under") {
+        None => None,
+        Some(text) => Some(
+            text.parse::<f64>()
+                .ok()
+                .filter(|floor| floor.is_finite())
+                .ok_or_else(|| format!("`--fail-under` expects a percentage, got `{text}`"))?,
+        ),
+    };
+    let count = args.number("count", 5)?;
+    if count == 0 {
+        return Err("`--count` must be at least 1".to_string());
+    }
+    let items = bench::load_items(data)?;
+    if items.iter().all(|item| item.cluster.is_empty()) && !args.flag("as-one-user") {
+        return Err(format!(
+            "{data} does not say who wrote each item; use --as-one-user to treat it as one user's"
+        ));
+    }
+    let (_, dict) = open_dict(&args)?;
+    dict.prepare_predictions();
+    let report = bench::suggest::run(&dict, &items, count, args.flag("as-one-user"));
+    println!("tsubame suggestion benchmark: {data}");
+    print!("{}", report.render());
+    match floor {
+        Some(floor) if report.ever_percent() < floor => Err(format!(
+            "{:.1}% of the phrases are offered before their last kana, below the required \
+             {floor:.1}%",
+            report.ever_percent()
         )),
         _ => Ok(()),
     }

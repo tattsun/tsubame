@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -74,6 +74,10 @@ pub const MAX_RECONVERT_CHARS: usize = 2048;
 pub const MAX_SETTING_NAME_BYTES: usize = 64;
 /// Longest value of a user setting (protocol 5): a table fits.
 pub const MAX_SETTING_VALUE_BYTES: usize = 49_152;
+/// Most suggestions in one message (protocol 6).
+pub const MAX_SUGGESTIONS: usize = 16;
+/// Longest reading or text of a suggestion, in bytes (protocol 6).
+pub const MAX_SUGGESTION_BYTES: usize = 1024;
 
 /// Longest display policy in [`LiveStatus`], in bytes: the longest the
 /// setting takes ([`crate::settings::MAX_LIVE_POLICY_BYTES`]).
@@ -137,6 +141,11 @@ pub enum Setting {
     /// nothing committed on this connection is learned from, and the host
     /// keeps nothing of it. Off by default.
     SecureInput(bool),
+    /// Protocol 6. How many suggestions this frontend can show while the
+    /// user types, at most [`MAX_SUGGESTIONS`]; 0 (the default) for none.
+    /// The host sends at most this many, and fewer, or none, as the user's
+    /// settings say (`suggest.*` in [`crate::settings`]).
+    Suggestions(u8),
 }
 
 impl fmt::Debug for Setting {
@@ -147,6 +156,7 @@ impl fmt::Debug for Setting {
                 f.debug_tuple("RomajiTable").field(&Size(table)).finish()
             }
             Setting::SecureInput(on) => f.debug_tuple("SecureInput").field(on).finish(),
+            Setting::Suggestions(count) => f.debug_tuple("Suggestions").field(count).finish(),
         }
     }
 }
@@ -259,16 +269,16 @@ pub enum Request {
     /// Protocol 3. Asks about the host's neural lane: whether it runs, and
     /// if not, why not. Replied to with [`Reply::NeuralStatus`].
     NeuralStatus,
-    /// Protocol 6. Asks what a live composition that starts now gets: the
+    /// Protocol 7. Asks what a live composition that starts now gets: the
     /// user's settings as the host reads them (they are settings of
     /// [`crate::settings`]: `live`, `live.preset`, `live.policy`), and
     /// the time constants after adapting. Replied to with
     /// [`Reply::LiveStatus`].
     LiveStatus,
-    /// Protocol 6. Changes the composition at the caret, which the host
+    /// Protocol 7. Changes the composition at the caret, which the host
     /// keeps. Replied to with [`Reply::Display`]: what to show.
     Edit(Edit),
-    /// Protocol 6. The user decided how the start of the composition is
+    /// Protocol 7. The user decided how the start of the composition is
     /// written: these phrases, from its first character, each with its
     /// text. Nothing automatic changes them afterwards. Replied to with
     /// [`Reply::Display`].
@@ -276,7 +286,7 @@ pub enum Request {
         /// The phrases; every one has a text.
         fixed: Vec<FixedPhrase>,
     },
-    /// Protocol 6. The user opened (`on`) or closed the candidate list of a
+    /// Protocol 7. The user opened (`on`) or closed the candidate list of a
     /// live conversion: while it is open nothing automatic changes the
     /// display. Replied to with [`Reply::Display`].
     Converting {
@@ -315,6 +325,22 @@ pub enum Request {
         /// The new value.
         value: String,
     },
+    /// Protocol 6. Forgets a suggestion: removes `text` for `reading` from
+    /// the user's input history (Ctrl+Delete on a suggestion). Replied to
+    /// with [`Reply::Count`]: how many entries went, 0 or 1.
+    ForgetSuggestion {
+        /// The suggestion's reading.
+        reading: String,
+        /// The suggestion's text.
+        text: String,
+    },
+    /// Protocol 6. Asks for the size of the input history. Replied to with
+    /// [`Reply::Suggestions`]. The suggestion settings are settings of the
+    /// user's like any other ([`Request::GetSetting`]).
+    SuggestionStatus,
+    /// Protocol 6. Forgets the whole input history, in memory and on disk.
+    /// Replied to with [`Reply::Ack`].
+    ClearHistory,
 }
 
 /// What Enter does while part of a live conversion is still shown as
@@ -350,7 +376,7 @@ impl EnterMode {
     }
 }
 
-/// Protocol 6. The reply to [`Request::LiveStatus`]: what a live
+/// Protocol 7. The reply to [`Request::LiveStatus`]: what a live
 /// composition that starts now gets on this host.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LiveStatus {
@@ -373,7 +399,7 @@ pub struct LiveStatus {
     pub gaps: u16,
 }
 
-/// Protocol 6. A change of the composition at the caret ([`Request::Edit`]).
+/// Protocol 7. A change of the composition at the caret ([`Request::Edit`]).
 ///
 /// The host keeps the reading and the caret: the kana before the caret, the
 /// keys there that are not kana yet, and the kana after it. Positions count
@@ -422,7 +448,7 @@ impl fmt::Debug for Edit {
     }
 }
 
-/// Protocol 6. How a piece of a [`Display`] is shown, and why.
+/// Protocol 7. How a piece of a [`Display`] is shown, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PieceState {
     /// As typed: the text is the reading.
@@ -435,7 +461,7 @@ pub enum PieceState {
     Manual,
 }
 
-/// Protocol 6. One piece of a [`Display`]: a stretch of the reading and
+/// Protocol 7. One piece of a [`Display`]: a stretch of the reading and
 /// what to show for it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DisplayPiece {
@@ -460,8 +486,8 @@ impl fmt::Debug for DisplayPiece {
     }
 }
 
-/// Protocol 6. What to show for the composition: the reply to the requests
-/// of protocol 6 that touch it, and pushed (sequence number [`PUSH_SEQ`])
+/// Protocol 7. What to show for the composition: the reply to the requests
+/// of protocol 7 that touch it, and pushed (sequence number [`PUSH_SEQ`])
 /// when the display changes without a key. A frontend shows a pushed one
 /// only if its revision is the current one.
 ///
@@ -487,6 +513,11 @@ pub struct Display {
     pub pending: String,
     /// The display, piece by piece.
     pub pieces: Vec<DisplayPiece>,
+    /// What the user may be about to type, as a [`Composition`] of the
+    /// same reading would carry it ([`Composition::suggestions`]); only
+    /// while the caret is at the end. Empty unless the connection asked
+    /// for suggestions.
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl Display {
@@ -520,13 +551,14 @@ impl fmt::Debug for Display {
             .field("caret", &self.caret)
             .field("pending", &Size(&self.pending))
             .field("pieces", &self.pieces)
+            .field("suggestions", &self.suggestions)
             .finish()
     }
 }
 
 impl Request {
     /// Whether the request changes the reading of the composition, so that
-    /// the reply starts a new revision. The requests of protocols 4 and 6 that
+    /// the reply starts a new revision. The requests of protocols 4 and 7 that
     /// touch a composition all start one, also those that change only what
     /// is shown: a display pushed before them must not be taken for one
     /// after.
@@ -573,9 +605,13 @@ impl Request {
             Request::LiveStatus
             | Request::Edit(_)
             | Request::Decide { .. }
-            | Request::Converting { .. } => 6,
+            | Request::Converting { .. } => 7,
             Request::Reconvert { .. } => 4,
             Request::GetSetting { .. } | Request::SetSetting { .. } => 5,
+            Request::Configure(Setting::Suggestions(_))
+            | Request::ForgetSuggestion { .. }
+            | Request::SuggestionStatus
+            | Request::ClearHistory => 6,
         }
     }
 }
@@ -655,6 +691,13 @@ impl fmt::Debug for Request {
                 .field("name", name)
                 .field("value", &Size(value))
                 .finish(),
+            Request::ForgetSuggestion { reading, text } => f
+                .debug_struct("ForgetSuggestion")
+                .field("reading", &Size(reading))
+                .field("text", &Size(text))
+                .finish(),
+            Request::SuggestionStatus => f.write_str("SuggestionStatus"),
+            Request::ClearHistory => f.write_str("ClearHistory"),
         }
     }
 }
@@ -854,6 +897,75 @@ pub struct UserDataStatus {
     pub lessons: u32,
 }
 
+/// The reply to [`Request::SuggestionStatus`] (protocol 6). Counts only:
+/// no message returns what is in the input history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuggestionStatus {
+    /// Whether the host keeps user data: without, there is no history.
+    pub stored: bool,
+    /// Whether this connection is in secure input, where nothing is
+    /// suggested.
+    pub secure_input: bool,
+    /// (reading, text) pairs in the input history.
+    pub history: u32,
+}
+
+/// Where a [`Suggestion`] comes from (protocol 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionSource {
+    /// What the user committed before: it can be forgotten
+    /// ([`Request::ForgetSuggestion`]).
+    History,
+    /// The user's own dictionary.
+    UserDictionary,
+    /// The system dictionary.
+    Dictionary,
+    /// A source this build does not know by name.
+    Other(u8),
+}
+
+impl SuggestionSource {
+    pub(crate) fn to_wire(self) -> u8 {
+        match self {
+            SuggestionSource::History => 1,
+            SuggestionSource::UserDictionary => 2,
+            SuggestionSource::Dictionary => 3,
+            SuggestionSource::Other(value) => value,
+        }
+    }
+
+    pub(crate) fn from_wire(value: u8) -> Self {
+        match value {
+            1 => SuggestionSource::History,
+            2 => SuggestionSource::UserDictionary,
+            3 => SuggestionSource::Dictionary,
+            other => SuggestionSource::Other(other),
+        }
+    }
+}
+
+/// Something the user may be about to type, offered while they type it
+/// (protocol 6).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The text to commit.
+    pub text: String,
+    /// Its whole reading, which begins with the kana typed.
+    pub reading: String,
+    /// Where it comes from.
+    pub source: SuggestionSource,
+}
+
+impl fmt::Debug for Suggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Suggestion")
+            .field("text", &Size(&self.text))
+            .field("reading", &Size(&self.reading))
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
 /// What the host's neural lane is doing, in a [`NeuralStatus`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NeuralState {
@@ -1031,6 +1143,9 @@ pub struct Composition {
     /// True if fewer candidates than available were sent because the frame
     /// would have been too large.
     pub truncated: bool,
+    /// Protocol 6: what the user may be about to type, best first. Empty
+    /// unless the connection asked for suggestions ([`Setting::Suggestions`]).
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl fmt::Debug for Composition {
@@ -1042,6 +1157,7 @@ impl fmt::Debug for Composition {
             .field("reading", &Size(&self.reading))
             .field("candidates", &self.candidates.len())
             .field("truncated", &self.truncated)
+            .field("suggestions", &self.suggestions.len())
             .finish()
     }
 }
@@ -1308,7 +1424,8 @@ pub enum Reply {
     /// Reply to [`Request::Status`].
     Status(Status),
     /// Reply to [`Request::Input`], [`Request::Backspace`] and
-    /// [`Request::SetReading`].
+    /// [`Request::SetReading`]. With suggestions (protocol 6) it travels as
+    /// a message type of its own.
     Composition(Composition),
     /// Reply to [`Request::Candidates`].
     Candidates(CandidateList),
@@ -1337,9 +1454,9 @@ pub enum Reply {
     UserData(UserDataStatus),
     /// Protocol 3. Reply to [`Request::NeuralStatus`].
     NeuralStatus(NeuralStatus),
-    /// Protocol 6. Reply to [`Request::LiveStatus`].
+    /// Protocol 7. Reply to [`Request::LiveStatus`].
     LiveStatus(LiveStatus),
-    /// Protocol 6. Reply to [`Request::Edit`], [`Request::Decide`] and
+    /// Protocol 7. Reply to [`Request::Edit`], [`Request::Decide`] and
     /// [`Request::Converting`]; also pushed, with sequence number
     /// [`PUSH_SEQ`].
     Display(Display),
@@ -1347,6 +1464,8 @@ pub enum Reply {
     Reconversion(Reconversion),
     /// Protocol 5. Reply to [`Request::GetSetting`].
     Setting(SettingValue),
+    /// Protocol 6. Reply to [`Request::SuggestionStatus`].
+    Suggestions(SuggestionStatus),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -1374,6 +1493,7 @@ impl fmt::Debug for Reply {
             Reply::Display(display) => display.fmt(f),
             Reply::Reconversion(reconversion) => reconversion.fmt(f),
             Reply::Setting(setting) => setting.fmt(f),
+            Reply::Suggestions(status) => status.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1473,6 +1593,10 @@ mod tests {
                 start: 0,
                 end: 3,
             },
+            Request::ForgetSuggestion {
+                reading: SECRET.to_string(),
+                text: SECRET.to_string(),
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1482,6 +1606,11 @@ mod tests {
                 reading: SECRET.to_string(),
                 candidates: vec![candidate()],
                 truncated: false,
+                suggestions: vec![Suggestion {
+                    text: SECRET.to_string(),
+                    reading: SECRET.to_string(),
+                    source: SuggestionSource::History,
+                }],
             }),
             Reply::Candidates(CandidateList {
                 revision: 7,
@@ -1526,6 +1655,11 @@ mod tests {
                     state: PieceState::Draft,
                     settled: false,
                     text: SECRET.to_string(),
+                }],
+                suggestions: vec![Suggestion {
+                    text: SECRET.to_string(),
+                    reading: SECRET.to_string(),
+                    source: SuggestionSource::History,
                 }],
             }),
             Reply::Reconversion(Reconversion {

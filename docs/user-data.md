@@ -1,11 +1,17 @@
-# The user's data: user dictionary, learning and settings
+# The user's data: user dictionary, learning, input history and settings
 
-tsubame keeps two things for a user: the words they added themselves (the
-*user dictionary*) and what their commits have taught the converter (the
-*learning data*, see [learning.md](learning.md)). Both are the user's
-typing. Next to them it keeps the user's *settings* ([Settings](#settings)),
-which are not. This document says where they are, who can read them, how
-to delete them, and what happens when a file is damaged.
+tsubame keeps three things for a user, all of them made from the user's
+typing:
+
+* the words they added themselves: the *user dictionary*;
+* what their commits have taught the converter: the *learning data*
+  ([learning.md](learning.md));
+* the phrases they committed, offered back as they type them again: the
+  *input history* ([suggestions.md](suggestions.md)).
+
+Next to them it keeps the user's *settings* ([Settings](#settings)), which
+are not their typing. This document says where all of this is, who can
+read it, how to delete it, and what happens when a file is damaged.
 
 In short:
 
@@ -13,9 +19,10 @@ In short:
 * It is in one directory that only the user can read, kept by the engine
   host (`tsubame-host`) and by nothing else.
 * Nothing typed or learned is ever written to a log.
-* Learning can be switched off, and cleared, at any time.
+* Learning can be switched off, and cleared, at any time. The input
+  history follows the same switch and is cleared with it.
 * In a secure-input context (a password field) nothing is learned and
-  nothing is stored.
+  nothing is stored. Nothing is suggested there either.
 
 ## Where it is
 
@@ -44,11 +51,13 @@ The directory holds:
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
+| `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
-| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
+| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
 
-There is no cache, no history of sentences and no copy anywhere else.
+There is no cache and no copy anywhere else. The only record of sentences
+is the input history, which is limited in size and can be cleared.
 
 ## Who can read it
 
@@ -97,9 +106,25 @@ tsubame learning clear    # forget everything that was learned, in memory and on
 Off survives a restart (that is what `learning.off` is for). Frontends use
 the same switches through the protocol (`SET_LEARNING`, `CLEAR_LEARNING`).
 
+**The input history follows the learning switch.** While learning is off:
+
+* nothing is added to the history;
+* nothing from the history or the user dictionary is suggested;
+* the system dictionary still suggests.
+
+`tsubame learning clear` also clears the history, and says how many
+entries went. To clear the history alone, or remove one entry:
+
+```sh
+tsubame suggest clear                    # forget the whole input history
+tsubame suggest forget きょうと 京都     # one entry, as Ctrl+Delete on it in the list
+tsubame suggest off                      # show no suggestions; the history is kept
+```
+
 To delete everything, stop the host and delete the directory. To delete
 only what was learned, `tsubame learning clear`, or stop the host and
-delete `learning.tsv`. The host does not need either file to exist.
+delete `learning.tsv` and `input-history.tsv`. The host does not need any
+of the files to exist.
 
 If the user deletes or retypes what they have just committed, the frontend
 tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
@@ -137,6 +162,9 @@ it is on:
 * commits on that connection teach nothing and cannot be taken back,
   because there is nothing to take back;
 * the committed text is not kept as context for the next conversion;
+* nothing is added to the input history, and nothing is suggested, not
+  even from the system dictionary: the list would show over a password
+  field, and older history must not appear in a private window;
 * nothing typed on that connection is written anywhere.
 
 Conversion still works, with the user dictionary and what was learned
@@ -147,6 +175,7 @@ The Windows frontend switches it on in fields that declare the private
 input scope (a private browser window); in password fields it composes
 nothing at all and sends the host nothing
 ([windows-frontend.md](windows-frontend.md#password-and-private-fields)).
+There is no macOS frontend.
 
 **Reconversion** (version 4) works in secure input too: the selected text
 is read back and converted, nothing is learned from it whatever the user
@@ -165,7 +194,10 @@ text, and more strictly:
 * committing it unchanged teaches nothing, and cancelling it teaches
   nothing;
 * where the user changed it, only the changed stretches teach, as a
-  correction would ([learning.md](learning.md#the-model)).
+  correction would ([learning.md](learning.md#the-model));
+* the input history records nothing of it either, unless the user changed
+  it, and then only the phrases they changed
+  ([suggestions.md](suggestions.md#the-input-history)).
 
 ## Private mode
 
@@ -179,9 +211,12 @@ that is not saved: it is never written to `settings.tsv`, and a line for
 it there is ignored. While it is on, every
 connection is served as if it had secure input on: nothing is learned,
 no context is kept, nothing typed reaches the disk, and the neural lane
-is not asked (live conversion goes on, from the dictionary alone).
-Conversions still use the user dictionary and what was learned before,
-and the user dictionary can still be edited.
+is not asked (live conversion goes on, from the dictionary alone). No
+suggestions are shown and nothing is recorded in the input history
+([suggestions.md](suggestions.md#what-tsubame-does)); the history kept
+before is offered again once private mode is off. Conversions still use
+the user dictionary and what was learned before, and the user dictionary
+can still be edited.
 
 It is kept in the host's memory only and is off when the host starts: a
 restart of the host, or signing out, ends it. That is deliberate (a switch
@@ -199,7 +234,10 @@ through an endpoint of their own. They get conversions with the user
 dictionary and what was learned, and nothing else: they cannot list,
 add or remove words, read how much was learned, switch learning off or
 clear it, and their commits teach nothing ([learning.md](learning.md)).
-Of the settings they read the key table's; there is no live conversion
+They are shown no suggestions, cannot read or change the input history,
+and nothing committed there is recorded in it
+([suggestions.md](suggestions.md#sandboxed-applications)).
+Of the settings they read the key table's and the input method; there is no live conversion
 in them, whatever `live` says, and the text converts on Space.
 Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
 
@@ -232,20 +270,26 @@ two seconds.)
 
 ## Damaged files
 
-Neither file can stop the host or change how it converts with the system
-dictionary.
+None of the files can stop the host or change how it converts with the
+system dictionary.
 
 * `learning.tsv` ends in a line with a count and a checksum. A file that is
   cut short, altered or not a learning file is moved aside to
   `learning.tsv.damaged` and learning starts empty. Nothing is half-used.
+* `input-history.tsv` is handled the same way: it is moved aside to
+  `input-history.tsv.damaged` and the history starts empty.
 * `user-dictionary.tsv` is read line by line, and lines that are not an
   entry are skipped, so that a hand-edited file loses only its bad lines.
   Before the host writes the file again without them, it keeps the original
   as `user-dictionary.tsv.before-repair`. A file that is not text at all is
   moved aside to `user-dictionary.tsv.damaged`.
 
-Both cases are tested with truncated files and with garbage, through the
-running host.
+The learning and dictionary cases are tested with truncated files and
+with garbage, through the running host. The history is tested two ways:
+
+* through the running host, with a file that has no checksum, and with a
+  settings file that has a bad line;
+* in the core's tests, cut at every byte and with every byte altered.
 
 ## Settings
 
@@ -259,7 +303,13 @@ user's own key table only on the command line).
 | --- | --- | --- | --- |
 | `keys.preset` | `ms-ime`, `atok`, `kotoeri`, `none` | `ms-ime` | The key table that ships with tsubame and that the user's own lines are laid over: Microsoft IME's keys, ATOK's, Kotoeri's (macOS), or none at all ([windows-frontend.md](windows-frontend.md#key-tables)). |
 | `keys.table` | a key table: text in the format Google Japanese Input exports its keymap in, at most 32 KB and 1024 lines | empty | The user's own bindings. Each line replaces the preset's binding of the same key at the same stage, or adds one; the command `None` removes one. `Hiragana`, `Katakana` and `Eisu` are keys without modifiers: `Ctrl Hiragana` means `Hiragana` ([why](windows-frontend.md#key-tables)). Kept in `keys.tsv`. |
+| `input.method` | `romaji`, `kana` | `romaji` | How keys type kana: spelled in romaji, or the kana printed on the keys of a Japanese keyboard ([kana input](windows-frontend.md#kana-input)). Alt+ImeOn (the あ key of newer keyboards) switches it in the Microsoft IME and ATOK presets, and the text service writes the new value here (not from a sandboxed application, which may read it but change no setting). |
 | `private` | `off`, `on` | `off` | Private mode: while it is on, nothing typed in any application is learned or kept, as in a password field ([Private mode](#private-mode)). Kept in the host's memory only, never in a file: back to `off` whenever the host starts. |
+| `suggest.show` | `on`, `off` | `on` | Whether suggestions are shown under what is typed ([suggestions.md](suggestions.md#settings)). `tsubame suggest on` and `off` change it too. |
+| `suggest.count` | `1` to `9` | `5` | How many suggestions are shown at most. |
+| `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
+| `suggest.history` | `on`, `off` | `on` | Suggest what the user typed before, and their own words. Off, the input history is still kept (`tsubame suggest clear` forgets it). |
+| `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary. |
 | `live` | `off`, `on` | `off` | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
 | `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
@@ -269,6 +319,7 @@ user's own key table only on the command line).
 tsubame settings                      # every setting, its value and what it takes
 tsubame settings set keys.preset atok
 tsubame settings reset keys.preset
+tsubame settings set input.method kana
 tsubame keys show                     # the key table in use, preset and the user's lines together
 tsubame keys import keymap.txt        # a keymap exported from Google Japanese Input, over the preset
 tsubame keys import keymap.txt --complete   # ... that says everything: over no preset
@@ -278,10 +329,12 @@ tsubame keys reset                    # back to Microsoft IME's keys
 ```
 
 `keys import` lists the lines it leaves out and why (a command tsubame does
-not have, such as reconversion; a stage it does not have, such as
-`Suggestion`), and warns when the result has no key that switches Japanese
-input on or none that commits. A change reaches applications that are
-open when they next get the focus.
+not have, such as `ConvertWithoutHistory`; a stage it does not have,
+`ZeroQuerySuggestion`), and warns when the result has no key that switches Japanese
+input on or none that commits. A change reaches an application that is
+being typed in within about a second (the text service asks the host after
+a key is released, at most once a second), and one that is not when it
+next gets the focus.
 
 The values are checked where they arrive (the host refuses a value the
 setting does not take, a table that is too long, and control characters)
@@ -300,8 +353,8 @@ the rest of the user's data ([Saving](#saving)).
 
 A host that keeps no user data (the elevated one on Windows, a host started
 with `--no-user-data`) has every setting at its default and refuses to
-change them: elevated applications get Microsoft IME's keys whatever the
-user chose.
+change them: elevated applications get Microsoft IME's keys and the
+default suggestion settings whatever the user chose.
 
 ## The user dictionary
 
@@ -423,7 +476,7 @@ own; in tsubame it is an ordinary noun, as in Google Japanese Input.
 | `助数詞`, `接尾一般`, `接尾人名`, `接尾地名` | The matching suffix class |
 | `動詞ワ行五段`, the other `動詞…五段` and `動詞ハ行四段` (one class for all of those, as in Mozc), `動詞一段`, `動詞カ変`, `動詞サ変`, `動詞ザ変`, `動詞ラ変`, `形容詞` | **Registered in the form written, with the class of the dictionary form. Other forms are not generated** (see below) |
 | `抑制単語` | Not a word to add but one to take away: the system dictionary's words with this reading and this spelling are no longer offered |
-| `サジェストのみ` | Kept in the file, **not used**: tsubame has no suggestions |
+| `サジェストのみ` | Offered only as a suggestion while typing its reading, never as a conversion ([suggestions.md](suggestions.md)) |
 | Anything else | Kept under its name, **converted as a noun**; `import` lists these names and how many entries have each |
 
 Every name of Mozc's list is in the table (a test checks the list), so

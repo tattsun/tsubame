@@ -279,7 +279,10 @@ is no data on which special candidate a person wanted.
   first candidate, the most often chosen first. It is not learned as a word,
   because then `🐱` chosen once for `ねこ` would turn up in `猫がいる`.
 * **Dates, answers and addresses teach nothing.** A date would be wrong
-  tomorrow, and an address would be written into the learning file.
+  tomorrow, and an address would be written into the learning file. They
+  are not kept in the input history that suggestions come from either,
+  and neither are numbers of more than eight digits
+  ([suggestions.md](suggestions.md#the-input-history)).
 * With learning off, or in a private session, nothing of the above is
   recorded.
 * **Text that is converted again** ([reconversion.md](reconversion.md)) is

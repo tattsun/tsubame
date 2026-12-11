@@ -23,10 +23,19 @@
 //! removes a binding. A line whose first field is `status`, an empty line
 //! and a line starting with `#` are skipped.
 //!
-//! Commands tsubame does not have (reconversion, prediction, the
-//! configuration dialogs, …), stages it does not have (`Prediction`,
-//! `Suggestion`) and keys it cannot tell apart are reported as
-//! [`Problem`]s and the line is left out; the rest of the table is used.
+//! Commands tsubame does not have (the configuration dialogs, …), stages
+//! it does not have (`ZeroQuerySuggestion`) and keys it cannot tell apart
+//! are reported as [`Problem`]s and the line is left out; the rest of the
+//! table is used.
+//!
+//! # The suggestion stages
+//!
+//! As in Google Japanese Input, two stages are about the list of
+//! suggestions under the composition. `Suggestion` is while the list is
+//! shown and no entry is selected; a key without a binding there is looked
+//! up at `Composition`. `Prediction` is while an entry is selected; a key
+//! without a binding there is looked up at `Conversion`, so that the keys
+//! that walk the candidates of a conversion walk the list.
 //!
 //! # Presets and the user's table
 //!
@@ -75,15 +84,23 @@ pub enum Stage {
     Composing,
     /// Candidates are being chosen (`Conversion`).
     Converting,
+    /// Kana are being typed and suggestions are shown under them, none
+    /// selected (`Suggestion`). Falls back to [`Stage::Composing`].
+    Suggestion,
+    /// A suggestion is selected (`Prediction`). Falls back to
+    /// [`Stage::Converting`].
+    Prediction,
 }
 
 impl Stage {
     /// Every stage.
-    pub const ALL: [Stage; 4] = [
+    pub const ALL: [Stage; 6] = [
         Stage::Direct,
         Stage::Idle,
         Stage::Composing,
         Stage::Converting,
+        Stage::Suggestion,
+        Stage::Prediction,
     ];
 
     /// The name in a table.
@@ -93,6 +110,17 @@ impl Stage {
             Stage::Idle => "Precomposition",
             Stage::Composing => "Composition",
             Stage::Converting => "Conversion",
+            Stage::Suggestion => "Suggestion",
+            Stage::Prediction => "Prediction",
+        }
+    }
+
+    /// The stage whose bindings apply where this one has none.
+    pub fn falls_back_to(self) -> Option<Stage> {
+        match self {
+            Stage::Suggestion => Some(Stage::Composing),
+            Stage::Prediction => Some(Stage::Converting),
+            _ => None,
         }
     }
 
@@ -212,16 +240,35 @@ pub enum Action {
     /// Japanese input on, and the selection, if there is one,
     /// reconverted: 変換 in direct input.
     ImeOnReconvertSelection,
+    /// Kana input if romaji input is in use, romaji input if kana input
+    /// is ([`crate::kana_input`]); a choice the platform layer keeps as
+    /// the user's setting.
+    ToggleKanaInput,
+    /// With suggestions shown: select the first. While converting, and in
+    /// the list: as [`Action::ConvertNext`].
+    PredictAndConvert,
+    /// With suggestions shown: select the last. While converting, and in
+    /// the list: as [`Action::ConvertPrev`].
+    PredictAndConvertPrev,
+    /// With suggestions shown: commit the first.
+    CommitFirstSuggestion,
+    /// In the list: remove the selected entry from the input history, if
+    /// it came from there.
+    DeleteSelectedCandidate,
 }
 
-const ANY: u8 = 0b1111;
 const DIRECT: u8 = 1 << Stage::Direct as u8;
 const IDLE: u8 = 1 << Stage::Idle as u8;
 const COMPOSING: u8 = 1 << Stage::Composing as u8;
 const CONVERTING: u8 = 1 << Stage::Converting as u8;
+const SUGGESTION: u8 = 1 << Stage::Suggestion as u8;
+const PREDICTION: u8 = 1 << Stage::Prediction as u8;
+const ANY: u8 = DIRECT | IDLE | COMPOSING | CONVERTING | SUGGESTION | PREDICTION;
 
 /// Every action: its name in a table, other names it is read under, and
-/// the stages where it means something.
+/// the stages where it means something. An action that means something at
+/// `Composition` means it at `Suggestion` too, and one at `Conversion` at
+/// `Prediction` ([`Action::applies_at`]).
 const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
     (Action::ImeOn, "IMEOn", &[], ANY),
     (Action::ImeOff, "IMEOff", &[], ANY),
@@ -349,22 +396,47 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
         &[],
         ANY,
     ),
+    (Action::ToggleKanaInput, "ToggleKanaInput", &[], ANY),
+    // The list of suggestions: Google Japanese Input's commands, and one
+    // of tsubame's for the keys of Microsoft IME that enter the list from
+    // its end.
+    (
+        Action::PredictAndConvert,
+        "PredictAndConvert",
+        &[],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::PredictAndConvertPrev,
+        "PredictAndConvertPrev",
+        &[],
+        COMPOSING | CONVERTING,
+    ),
+    (
+        Action::CommitFirstSuggestion,
+        "CommitFirstSuggestion",
+        &[],
+        SUGGESTION,
+    ),
+    (
+        Action::DeleteSelectedCandidate,
+        "DeleteSelectedCandidate",
+        &[],
+        PREDICTION,
+    ),
 ];
 
 /// Commands of Google Japanese Input that tsubame does not have. A line
 /// with one of them is reported as such, not as a typing mistake.
 const NOT_HERE: &[&str] = &[
-    "CommitFirstSuggestion",
     "CommitOnlyFirstSegment",
     "ConvertWithoutHistory",
-    "DeleteSelectedCandidate",
     "InsertAlternateSpace",
     "InsertFullSpace",
     "InsertHalfSpace",
     "LaunchConfigDialog",
     "LaunchDictionaryTool",
     "LaunchWordRegisterDialog",
-    "PredictAndConvert",
     "ReportBug",
     "Revert",
     "ZeroQuerySuggestion",
@@ -379,12 +451,14 @@ impl Action {
             .map_or("", |(_, name, ..)| name)
     }
 
-    /// Whether the action means something at `stage`.
+    /// Whether the action means something at `stage`: there, or at the
+    /// stage it falls back to.
     pub fn applies_at(self, stage: Stage) -> bool {
+        let fallback = stage.falls_back_to().map_or(0, Stage::bit);
         ACTIONS
             .iter()
             .find(|(action, ..)| *action == self)
-            .is_some_and(|(.., stages)| stages & stage.bit() != 0)
+            .is_some_and(|(.., stages)| stages & (stage.bit() | fallback) != 0)
     }
 
     fn parse(name: &str) -> Option<Action> {
@@ -400,9 +474,12 @@ impl Action {
 /// A character key is named by its character. With Ctrl held a letter is
 /// named in lower case, with Shift as a modifier (`Ctrl Shift r`); any
 /// other character already says whether Shift was held (`@`), so Shift is
-/// not part of its name. 半角/全角 and the ON and OFF keys are bound
-/// without modifiers, as Windows reports them with whatever was held; so is
-/// Katakana, which is what the カタカナ/ひらがな key reports with Shift.
+/// not part of its name. 半角/全角 is bound without modifiers, as Windows
+/// reports it with whatever was held; so are Hiragana, Katakana (what the
+/// カタカナ/ひらがな key reports with Shift) and Eisu. The ON and OFF keys
+/// are bound with their modifiers, as Microsoft's template has them; a
+/// table that never names a modifier with one of them gets what the key
+/// does alone ([`Keymap::action`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Chord {
     /// The key.
@@ -428,13 +505,6 @@ impl Chord {
             Key::ToggleMode => {
                 chord.shift = false;
                 chord.ctrl = false;
-                chord.alt = false;
-            }
-            // Ctrl with the ImeOn key is reconversion in Microsoft's
-            // template; a table that has nothing for Ctrl with one of these
-            // keys gets what the key does alone ([`Keymap::action`]).
-            Key::ModeOn | Key::ModeOff => {
-                chord.shift = false;
                 chord.alt = false;
             }
             // A Japanese layout makes these keys out of a modifier and a
@@ -489,6 +559,7 @@ impl Chord {
             shift: chord.shift,
             ctrl: chord.ctrl,
             alt: chord.alt,
+            kana: None,
         });
         if let Key::Char(_) = normal.key
             && !normal.ctrl
@@ -496,7 +567,9 @@ impl Chord {
         {
             return Err("a key that types a character cannot be bound without Ctrl".to_string());
         }
-        if normal.alt {
+        // Alt with a key is the application's (its menus), except with the
+        // ON key, which Microsoft's template gives Alt+あ.
+        if normal.alt && !matches!(normal.key, Key::ModeOn | Key::ModeOff) {
             return Err("keys with Alt are the application's".to_string());
         }
         Ok(normal)
@@ -679,6 +752,24 @@ pub struct Keymap {
     /// The same bindings laid out by [`place`], so that a key press is
     /// looked up with one read. Built by [`Keymap::index`].
     fast: Vec<Option<Action>>,
+    /// The modifiers the bindings name with the ON key (`[0]`) and the
+    /// OFF key (`[1]`), at any stage: one bit for each combination, as
+    /// [`modifier_bits`] numbers them. Built by [`Keymap::index`].
+    named_with: [u8; 2],
+}
+
+/// The combination of modifiers of a chord, as a number from 0 to 7.
+fn modifier_bits(chord: Chord) -> usize {
+    usize::from(chord.shift) | usize::from(chord.ctrl) << 1 | usize::from(chord.alt) << 2
+}
+
+/// Which entry of [`Keymap::named_with`] a key has.
+fn on_or_off(key: Key) -> Option<usize> {
+    match key {
+        Key::ModeOn => Some(0),
+        Key::ModeOff => Some(1),
+        _ => None,
+    }
 }
 
 impl PartialEq for Keymap {
@@ -739,9 +830,7 @@ fn place(stage: Stage, chord: Chord) -> Option<usize> {
             128 + 25 + number
         }
     };
-    let modifiers =
-        usize::from(chord.shift) | usize::from(chord.ctrl) << 1 | usize::from(chord.alt) << 2;
-    Some(((stage as usize) * 8 + modifiers) * KEY_PLACES + key)
+    Some(((stage as usize) * 8 + modifier_bits(chord)) * KEY_PLACES + key)
 }
 
 impl fmt::Debug for Keymap {
@@ -753,18 +842,37 @@ impl fmt::Debug for Keymap {
 }
 
 impl Keymap {
-    /// The action of a key press at a stage, if it has one.
+    /// The action of a key press at a stage, if it has one there or at
+    /// the stage it falls back to.
+    ///
+    /// The ON and OFF keys with modifiers are what the table says they
+    /// are; a table that names no binding of the key with those modifiers,
+    /// at any stage, gets what the key does alone. Microsoft's template
+    /// gives Shift, Ctrl and Alt with them actions of their own; Google
+    /// Japanese Input's tables name none, and Windows reports the keys
+    /// with whatever was held.
     pub fn action(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
+        let found = self.action_here(stage, event);
+        match stage.falls_back_to() {
+            Some(other) if found.is_none() => self.action_here(other, event),
+            _ => found,
+        }
+    }
+
+    fn action_here(&self, stage: Stage, event: &KeyEvent) -> Option<Action> {
         let chord = Chord::of(event);
         let found = self.bound(stage, chord);
-        if found.is_none() && chord.ctrl && matches!(chord.key, Key::ModeOn | Key::ModeOff) {
-            return self.bound(
-                stage,
-                Chord {
-                    ctrl: false,
-                    ..chord
-                },
-            );
+        if found.is_none()
+            && let Some(which) = on_or_off(chord.key)
+            && self.named_with[which] & (1 << modifier_bits(chord)) == 0
+        {
+            let alone = Chord {
+                shift: false,
+                ctrl: false,
+                alt: false,
+                ..chord
+            };
+            return self.bound(stage, alone);
         }
         found
     }
@@ -780,9 +888,13 @@ impl Keymap {
     fn index(&mut self) {
         self.fast.clear();
         self.fast.resize(PLACES, None);
+        self.named_with = [0; 2];
         for (&(stage, chord), &action) in &self.bindings {
             if let Some(slot) = place(stage, chord).and_then(|at| self.fast.get_mut(at)) {
                 *slot = Some(action);
+            }
+            if let Some(which) = on_or_off(chord.key) {
+                self.named_with[which] |= 1 << modifier_bits(chord);
             }
         }
     }
@@ -857,11 +969,10 @@ impl Keymap {
                 continue;
             }
             let Some(stage) = Stage::parse(stage) else {
-                let message = if ["Prediction", "Suggestion"]
-                    .iter()
-                    .any(|s| s.eq_ignore_ascii_case(stage))
-                {
-                    format!("tsubame has no `{stage}` stage (it has no suggestions)")
+                let message = if stage.eq_ignore_ascii_case("ZeroQuerySuggestion") {
+                    format!(
+                        "tsubame has no `{stage}` stage (it suggests nothing before a key is typed)"
+                    )
                 } else {
                     format!("unknown status `{stage}`")
                 };
@@ -940,6 +1051,7 @@ mod tests {
             shift,
             ctrl,
             alt,
+            kana: None,
         }
     }
 
@@ -1043,6 +1155,7 @@ mod tests {
                     shift: chord.shift,
                     ctrl: chord.ctrl,
                     alt: chord.alt,
+                    kana: None,
                 };
                 assert_eq!(keymap.action(stage, &event), Some(action), "{chord:?}");
             }
@@ -1146,7 +1259,7 @@ mod tests {
             "Composition\tCtrl k\tMoveCursorLeft\n\
              Composition\tCtrl j\n\
              Nowhere\tCtrl j\tCommit\n\
-             Suggestion\tDown\tPredictAndConvert\n\
+             ZeroQuerySuggestion\tDown\tPredictAndConvert\n\
              Composition\tCtrl Nothing\tCommit\n\
              Composition\tCtrl j\tRevert\n\
              Composition\tCtrl j\tFlyAway\n\
@@ -1158,6 +1271,11 @@ mod tests {
         assert_eq!(keymap.len(), 1);
         let lines: Vec<usize> = problems.iter().map(|p| p.line).collect();
         assert_eq!(lines, [2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        assert!(
+            problems[2].message.contains("ZeroQuerySuggestion"),
+            "{}",
+            problems[2]
+        );
         assert!(
             problems[3].message.contains("unknown key"),
             "{}",
@@ -1177,6 +1295,153 @@ mod tests {
             problems[6].message.contains("does nothing"),
             "{}",
             problems[6]
+        );
+    }
+
+    #[test]
+    fn the_suggestion_stages_fall_back_as_in_google_japanese_input() {
+        let (keymap, problems) = Keymap::default().overlaid(
+            "Composition\tTab\tPredictAndConvert\n\
+             Composition\tEnter\tCommit\n\
+             Composition\tDown\tCommit\n\
+             Suggestion\tDown\tPredictAndConvert\n\
+             Suggestion\tShift Enter\tCommitFirstSuggestion\n\
+             Conversion\tSpace\tConvertNext\n\
+             Conversion\tTab\tPredictAndConvert\n\
+             Prediction\tCtrl Delete\tDeleteSelectedCandidate\n\
+             Prediction\tUp\tConvertPrev\n",
+        );
+        assert_eq!(problems, []);
+        let at = |stage, key, shift, ctrl| keymap.action(stage, &event(key, shift, ctrl, false));
+        // Suggestion: its own lines first, then Composition's.
+        assert_eq!(
+            at(Stage::Suggestion, Key::Down, false, false),
+            Some(Action::PredictAndConvert)
+        );
+        assert_eq!(
+            at(Stage::Composing, Key::Down, false, false),
+            Some(Action::Commit)
+        );
+        assert_eq!(
+            at(Stage::Suggestion, Key::Tab, false, false),
+            Some(Action::PredictAndConvert)
+        );
+        assert_eq!(
+            at(Stage::Suggestion, Key::Enter, false, false),
+            Some(Action::Commit)
+        );
+        assert_eq!(
+            at(Stage::Suggestion, Key::Enter, true, false),
+            Some(Action::CommitFirstSuggestion)
+        );
+        assert_eq!(at(Stage::Composing, Key::Enter, true, false), None);
+        // Prediction: its own lines first, then Conversion's; never
+        // Composition's.
+        assert_eq!(
+            at(Stage::Prediction, Key::Space, false, false),
+            Some(Action::ConvertNext)
+        );
+        assert_eq!(
+            at(Stage::Prediction, Key::Up, false, false),
+            Some(Action::ConvertPrev)
+        );
+        assert_eq!(at(Stage::Converting, Key::Up, false, false), None);
+        assert_eq!(
+            at(Stage::Prediction, Key::Delete, false, true),
+            Some(Action::DeleteSelectedCandidate)
+        );
+        assert_eq!(at(Stage::Prediction, Key::Down, false, false), None);
+        // A command where it means nothing is said so.
+        let (keymap, problems) = Keymap::default().overlaid(
+            "Suggestion\tSpace\tConvertNext\n\
+             Composition\tShift Enter\tDeleteSelectedCandidate\n\
+             Prediction\tShift Enter\tCommitFirstSuggestion\n\
+             Precomposition\tTab\tPredictAndConvert\n",
+        );
+        assert!(keymap.is_empty());
+        assert_eq!(problems.len(), 4);
+        assert!(problems.iter().all(|p| p.message.contains("does nothing")));
+    }
+
+    #[test]
+    fn every_preset_binds_the_suggestion_keys() {
+        // What each preset is documented to do (docs/suggestions.md).
+        let enter_list = [
+            (Preset::MsIme, Key::Tab, false, false),
+            (Preset::MsIme, Key::Down, false, false),
+            (Preset::Atok, Key::Tab, false, false),
+            (Preset::Atok, Key::Down, false, false),
+            (Preset::Atok, Key::Down, false, true),
+            (Preset::Kotoeri, Key::Tab, false, false),
+            (Preset::Kotoeri, Key::Down, false, false),
+            (Preset::Kotoeri, Key::Char('n'), false, true),
+        ];
+        for (preset, key, shift, ctrl) in enter_list {
+            let keymap = preset.keymap();
+            assert_eq!(
+                keymap.action(Stage::Suggestion, &event(key, shift, ctrl, false)),
+                Some(Action::PredictAndConvert),
+                "{} {key:?}",
+                preset.name()
+            );
+        }
+        for key in [Key::Tab, Key::Up] {
+            assert_eq!(
+                Preset::MsIme.keymap().action(
+                    Stage::Suggestion,
+                    &event(key, key == Key::Tab, false, false)
+                ),
+                Some(Action::PredictAndConvertPrev),
+                "{key:?}"
+            );
+        }
+        for preset in [Preset::MsIme, Preset::Atok, Preset::Kotoeri] {
+            let keymap = preset.keymap();
+            let name = preset.name();
+            let ctrl_delete = event(Key::Delete, false, true, false);
+            assert_eq!(
+                keymap.action(Stage::Prediction, &ctrl_delete),
+                Some(Action::DeleteSelectedCandidate),
+                "{name}"
+            );
+            // In the list: Space and Tab move on, Enter commits, Esc leaves.
+            let next = keymap.action(Stage::Prediction, &KeyEvent::plain(Key::Space));
+            assert!(
+                matches!(next, Some(Action::ConvertNext | Action::CandidateNext)),
+                "{name}"
+            );
+            let tab = keymap.action(Stage::Prediction, &KeyEvent::plain(Key::Tab));
+            assert!(
+                matches!(tab, Some(Action::PredictAndConvert | Action::CandidateNext)),
+                "{name}"
+            );
+            assert_eq!(
+                keymap.action(Stage::Prediction, &KeyEvent::plain(Key::Enter)),
+                Some(Action::Commit),
+                "{name}"
+            );
+            assert!(
+                matches!(
+                    keymap.action(Stage::Prediction, &KeyEvent::plain(Key::Escape)),
+                    Some(Action::Cancel | Action::StepBack)
+                ),
+                "{name}"
+            );
+            let shift_enter = event(Key::Enter, true, false, false);
+            let first = keymap.action(Stage::Suggestion, &shift_enter);
+            if preset == Preset::MsIme {
+                // Microsoft IME is not documented to; Shift+Enter commits
+                // what was typed, as it does without suggestions.
+                assert_eq!(first, Some(Action::Commit));
+            } else {
+                assert_eq!(first, Some(Action::CommitFirstSuggestion), "{name}");
+            }
+        }
+        assert_eq!(
+            Preset::Atok
+                .keymap()
+                .action(Stage::Suggestion, &event(Key::Enter, false, true, false)),
+            Some(Action::CommitFirstSuggestion)
         );
     }
 
