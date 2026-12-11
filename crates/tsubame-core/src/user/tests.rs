@@ -83,6 +83,17 @@ fn the_dictionary_file_round_trips() {
     let mut session = Session::with_user_data(Arc::clone(&other));
     session.set_reading("すずき");
     assert_ne!(session.best().unwrap().text, "鈴木");
+
+    // An export, written with Google Japanese Input's names for two types,
+    // is imported with tsubame's.
+    let verbs = "いく\t行く\t動詞カ行促音便\t\nとう\t問う\t動詞ワ行ウ音便\t\n";
+    other.load_entries(verbs);
+    let export = super::dictionary::export_entries(other.entries().iter());
+    assert!(!export.contains("促音便\t") && !export.contains("ウ音便\t"));
+    let third = UserData::new(Arc::clone(&dict));
+    assert_eq!(third.import_entries(&export).added, 2);
+    assert_eq!(third.entries(), other.entries());
+    assert!(third.dictionary_file().ends_with(verbs));
 }
 
 #[test]
