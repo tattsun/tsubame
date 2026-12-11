@@ -132,18 +132,48 @@ threads).
 The engine host converts nothing until it has verified the whole dictionary
 (README, "Host start-up"), so its start is the time a user waits after
 logging in, or after the host was restarted, before the first conversion.
-Two steps fail when it grows: "Host start-up" in `accuracy + latency
+Two steps check it against a limit: "Host start-up" in `accuracy + latency
 benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in
 `Windows frontend`, limit 1.5. Both run on every pull request: each is five
 starts of the host with the full dictionary, which the job has built anyway,
-and took about a second in the runs below.
+and took about a second in the runs below. Where a start over the limit
+fails:
+
+| Step | Pull request | Push to `main` | Every night | By hand |
+| --- | --- | --- | --- | --- |
+| Linux, limit 1.3 | fails | fails | fails | fails |
+| Windows, limit 1.5 | warns (an annotation with the ratio and the limit) | fails | (no nightly run) | fails |
 
 **If it trips on an unrelated change.** If either step fails on a change
 that does not touch the host's start, and passes when the job is run again,
-do not raise the limit: record the run on TSU-39 and move both steps to the
+do not raise the limit: record the run on TSU-39 and move the step to the
 runs on pushes to `main` and every night, where the other measurements are.
 A timing check that fails pull requests for nothing costs more than it
 finds.
+
+That happened to the Windows step, three times on December 11, 2026, all on
+processors that reported themselves as `AMD64 Family 25 Model 1`:
+
+* 1.53 and 1.58, in two runs started by hand on the branch of PR #40
+  (48720665467 and 48724425633), which touched only the text service;
+* 1.64, in the first attempt of PR #42's run 48737632516, which changed
+  only the names a user dictionary export writes. It passed when the job
+  was run again.
+
+Since then the Windows step only warns on pull requests; it still fails on
+`main`, where a slow start would then be seen on the next push. The cause is
+not known. In all three, the reference was as usual (86 to 87 ms, against
+84 ms in a passing run on main on the same kind of processor), but every
+start's checksum of the dictionary took 105 to 159 ms, against 90 to 95 ms
+in that passing run: the extra time was in reading the mapped dictionary
+file, not in the arithmetic. The two runs on
+PR #40's branch had left an extra engine host running before the step, but
+PR #42's run had not, so that is probably not it. For the next slow start,
+the step prints, after the benchmark: the engine hosts already running, the
+free memory, how much Windows read from disk for page faults during the
+starts, and the other processes that used the most processor time
+meanwhile. A run that passes prints the same, for comparison. The Linux
+step has not tripped and still fails pull requests.
 
 Each step first times one pass of FNV-1a over 64 MiB in memory, the fastest
 of five, in its own process (`tsubame bench ipc`), then starts the host five
@@ -174,8 +204,9 @@ file is not measured); and a runner with fewer logical cores than the
 verification has threads (three), on which they would share cores and the
 ratio would be higher without anything having changed (every runner seen
 had four). On Windows the limit is checked by the step itself, not by
-`scripts/ci-thresholds.py`: the step fails with a sentence that gives the
-ratio and the limit.
+`scripts/ci-thresholds.py`: the benchmark ends with a sentence that gives
+the ratio and the limit, and the step turns it into a warning on a pull
+request and a failure elsewhere.
 
 ### What the accuracy limits cannot see
 
