@@ -143,7 +143,11 @@ name. Everything below is what does the protecting.
     application packages;
   * a mandatory label at the host's own integrity level with *no-write-up
     and no-read-up*. This is what keeps out less privileged processes of
-    the **same** user, which the DACL cannot tell apart.
+    the **same** user, which the DACL cannot tell apart. It keeps them from
+    opening the pipe at all, not only for reading and writing: an open with
+    nothing but the rights to read the pipe's attributes or its access list
+    (which would connect all the same, and hold one of the host's places
+    for connections) is refused too, as the access tests show.
 * `PIPE_REJECT_REMOTE_CLIENTS`.
 
 The host always has an instance of the pipe waiting (it creates the next
@@ -1124,6 +1128,32 @@ itself before the worker existed. (The host's checks of its *public* pipes
 are unchanged; the worker cannot open them anyway: their access lists name
 only the user, and the sandboxed endpoint's also *all application
 packages*, which does not count for a less privileged AppContainer.)
+
+**Who may open the worker** (added in the second security review). The
+worker holds what is being typed, in its memory, and the pipe to the host.
+Its own integrity level, low, protects it from nothing that is low or
+higher, and Windows' default access list for a process and its threads
+comes from the token of whoever creates them. Before this, on the CI
+runner, an ordinary (medium) process of the user opened the worker of the
+elevated host with every right it tried: reading and writing its memory,
+taking its handles, changing its access list, and reading and setting the
+registers of its threads; a low-integrity process tried the same against
+the worker of an ordinary host and was refused every one (why was not
+established; nothing in tsubame made it so). The host therefore creates
+the worker's process and first thread with an access list of its own, `D:P(A;;GA;;;SY)(A;;RC;;;OW)` (SYSTEM
+only; the owner may read the list and not change it), and makes the same
+list the default of the worker's token before it runs, so that every
+thread and object the worker makes later gets it too. The host needs
+nothing more: it has the handles it got from creating the process. The
+worker needs nothing either; it opens nothing by name, and as a low-box
+process it could not open what does not name its package anyway. The
+worker test tries, from a copy of itself at a lower integrity level than
+its host (low against the worker of an ordinary host, medium against that
+of an elevated one), to open the worker's process to read or write its
+memory, take its handles or change its access list, and its main thread
+and a later one to read or set their registers or change their access
+lists; every one is refused, and an open is counted as refused only for
+"access denied", so that a wrong process id is not taken for a refusal.
 
 **What a reviewer should look at first:**
 

@@ -266,15 +266,26 @@ fn helper() {
             }
         }
         // Like a second host.
-        // Reads the file whose path is in `file=`, as hexadecimal UTF-8.
-        "read-file" => {
+        // Reads the file whose path is in `file=`, as hexadecimal UTF-8;
+        // or, as `stat-file`, opens it only to read its size and times.
+        "read-file" | "stat-file" => {
             let hex = argument("file=").unwrap();
             let bytes: Vec<u8> = (0..hex.len())
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
                 .collect();
-            match std::fs::read(String::from_utf8(bytes).unwrap()) {
-                Ok(_) => EXIT_OK,
+            let path = String::from_utf8(bytes).unwrap();
+            let result = if role == "read-file" {
+                std::fs::read(path).map(drop)
+            } else {
+                OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .open(path)
+                    .and_then(|file| file.metadata())
+                    .map(drop)
+            };
+            match result {
+                Ok(()) => EXIT_OK,
                 Err(e) if e.kind() == ErrorKind::PermissionDenied => EXIT_ACCESS_DENIED,
                 Err(_) => EXIT_OTHER,
             }
@@ -291,10 +302,10 @@ fn helper() {
             Err(ERROR_FILE_NOT_FOUND) => EXIT_NOT_RUNNING,
             Err(_) => EXIT_OTHER,
         },
-        // With none of the rights to read or write: only those that an
-        // integrity label leaves to a lower process unless it says
-        // otherwise (what `FILE_GENERIC_EXECUTE` maps to). Opening a pipe
-        // connects to it, whatever the rights asked for.
+        // With none of the rights to read or write: only the attributes,
+        // or only the access list. Opening a pipe connects to it, whatever
+        // the rights asked for, so a lower process that got this far would
+        // take one of the host's places for connections.
         "open-attributes" | "open-control" => {
             let access = if role == "open-attributes" {
                 FILE_READ_ATTRIBUTES | SYNCHRONIZE
@@ -668,8 +679,7 @@ fn a_low_integrity_process_is_kept_out_of_the_ordinary_pipe() {
 
     // The pipe's integrity label stops it in the kernel, for writing and
     // for reading, whatever code the process runs; and for rights that are
-    // neither, which would connect it all the same and take one of the
-    // host's places for ordinary programs.
+    // neither, with which it would connect all the same.
     for role in ["open", "open-read", "open-attributes", "open-control"] {
         assert_eq!(
             spawn_at(LOW, role, &[name_parameter(&name)]).finish(),
@@ -703,14 +713,19 @@ fn a_low_integrity_process_cannot_read_the_user_data() {
     dir.write("learning.tsv", b"x").unwrap();
     let private = dir.path().join("learning.tsv");
 
-    assert_eq!(
-        spawn_at(LOW, "read-file", &[file_parameter(&plain)]).finish(),
-        EXIT_OK
-    );
-    assert_eq!(
-        spawn_at(LOW, "read-file", &[file_parameter(&private)]).finish(),
-        EXIT_ACCESS_DENIED
-    );
+    for role in ["read-file", "stat-file"] {
+        assert_eq!(
+            spawn_at(LOW, role, &[file_parameter(&plain)]).finish(),
+            EXIT_OK,
+            "{role}"
+        );
+        // Not even when the user last saved what was learned, or how much.
+        assert_eq!(
+            spawn_at(LOW, role, &[file_parameter(&private)]).finish(),
+            EXIT_ACCESS_DENIED,
+            "{role}"
+        );
+    }
     // An ordinary process of the user reads it.
     assert_eq!(
         spawn_at(MEDIUM, "read-file", &[file_parameter(&private)]).finish(),

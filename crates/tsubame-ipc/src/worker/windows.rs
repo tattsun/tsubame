@@ -61,6 +61,14 @@
 //!    system directory as
 //!    working directory, no console, and no error dialogs: a program that
 //!    cannot be loaded fails quietly.
+//! 7. **Nobody else may open it** ([`WORKER_ACCESS`]): its process, its
+//!    first thread, and (as its token's default) every thread and object it
+//!    makes afterwards, are SYSTEM's alone. The host has what it needs in
+//!    the handles it got from creating the process. The worker holds what
+//!    is being typed, and its own integrity level, low, protects it from
+//!    nothing that is low or higher: without this, an ordinary process of
+//!    the user could read the memory of the elevated host's worker, take
+//!    its handles and steer its threads (shown on the CI runner).
 //!
 //! None of this needs a privilege, an administrator or the installer: it is
 //! the same for a host started by the user (medium integrity) and for the
@@ -93,9 +101,10 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TokenCapabilities, TokenIntegrityLevel,
-    TokenIsAppContainer, TokenSecurityAttributes,
+    ACL, FreeSid, GetSecurityDescriptorDacl, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_CAPABILITIES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_DEFAULT_DACL,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TokenCapabilities, TokenDefaultDacl,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenSecurityAttributes,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -118,7 +127,8 @@ use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetCurrentProcessId, GetPriorityClass, GetProcessMitigationPolicy,
-    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    InitializeProcThreadAttributeList, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
@@ -130,7 +140,19 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{Inherited, LockdownError, Unconfinable, restriction};
 use crate::transport::Connection;
-use crate::transport::windows::{command_line, last_error, owned, private_pipe_pair, wide};
+use crate::transport::windows::{
+    SecurityDescriptor, command_line, last_error, owned, private_pipe_pair, wide,
+};
+
+/// Who may open the worker's process and threads, and whatever else it
+/// makes: SYSTEM. Not the user, whose other processes (some less trusted
+/// than the host) would get the same; the owner's implicit right to change
+/// the list is taken away too (`OWNER RIGHTS` gets only to read it). The
+/// worker itself needs no access to its own objects beyond the handles it
+/// gets when making them, and opens nothing by name; and as a low-box
+/// process it could not open them anyway, as long as its package is not
+/// named here.
+const WORKER_ACCESS: &str = "D:P(A;;GA;;;SY)(A;;RC;;;OW)";
 
 /// The first integrity level that is not low.
 const RID_MEDIUM: u32 = 0x2000;
@@ -574,6 +596,55 @@ fn unconfinable(reason: &'static str, cause: io::Error) -> io::Error {
     )
 }
 
+/// Makes [`WORKER_ACCESS`] the default access list of what the worker
+/// `process` (suspended, and so with nothing made yet but its first thread)
+/// makes from now on.
+fn set_default_access(process: &OwnedHandle, access: &SecurityDescriptor) -> io::Result<()> {
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `access` is a valid self-relative descriptor that outlives
+    // `dacl`, which points into it; the outputs are valid places of the
+    // right types; the token handle is owned by `OwnedHandle` once opened;
+    // the structure passed is of the size given.
+    unsafe {
+        if GetSecurityDescriptorDacl(
+            access.as_ptr(),
+            &raw mut present,
+            &raw mut dacl,
+            &raw mut defaulted,
+        ) == 0
+            || present == 0
+            || dacl.is_null()
+        {
+            return Err(io::Error::other(
+                "the access list for the worker is missing",
+            ));
+        }
+        if OpenProcessToken(
+            process.as_raw_handle(),
+            TOKEN_ADJUST_DEFAULT,
+            &raw mut token,
+        ) == 0
+        {
+            return Err(last_error());
+        }
+        let token = owned(token);
+        let default = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+        if SetTokenInformation(
+            token.as_raw_handle(),
+            TokenDefaultDacl,
+            (&raw const default).cast(),
+            std::mem::size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        ) == 0
+        {
+            return Err(last_error());
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Worker {
     process: OwnedHandle,
     /// Closing it kills the process; kept for as long as the worker.
@@ -627,6 +698,9 @@ impl Worker {
             lpAttributeList: attributes.as_ptr(),
         };
         let mut info = PROCESS_INFORMATION::default();
+        let access = SecurityDescriptor::from_sddl(WORKER_ACCESS)?;
+        let process_attributes = access.attributes();
+        let thread_attributes = access.attributes();
         // A worker that cannot even be loaded (a DLL it needs is not on
         // this machine) is a failed start like any other, not a dialog on
         // the user's screen. The mode is inherited by the worker; the
@@ -650,12 +724,14 @@ impl Worker {
         // say, and its attribute list is alive, as is every value it points
         // to. Handles are inherited, but only the two in the list. The
         // program is named by its full path, so nothing is searched for.
+        // The security attributes point into `access`, which outlives the
+        // call.
         let ok = unsafe {
             CreateProcessW(
                 application.as_ptr(),
                 line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
+                &raw const process_attributes,
+                &raw const thread_attributes,
                 1,
                 flags,
                 environment.as_ptr().cast(),
@@ -695,6 +771,16 @@ impl Worker {
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
             return Err(unconfinable(
                 "the AppContainer profile could not be deleted before the worker ran",
+                error,
+            ));
+        }
+        // What it makes from now on (its other threads, above all) is
+        // closed to others as its process is.
+        if let Err(error) = set_default_access(&process, &access) {
+            // SAFETY: as below.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+            return Err(unconfinable(
+                "the worker's token could not be given an access list for what it makes",
                 error,
             ));
         }

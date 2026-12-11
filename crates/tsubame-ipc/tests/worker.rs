@@ -1430,10 +1430,10 @@ mod lower {
 
     use super::{TRY_OPEN, report, start};
 
-    /// The exit code of the copy when an open failed for another reason
-    /// than being denied: a wrong id, which would make every "denied"
-    /// worthless.
-    const BROKEN: i32 = 200;
+    /// The bit of the copy's exit code that says an open failed for
+    /// another reason than being denied: a wrong id, which would make every
+    /// "denied" worthless.
+    const BROKEN: i32 = 1 << 12;
 
     pub fn this_thread() -> u32 {
         // SAFETY: no preconditions.
@@ -1454,7 +1454,8 @@ mod lower {
     }
 
     /// In the copy: tries every open in turn; the exit code has a bit set
-    /// for each that succeeded, or is [`BROKEN`].
+    /// for each that succeeded, and [`BROKEN`] if one failed otherwise than
+    /// by being denied.
     pub fn try_open(args: &[String]) -> i32 {
         let ids: Vec<u32> = args.iter().map(|arg| arg.parse().unwrap()).collect();
         let [process, main_thread, thread] = ids[..] else {
@@ -1504,7 +1505,7 @@ mod lower {
         // SAFETY: as above.
         let seen = opened(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) });
         println!("  process: query (not counted): {seen:?}");
-        code.min(BROKEN)
+        code
     }
 
     pub fn a_less_trusted_process_cannot_open_the_worker() {
@@ -1520,10 +1521,10 @@ mod lower {
             label,
             &[TRY_OPEN, &pid, &report["main-thread"], &report["thread"]],
         );
-        assert_ne!(code, BROKEN as u32, "the copy could not tell a denial");
+        assert_eq!(code & BROKEN as u32, 0, "the copy could not tell a denial");
         assert_eq!(
             code, 0,
-            "a process at {label} opened the worker (bits: see the copy's output)"
+            "a process at {label} opened the worker (what: see the copy's output)"
         );
     }
 }
