@@ -20,7 +20,9 @@ review, not as an audited one.
 
 **A frontend and a host talk to each other only if they are the same user
 in the same login session.** On Windows they must also be of the same
-*integrity class* (below).
+*integrity class* (below), with one exception made on purpose: sandboxed
+processes reach the user's ordinary host through an endpoint of their own,
+where they may do less ([Sandboxed processes](#sandboxed-processes)).
 
 Both ends enforce it, because either end can be the impostor:
 
@@ -120,7 +122,10 @@ gives up at its deadline. macOS refuses such a connection at once.
 
 **Where.** `\\.\pipe\tsubame-host-<user SID>-<session id>-<m|h>`. The name
 separates users, sessions and integrity classes so that two legitimate
-hosts never collide. It protects nothing: any process may ask for any pipe
+hosts never collide. (The user's ordinary host also serves a third pipe,
+ending in `-s`, for sandboxed processes; it is described in [Sandboxed
+processes](#sandboxed-processes). Everything in this section is about the
+other two.) It protects nothing: any process may ask for any pipe
 name. Everything below is what does the protecting.
 
 **The host creates the pipe with:**
@@ -211,7 +216,8 @@ how Windows says so. tsubame sorts every process into one of four classes
 |---|---|---|
 | Ordinary desktop application (medium integrity) | Normal | **Yes**, the user's ordinary host (`...-m`) |
 | Elevated through UAC, or an administrator with UAC off (high integrity) | Elevated | **Only a host that is itself elevated** (`...-h`), never the ordinary one |
-| AppContainer (Store/UWP applications, parts of the shell), low or untrusted integrity (browser sandboxes, Protected Mode), restricted tokens | Sandboxed | **No**, in this version |
+| AppContainer (Store/UWP applications, the Start menu's search, Settings), low or untrusted integrity (browser sandboxes, Protected Mode) | Sandboxed | **Only through the sandboxed endpoint** (`...-s`) of the user's ordinary host, under a stricter contract: see [Sandboxed processes](#sandboxed-processes) |
+| A restricted token, at any level | Sandboxed | **No** |
 | System integrity and service accounts (the logon screen, services) | System | **No** |
 | Another user, another session, another machine | | **No** |
 
@@ -233,32 +239,378 @@ per-user install directory would turn the frontend's "start the host" into
 an elevation of privilege. That is a requirement on the installer and is
 not checked by code yet.
 
-**Why sandboxed processes are refused.** A low-integrity or AppContainer
-process is one that Windows, or the application itself, has decided not to
-trust with the user's data. Letting it into the host that serves the user's
-ordinary applications would make the host's parser and converter an escape
-route from every sandbox on the machine into a process that sees all of the
-user's typing, and would make any state the host shares between
-connections (none today; learning, later) a channel out of the sandbox.
-Two independent mechanisms keep them out: the DACL names only the user, and
-an AppContainer token also needs an entry for its package (or for `ALL
-APPLICATION PACKAGES`) to be granted anything; and the label denies every
-process below the host's level. The frontend does not even try: it reports
-"forbidden" and passes keys through.
-
-The cost is real and should not be glossed over: **in this version there
-is no conversion inside Store/UWP applications, parts of the Windows shell
-that run in AppContainers, or sandboxed browser processes that host text
-input.** Supporting them properly means a *second* endpoint with its own
-descriptor (label low, an entry for application packages) served under a
-stricter contract: connections marked untrusted, never any learning from
-them or user-dictionary content to them, tighter limits, and a fuzzed
-parser as the stated boundary. That is a design decision for the Windows
-frontend work, not something to switch on by loosening the descriptor.
+**Why sandboxed processes do not use the ordinary pipe.** A low-integrity
+or AppContainer process is one that Windows, or the application itself, has
+decided not to trust with the user's data. On the ordinary pipe it would be
+a client like any other: it could read the user dictionary, switch learning
+off and teach the converter. Two independent mechanisms keep it out of that
+pipe: the DACL names only the user, and an AppContainer token also needs
+an entry for its package (or for `ALL APPLICATION PACKAGES`) to be granted
+anything; and the label denies every process below the host's level.
+Sandboxed processes get a way in of their own, with a contract made for
+them: [Sandboxed processes](#sandboxed-processes).
 
 **System processes** (the logon screen, the secure desktop, services) are
 refused because a per-user host must not be reachable from, or started by,
 a context that is not the user's.
+
+## Sandboxed processes
+
+*Windows. Added with TSU-15. Written and checked by an AI model; no person
+has reviewed it. What a reviewer should look at first is at the end of this
+section.*
+
+tsubame must work where people type, and some of the places people type
+most are sandboxed: the Start menu's search box, Settings and Store
+applications run in AppContainers; some browsers' sandboxes and older
+programs' protected modes run at low integrity. Microsoft's input method and
+Google Japanese Input work there, with the user's dictionary and history, so
+tsubame must too. That means letting code Windows has decided not to trust
+talk to a process that holds the user's data.
+
+### B, not C
+
+Two designs were weighed:
+
+* **B. A second way into the user's ordinary host**, which serves the
+  sandboxed connections under a stricter contract;
+* **C. A second host at low integrity** for sandboxed connections only,
+  started by the ordinary one.
+
+**B is built.** The reasons:
+
+* *C cannot protect what the requirement exposes.* "The same conversions,
+  user dictionary and learning included" puts the user's data into
+  whichever process serves the sandbox. C would hold a copy of it at low
+  integrity, kept current through a channel from the ordinary host: more
+  code to write and to fuzz, and a second thing the ordinary host parses.
+* *What a sandboxed client reaches in B is safe Rust:* the frame splitter
+  and decoder (fuzzed since the first version), the request handling and
+  the converter, with its stage of special candidates (number forms,
+  dates, a calculator held to 64 characters and 16 levels of nesting,
+  postal codes, symbols). The `unsafe` on that path maps the dictionary,
+  which was verified before the first conversion, and reads the clock
+  (below). The model's runtime (C++) is in another process, and sandboxed
+  connections do not reach it at all (below).
+* *Mozc ships B*, without even marking the connections as untrusted, and
+  with a converter in C++.
+
+**What an attacker inside a sandbox gains:**
+
+| | Under B (built) | Under C |
+|---|---|---|
+| No bug in tsubame | Conversions of readings of its choice, with the user's dictionary and lessons applied: it can test guesses ("does this user have a word for this reading?", "was this conversion corrected?") one reading at a time, slowed by the limits below. No list of anything. The ability to make the host busy within its share. | The same |
+| A memory-safety bug on the sandboxed request path | Full control of the user's ordinary host: everything typed in every ordinary application, the user's data, and whatever a medium-integrity process of the user can do (the network, the user's files). **A sandbox escape.** | A low-integrity process holding a copy of the user dictionary and lessons, and what is typed in other sandboxed applications |
+
+The bet B makes is that the path stays memory-safe. **If C++, or new
+`unsafe` code that handles what a request carries (its bytes, or anything
+computed from them), ever lands on the path a sandboxed request takes, C
+becomes necessary.** One `unsafe` call is on that path without being
+that: since the special conversions, converting a date word such as
+きょう asks the operating system for the local time (`GetLocalTime` on
+Windows, in `crates/tsubame-ipc/src/clock.rs`). A request decides only
+whether it is called; nothing it carries reaches the call, which fills a
+structure of fixed size. That has to stay so. The listener, the gate and the "sandboxed" mark on the
+connection are what C needs as well; moving them into a second process is
+the smaller step that remains.
+
+### The way in
+
+**A second pipe**, `\\.\pipe\tsubame-host-<user SID>-<session id>-s`,
+served by the user's ordinary host (medium integrity) besides its ordinary
+pipe. An elevated host never serves it, and nothing at low integrity or in
+an AppContainer may be a host: `bind` refuses both. On Windows the host
+opens it by default (`--no-sandboxed-endpoint` turns it off); if it cannot,
+it says so in its log and serves its ordinary pipe as before, trying again
+every 30 seconds.
+
+**Its security descriptor:**
+`O:<user>D:P(A;;0x12019f;;;<user>)(A;;0x12008b;;;AC)S:(ML;;NWNR;;;LW)`
+
+* the user: read and write, as on the ordinary pipe;
+* `AC`, *all application packages* (`S-1-15-2-1`): read, and write *data*
+  (`0x12008b`). Not `FILE_CREATE_PIPE_INSTANCE`, which `FILE_GENERIC_WRITE`
+  would include: an AppContainer cannot add an instance of the pipe;
+* the label is **low**, so that low-integrity processes of the user get
+  in;
+* not *all restricted application packages* (`S-1-15-2-2`, "LPAC"): no
+  text host is known to run in one, and the fewer kinds of process that
+  can reach the host the better. A restricted token's second access check
+  fails for the same reason, unless its restricting SIDs happen to be
+  granted.
+
+**Who is admitted.** The host reads the client's token from its first
+bytes, as on the ordinary pipe, and requires the same user and the same
+session, and then:
+
+| Client | At the sandboxed pipe |
+|---|---|
+| AppContainer (Store applications, the Start menu's search, Settings) | **admitted**, marked sandboxed; counted per package |
+| Low or untrusted integrity, not an AppContainer (browser sandboxes, protected modes) | **admitted**, marked sandboxed; counted per process |
+| Restricted token (at any level) | refused by the host; the client side does not try |
+| An ordinary process that asks for it explicitly (tests, the probe) | admitted, and treated exactly as a sandboxed one |
+| Elevated, system | refused |
+| Another user or session | refused |
+
+A sandboxed process that asks for the plain endpoint gets this one (the
+pipe name ends in `-s` for it); it cannot reach the ordinary pipe at all,
+whose label is medium and whose DACL does not name application packages.
+
+**The frontend in the sandbox checks the pipe** before it sends anything:
+the label must be low (the sandboxed endpoint's), and the process that
+created the instance must be an ordinary process (medium integrity, not
+restricted, not an AppContainer) of the same user and session. For an
+AppContainer to be able to look at the host's process and token at all, the
+host adds two entries for *all application packages* when it starts serving
+the endpoint: query-limited-information on its process and query on its
+token. Nothing more: a sandboxed process cannot read the host's memory,
+open its threads or duplicate its token.
+
+**A gap that stays: other instances.** The user's entry in the DACL allows
+`FILE_CREATE_PIPE_INSTANCE`, and the low label does not stop a low-integrity
+process from using it. So a low-integrity process of the user can add
+instances to the sandboxed pipe while the host serves it, and a sandboxed
+client may open one of those instead of the host's. The client's check of
+the server process refuses such an instance (its creator is not an
+ordinary process), so nothing is sent to it; but the client then gets no
+conversion until it tries again. This is a denial of service by one sandbox
+against another, not a way to read their keys. An AppContainer cannot do
+it (its entry lacks the right).
+
+### The contract of a sandboxed connection
+
+The listener that accepted a connection marks it; nothing the client says
+changes the mark. The rules are in `crates/tsubame-host/src/sandbox.rs`.
+
+**Requests: an allow-list.** A sandboxed connection may make these and no
+others:
+
+* `HELLO`, and `STATUS` (reduced: `connections` is always 0 and no late
+  updates are offered, so it says nothing about other applications);
+* typing and converting: `INPUT`, `BACKSPACE`, `SET_READING`, `CANDIDATES`,
+  `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`, `SET_LEFT_CONTEXT`,
+  `UNDO_COMMIT`;
+* reconverting: `RECONVERT` (protocol version 4);
+* reading the key table: `GET_SETTING` (protocol version 5) for
+  `keys.preset` and `keys.table`, and no other name;
+* its own settings: `CONFIGURE` late updates and secure input.
+
+Everything else is answered with error 12, `NotPermitted`, and the
+connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
+`REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`,
+`SET_SETTING`, `GET_SETTING` for any other name, and `CONFIGURE` romaji
+table (a user's own table is meant to be applied by the host, for every
+application, not sent from inside a sandbox). **A request or a setting
+added later is refused** until someone adds it to the list, with a test:
+the list names what is allowed, not what is forbidden. The host's unit
+tests classify every request by a `match` without a catch-all, and every
+setting the protocol knows by name, so a new request does not compile
+there, and a new setting fails a test, until somebody has decided which
+side of the list it is on.
+
+**The key table can be read, and no setting changed.** A text service
+asks the host for the key table when the focus moves; in a sandbox it
+needs the same answer, or keys would do something else in the Start
+menu's search box than in every other application. What it tells a
+sandbox is which keys do what for this user: the preset's name, and the
+user's own table as they wrote or imported it, comment lines included.
+That is a preference, not text the user typed, and it is not the user
+dictionary or the learning. A change of a setting, by contrast, holds
+for every application, so `SET_SETTING` is refused whatever its name and
+value (the command-line tool changes settings, outside any sandbox). A
+name that is not readable is refused the same way whether or not such a
+setting exists.
+
+**Reconversion is allowed.** `RECONVERT` hands the host text from the
+application's own document (the selection, or the text around the caret)
+and gets back the reading and the phrases to convert it again. It is part
+of typing: the user selects a word in a search box and presses the convert
+key, as anywhere else. What it gives a sandbox is no more than a conversion
+does, the other way round: a conversion turns a reading the application
+chose into text, a reconversion turns text the application chose into a
+reading, one guess at a time, under the same time budget, and nothing in it
+lists the user dictionary or what was learned (a word of the user's own
+comes back only if the application already has it). Two things had to be
+made true for this, and are tested: a commit after a reconversion teaches
+nothing on a sandboxed connection, like every other commit there (the
+core's reconversion commit did not ask whether its session may teach until
+this change); and the reading a reconversion finds is held to the
+sandboxed reading limit, so a long text cannot put a longer reading into
+the session than typing could. A reconversion reaches no other process.
+
+**Commits teach nothing.** What the user taught elsewhere decides the
+conversions, but a commit from a sandboxed connection changes nothing that
+is kept: no lesson, no learned word, no renewal of old lessons. Its left
+context is kept for that connection's next conversion only. Taking a commit
+back is allowed and has nothing to take back. The alternatives were worse:
+
+* *learning from sandboxes like everywhere else* lets any Store
+  application, or a web page that gets code running in a browser's
+  sandbox, steer the user's conversions everywhere, and evict real lessons
+  by flooding;
+* *learning, but marked*, does not stop a poisoned lesson acting on desktop
+  typing until somebody notices, and needs a change to the learning file.
+
+The price: corrections the user makes in the Start menu's search box or a
+Store application are not remembered. Microsoft's input method and Google
+Japanese Input do remember them. A learning layer that only sandboxed
+connections see and teach is the option to discuss if this is missed.
+
+**No other process.** Nothing of a sandboxed connection reaches the neural
+lane's inference process (it tokenizes text in C++, and on Windows its
+restrictions do not cover sockets) or a source of late updates. The model
+therefore does not check conversions in sandboxed applications. Letting it
+would make that process the way out of the sandbox; it can be revisited
+once the inference process runs in an AppContainer of its own.
+
+**Limits**, so that sandboxed processes cannot take what typing elsewhere
+needs:
+
+| Limit | Value |
+|---|---|
+| Sandboxed connections open at once | 32, in addition to the ordinary ones, which they cannot take the place of |
+| Per application (AppContainer package; otherwise process) | 4. A text service opens one per thread with a focused text field |
+| New sandboxed connections | 20 per second on average; more are made to wait, not refused |
+| Host time per connection | a quarter of a second per second, saved up to one second; every request costs at least 1 ms. A connection in debt is not read until it has earned its next request |
+| Reading | 1,536 bytes (512 kana), a third of the protocol's limit |
+| Everything else | the protocol's limits, timeouts and the slow-reader rule, as for every connection |
+
+An ordinary connection has no budget and none of its time is counted. An
+earlier plan also lowered the threads that serve sandboxed connections to
+a lower operating-system priority. **It was dropped:** those threads take
+the locks around the user's data and the composition state for the length
+of a lookup, and a low-priority thread holding a lock that an ordinary
+connection's thread waits for is the classic priority inversion, which
+would make typing elsewhere slower, not faster. The time budget does the
+job without that risk.
+
+What the limits leave: one application with its four connections can keep
+a whole processor busy; low-integrity processes are counted per process
+and a sandbox that may start processes can have more than four; 32
+sandboxed connections from several applications at once fill the
+sandboxed room and turn away the next sandboxed application (not ordinary
+ones). The shared work is also a timing signal: a sandboxed application
+that measures how long its requests take can tell, coarsely, that the host
+is busy elsewhere. Neither reveals text.
+
+### Files
+
+* **The text service's DLLs** must be readable by AppContainers, or Windows
+  cannot load them there. Files under `%ProgramFiles%` inherit read and
+  execute for *all application packages* from the directory. The install
+  script checks this on the two DLLs and, if an administrator has taken it
+  away, grants read and execute on those two files only. Nothing else
+  of tsubame needs to be readable from a sandbox: the host runs outside it
+  and is reached through its pipe. The uninstaller removes the files and
+  with them the entries. Low-integrity processes need nothing: Windows'
+  default label on a file forbids writing from below, not reading.
+* **The user's data directory** (`%LOCALAPPDATA%\tsubame`) gets a medium
+  integrity label that forbids reading and writing from below, inherited by
+  every file in it. Its access list names only the user, and a
+  low-integrity process *is* the user: without the label it could read the
+  user dictionary and what was learned straight from the files, whatever
+  the host refuses it. AppContainers are kept out by the access list
+  already. A directory made by an earlier version is labelled when the host
+  next opens it.
+
+### What the text service does in a sandbox
+
+It claims *immersive support*, without which Windows does not offer it in
+AppContainer applications at all, and works as anywhere else through the
+sandboxed endpoint. It never starts a host from inside a sandbox: the host
+would inherit the sandbox. If no host is running (the user has not signed
+in with it starting, or it was stopped) a sandboxed application gets direct
+input until an ordinary application has started one. A process with a
+restricted token, or one the IPC layer cannot classify, gets direct input,
+decided once.
+
+### Signing
+
+Owner's decision (TSU-21): no signing in this work. What was found out:
+
+* Microsoft's current input-method requirements page lists the immersive
+  support category, files readable from AppContainers and no circumvention
+  of AppContainer rules. It does not require a signature for loading. An
+  older Windows 8 page says input methods "must be digitally signed", and
+  describes the consequences as download warnings and removal by Windows
+  Defender, not as a refusal to load in AppContainers.
+* What does refuse an unsigned DLL, sandboxed or not: Smart App Control,
+  App Control for Business (WDAC) and AppLocker DLL rules (all documented
+  in [windows-testing.md](windows-testing.md#what-you-will-be-warned-about)),
+  and processes that turn on the mitigation that loads only
+  Microsoft-signed code. A signature of tsubame's own does not help with
+  the last one: only Microsoft's does.
+* What CI shows: an AppContainer process of the probe's own loads the
+  unsigned DLL and types through it, as does a low-integrity one. Whether
+  the Start menu's search host, Settings or a given Store application turns
+  on the Microsoft-signed-only mitigation is not something CI can find out.
+  The testing guide asks a person to check.
+
+### What is tested, and what is not
+
+Tested in CI (Linux tests run on every push; Windows on the Windows runner):
+
+* the allow-list against every request the protocol has, the time budget,
+  accept pacing and the application key (unit tests in the host);
+* through a real host (Unix socket in place of the pipe): conversions with
+  the user's word and lessons and nothing taught (commit, a new word,
+  undo), reconversion answered as on an ordinary connection with nothing
+  taught by the commit after it, and a text whose reading is over the
+  sandboxed limit refused, the key table's settings read as an ordinary
+  connection reads them and every change of a setting refused with
+  nothing changed, every refused request refused with the connection
+  still usable,
+  a reduced status and no late updates, the reading limit, four
+  connections per application and the ordinary room kept separate, accept
+  pacing (`tests/sandboxed.rs`);
+* hostile sandboxed clients: the handshake, malformed frames, unknown and
+  refused requests sent as raw frames, silent and stalling clients and the
+  room they take, a client that does not read, and a long random session
+  of every kind of request that must leave the user's data as it was
+  (`tests/sandboxed_hostile.rs`); a fuzz target that does the same with
+  inputs from libFuzzer (`sandboxed_session`, below);
+* the pipe (`tsubame-ipc/tests/access_windows.rs`): a low-integrity process
+  reaches the sandboxed endpoint and not the ordinary one; only an ordinary
+  host serves it; a sandboxed pipe created by a low-integrity process is
+  never used; a restricted token is refused by the host; the descriptor; a
+  low-integrity process cannot read the user's data files;
+* the real thing on the Windows runner: the installed probe, as an ordinary
+  program, teaches the user's host a word and a lesson, then starts itself
+  in an AppContainer and at low integrity. Inside, it checks the endpoint,
+  the word and the lesson, that a commit and a reconversion teach nothing,
+  every refusal (changing a setting included), that the key table's
+  settings can be read, the reduced status and the reading limit, and
+  types through the text
+  service in a rich edit control. Outside again it checks that nothing was
+  learned or changed, and cleans up.
+
+Not tested by anyone: a real Store application, the Start menu's search
+box, Settings, a browser's sandbox (the testing guide asks a person,
+[item 33](windows-testing.md)); LPAC processes; the candidate window over an
+immersive application; another sandbox adding instances to the pipe (the
+client-side check that refuses them is tested with a sandboxed pipe created
+by a low-integrity process); the limits under a real flood on Windows; the
+timing signal.
+
+### What a reviewer should look at first
+
+1. `verify_client` and `verify_server` in
+   `crates/tsubame-ipc/src/transport/windows.rs`, and the descriptor of the
+   sandboxed pipe: who gets in, and whether a sandboxed frontend can be
+   made to talk to something other than the user's ordinary host.
+2. `may` in `crates/tsubame-host/src/sandbox.rs` and where `conn.rs` calls
+   it: whether any request reaches the user's data, the learning or the
+   inference process from a sandboxed connection by another route
+   (`SET_LEFT_CONTEXT`, `PHRASES`, `UNDO_COMMIT` and `RECONVERT` are the
+   subtle ones).
+3. `Session::set_teaching` in `crates/tsubame-core/src/convert/mod.rs` and
+   its use in `Session::commit` and `Session::commit_reconversion`
+   (`convert/reconvert.rs`): that nothing a non-teaching session commits is
+   kept, and that a later way to commit asks too.
+4. The entries the host adds to its own process and token for
+   AppContainers (`let_app_containers_identify_this_process`).
+5. Whether the reasoning for B over C holds for how the code will grow,
+   and whether the clock call above is rightly not counted against it.
 
 ## Messages
 
@@ -314,7 +666,10 @@ the same crate (`tsubame-ipc/src/store`):
   Administrators group: the owner Windows gives to what an elevated
   process creates, and nobody an ordinary user can impersonate) and gets a
   protected DACL with a single entry (full control for the user's SID,
-  inherited). Protected: nothing is inherited from the parent. An elevated
+  inherited). Protected: nothing is inherited from the parent. It also
+  gets a medium integrity label that forbids reading from below, inherited
+  by the files, so that low-integrity processes of the user cannot read
+  them ([Files](#files)). An elevated
   host keeps no user data unless it is given a directory, so that what is
   typed into elevated applications and the unelevated user's data do not
   mix in either direction.
@@ -548,7 +903,19 @@ outlives it:
 * **Same user, same level.** Not defended against, by decision (see "The
   rule"). On macOS the next step up would be to require the peer's code
   signature via its audit token.
-* **Sandboxed applications on Windows get no conversion.** See above.
+* **Sandboxed processes reach the user's ordinary host** (Windows). The
+  bet is that everything a sandboxed request touches there is memory-safe;
+  see [B, not C](#b-not-c) for what a bug would give away and when a
+  separate host becomes necessary.
+* **A low-integrity process can add instances to the sandboxed pipe** and
+  so keep sandboxed applications from converting (detected and refused by
+  the frontend, not prevented). See [The way in](#the-way-in).
+* **Sandboxed applications can test guesses about the user's data** one
+  reading at a time, and see coarse timing of the host's other work. See
+  [The contract of a sandboxed connection](#the-contract-of-a-sandboxed-connection).
+* **Corrections made in sandboxed applications are not learned**, unlike in
+  Microsoft's and Google's input methods, and the model does not check
+  conversions there. Both are decisions, described in the same place.
 * **The elevated host trusts its install location.** Nothing checks that
   the host program and dictionary are not writable by unelevated code.
 * **A dictionary file changed while mapped.** `verify` runs once. A process
@@ -575,11 +942,11 @@ outlives it:
   shared folder) would let them swap a parent directory between the check
   and the use; the option is for tests and unusual setups and is not
   checked for this.
-* **Any process that may connect can change the user's data** (add
-  dictionary entries, teach, clear). That is every process of the same
-  user at the same level, which could also edit the files; but through the
-  host it needs no file access, which matters for sandboxed-but-connected
-  processes if those are ever allowed.
+* **Any process that may connect to the ordinary pipe can change the
+  user's data** (add dictionary entries, teach, clear). That is every
+  process of the same user at the same level, which could also edit the
+  files. Sandboxed processes, which could not edit the files, are refused
+  all of it at the sandboxed endpoint.
 * **Secure input depends on the frontend saying so.** There are no
   frontends yet, so today nothing detects a password field.
 
@@ -608,6 +975,9 @@ tests run it again with a copy of the process token at a lowered level.
 | A pipe with the right owner and label whose server process is of another class is refused | n/a | n/a | run |
 | Host and frontend both at medium integrity (the everyday case; the test process itself is elevated on the runners) | n/a | n/a | run |
 | A client that hides its identity (anonymous impersonation level) is refused | n/a | n/a | run |
+| Sandboxed connections through a real host: allow-list, nothing taught, reduced status, limits, hostile clients, a long random session that changes nothing | run | run | n/a (the rules are the host's; the Windows test process is elevated, and an elevated host does not serve sandboxed processes) |
+| The sandboxed pipe: a low-integrity process reaches it and not the ordinary one; only an ordinary host serves it; a pipe created by a low-integrity process is refused; a restricted token is refused by the host; a low-integrity process cannot read the user's data files | n/a | n/a | run |
+| A real AppContainer and a real low-integrity process (the installed probe): the user's word and lesson apply, commits teach nothing, every refusal, typing through the text service | n/a | n/a | run (Windows workflow) |
 
 | A worker process: what it was given works; files, sockets and new processes are refused from inside it; the same probes succeed without the restrictions (Unix) | run | run | run (sockets and world-readable files: asserted to be *possible*, as documented) |
 | A worker that is killed is noticed; dropping the handle ends it; stopping the host ends the inference process | run | run | run |
@@ -617,9 +987,11 @@ tests run it again with a copy of the process token at a lowered level.
 | The messages between host and inference process: codec tests, fuzz seeds | run | run | run |
 
 Not tested anywhere, because the CI runners cannot produce the situation
-or no test was written for it: a second login session; a real AppContainer
-process (the low-integrity tests cover the label, not the package entry);
-a process with a restricted token; a second Windows user; a system or
+or no test was written for it: a second login session; a real Store
+application, the Start menu's search box or Settings (the probe runs in an
+AppContainer of its own); a process with a restricted token *talking to
+the ordinary pipe* (the sandboxed pipe's refusal is tested); a second
+Windows user; a system or
 service account; a temporary-directory cleaner at work; a second user
 trying to read the data directory (the modes and the access-control list
 are checked, the attempt itself is not made); a crash in the middle of
@@ -642,8 +1014,12 @@ one the runners cannot show).
 and the frame splitter of the protocol, and for the same three of the
 messages between the host and the inference process (`wire_request`, which
 is what the inference process parses, `wire_reply`, which is what the host
-parses, and `wire_frames`). They run on a schedule and on demand in CI (the
-`Fuzz` workflow) and by hand:
+parses, and `wire_frames`). A seventh, `sandboxed_session`, runs a whole
+host in the fuzzing process and sends it request sequences through the
+endpoint for sandboxed processes, checking the rules of [Sandboxed
+processes](#sandboxed-processes) after every input (Unix socket in place of
+the pipe). They run on a schedule and on demand in CI (the `Fuzz` workflow)
+and by hand:
 
 ```
 cargo install cargo-fuzz --locked

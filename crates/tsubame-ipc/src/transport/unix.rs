@@ -6,7 +6,12 @@
 //! <base>/tsubame-<uid>[-<session>]/      mode 0700, owned by the user
 //!     host.sock                          mode 0600
 //!     host.lock                          held with flock() while a host runs
+//!     sandboxed-host.sock, .lock         the sandboxed endpoint, if served
 //! ```
+//!
+//! An instance name is appended to the stem: `host-<instance>.sock`. The
+//! sandboxed endpoint has the same rules as the ordinary one here; the host
+//! is what treats its clients differently.
 //!
 //! `<base>` is the per-user temporary directory on macOS
 //! (`_CS_DARWIN_USER_TEMP_DIR`), `$XDG_RUNTIME_DIR` on Linux, and `/tmp` if
@@ -277,9 +282,16 @@ fn paths(endpoint: &Endpoint, own: &Identity) -> Paths {
         Some(session) => base.join(format!("tsubame-{}-{}", own.uid, session)),
         None => base.join(format!("tsubame-{}", own.uid)),
     };
+    // The sandboxed endpoint's names start differently, so that no instance
+    // name can make one endpoint's file the other's.
+    let kind = if endpoint.is_sandboxed() {
+        "sandboxed-host"
+    } else {
+        "host"
+    };
     let stem = match endpoint.instance() {
-        Some(instance) => format!("host-{instance}"),
-        None => "host".to_string(),
+        Some(instance) => format!("{kind}-{instance}"),
+        None => kind.to_string(),
     };
     Paths {
         socket: dir.join(format!("{stem}.sock")),
@@ -984,7 +996,10 @@ impl Connection {
     }
 
     pub(super) fn peer(&self) -> PeerInfo {
-        PeerInfo { pid: self.peer.pid }
+        PeerInfo {
+            pid: self.peer.pid,
+            package: None,
+        }
     }
 }
 
@@ -1068,6 +1083,16 @@ mod tests {
         let p = paths(&endpoint, &identity(501, None));
         assert_eq!(p.socket, Path::new("/base/tsubame-501/host-dev.sock"));
         assert_eq!(p.lock, Path::new("/base/tsubame-501/host-dev.lock"));
+
+        let p = paths(&endpoint.sandboxed(), &identity(501, None));
+        assert_eq!(
+            p.socket,
+            Path::new("/base/tsubame-501/sandboxed-host-dev.sock")
+        );
+        assert_eq!(
+            p.lock,
+            Path::new("/base/tsubame-501/sandboxed-host-dev.lock")
+        );
     }
 
     #[test]
