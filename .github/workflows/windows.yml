@@ -1039,14 +1039,14 @@ jobs:
           & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi"
           exit $LASTEXITCODE
       - name: "Installer: what it installed"
-        if: ${{ !cancelled() && steps.msi-upgrade.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step installed -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
       - name: "Installer: type through what it installed"
-        if: ${{ !cancelled() && steps.msi-upgrade.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH

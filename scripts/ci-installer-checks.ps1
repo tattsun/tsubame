@@ -195,6 +195,39 @@ function Get-PendingDeletes {
     return $paths
 }
 
+# For the log: what Windows has for its next start, both values, how many
+# strings each has and those that name tsubame; and whether a deletion this
+# script schedules itself shows up there (whether they can be read here at
+# all). reg.exe is a second reader.
+function Show-PendingOperations([string]$When) {
+    if (-not ('TsubamePending.Native' -as [type])) {
+        Add-Type -Namespace TsubamePending -Name Native -MemberDefinition `
+            '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string existing, string replacement, int flags);'
+    }
+    $probe = Join-Path $env:RUNNER_TEMP ('pending-probe-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    Set-Content -LiteralPath $probe -Value 'probe'
+    $scheduled = [TsubamePending.Native]::MoveFileEx($probe, $null, 4)
+    $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    Write-Host "$When, Windows' operations for its next start (a deletion scheduled by this script just now: $scheduled, error $code):"
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager')
+    try {
+        foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+            $value = $key.GetValue($name)
+            if ($null -eq $value) { Write-Host "  ${name}: none"; continue }
+            $strings = @($value)
+            $named = @($strings | Where-Object { "$_" -like '*tsubame*' -or "$_" -like '*pending-probe*' })
+            Write-Host "  ${name}: $($key.GetValueKind($name)), $($strings.Count) string(s), $($named.Count) naming tsubame or the probe"
+            foreach ($text in $named) { Write-Host "    $(Get-Plain $text)" }
+        }
+    } finally {
+        $key.Close()
+    }
+    foreach ($line in @(cmd /c "reg query `"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`" 2>&1" | Where-Object { "$_" -match 'Pending' })) {
+        $plain = Get-Plain "$line"
+        Write-Host "  reg.exe: $($plain.Substring(0, [Math]::Min(240, $plain.Length)))"
+    }
+}
+
 # No installed file is among Windows' deletions at its next start. A removal
 # while programs had tsubame loaded (uninstall.ps1, in the steps before)
 # leaves deletions at the files' own names, and the installer takes them
@@ -310,6 +343,7 @@ switch ($Step) {
             # 0, not 3010 (success, restart required): nothing asks for a
             # restart.
             Check ($code -eq 0) "the newer build installed over the earlier one silently, asking for no restart (exit code $code)"
+            Show-PendingOperations 'upgraded'
             $now = @(Get-Products)
             $expected = Get-ProductCode $Msi
             Check ($now.Count -eq 1 -and $now[0] -eq $expected) "the earlier product ($($earlier -join ', ')) was replaced by the newer ($($now -join ', '))"
@@ -456,6 +490,7 @@ public static extern IntPtr FreeSid(IntPtr sid);
         foreach ($product in $products) {
             $code = Invoke-Msiexec 'uninstall' @('/x', $product)
             Check ($code -eq 0) "uninstalled silently (exit code $code)"
+            Show-PendingOperations 'uninstalled'
         }
         Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is in Settings > Apps'
         Check (-not (Test-Path -LiteralPath $folder)) 'the folder of the profile left behind is gone'
