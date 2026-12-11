@@ -5,7 +5,7 @@
 //! Files in the user-data directory, both optional:
 //!
 //! * `settings.tsv`: one `name<TAB>value` line per setting that is a
-//!   choice (`keys.preset<TAB>atok`). Lines starting with `#` are comments.
+//!   choice or a line (`keys.preset<TAB>atok`, `live.policy<TAB>calm`). Lines starting with `#` are comments.
 //!   A line that is not a known setting with a value it takes is ignored,
 //!   and reported (without its content).
 //! * one file per setting that is a table (`keys.tsv`): the table as the
@@ -90,8 +90,7 @@ impl Settings {
                     let parsed = line.split_once('\t').and_then(|(name, value)| {
                         let spec = settings::spec(name.trim())?;
                         let value = value.trim();
-                        let choice = matches!(spec.kind, Kind::Choice(_));
-                        (choice && spec.saved && spec.check(value).is_ok())
+                        (spec.is_inline() && spec.saved && spec.check(value).is_ok())
                             .then_some((spec.name, value))
                     });
                     match parsed {
@@ -157,7 +156,7 @@ impl Settings {
     pub(crate) fn set(&self, name: &str, value: &str) -> Result<(), Refused> {
         let spec = settings::spec(name).ok_or(Refused::Unknown)?;
         let value = match spec.kind {
-            Kind::Choice(_) => value.trim(),
+            Kind::Choice(_) | Kind::Line { .. } => value.trim(),
             Kind::Table { .. } => value,
         };
         if !value.is_empty() {
@@ -201,7 +200,7 @@ impl Settings {
         for spec in settings::ALL.iter().filter(|spec| spec.saved) {
             let value = state.values.get(spec.name);
             match spec.kind {
-                Kind::Choice(_) => {
+                Kind::Choice(_) | Kind::Line { .. } => {
                     if let Some(value) = value {
                         choices.push_str(spec.name);
                         choices.push('\t');
@@ -221,7 +220,7 @@ impl Settings {
 }
 
 fn is_choice(spec: &Spec) -> bool {
-    matches!(spec.kind, Kind::Choice(_))
+    spec.is_inline()
 }
 
 /// A file as text, if it is there; a fixed phrase if it cannot be used.

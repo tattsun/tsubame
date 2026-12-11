@@ -58,6 +58,7 @@ USAGE:
     tsubame romaji show | import <FILE> [--dry-run] | export | reset
     tsubame suggest status|on|off|clear
     tsubame suggest forget <READING> <TEXT>
+    tsubame live status|on|off|preset <NAME>|enter <MODE>|policy <SPEC>
     tsubame bench accuracy --data <FILE> [OPTIONS]
     tsubame bench learning --data <FILE> [OPTIONS]
     tsubame bench context --data <FILE>
@@ -104,8 +105,8 @@ dict build: compile dictionary sources into one binary file
 dict info: print the header of a compiled dictionary
         --verify          Also read the whole file and check it
 
-userdict, learning, suggest: the user's own words, what commits have taught,
-    and the suggestions while typing.
+userdict, learning, suggest, live: the user's own words, what commits have
+    taught, the suggestions while typing, and live conversion.
     All are kept by the running engine host (tsubame-host); these commands
     talk to it. docs/user-data.md says where the files are.
   userdict import     Add the entries of a file exported by Microsoft IME,
@@ -130,6 +131,15 @@ userdict, learning, suggest: the user's own words, what commits have taught,
                       suggest.dictionary: see `tsubame settings`)
   suggest clear       Forget the input history
   suggest forget      Remove one entry, as Ctrl+Delete on it does
+  live status         Whether text converts while it is typed, and how
+                      (docs/live-conversion.md); what the host has measured
+  live on|off         Switch live conversion on or off [default: off]
+  live preset <NAME>  steady (the default), eager, calm; or held, raw
+  live enter <MODE>   What Enter does while part of the text is still kana:
+                      shown (commit what is on screen; the default),
+                      convert (convert it, then commit), twice (convert
+                      it; a second Enter commits)
+  live policy <SPEC>  A preset with settings changed, e.g. calm,pause=500
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory
 
@@ -261,6 +271,9 @@ bench typing: type the sentences key by key and measure what a typist would see
                           (repeatable) [default: every preset]
         --pace <LIST>     Typing paces: milliseconds per key, or `bursty`
                           [default: 120]
+        --typist <LIST>   exact (types every reading right), editing (typos
+                          fixed with Backspace or the caret, candidates
+                          chosen for words shown wrong) [default: exact]
         --model-speed <LIST>  What the model costs, as a factor on the reference
                           cost (1, 4, ...), `instant`, or `none` for no model
                           [default: 1 with a model, none without]
@@ -280,6 +293,14 @@ bench typing: type the sentences key by key and measure what a typist would see
         --loads <N,N,..>  With --through-host: repeat the paced run with this
                           many busy threads beside it [default: 0]
         --starts <N>      With --through-host: times to start the host [default: 3]
+        --live            With --through-host: type with live conversion on, in
+                          real time, under each --policy [default: the steady
+                          preset without and with adapting and bursts] and
+                          --typist [default: exact,editing]; the displays are
+                          measured as in the simulation, and every key's round
+                          trip against the same keys with live conversion off.
+                          --paced-items sentences per row, --pace as above
+        --no-lane         With --live: a host without the model
 
 THROUGH THE ENGINE HOST (--through-host of bench accuracy, learning, typing):
     Starts tsubame-host, which starts tsubame-infer with reduced rights, and
@@ -319,6 +340,7 @@ fn run(raw: &[String]) -> Result<(), String> {
         (Some("settings"), _) => settings::settings(&raw[1..]),
         (Some("keys"), _) => settings::keys(&raw[1..]),
         (Some("romaji"), _) => settings::romaji(&raw[1..]),
+        (Some("live"), _) => userdata::live(&raw[1..]),
         (Some("suggest"), _) => userdata::suggest(&raw[1..]),
         (Some("bench"), Some("accuracy")) => bench_accuracy(&raw[2..]),
         (Some("bench"), Some("learning")) => bench_learning(&raw[2..]),
@@ -1261,7 +1283,7 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
 }
 
 fn bench_typing(raw: &[String]) -> Result<(), String> {
-    use bench::live::{Model, Pace, Plan, Speed};
+    use bench::live::{Model, Pace, Plan, Speed, Typist};
     use bench::simmodel::{Cost, SimScorer, VirtualTime};
     use tsubame_core::live::{Config as LiveConfig, PRESETS};
 
@@ -1277,8 +1299,11 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         value("starts", None),
         flag("oracle"),
         flag("no-timings"),
+        flag("live"),
+        flag("no-lane"),
         value("policy", None),
         value("pace", None),
+        value("typist", None),
         value("model-speed", None),
         value("model-pass-ms", None),
         value("model-token-ms", None),
@@ -1296,6 +1321,9 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
             return Err("`--through-host` goes without `--neural`".to_string());
         }
         let items = bench::load_items(data)?;
+        if args.flag("live") {
+            return bench_live_through_host(&args, &items);
+        }
         let loads = args
             .get("loads")
             .unwrap_or("0")
@@ -1361,6 +1389,11 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         .map(|text| Pace::parse(text))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("`--pace`: {e}"))?;
+    let typists = list("typist", "exact")
+        .iter()
+        .map(|text| Typist::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("`--typist`: {e}"))?;
     let speeds = list("model-speed", if has_model { "1" } else { "none" })
         .iter()
         .map(|text| Speed::parse(text))
@@ -1398,6 +1431,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         policies,
         paces,
         speeds,
+        typists,
         trace,
     };
     let describe_cost = |cost: Cost| {
@@ -1466,7 +1500,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
             describe_cost(cost)
         );
     }
-    let reverted = bench::live::study(&dict, items, Some(&mut model), &plan);
+    let promises = bench::live::study(&dict, items, Some(&mut model), &plan);
     let mut verifier = model.verifier;
     if let Some(path) = args.get("score-cache") {
         let saved = verifier.scorer_mut().save(path)?;
@@ -1476,17 +1510,80 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
     if timings {
         bench::typing::paced(&dict, verifier, items, &options)?;
     }
-    promise_kept(reverted)
+    promise_kept(promises)
 }
 
 /// Fails the command if the display simulation saw converted text go back
 /// to kana: the policy promises that it never does.
-fn promise_kept(reverted: usize) -> Result<(), String> {
-    if reverted == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "converted text went back to kana {reverted} times; the display policy must never do that"
-        ))
+/// `bench typing --through-host --live`.
+fn bench_live_through_host(args: &Args, items: &[bench::Item]) -> Result<(), String> {
+    use bench::live::{Pace, Typist};
+    let list = |name: &str, default: &str| -> Vec<String> {
+        args.get(name)
+            .unwrap_or(default)
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    let mut policies: Vec<String> = args.all("policy").to_vec();
+    if policies.is_empty() {
+        policies = vec![
+            "steady,adapt=off,burst=off".to_string(),
+            "steady".to_string(),
+        ];
     }
+    for policy in &policies {
+        tsubame_core::live::Config::parse(policy).map_err(|e| format!("`--policy`: {e}"))?;
+    }
+    let paces = list("pace", "120")
+        .iter()
+        .map(|text| Pace::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("`--pace`: {e}"))?;
+    let typists = list("typist", "exact,editing")
+        .iter()
+        .map(|text| Typist::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("`--typist`: {e}"))?;
+    let no_lane = args.flag("no-lane");
+    let launch = if no_lane {
+        let host = bench::ipc::find_host(args.get("host"))?;
+        bench::hosted::Launch {
+            infer: host.clone(),
+            model: std::path::PathBuf::new(),
+            host,
+            dict: dict_path(args),
+            threads: None,
+            budget_ms: None,
+            lane: false,
+            user_data: false,
+            ignore_taught: false,
+            seen_at_once: false,
+            now: None,
+        }
+    } else {
+        hosted_launch(args, None)?
+    };
+    let options = bench::hosted_live::LiveOptions {
+        items: args.number("paced-items", 8)?,
+        policies,
+        typists,
+        paces,
+    };
+    bench::hosted_live::typing(&launch, items, &options)
+}
+
+fn promise_kept((reverted, overwritten): (usize, usize)) -> Result<(), String> {
+    if reverted > 0 {
+        return Err(format!(
+            "converted text went back to kana {reverted} times; the display policy must never do that"
+        ));
+    }
+    if overwritten > 0 {
+        return Err(format!(
+            "text chosen by hand was shown otherwise {overwritten} times; the display policy must never do that"
+        ));
+    }
+    Ok(())
 }

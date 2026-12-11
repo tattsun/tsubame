@@ -191,6 +191,10 @@ jobs:
         run: |
           target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
             --items 60 --pace 120,bursty | tee display.txt
+          # A typist who mistypes, fixes with Backspace and the caret, and
+          # picks candidates: fails if what was picked is ever shown otherwise.
+          target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+            --items 60 --pace 120,bursty --typist editing | tee -a display.txt
       # The larger evaluation set (docs/evaluation.md). Deriving it fails if
       # the result is not the reference set, so everyone measures the same
       # items. The dev half runs every time, with a floor. The held-out half
@@ -396,6 +400,11 @@ jobs:
             --through-host | tee -a neural-host-smoke.txt
           # Both readings were verified, and the verified text was pushed.
           grep -q '  updates  *2 arrived' neural-host-smoke.txt
+          # Live conversion through the host, with the model: fails if
+          # converted text goes back to kana or text picked by hand is shown
+          # otherwise.
+          target/release/tsubame bench typing --dict mini.dic --data mini.json \
+            --through-host --live --paced-items 2 | tee -a neural-host-smoke.txt
       - name: Clippy (with the runtime)
         if: runner.os == 'Linux'
         run: |
@@ -555,6 +564,14 @@ jobs:
               --through-host --threads "$threads" --items 20 --paced-items 5 --starts 1 \
               --loads 0,4 | tee "host-typing-$threads.txt"
           done
+      # Live conversion typed through the host in real time, as a frontend
+      # does: the policy before this work (fixed time constants, no bursts)
+      # and after, by an exact and an editing typist; and what a key costs
+      # with live conversion off and on.
+      - name: Live conversion through the host (before and after, keystroke path)
+        run: |
+          target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+            --through-host --live --paced-items 6 --pace 120 | tee host-live.txt
       # Accuracy through the host against accuracy in one process, item by
       # item: the same model, the same loop, the same thread count, no time
       # limit. The pairs run side by side (accuracy does not depend on
@@ -640,6 +657,7 @@ jobs:
           {
             for part in typing:'typing, host defaults' typing-1:'typing, 1 inference thread' \
                         typing-4:'typing, 4 inference threads' \
+                        live:'live conversion, before and after' \
                         accuracy-ajimee:'accuracy, AJIMEE-Bench' \
                         accuracy-dev:'accuracy, KNB corpus dev set' \
                         accuracy-special:'special conversions, the same lists as in one process' \

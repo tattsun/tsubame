@@ -341,6 +341,10 @@ taken.
 * An older host or client never sees the new types. The client does not
   send setting 8 or the new requests on a connection that negotiated
   version 5 or older, and a host refuses them there as unsupported.
+* Live conversion (version 7, [live-conversion.md](live-conversion.md))
+  sends `DISPLAY` instead of a composition. The same list comes at its
+  end, worked out as for `SUGGESTED`, while the caret is at the end of the
+  composition; committing a suggestion's text works the same way there.
 
 ## Measurements
 

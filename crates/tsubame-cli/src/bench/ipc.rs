@@ -13,13 +13,18 @@
 //!   incremental conversion and replies with the best candidate. The same
 //!   keystrokes are also run in-process, so the difference is what the
 //!   process boundary costs;
+//! * the same keystroke with live conversion on: the key goes to the host
+//!   as an edit, the host also runs the display policy
+//!   ([`tsubame_core::live`]) and replies with what to display. In-process,
+//!   the policy's own share of that;
 //! * the same keystroke on a connection that shows suggestions, once every
 //!   reading has been committed, so that the input history has something to
 //!   offer at every key; the plain connection is timed in the same rounds;
 //! * asking for 10 candidates for a reading that is already typed.
 //!
 //! The host keeps its user data in a directory of the benchmark's own,
-//! removed at the end: the commits never reach the user's.
+//! removed at the end: the commits never reach the user's, and neither does
+//! live conversion, which is a setting kept there and switched on here.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -35,10 +40,12 @@ use super::latency::{
     print_table,
 };
 use super::machine;
+use tsubame_core::live::{Config as LiveConfig, Live};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{EngineState, Want};
+use tsubame_ipc::proto::{Edit, EngineState, Want};
+use tsubame_ipc::settings::LIVE;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 /// Readings used when no benchmark data is given: everyday sentences of
@@ -453,6 +460,12 @@ pub fn run(
         )
     );
 
+    let (live_p95, mut policy) = live_keystrokes(&client, &typed, rounds, dict_path, &table)?;
+    print_row("policy", &mut policy);
+    println!(
+        "  policy: the display policy alone, in-process, with the conversions it makes; the \
+         host runs it on the key's own request"
+    );
     let suggest_p95 = with_suggestions(&endpoint, &client, readings, &typed, rounds)?;
 
     let mut n_best = new_buckets();
@@ -486,6 +499,16 @@ pub fn run(
         "one keystroke",
         format_ns(host_p95)
     );
+    let verdict = if u128::from(live_p95) < TARGET.as_nanos() {
+        "met"
+    } else {
+        "NOT met"
+    };
+    println!(
+        "  {:<16} p95 {:>11}   {verdict} on this machine (live conversion on)",
+        "one keystroke",
+        format_ns(live_p95)
+    );
     let verdict = if u128::from(suggest_p95) < TARGET.as_nanos() {
         "met"
     } else {
@@ -507,6 +530,84 @@ pub fn run(
         )),
         None => Ok(()),
     }
+}
+
+/// The keystrokes of [`run`] again with live conversion on: through the
+/// host as edits, and in-process the display policy alone with the
+/// conversions it makes. Returns the p95 through the host and
+/// the in-process samples. Live conversion is switched off again after.
+fn live_keystrokes(
+    client: &Client,
+    typed: &[String],
+    rounds: usize,
+    dict_path: &str,
+    table: &Arc<RomajiTable>,
+) -> Result<(u64, Samples), String> {
+    call(
+        "switching live conversion on",
+        client.set_setting(LIVE, "on"),
+    )?;
+    let mut through_host = new_buckets();
+    let mut key = [0u8; 4];
+    for round in 0..=rounds.div_ceil(4) {
+        for keys in typed {
+            call("cancel", client.cancel())?;
+            for ch in keys.chars() {
+                let started = Instant::now();
+                let reply = client.edit(Edit::Insert(ch.encode_utf8(&mut key).to_string()));
+                let elapsed = started.elapsed();
+                let display = call("edit", reply)?;
+                if round > 0 {
+                    through_host[bucket_of(display.reading.chars().count())].add(elapsed);
+                }
+                std::hint::black_box(display);
+            }
+        }
+    }
+    call("cancel", client.cancel())?;
+    call(
+        "switching live conversion off",
+        client.set_setting(LIVE, ""),
+    )?;
+    let p95 = print_table(
+        "one keystroke with live conversion on: key -> IPC -> composer -> conversion -> display policy -> IPC, what to display",
+        "kana so far",
+        &mut through_host,
+    );
+
+    // The policy alone, in-process, with the conversions it asks the
+    // session for (the composer is not timed).
+    let dict = Arc::new(Dictionary::open(dict_path).map_err(|e| format!("{dict_path}: {e}"))?);
+    let mut session = Session::new(dict);
+    let mut policy = Samples::default();
+    let config = LiveConfig::steady();
+    for round in 0..=rounds.div_ceil(4) {
+        for keys in typed {
+            session.clear();
+            let mut live = Live::new(config.clone(), true);
+            let mut composer = Composer::with_table(Arc::clone(table));
+            let start = Instant::now();
+            for (revision, ch) in keys.chars().enumerate() {
+                composer.push(ch);
+                session.set_reading(composer.kana());
+                let started = Instant::now();
+                let step = live.typed(
+                    start.elapsed(),
+                    &mut session,
+                    revision as u64,
+                    composer.pending(),
+                );
+                let pieces = live.pieces();
+                let elapsed = started.elapsed();
+                std::hint::black_box((step, pieces));
+                if round > 0 {
+                    policy.add(elapsed);
+                }
+            }
+        }
+    }
+    policy.sort();
+    Ok((p95, policy))
 }
 
 /// Times keystrokes on a connection that shows suggestions against `plain`,

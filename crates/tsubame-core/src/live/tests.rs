@@ -218,7 +218,11 @@ fn the_promises_hold_whatever_happens() {
                     0..=8 if !selecting => {
                         let word = WORDS[rng.below(WORDS.len())];
                         let count = 1 + rng.below(word.chars().count());
-                        desk.pace = ms(40 + 60 * rng.below(5) as u64);
+                        // Now and then a burst, faster than anybody types.
+                        desk.pace = match rng.below(8) {
+                            0 => ms(3),
+                            _ => ms(40 + 60 * rng.below(5) as u64),
+                        };
                         desk.kana(&word.chars().take(count).collect::<String>());
                         history.push((desk.revision, desk.kana.clone()));
                         reading_changed = true;
@@ -995,4 +999,112 @@ fn debug_output_has_sizes_not_text() {
         "{printed}"
     );
     assert!(printed.contains("reading_chars: 3"), "{printed}");
+}
+
+#[test]
+fn a_burst_of_keys_is_converted_once_it_is_over() {
+    let mut desk = Desk::new("held,tail=kana,patience=off,burst=15");
+    desk.pace = ms(3);
+    let mut orders = Vec::new();
+    for ch in "きょうはいいてんき".chars() {
+        let step = desk.kana(&ch.to_string());
+        orders.extend(step.verify);
+    }
+    // The first two keys could have been typed by a person; from the third
+    // on nobody could have.
+    assert_eq!(orders.len(), 2, "{orders:?}");
+    assert!(desk.live.is_bursting());
+    assert_eq!(desk.marked(), "きょう- は- いい- てんき-");
+    // Quiet for three times the threshold: one order, for the whole.
+    let step = desk.live.tick(desk.now + ms(44), &mut desk.session);
+    assert_eq!(step.verify, None);
+    assert_eq!(step.wake, Some(desk.now + ms(45)));
+    desk.now += ms(45);
+    let step = desk.live.tick(desk.now, &mut desk.session);
+    assert_eq!(step.verify.map(|order| order.revision), Some(desk.revision));
+    assert!(!desk.live.is_bursting());
+    desk.verify(&["きょう/今日", "は/は", "いい/良い", "てんき/天気"]);
+    assert_eq!(desk.marked(), "今日+ は+ 良い+ 天気+");
+
+    // A key at a person's pace ends a burst as well, and orders what the
+    // burst owed even if it only added a pending key.
+    let mut desk = Desk::new("held,burst=15");
+    desk.pace = ms(3);
+    desk.kana("きょうは");
+    assert!(desk.live.is_bursting());
+    desk.now += ms(100);
+    let step = desk
+        .live
+        .typed(desk.now, &mut desk.session, desk.revision, "k");
+    assert!(!desk.live.is_bursting());
+    assert_eq!(step.verify.map(|order| order.revision), Some(desk.revision));
+
+    // Enter in a burst shows everything and orders the verification.
+    let mut desk = Desk::new("held,burst=15");
+    desk.pace = ms(3);
+    desk.kana("きょうは");
+    let step = desk.live.flush(desk.now, &mut desk.session);
+    assert!(step.verify.is_some());
+    assert_eq!(desk.marked(), "今日? は?");
+
+    // Two quick keys (one key rolled over the next) are not a burst.
+    let mut desk = Desk::new("held,burst=15");
+    desk.kana("きょ");
+    desk.pace = ms(5);
+    assert!(desk.kana("う").verify.is_some());
+    assert!(!desk.live.is_bursting());
+    // And with bursts off nothing is held back for them.
+    let mut desk = Desk::new("held,burst=off");
+    desk.pace = ms(1);
+    assert!(desk.kana("きょうは").verify.is_some());
+    assert_eq!(desk.marked(), "今日? は?");
+}
+
+#[test]
+fn the_words_at_the_caret_are_the_ones_held_back() {
+    let mut desk = Desk::with(Config::parse("held,hold=1,pause=350").unwrap(), false);
+    desk.kana("わたしのにわ");
+    assert_eq!(desk.marked(), "私? の? にわ-");
+    // The caret goes back to after わたし: that word is the one at the
+    // caret now (it stays converted: text never goes back to kana), and the
+    // last word is not held any more.
+    let step = desk.live.moved(desk.now, &mut desk.session, Some(3));
+    assert!(step.changed);
+    assert_eq!(desk.marked(), "私? の? 庭?");
+    // Inside a converted word the caret needs kana around it.
+    desk.live.moved(desk.now, &mut desk.session, Some(1));
+    assert_eq!(desk.marked(), "わたし- の? 庭?");
+    assert_eq!(desk.text(), "わたしの庭");
+    desk.live.moved(desk.now, &mut desk.session, None);
+    assert_eq!(desk.marked(), "私? の? 庭?");
+
+    // Typing in the middle: the new word at the caret is held, and what
+    // follows keeps looking converted.
+    let mut desk = Desk::with(Config::parse("held,hold=1,pause=350").unwrap(), false);
+    desk.kana("きょうはてんき");
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日? は? 天気?");
+    desk.live.set_caret(Some(4));
+    desk.kana = "きょうはいいてんき".to_string();
+    desk.now += ms(100);
+    desk.set();
+    desk.now += ms(100);
+    desk.kana = "きょうはいいてんき".to_string();
+    desk.live.set_caret(Some(6));
+    desk.set();
+    let marked = desk.marked();
+    assert!(marked.ends_with("天気?"), "{marked}");
+    assert!(marked.contains("いい-"), "{marked}");
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日? は? いい? 天気?");
+
+    // A word cut in two by the change is not converted any more.
+    let mut desk = Desk::with(Config::parse("held,hold=0").unwrap(), false);
+    desk.kana("てんき");
+    assert_eq!(desk.marked(), "天気?");
+    desk.live.set_caret(Some(2));
+    desk.kana = "てんにき".to_string();
+    desk.now += ms(100);
+    desk.set();
+    assert!(!desk.text().contains('天'), "{}", desk.marked());
 }

@@ -14,7 +14,9 @@
 //! * no reply carries the user's data (user dictionary, learning state,
 //!   the neural lane's state, suggestions or the size of the input
 //!   history), and a status says nothing about other connections; of the
-//!   user's settings only the key table's are read;
+//!   user's settings only the key table's and the input method are read;
+//! * there is no live conversion: no live status, no display, in a reply
+//!   or pushed;
 //! * the host closes the connection only after an error it calls fatal;
 //! * after every input, the user's data is what it was: the same number of
 //!   words and lessons, learning on, the lesson the user taught still
@@ -41,7 +43,7 @@ use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     EngineState, ErrorCode, PROTOCOL_VERSION, Reply, Request, Setting, UserEntry, Want,
 };
-use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_POLICY};
 use tsubame_ipc::transport::{Connection, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -71,6 +73,10 @@ fn allowed(request: &Request) -> bool {
             | Request::SuggestionStatus
             | Request::ForgetSuggestion { .. }
             | Request::ClearHistory
+            | Request::LiveStatus
+            | Request::Edit(_)
+            | Request::Decide { .. }
+            | Request::Converting { .. }
     )
 }
 
@@ -145,7 +151,7 @@ struct World {
     ordinary: Client,
     raw: Option<Raw>,
     before: (bool, u32, u32),
-    settings: [SettingValue; 3],
+    settings: [SettingValue; 5],
     /// Entries in the input history.
     history: u32,
 }
@@ -157,8 +163,8 @@ fn history(client: &Client) -> u32 {
         .history
 }
 
-fn settings(client: &Client) -> [SettingValue; 3] {
-    [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD]
+fn settings(client: &Client) -> [SettingValue; 5] {
+    [KEYS_PRESET, KEYS_TABLE, INPUT_METHOD, LIVE, LIVE_POLICY]
         .map(|name| client.setting(name).expect("the setting is read"))
 }
 
@@ -217,6 +223,12 @@ fn world() -> World {
     ordinary
         .set_setting(KEYS_TABLE, "Composition\tCtrl k\tCommit\n")
         .unwrap();
+    // Live conversion on for the user, with a pause short enough to fire
+    // during a session: the sandbox must still get none of it.
+    ordinary.set_setting(LIVE, "on").unwrap();
+    ordinary
+        .set_setting(LIVE_POLICY, "eager,burst=off,pause=50")
+        .unwrap();
     let settings = settings(&ordinary);
     let history = history(&ordinary);
     assert!(history > 0, "the commit above is in the input history");
@@ -262,6 +274,9 @@ fn session(world: &mut World, stream: &[u8]) {
             | Reply::Suggestions(_)
             | Reply::Count { .. } => {
                 panic!("a sandboxed client got the user's data: {request:?} -> {reply:?}")
+            }
+            Reply::LiveStatus(_) | Reply::Display(_) => {
+                panic!("a sandboxed client got live conversion: {request:?} -> {reply:?}")
             }
             Reply::Composition(composition) if !composition.suggestions.is_empty() => {
                 panic!("a sandboxed client got suggestions: {request:?} -> {reply:?}")

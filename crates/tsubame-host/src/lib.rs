@@ -45,6 +45,7 @@ pub mod clock;
 mod conn;
 pub mod event;
 pub mod late;
+pub mod live;
 pub mod neural;
 mod romaji;
 mod sandbox;
@@ -67,6 +68,7 @@ use tsubame_ipc::transport::{Endpoint, Listener, ListenerCloser, TransportError}
 use conn::Conn;
 use event::{Event, EventSink};
 use late::{LateLane, LateSource};
+use live::LiveHub;
 use neural::{NeuralLane, NeuralOptions};
 use userdata::{Store, UserDataOptions};
 
@@ -231,6 +233,8 @@ pub(crate) struct Shared {
     connections: Mutex<HashMap<u64, Arc<Conn>>>,
     pub(crate) late: Option<LateLane>,
     pub(crate) neural: Option<NeuralLane>,
+    /// Live conversion: settings, timer, tuner.
+    pub(crate) live: LiveHub,
     pub(crate) timeouts: Timeouts,
     /// The romaji table connections type with.
     pub(crate) romaji: romaji::Tables,
@@ -364,6 +368,7 @@ impl Shared {
         if let Some(lane) = &self.neural {
             lane.stop();
         }
+        self.live.stop();
         if let Some(closer) = &*lock(&self.sandboxed_closer) {
             closer.close();
         }
@@ -422,6 +427,7 @@ impl Host {
             connections: Mutex::new(HashMap::new()),
             late: options.late_source.map(LateLane::new),
             neural: options.neural.map(NeuralLane::new),
+            live: LiveHub::new(),
             timeouts: options.timeouts,
             romaji: romaji::Tables::new(),
             max_connections: options.max_connections,
@@ -464,7 +470,11 @@ impl Host {
                 accept_loop(&shared, &listener, false)
             })
         };
-        let mut threads = vec![warm, late, accept];
+        let live = {
+            let shared = Arc::clone(&shared);
+            spawn("tsubame-live", move || live::run(&shared))
+        };
+        let mut threads = vec![warm, late, accept, live];
         if options.sandboxed_endpoint {
             let shared = Arc::clone(&shared);
             let endpoint = options.endpoint.clone().sandboxed();

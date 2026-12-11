@@ -328,6 +328,16 @@ against each other:
   model chose and the user replaced is recorded as corrected away from,
   and the model will not bring it back for that reading.
 
+**Live conversion** ([live-conversion.md](live-conversion.md)) adds one
+case. There the display policy decides what the user sees, and part of it
+may still be kana, held back until the next word begins. A commit of
+exactly what was displayed, while part of it was kana the policy would
+have converted, teaches nothing: the user accepted what was on screen,
+they did not prefer those words in kana (`Session::commit_unlearned`). Any
+other commit in a live composition is compared with what the policy had
+planned, as with a verified conversion above. Text the user chose from
+the candidates reaches the commit, and learning, as before.
+
 Measured through the host on the dev set (`tsubame bench learning
 --through-host`: every author's sentences in order, each converted,
 verified, scored and then committed as the author wrote it; CI runs of

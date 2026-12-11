@@ -25,7 +25,8 @@
 //! keeps the revision of the last reply and discards an update for any other
 //! revision, including one that arrives while a call that changes the reading
 //! is in flight. What [`Client::take_update`] returns is therefore always for
-//! the composition the frontend is displaying.
+//! the composition the frontend is displaying. Pushed [`Display`]s of a live
+//! conversion (protocol 7, [`Client::take_display`]) follow the same rule.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -37,10 +38,10 @@ use std::time::{Duration, Instant};
 use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
-    CandidateList, Composition, EngineState, EntryList, ErrorCode, FixedPhrase,
-    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
-    Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList, Update,
-    UserDataStatus, UserEntry, Want,
+    CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
+    LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList,
+    Reconversion, Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList,
+    Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -174,6 +175,8 @@ struct State {
     revision: Option<u32>,
     /// The newest update for `revision` that has not been taken.
     update: Option<Update>,
+    /// The newest pushed display for `revision` that has not been taken.
+    display: Option<Display>,
     stale_updates: u64,
     engine: Option<EngineState>,
 }
@@ -204,6 +207,7 @@ impl Shared {
             if first {
                 state.dead = Some(death);
                 state.update = None;
+                state.display = None;
             }
             first
         };
@@ -589,6 +593,55 @@ impl Client {
         }
     }
 
+    /// The newest pushed display for the composition as the frontend last
+    /// saw it, if one arrived (protocol 7).
+    pub fn take_display(&self) -> Option<Display> {
+        let mut state = self.shared.state();
+        match &state.display {
+            Some(display) if Some(display.revision) == state.revision => state.display.take(),
+            _ => {
+                state.display = None;
+                None
+            }
+        }
+    }
+
+    /// What a live composition that starts now gets: the user's settings
+    /// as the host reads them, and the time constants after adapting
+    /// (protocol 7). The settings are changed with [`Self::set_setting`].
+    pub fn live_status(&self) -> Result<LiveStatus, ClientError> {
+        match self.call(&Request::LiveStatus)? {
+            Reply::LiveStatus(status) => Ok(status),
+            _ => Err(self.protocol_error("unexpected reply to a live status request")),
+        }
+    }
+
+    /// Changes the composition at the caret (protocol 7).
+    pub fn edit(&self, edit: Edit) -> Result<Display, ClientError> {
+        self.display(&Request::Edit(edit))
+    }
+
+    /// Tells the host how the user decided the start of the composition is
+    /// written (protocol 7).
+    pub fn decide(&self, fixed: &[FixedPhrase]) -> Result<Display, ClientError> {
+        self.display(&Request::Decide {
+            fixed: fixed.to_vec(),
+        })
+    }
+
+    /// Tells the host whether the candidate list of a live conversion is
+    /// open (protocol 7).
+    pub fn converting(&self, on: bool) -> Result<Display, ClientError> {
+        self.display(&Request::Converting { on })
+    }
+
+    fn display(&self, request: &Request) -> Result<Display, ClientError> {
+        match self.call(request)? {
+            Reply::Display(display) => Ok(display),
+            _ => Err(self.protocol_error("unexpected reply to an edit")),
+        }
+    }
+
     /// Number of pushed updates discarded because the composition had moved
     /// on by the time they arrived.
     pub fn stale_updates(&self) -> u64 {
@@ -669,6 +722,7 @@ impl Client {
                 // composition the frontend is about to display.
                 state.revision = None;
                 state.update = None;
+                state.display = None;
             }
             previous
         };
@@ -768,17 +822,22 @@ fn read_loop(shared: &Shared) {
 
 fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> {
     if seq == PUSH_SEQ {
-        let Reply::Update(update) = reply else {
-            return Err("the host pushed something that is not an update");
-        };
         let fresh = {
             let mut state = shared.state();
-            if Some(update.revision) == state.revision {
-                state.update = Some(update);
-                true
-            } else {
-                state.stale_updates += 1;
-                false
+            match reply {
+                Reply::Update(update) if Some(update.revision) == state.revision => {
+                    state.update = Some(update);
+                    true
+                }
+                Reply::Display(display) if Some(display.revision) == state.revision => {
+                    state.display = Some(display);
+                    true
+                }
+                Reply::Update(_) | Reply::Display(_) => {
+                    state.stale_updates += 1;
+                    false
+                }
+                _ => return Err("the host pushed something that is not an update"),
             }
         };
         if fresh && let Some(callback) = &shared.on_update {
@@ -799,8 +858,10 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         Reply::Update(_) => return Err("the host sent an update as a reply"),
         Reply::Phrases(list) => state.revision = Some(list.revision),
         Reply::Texts(list) => state.revision = Some(list.revision),
+        Reply::Display(display) => state.revision = Some(display.revision),
         Reply::Reconversion(reconversion) => state.revision = Some(reconversion.revision),
         Reply::HelloAck { .. }
+        | Reply::LiveStatus(_)
         | Reply::Status(_)
         | Reply::Count { .. }
         | Reply::Entries(_)
