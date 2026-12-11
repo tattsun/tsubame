@@ -1295,42 +1295,50 @@ Ctrl+Shift+F10; tsubame has neither yet.
   the package's import check now allows. The manifest asks for version 6 of
   the common controls, which the task dialogs need.
 
-### What another toolkit would cost
+### Choosing the look (TSU-53)
 
-The model and its tests stay whatever draws the windows; only `src/win`
-(about 3,500 lines, a third of them building and laying out dialog
-templates) would be replaced. What each option would add:
+The owner asked, in December 2026, for windows at home beside Windows 11's
+Settings rather than plain dialogs. The options were weighed on what code
+comes in and from whom, the installer (offline, no Microsoft Store),
+accessibility, typing Japanese in the window, Windows 10, start-up and
+size. The two most promising were built as prototypes of the 全般 page
+with made-up values and photographed beside the current window, light and
+dark, at 100% and 175% and in high contrast, by the Windows job of draft
+pull request #50:
 
-* **WinUI 3 (Windows App SDK).** The look of Windows 11's Settings, with
-  dark mode, accessibility and DPI done by the toolkit. It needs the Windows
-  App SDK runtime installed or carried along (tens of MB), a C# or C++
-  project in the build (Rust bindings for XAML are not practical), and an
-  installer that can deploy the runtime; the package is a zip file with
-  scripts today.
-* **WPF or Windows Forms on .NET.** Mature and accessible; a .NET runtime
-  to install, or a self-contained build of about 60 to 150 MB, and a second
-  language and toolchain in CI. Dark mode is partial in both.
-* **A Rust GUI library (egui, iced, Slint).** Stays in Rust and in one
-  build, but brings dozens of third-party crates into the product, which
-  this project does not do without a decision. The controls are drawn by the
-  library, so accessibility rests on its AccessKit support, typing Japanese
-  into its fields goes through its own input method handling (the input
-  method's own windows would be where it is least well integrated), and the
-  windows do not look like Windows.
-* **A web view (WebView2).** HTML and CSS, dark mode and DPI for nothing;
-  the runtime is part of Windows 11 but not of every Windows 10, the bridge
-  to the host would be hand-written COM, and a browser engine is a large
-  thing to put in front of private data.
-* **Qt.** Native-looking and accessible; C++ in the build, the LGPL's
-  obligations, and DLLs that use the dynamic Visual C++ runtime unless Qt is
-  built statically, against the rule that the package runs on a freshly
-  installed Windows.
+| | Own drawing over Win32 controls | WinUI 3 (Windows App SDK) from Rust |
+|---|---|---|
+| Code that comes in | none | Microsoft's `windows-reactor` 0.101 (a preview) and twelve other `windows-*` crates, all from microsoft/windows-rs, MIT or Apache-2.0, `cargo deny` clean; the Windows App Runtime 2.6.4 binaries, which the build downloads from NuGet (pinned by SHA-512 in CI) |
+| Size on disk | 0.3 MB for the page (the current program, all windows: 0.8 MB) | 3.1 MB and 64 MB of runtime in 124 files |
+| Window shown, first page usable | 0.1-0.2 s, 0.2-0.4 s (current: 0.3 s, 0.45 s) | 0.2 s, 0.4-0.5 s |
+| UI Automation | the current window's 25 elements, every operable one named | 48 elements, every operable one named |
+| Visual C++ runtime | not needed | not needed (started with it hidden) |
+| Input methods | Windows' own fields, as now | XAML's fields (read, not tried: the page has none) |
+| Windows 10 | runs, without Mica (read, not run) | 1809 and later (read, not run) |
+| What stays | the dialogs, the model's tests, `tsubame-settings-check` | the model; `src/win` rewritten; the check's control messages replaced by UI Automation |
 
-Plain Win32 adds none of that. What it costs instead: the windows look like
-the classic control panel, not like Windows 11's Settings; push buttons stay
-light in dark mode; and there is layout code that a toolkit would make
-unnecessary. The choice is the owner's. Until it is made nothing here is
-wasted, since the model is what any toolkit would show.
+Times are from one run on a GitHub runner, polled every 100 ms: an order
+of magnitude, not a benchmark. Also considered and dropped: the system's
+XAML Islands and WinRT composition from Rust (no controls: UI Automation
+would be by hand), Slint (240 to 250 crates; GPL-3.0 or Slint's own
+licences, which `cargo deny` refuses), iced (164 crates, no
+accessibility), egui (185 crates, not Fluent), WPF or Windows Forms (a .NET
+runtime) and a web view (a browser engine in front of private data).
+
+The owner chose own drawing (2026-12-11): nothing from outside, the
+controls stay Windows' own (UI Automation, the keyboard and input methods
+work as before), Windows 10 keeps working, and so does
+`tsubame-settings-check`. The cost is that every control's look is drawn
+here, and every control drawn needs its accessibility checked by hand.
+The windows are being converted (TSU-53); until then they look as
+described above. The WinUI 3 prototype is kept on the branch
+`experiment-settings-winui3-not-adopted`, with these figures in its last
+commit. What would change the answer: a stable release that an offline
+installer can carry without tens of MB of runtime, or a control Win32 does
+not have. The candidate window (TSU-22) runs inside other programs'
+processes, where WinUI cannot be used at all; it can share this drawing.
+
+The options were measured, and this section written, by an AI model.
 
 ## Registration
 
