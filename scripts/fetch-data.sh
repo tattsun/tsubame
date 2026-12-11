@@ -2,7 +2,7 @@
 # Downloads the third-party data tsubame needs but does not redistribute:
 #
 #   * Mozc's open-source dictionary (the default dictionary source) and its
-#     tables of symbols, emoticons and emoji
+#     tables of symbols, emoticons, emoji and single kanji
 #   * AJIMEE-Bench (the accuracy benchmark)
 #   * the KNB corpus (source of the larger evaluation set)
 #   * Japan Post's postal code file (postal code to address)
@@ -93,6 +93,9 @@ fetch "$MOZC_BASE/$mozc_dict/dictionary09.txt"             "$dest/mozc/dictionar
 fetch "$MOZC_BASE/src/data/symbol/symbol.tsv"              "$dest/mozc/symbol.tsv"                   bc68b032a195f203dccba6f95667424199ba9b185fee2be64eeaa959253c097a
 fetch "$MOZC_BASE/src/data/emoticon/emoticon.tsv"          "$dest/mozc/emoticon.tsv"                 366558b380bef07dda26822c9100d1efabee539f7961b2c6363d4614c4a762c4
 fetch "$MOZC_BASE/src/data/emoji/emoji_data.tsv"           "$dest/mozc/emoji_data.tsv"               cd469564e1cc4e5ec4dc4035cde38568e86da4528849ca7374c96bf628160572
+# Kanji by reading, offered after the words of a reading (`かん` → `汗`,
+# `乾`, …). `tsubame dict build --mozc` uses it if it is there.
+fetch "$MOZC_BASE/src/data/single_kanji/single_kanji.tsv"  "$dest/mozc/single_kanji.tsv"             bfa6a4be1319a144f770ba281dfc04091a05320e334357f949b293dc5f9c3d0c
 
 fetch "$AJIMEE_BASE/README.md"                             "$dest/ajimee/README.md"                  4ca749b3bbd907cca9de26fadcc3e2bfbb6f247d310ac9a2c6acc72fa636d79b
 fetch "$AJIMEE_BASE/JWTD_v2/v1/evaluation_items.json"      "$dest/ajimee/evaluation_items.json"      e9eb668fd6aa14b1e26436f429b5550108af0a1dfd443b8cea0bcb3ab3028fca

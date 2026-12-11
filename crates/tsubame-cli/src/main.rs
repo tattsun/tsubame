@@ -88,9 +88,10 @@ convert: convert readings given as arguments, or one per line on standard input
 
 dict build: compile dictionary sources into one binary file
         --mozc <DIR>      Directory with Mozc's dictionary_oss files, and
-                          optionally its symbol.tsv, emoticon.tsv and
-                          emoji_data.tsv (symbols, 顔文字 and emoji)
-        --no-special      Leave symbols, 顔文字 and emoji out
+                          optionally its symbol.tsv, emoticon.tsv,
+                          emoji_data.tsv and single_kanji.tsv (symbols,
+                          顔文字, emoji and single kanji)
+        --no-special      Leave symbols, 顔文字, emoji and single kanji out
         --postal <FILE>   Japan Post's utf_ken_all.csv: postal codes convert
                           to addresses (about 2.5 MiB)
                           [default: postal/utf_ken_all.csv next to the Mozc
@@ -675,7 +676,7 @@ fn dict_build(raw: &[String]) -> Result<(), String> {
         stats.nodes, stats.classes
     );
     println!(
-        "  {} readings of symbols, emoticons and emoji ({:.1} KiB)",
+        "  {} readings of symbols, emoticons, emoji and single kanji ({:.1} KiB)",
         stats.special_readings,
         stats.special_bytes as f64 / 1024.0
     );

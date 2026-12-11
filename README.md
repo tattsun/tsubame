@@ -830,7 +830,7 @@ the checksum of every byte, the reading trie, every entry, the tables
 reverse lookup. The parts do not depend on each other, so the host runs them
 at the same time on three threads (the checksum; the trie, the entries and
 the tables; the reverse index) and converts once every one has passed. The
-checksum, FNV-1a over the 62.5 MiB file, is a chain of multiplications that
+checksum, FNV-1a over the 62.7 MiB file, is a chain of multiplications that
 one core runs in order, so it alone is what the start waits for. A faster
 checksum would need a new dictionary format; that was not done. The index
 that suggestions search by beginning of reading

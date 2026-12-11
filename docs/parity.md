@@ -243,7 +243,7 @@ convenience.
 | 無変換 cycles hiragana → katakana → half-width katakana | ✅ | ✅ | — | ✅ Win: while typing and on a phrase of a conversion; with nothing typed it steps through the kana input modes | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; R-windows-testing |
 | Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ engine: hiragana and katakana of the phrase (version 2); no half-width katakana, no full-width Latin | P2 | m-mynavi-series; Z `rewriter/transliteration_rewriter.cc`; R-ipc-protocol |
 | Notes beside candidates that tell homophones apart | ❓ current IME; sec.: fewer than ATOK | ✅ a usage dictionary shown in a side window | ✅ dictionary information beside the list | ❌ | P3 | m-mynavi-series; Z `rewriter/usage_rewriter.cc`; A-candidate-window |
-| Single-kanji candidates for a reading | ✅ sec.: a system dictionary, off by default | ✅ | ❓ | ❌ | P2 | m-mynavi-series; Z `rewriter/single_kanji_rewriter.cc` |
+| Single-kanji candidates for a reading | ✅ sec.: a system dictionary, off by default | ✅ | ❓ | ◐ [note](#row-single-kanji) | P2 | m-mynavi-series; Z `rewriter/single_kanji_rewriter.cc`; R-special-conversions |
 | Variant forms (異体字, 旧字体) | ◐ sec.: a character-set setting that includes or excludes IVS | ✅ labelled on single-kanji candidates; IVS variants for some names | ◐ sec. only: "関連文字に変換" | ❌ | P3 | m-mynavi-series; Z `data/single_kanji/variant_rule.txt`; a-pcwatch-mac, a-mynavi-kanji |
 | Warning label on environment-dependent characters | ❓ | ◐ candidates that cannot be drawn are filtered; IVS is labelled | ❓ | ❌ | P3 | Z `rewriter/environmental_filter_rewriter.cc` |
 | Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M-policy-eaime, M-policy-textinput |
@@ -269,6 +269,14 @@ tried; **used by nobody**
 the learning back, one step, where the application shows its text to input
 methods (not behind the compatibility layer for older applications); Ctrl+Z
 or Backspace right after a commit also take the learning back
+
+<a id="row-single-kanji"></a>**Single-kanji candidates for a reading**:
+engine: the kanji of Mozc's table (3,724 readings, 23,682 kanji) come after
+the words of the reading, as Google Japanese Input adds them; a chosen one
+is remembered for its reading. A list stops at 64 candidates, so readings
+with many words (`こう`, `しょう`) show none of the added kanji, and no
+setting switches them off (Microsoft IME's are off by default). Lists read
+by the AI model that built it; **used by nobody**
 
 <a id="row-live-conversion"></a>**Live conversion: the text converts as it
 is typed, without Space**: the engine host runs the display policy and tells
@@ -848,8 +856,9 @@ candidate window and has not been tried on a real machine.)
     interface text in Japanese. *Depends on:* [the settings screen](#next-settings-windows)
     and [installer and signing](#next-installer-signing).
 
-1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, single-kanji
-    candidates, conjugation of user verbs, usage notes. *Depends on:* the
+1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, conjugation
+    of user verbs, usage notes; [single-kanji candidates](#row-single-kanji)
+    are in the engine but stop at a list's 64th candidate. *Depends on:* the
     update mechanism of [installer and signing](#next-installer-signing) for the first.
 
 ## Not confirmed
