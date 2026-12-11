@@ -4780,8 +4780,8 @@ mod probe {
         /// browser's own context has the focus, with the keyboard
         /// disabled, and keys reach the page as letters whatever input
         /// method is on. After a slow start of the browser (on CI runners
-        /// busy installing updates: its window after 28 s instead of 1 to
-        /// 3) that can come after the first keys. So the word is typed
+        /// busy installing updates: its window after 21 or 28 s instead of
+        /// 1 to 3) that can come seconds after the first keys. So the word is typed
         /// again, [`EDGE_ATTEMPTS`] times in all, [`EDGE_RETRY_AFTER`]
         /// apart, without 半角/全角 (Japanese input stays on for the
         /// thread); the check fails only if no attempt is converted, and
@@ -6753,8 +6753,10 @@ mod probe {
         finish(probe)
     }
 
-    /// How many times `browser/edge` types its word before it gives up.
-    const EDGE_ATTEMPTS: u32 = 3;
+    /// How many times `browser/edge` types its word before it gives up:
+    /// about a quarter of a minute in all. After the slowest starts seen
+    /// (the window after 21 s) the third attempt was converted.
+    const EDGE_ATTEMPTS: u32 = 6;
 
     /// How long `browser/edge` waits before it types its word again.
     const EDGE_RETRY_AFTER: Duration = Duration::from_secs(3);
