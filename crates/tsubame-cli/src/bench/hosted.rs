@@ -92,7 +92,8 @@ pub fn find_infer(explicit: Option<&str>, host: &Path) -> Result<PathBuf, String
 }
 
 /// A directory that is removed with the run.
-struct Scratch(PathBuf);
+/// A directory of the benchmark's own, removed when it ends.
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {

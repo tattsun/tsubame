@@ -141,6 +141,21 @@ impl RomajiTable {
             .iter()
             .map(|(input, rule)| (input.as_str(), rule.output.as_str(), rule.pending.as_str()))
     }
+
+    /// The kana that keys not yet a kana can still become: the first
+    /// character of every rule that begins with `pending` (`k` → か, き, く,
+    /// け, こ, っ, …), sorted. Empty if no rule does, as for a Latin letter
+    /// that no rule starts with.
+    pub fn next_kana(&self, pending: &str) -> Vec<char> {
+        let mut next: Vec<char> = self
+            .rules()
+            .filter(|(input, _, _)| input.starts_with(pending))
+            .filter_map(|(_, output, _)| output.chars().next())
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        next
+    }
 }
 
 /// Incremental romaji-to-kana state machine.
@@ -369,6 +384,23 @@ mod tests {
         assert_eq!(kana("sitituhuzi"), "しちつふじ");
         assert_eq!(kana("kyoutoshi"), "きょうとし");
         assert_eq!(kana("jagyuuzyo"), "じゃぎゅうじょ");
+    }
+
+    #[test]
+    fn next_kana_of_pending_keys() {
+        let table = RomajiTable::default_table();
+        let k = table.next_kana("k");
+        for kana in ['か', 'き', 'く', 'け', 'こ'] {
+            assert!(k.contains(&kana), "{kana} after k");
+        }
+        assert!(!k.contains(&'さ'));
+        assert!(
+            k.windows(2).all(|pair| pair[0] < pair[1]),
+            "sorted, once each"
+        );
+        let ky = table.next_kana("ky");
+        assert!(ky.contains(&'き') && !ky.contains(&'か'));
+        assert!(table.next_kana("q!").is_empty());
     }
 
     #[test]

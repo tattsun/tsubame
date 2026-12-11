@@ -1,5 +1,6 @@
-//! `tsubame userdict` and `tsubame learning`: the user's dictionary and what
-//! was learned from their commits.
+//! `tsubame userdict`, `tsubame learning` and `tsubame suggest`: the user's
+//! dictionary, what was learned from their commits, and the suggestions
+//! while typing with the input history they come from.
 //!
 //! Both are kept by the engine host, which holds them in memory and writes
 //! them to disk; these commands talk to the running host instead of editing
@@ -14,6 +15,7 @@ use tsubame_core::user::import::{self, Encoding, ImportFile, ReadError, Source};
 use tsubame_core::{PosKind, UserEntry};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
 use tsubame_ipc::proto::{self, ErrorCode};
+use tsubame_ipc::settings;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
 use crate::args::{Args, Opt, flag, value};
@@ -318,11 +320,93 @@ pub fn learning(raw: &[String]) -> Result<(), String> {
         Some("clear") => {
             let client = connect(&args)?;
             let before = client.user_data().map_err(explain)?.lessons;
+            let history = suggestions_of(&client).map_or(0, |status| status.history);
             client.clear_learning().map_err(explain)?;
-            println!("forgot {before} learned reading-spelling pairs");
+            println!(
+                "forgot {before} learned reading-spelling pairs and {history} entries of the input \
+                 history"
+            );
             Ok(())
         }
         _ => Err("usage: tsubame learning status|on|off|clear".to_string()),
+    }
+}
+
+/// The input history of a host that has one.
+fn suggestions_of(client: &Client) -> Option<proto::SuggestionStatus> {
+    if client.protocol_version() < 6 {
+        return None;
+    }
+    client.suggestion_status().ok()
+}
+
+const SUGGEST_USAGE: &str = "usage: tsubame suggest status|on|off|clear\n       \
+     tsubame suggest forget <READING> <TEXT>\n\
+     The other suggestion settings: tsubame settings set suggest.count <1-9> (and \
+     suggest.min-chars, suggest.history, suggest.dictionary)";
+
+/// `tsubame suggest`: the suggestions while typing, and the input history.
+pub fn suggest(raw: &[String]) -> Result<(), String> {
+    let command = raw.first().map(String::as_str);
+    let args = Args::parse(raw.get(1..).unwrap_or(&[]), &spec(&[]))?;
+    let positional = args.positional.len();
+    let client = || -> Result<Client, String> {
+        let client = connect(&args)?;
+        if client.protocol_version() < 6 {
+            return Err("the running tsubame-host is too old to suggest while typing".to_string());
+        }
+        Ok(client)
+    };
+    match (command, positional) {
+        (Some("status"), 0) => {
+            let client = client()?;
+            for spec in settings::ALL
+                .iter()
+                .filter(|spec| spec.name.starts_with("suggest."))
+            {
+                let setting = client.setting(spec.name).map_err(explain)?;
+                println!("{:<20}{}", spec.name, setting.value);
+            }
+            let status = client.suggestion_status().map_err(explain)?;
+            if status.stored {
+                println!("{:<20}{}", "history entries", status.history);
+                // Private mode makes the promise secure input makes.
+                let private = client.setting(settings::PRIVATE).map_err(explain)?;
+                if private.value == "on" {
+                    println!(
+                        "private mode is on: nothing is suggested or recorded until it is off"
+                    );
+                }
+            } else {
+                println!(
+                    "the running tsubame-host keeps no user data: no input history, and the \
+                     settings are their defaults"
+                );
+            }
+            Ok(())
+        }
+        (Some(switch @ ("on" | "off")), 0) => {
+            client()?
+                .set_setting(settings::SUGGEST_SHOW, switch)
+                .map_err(explain)?;
+            println!("suggestions are {switch}");
+            Ok(())
+        }
+        (Some("clear"), 0) => {
+            let client = client()?;
+            let before = client.suggestion_status().map_err(explain)?.history;
+            client.clear_history().map_err(explain)?;
+            println!("forgot {before} entries of the input history");
+            Ok(())
+        }
+        (Some("forget"), 2) => {
+            let removed = client()?
+                .forget_suggestion(&args.positional[0], &args.positional[1])
+                .map_err(explain)?;
+            println!("removed {removed} entries from the input history");
+            Ok(())
+        }
+        _ => Err(SUGGEST_USAGE.to_string()),
     }
 }
 

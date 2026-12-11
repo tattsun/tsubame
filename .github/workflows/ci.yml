@@ -215,6 +215,15 @@ jobs:
         run: |
           target/release/tsubame bench reverse --data data/eval/knbc-dev.json \
             --fail-under 82 | tee reverse-knbc-dev.txt
+      # Suggestions while typing (docs/suggestions.md): the same users type
+      # each sentence phrase by phrase before committing it. Dev only, as
+      # above. No timing in it, so the result is the same on every machine;
+      # fails if fewer phrases than the floor are offered before their last
+      # kana.
+      - name: Suggestions (KNB corpus, dev)
+        run: |
+          target/release/tsubame bench suggest --data data/eval/knbc-dev.json \
+            --fail-under 22 | tee suggest-knbc-dev.txt
       - name: Summary
         if: always()
         run: |
@@ -252,6 +261,10 @@ jobs:
             echo '### Reverse lookup (reconversion), KNB corpus dev set'
             echo '```'
             cat reverse-knbc-dev.txt 2>/dev/null || echo 'not run'
+            echo '```'
+            echo '### Suggestions while typing, KNB corpus dev set'
+            echo '```'
+            cat suggest-knbc-dev.txt 2>/dev/null || echo 'not run'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       # The limits above, checked again from what was printed, so that a

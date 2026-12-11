@@ -91,7 +91,7 @@ mod probe {
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, PRIVATE, SUGGEST_SHOW, Suggest};
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
         ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -172,6 +172,7 @@ mod probe {
 
     // Virtual-key codes the tests press.
     const VK_BACK: u16 = 0x08;
+    const VK_TAB: u16 = 0x09;
     const VK_RETURN: u16 = 0x0D;
     const VK_SHIFT: u16 = 0x10;
     const VK_CONTROL: u16 = 0x11;
@@ -1100,6 +1101,38 @@ mod probe {
         client.user_data().ok()
     }
 
+    /// How the user's suggestions are set in the host of this process's
+    /// kind.
+    fn suggestion_settings() -> Option<Suggest> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        // A host that cannot say has no settings to read.
+        client.setting(SUGGEST_SHOW).ok()?;
+        Some(Suggest::read(|name| {
+            client.setting(name).ok().map(|setting| setting.value)
+        }))
+    }
+
+    /// Switches private mode (the user's setting `private`) in the host of
+    /// this process's kind, as the settings window does.
+    fn set_private_mode(on: bool) -> Result<(), String> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default())
+            .map_err(|error| error.to_string())?;
+        client
+            .set_setting(PRIVATE, if on { "on" } else { "off" })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the candidate window, which also lists the suggestions, is
+    /// on screen.
+    fn list_visible() -> bool {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: the class name is NUL-terminated.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            !window.is_null() && IsWindowVisible(window) != 0
+        }
+    }
+
     /// Switches learning on or off in the host of this process's kind.
     fn set_learning(on: bool) -> bool {
         Client::connect(&Endpoint::new(), ClientOptions::default())
@@ -1750,6 +1783,122 @@ mod probe {
                 hidden,
                 format!("hidden={hidden}"),
             );
+        }
+
+        /// Suggestions while typing: listed under the composition without
+        /// Space, entered with Tab, committed with Enter. Which words they
+        /// are is the dictionary's business (and the user's history, which
+        /// is off while the probe types); that a list comes and that what
+        /// is committed is one of them and not what was typed is checked
+        /// here.
+        fn suggestions(&mut self, kind: &str, control: HWND) {
+            match suggestion_settings() {
+                Some(settings) if !settings.show => {
+                    self.note(
+                        &format!("{kind}/suggestions"),
+                        "skipped: suggestions are switched off for this user".into(),
+                    );
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    self.check(
+                        &format!("{kind}/suggestions"),
+                        false,
+                        "the host did not say how suggestions are set".into(),
+                    );
+                    return;
+                }
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let shown_before = counter("suggestions_shown");
+            let taken_before = counter("suggestions_committed");
+            type_text("arigatou");
+            let listed = wait_for(Duration::from_secs(3), list_visible);
+            let phase = self.phase();
+            let shown = counter("suggestions_shown") - shown_before;
+            self.check(
+                &format!("{kind}/suggestions-listed"),
+                listed && shown > 0 && phase == "composing",
+                format!(
+                    "the list is on screen: {listed}; shown {shown} time(s); the text service \
+                     is `{phase}`"
+                ),
+            );
+            if let Some(path) = self.screenshot.clone() {
+                self.paint_icons();
+                let path = path.with_file_name(format!(
+                    "{}-{kind}-suggestions.bmp",
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("probe")
+                ));
+                let mut rectangle = RECT::default();
+                let class = wide(CANDIDATE_WINDOW_CLASS);
+                // SAFETY: the class name is NUL-terminated; the rectangle
+                // is valid for writes.
+                unsafe {
+                    let window = FindWindowW(class.as_ptr(), null());
+                    if !window.is_null() {
+                        GetWindowRect(window, &mut rectangle);
+                    }
+                }
+                match screenshot(self.frame, listed.then_some(rectangle), &path) {
+                    Ok(()) => println!("probe: screenshot written to {}", path.display()),
+                    Err(error) => println!("probe: no screenshot: {error}"),
+                }
+            }
+            press(VK_TAB);
+            let entered = self.phase();
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            let got = text_of(control);
+            let taken = counter("suggestions_committed") - taken_before;
+            self.check(
+                &format!("{kind}/suggestion-commits"),
+                committed && taken == 1 && got != "ありがとう",
+                format!(
+                    "after Tab the text service is `{entered}`; {taken} suggestion(s) committed; \
+                     the control has {}",
+                    code_points(&got)
+                ),
+            );
+            let hidden = wait_for(Duration::from_secs(2), || !list_visible());
+            self.check(
+                &format!("{kind}/suggestions-close"),
+                hidden,
+                format!("hidden={hidden}"),
+            );
+
+            // Private mode, switched on for the whole host as the settings
+            // window does: no list at all, as in secure input.
+            let name = format!("{kind}/suggestions-private-mode");
+            match set_private_mode(true) {
+                Err(reason) => self.note(
+                    &name,
+                    format!("skipped: private mode could not be switched on: {reason}"),
+                ),
+                Ok(()) => {
+                    self.clear(control);
+                    let shown_before = counter("suggestions_shown");
+                    type_text("arigatou");
+                    let listed = wait_for(Duration::from_secs(1), list_visible);
+                    let shown = counter("suggestions_shown") - shown_before;
+                    press(VK_RETURN);
+                    let off = set_private_mode(false);
+                    self.check(
+                        &name,
+                        !listed && shown == 0 && off.is_ok(),
+                        format!(
+                            "with private mode on the list is on screen: {listed}; shown \
+                             {shown} time(s); private mode off again: {off:?}"
+                        ),
+                    );
+                    self.clear(control);
+                }
+            }
         }
 
         /// What the mode is when tsubame has just been selected, and
@@ -4029,6 +4178,7 @@ mod probe {
                         set_learning(true);
                     }
                     let before = user_data().filter(|status| status.available);
+                    let shown_before = counter("suggestions_shown");
                     // The second candidate: a choice an ordinary field
                     // would learn from.
                     type_text("sakana");
@@ -4040,6 +4190,7 @@ mod probe {
                         !text.is_empty() && !text.is_ascii() && self.phase() == "idle"
                     });
                     let got = text_of(private);
+                    let suggested = counter("suggestions_shown") - shown_before;
                     let after = user_data().filter(|status| status.available);
                     if self.learning_was.is_some() {
                         set_learning(false);
@@ -4050,9 +4201,10 @@ mod probe {
                     };
                     self.check(
                         "private-scope/converts-and-keeps-nothing",
-                        policy == "private" && converted && kept,
+                        policy == "private" && converted && kept && suggested == 0,
                         format!(
-                            "policy `{policy}`, the control has {}; lessons before: {}, after: {}",
+                            "policy `{policy}`, the control has {}; suggestions shown: \
+                             {suggested}; lessons before: {}, after: {}",
                             code_points(&got),
                             before
                                 .map_or("not kept by this host".into(), |s| s.lessons.to_string()),
@@ -4901,6 +5053,7 @@ mod probe {
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
+        probe.suggestions("richedit", rich);
         probe.modes("richedit", rich);
         probe.mode_keys("richedit", rich);
         probe.input_modes("richedit", rich);
@@ -4910,6 +5063,7 @@ mod probe {
         probe.reconversion_formatting(rich);
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
+        probe.suggestions("edit", plain);
         probe.modes("edit", plain);
         probe.keys("edit", plain);
         probe.editing("edit", plain);
@@ -5446,6 +5600,10 @@ mod probe {
             ),
         );
         let prepared_status = client.user_data().ok();
+        // The input history's size: suggestions are never shown in a
+        // sandbox, and its commits record nothing.
+        let history = |client: &Client| client.suggestion_status().ok().map(|s| s.history);
+        let prepared_history = history(&client);
 
         if prepared && let Ok(exe) = std::env::current_exe() {
             let command = format!(
@@ -5473,13 +5631,16 @@ mod probe {
                 (Some(a), Some(b)) if a.lessons == b.lessons && a.entries == b.entries
                     && b.learning
             );
+            let after_history = history(&client);
+            let recorded_nothing = prepared_history.is_some() && after_history == prepared_history;
             let best = conversions(&client, LESSON_READING, 1);
             check(
                 "nothing-taught",
-                unchanged && best.first() == Some(&taught),
+                unchanged && recorded_nothing && best.first() == Some(&taught),
                 format!(
                     "lessons and entries before the sandboxed process: {:?}, after: {:?}; \
-                     the taught conversion is still first: {}",
+                     input history entries before: {prepared_history:?}, after: \
+                     {after_history:?}; the taught conversion is still first: {}",
                     prepared_status.as_ref().map(|s| (s.lessons, s.entries)),
                     after.as_ref().map(|s| (s.lessons, s.entries)),
                     best.first() == Some(&taught)
@@ -5632,7 +5793,7 @@ mod probe {
                     [KEYS_PRESET, KEYS_TABLE].map(|name| client.setting(name).ok())
                 };
                 let settings_before = settings(&client);
-                let attempts: [(&str, Result<(), ClientError>); 10] = [
+                let attempts: [(&str, Result<(), ClientError>); 14] = [
                     ("list-entries", client.list_entries(0).map(|_| ())),
                     ("user-data", client.user_data().map(|_| ())),
                     ("add-entry", client.add_entry(&entry).map(|_| ())),
@@ -5649,6 +5810,15 @@ mod probe {
                     ("neural-status", client.neural_status().map(|_| ())),
                     ("set-key-preset", client.set_setting(KEYS_PRESET, "atok")),
                     ("set-key-table", client.set_setting(KEYS_TABLE, "")),
+                    // Suggestions would show the input history: what the
+                    // user typed in other applications.
+                    ("suggestions", client.set_suggestions(5)),
+                    ("suggestion-status", client.suggestion_status().map(|_| ())),
+                    (
+                        "forget-suggestion",
+                        client.forget_suggestion(&lesson, &taught).map(|_| ()),
+                    ),
+                    ("clear-history", client.clear_history()),
                 ];
                 for (name, result) in attempts {
                     let refused = matches!(result, Err(ClientError::Host(ErrorCode::NotPermitted)));
@@ -5735,6 +5905,12 @@ mod probe {
                 press(VK_SPACE);
                 press(VK_RETURN);
                 probe.expect_text(&format!("{prefix}/typed"), rich, "日本語");
+                let shown = counter("suggestions_shown");
+                probe.check(
+                    &format!("{prefix}/no-suggestions"),
+                    shown == 0,
+                    format!("suggestion lists shown while typing in the sandbox: {shown}"),
+                );
             }
             let starts = counter("host_starts");
             probe.check(
