@@ -139,7 +139,7 @@ fuzz targets are unaffected (they cover the codec, which both clients share).
 | Situation | What the user sees | Cost on the application's thread |
 |---|---|---|
 | Host running | conversion | one request per key; see the CI summary for measured times |
-| No host | the DLL asks the thread pool to start the host. For three seconds after that, and for as long as a host that has answered says it is still loading its dictionary, a key starts a composition and stays in it as typed; the composition becomes kana as soon as the host can convert, without another key. With no host on its way (none installed, or none came), keys pass through as direct input | one failed `CreateFile` per attempt; attempts are spaced out. While a composition waits, a timer looks every 25 ms for at most 10 s: a connection attempt when the link allows one, a status request at most every 40 ms to a host that is loading (each bounded as below) |
+| No host | the DLL asks the thread pool to start the host. For three seconds after that, and for as long as a host that has answered says it is still loading its dictionary, a key starts a composition and stays in it as typed; the composition becomes kana as soon as the host can convert, without another key. With no host on its way (none installed, none came, or the DLL is waiting out the pause between starts of a host that keeps dying), keys pass through as direct input | one failed `CreateFile` per attempt; attempts are spaced out. While a composition waits, a timer looks every 25 ms for at most 10 s: a connection attempt when the link allows one, a status request at most every 40 ms to a host that is loading (each bounded as below) |
 | Host slow or hung | the key that hits the deadline passes through or is kept unconverted in the composition | at most **100 ms** for a request, **50 ms** for connecting, once; then nothing is tried for 1 s, doubling to 60 s, and each attempt after such a pause gets only **30 ms** until the host has answered one call. A host that hangs for good costs one 100 ms stall and then 30 ms at ever longer intervals. `host_stalls` in the diagnostics counts them |
 | Host refuses the connection (wrong owner, failed trust checks) | direct input | retried every 5 s |
 | This process may not use a host (sandboxed, system account) | direct input | decided once; never retried |
@@ -162,12 +162,15 @@ romaji as they stood. The probe's `host-death` check failed twice that way
 in the 32-bit run (`ねko` and `ねkお` instead of `ねこ`): the rich edit
 control had ended the composition `ねk` after the focus left the probe's
 window and came back, and the keys after it met an idle text service and a
-host that was not up yet. What took the focus was not found. An
-experiment showed that it was not the probe's thread waiting seven seconds
-without handling messages: that changed neither the focus nor the
-composition, in any of the three runs. Since then the probe waits for the
-programs it runs while handling its messages, and `host-held` decides
-itself when the new host is ready (`tsubame-host serve --hold-warm-up`).
+host that was not up yet. What took the focus was not found. Two
+experiments on CI did not bring it back: the probe's thread waiting seven
+seconds without handling messages in a composition, once in each of the
+three runs, and the old steps of the check replayed four times in each run
+with a thread of the probe watching the foreground window. Neither changed
+the focus or ended a composition. Since then the probe waits for the
+programs it runs while handling its messages, `host-held` decides itself
+when the new host is ready (`tsubame-host serve --hold-warm-up`), and both
+checks name any window that takes the foreground.
 
 The DLL never creates a thread. The one piece of work that is too slow for a
 key event, starting the host process, is handed to the process's existing
@@ -1328,9 +1331,13 @@ Stated plainly, for whoever reviews this:
 * **A dead host is noticed at the next key**, which then waits up to
   100 ms once. An idle connection is not watched.
 * **Waiting for a restarted host has edges.** The keys wait for a host
-  that the DLL asked for less than three seconds ago, or that says it is
+  that the DLL asked for less than three seconds ago (or, after a lost
+  connection, will ask for within three seconds), or that says it is
   loading; one that takes longer to appear finds the keys typed by then
-  in the document as they were typed. The timer gives up after ten
+  in the document as they were typed, and so does a host that keeps dying
+  young, which the DLL starts again only after a pause that doubles up to
+  a minute. Another program's text service may start a host meanwhile;
+  this one does not know that and does not wait for it. The timer gives up after ten
   seconds; a composition still waiting then stays as typed until the next
   key. Moving the cursor, or the focus, while a composition waits settles
   it as it stands, romaji included. A key typed after Enter but

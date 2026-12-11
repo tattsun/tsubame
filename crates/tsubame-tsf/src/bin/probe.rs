@@ -2955,83 +2955,6 @@ mod probe {
             (counter("focus_changes"), counter("compositions_terminated"))
         }
 
-        /// Not a check of tsubame: the steps of `host-death` as the probe
-        /// took them when that check failed now and then (December 2026),
-        /// four times over, with every window that takes the foreground
-        /// meanwhile written down. Then, the probe waited for `taskkill`
-        /// and `tsubame-host status` without handling messages and pressed
-        /// Shift between the calls; in both failures the composition was
-        /// ended by the control after the focus had left and come back.
-        /// What took the focus is what this is meant to find out.
-        fn old_host_death(&mut self, control: HWND) {
-            let Some(host) = self.host.clone() else {
-                return;
-            };
-            let blocking = |command: &mut std::process::Command| {
-                let started = Instant::now();
-                let ok = command
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success());
-                (ok, started.elapsed())
-            };
-            for round in 1..=4 {
-                self.focus(control);
-                self.japanese();
-                self.clear(control);
-                let before = Self::disturbances();
-                let watch = ForegroundWatch::start(self.frame);
-                type_text("ne");
-                let (killed, kill_took) = blocking(std::process::Command::new("taskkill").args([
-                    "/F",
-                    "/IM",
-                    "tsubame-host.exe",
-                ]));
-                pump(Duration::from_millis(300));
-                type_text("k");
-                let restart = Instant::now();
-                let mut longest = Duration::ZERO;
-                let mut back = false;
-                while restart.elapsed() < Duration::from_secs(60) {
-                    press(VK_SHIFT);
-                    pump(Duration::from_millis(250));
-                    let (ready, took) = blocking(std::process::Command::new(&host).arg("status"));
-                    longest = longest.max(took);
-                    if ready {
-                        back = true;
-                        break;
-                    }
-                }
-                let restart = restart.elapsed();
-                type_text("o");
-                press(VK_RETURN);
-                wait_for(Duration::from_secs(5), || self.phase() == "idle");
-                let after = Self::disturbances();
-                let seen = watch.stop();
-                let text = text_of(control);
-                self.note(
-                    "experiment/old-host-death",
-                    format!(
-                        "round {round}: the control has {}; killed={killed} in {} ms, a host \
-                         was back={back} after {} ms (the longest status call {} ms); focus \
-                         changes {}, compositions ended by the control {}; the foreground: {seen}",
-                        code_points(&text),
-                        kill_took.as_millis(),
-                        restart.as_millis(),
-                        longest.as_millis(),
-                        after.0 - before.0,
-                        after.1 - before.1,
-                    ),
-                );
-                take_foreground(self.frame);
-                self.focus(control);
-                self.clear(control);
-            }
-            // The next checks start from a host that is up and ready.
-            self.wait_for_engine(Duration::from_secs(30));
-        }
-
         /// The host dies in the middle of a composition and the next one
         /// takes long to load, as long as the probe wants: what is typed
         /// meanwhile, and Enter, wait for it, and become kana once it is
@@ -3826,7 +3749,6 @@ mod probe {
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
         probe.secrets();
-        probe.old_host_death(rich);
         probe.host_held("richedit", rich);
         probe.host_death("richedit", rich);
         probe.updates("richedit", rich);
