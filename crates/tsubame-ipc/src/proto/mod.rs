@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 6: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 8: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,7 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -45,6 +45,11 @@ pub const MAX_COMMIT_BYTES: usize = 16_384;
 pub const MAX_ROMAJI_TABLE_BYTES: usize = 49_152;
 /// Most candidates in one message.
 pub const MAX_CANDIDATES: usize = 64;
+/// Most candidates one list of a phrase holds over all its pages
+/// ([`Request::PhrasePage`], protocol 8): sixteen messages. Every single
+/// kanji of every reading in Mozc's table fits, the most demanding reading
+/// needing 722 places.
+pub const MAX_LISTED: usize = 1024;
 /// Most segments in one candidate.
 pub const MAX_SEGMENTS: usize = 1024;
 /// Longest single string in a message from the host, in bytes.
@@ -341,6 +346,27 @@ pub enum Request {
     /// Protocol 6. Forgets the whole input history, in memory and on disk.
     /// Replied to with [`Reply::Ack`].
     ClearHistory,
+    /// Protocol 8. One page of the ways to write the last phrase of
+    /// `fixed`, as [`Request::PhraseCandidates`] lists them, from the
+    /// `start`th on. Replied to with [`Reply::TextPage`].
+    ///
+    /// With `start` 0 the page is what `PhraseCandidates` with the same
+    /// `count` returns, at the same cost, and the host keeps it as the
+    /// start of the connection's list. With `start` above 0 it continues
+    /// that list, if it is the list of the same `fixed` at the same
+    /// revision: the first page as it was sent, then the rest of the
+    /// phrase's candidates in their order, each once, [`MAX_LISTED`] at
+    /// most. Otherwise (another phrase, a reading that changed, a host that
+    /// was restarted) the reply is the first page of a new list, with
+    /// `start` 0.
+    PhrasePage {
+        /// The phrases up to and including the one asked about.
+        fixed: Vec<FixedPhrase>,
+        /// Index of the first candidate wanted; below [`MAX_LISTED`].
+        start: u16,
+        /// How many, 1 to [`MAX_CANDIDATES`].
+        count: u8,
+    },
 }
 
 /// What Enter does while part of a live conversion is still shown as
@@ -635,6 +661,7 @@ impl Request {
             | Request::ForgetSuggestion { .. }
             | Request::SuggestionStatus
             | Request::ClearHistory => 6,
+            Request::PhrasePage { .. } => 8,
         }
     }
 }
@@ -721,6 +748,16 @@ impl fmt::Debug for Request {
                 .finish(),
             Request::SuggestionStatus => f.write_str("SuggestionStatus"),
             Request::ClearHistory => f.write_str("ClearHistory"),
+            Request::PhrasePage {
+                fixed,
+                start,
+                count,
+            } => f
+                .debug_struct("PhrasePage")
+                .field("fixed", fixed)
+                .field("start", start)
+                .field("count", count)
+                .finish(),
         }
     }
 }
@@ -836,6 +873,35 @@ impl fmt::Debug for TextList {
             .field("revision", &self.revision)
             .field("texts", &self.texts.len())
             .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// The reply to [`Request::PhrasePage`] (protocol 8): one page of a list.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct TextPage {
+    /// The revision of the reading the list is for.
+    pub revision: u32,
+    /// Index of the first text in the list: as asked, or 0 for the first
+    /// page of a new list.
+    pub start: u16,
+    /// Ways to write the phrase, in the list's order; at most
+    /// [`MAX_CANDIDATES`], fewer if they would not fit in a frame. `start`
+    /// plus their number is at most [`MAX_LISTED`].
+    pub texts: Vec<String>,
+    /// The list may go on after these: ask from `start` plus their number.
+    /// After a first page it means only that the page is full; a later
+    /// page may then be empty. Never set on a page without texts.
+    pub more: bool,
+}
+
+impl fmt::Debug for TextPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextPage")
+            .field("revision", &self.revision)
+            .field("start", &self.start)
+            .field("texts", &self.texts.len())
+            .field("more", &self.more)
             .finish()
     }
 }
@@ -1489,6 +1555,8 @@ pub enum Reply {
     Setting(SettingValue),
     /// Protocol 6. Reply to [`Request::SuggestionStatus`].
     Suggestions(SuggestionStatus),
+    /// Protocol 8. Reply to [`Request::PhrasePage`].
+    TextPage(TextPage),
     /// The request was refused.
     Error(ErrorCode),
 }
@@ -1517,6 +1585,7 @@ impl fmt::Debug for Reply {
             Reply::Reconversion(reconversion) => reconversion.fmt(f),
             Reply::Setting(setting) => setting.fmt(f),
             Reply::Suggestions(status) => status.fmt(f),
+            Reply::TextPage(page) => page.fmt(f),
             Reply::Error(code) => f.debug_tuple("Error").field(code).finish(),
         }
     }
@@ -1620,6 +1689,14 @@ mod tests {
                 reading: SECRET.to_string(),
                 text: SECRET.to_string(),
             },
+            Request::PhrasePage {
+                fixed: vec![FixedPhrase {
+                    chars: 3,
+                    text: Some(SECRET.to_string()),
+                }],
+                start: 64,
+                count: 64,
+            },
         ];
         let replies = [
             Reply::Composition(Composition {
@@ -1694,6 +1771,12 @@ mod tests {
                     reading: SECRET.to_string(),
                     text: SECRET.to_string(),
                 }],
+            }),
+            Reply::TextPage(TextPage {
+                revision: 7,
+                start: 64,
+                texts: vec![SECRET.to_string()],
+                more: true,
             }),
         ];
         let mut printed = String::new();

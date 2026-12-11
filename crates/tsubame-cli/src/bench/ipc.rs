@@ -20,7 +20,10 @@
 //! * the same keystroke on a connection that shows suggestions, once every
 //!   reading has been committed, so that the input history has something to
 //!   offer at every key; the plain connection is timed in the same rounds;
-//! * asking for 10 candidates for a reading that is already typed.
+//! * asking for 10 candidates for a reading that is already typed;
+//! * a phrase's list as the candidate window asks for it: 64 candidates
+//!   in one piece, as before protocol 8, its first page of 64, and every
+//!   page after it, for the readings and for those with the longest lists.
 //!
 //! The host keeps its user data in a directory of the benchmark's own,
 //! removed at the end: the commits never reach the user's, and neither does
@@ -44,7 +47,7 @@ use tsubame_core::live::{Config as LiveConfig, Live};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{Edit, EngineState, Want};
+use tsubame_ipc::proto::{Edit, EngineState, FixedPhrase, Want};
 use tsubame_ipc::settings::LIVE;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -484,6 +487,7 @@ pub fn run(
         "kana",
         &mut n_best,
     );
+    phrase_pages(&client, readings, rounds)?;
 
     let verdict = if u128::from(host_p95) < TARGET.as_nanos() {
         "met"
@@ -530,6 +534,79 @@ pub fn run(
         )),
         None => Ok(()),
     }
+}
+
+/// Readings with the longest lists of the whole reading: every kanji read
+/// so comes after the words.
+const LONG_LISTS: [&str; 4] = ["こう", "しょう", "かん", "き"];
+
+/// Candidates the candidate window asks for at a time.
+const PAGE: u8 = 64;
+
+/// A phrase's list (the whole reading as one phrase) as the candidate
+/// window asks for it: the first page, which is what opening the window
+/// costs, the second, for which the host makes the rest of the list, and
+/// each page after it, which the host has; the user waits for one of these
+/// when moving past the last candidate there is. The same 64 asked for in one piece
+/// (`PHRASE_CANDIDATES`, what a frontend before protocol 8 asks for) is
+/// timed in the same rounds, for comparison with the first page.
+fn phrase_pages(client: &Client, readings: &[String], rounds: usize) -> Result<(), String> {
+    let mut whole = Samples::default();
+    let mut first = Samples::default();
+    let mut second = Samples::default();
+    let mut later = Samples::default();
+    let mut longest = 0;
+    for _ in 0..rounds {
+        for reading in readings.iter().map(String::as_str).chain(LONG_LISTS) {
+            let fixed = [FixedPhrase {
+                chars: reading.chars().count() as u16,
+                text: None,
+            }];
+            call("set reading", client.set_reading(reading, Want::NONE))?;
+            let started = Instant::now();
+            let reply = client.phrase_candidates(&fixed, PAGE);
+            whole.add(started.elapsed());
+            std::hint::black_box(call("phrase candidates", reply)?);
+            // A new reading, so that the host keeps no list from before.
+            call("set reading", client.set_reading(reading, Want::NONE))?;
+            let mut start = 0u16;
+            let mut page_number = 0;
+            loop {
+                let started = Instant::now();
+                let reply = client.phrase_page(&fixed, start, PAGE);
+                let elapsed = started.elapsed();
+                let page = call("phrase page", reply)?;
+                match page_number {
+                    0 => first.add(elapsed),
+                    1 => second.add(elapsed),
+                    _ => later.add(elapsed),
+                }
+                page_number += 1;
+                start += page.texts.len() as u16;
+                if !page.more || page.texts.is_empty() {
+                    break;
+                }
+            }
+            longest = longest.max(start);
+        }
+    }
+    println!(
+        "
+a phrase's list, {PAGE} at a time, through the host: the whole reading as one phrase, \
+         for the readings above and {}",
+        LONG_LISTS.join(", ")
+    );
+    print_header("request");
+    print_row("in one", &mut whole);
+    print_row("1st page", &mut first);
+    print_row("2nd page", &mut second);
+    print_row("later", &mut later);
+    println!(
+        "  in one: {PAGE} candidates in one piece (PHRASE_CANDIDATES); 1st page: the same as the \
+         first page of the list (PHRASE_PAGE); 2nd page: the host makes the rest of the list; \
+         later: each page after it, from what the host keeps. Longest list: {longest} candidates"
+    );
+    Ok(())
 }
 
 /// The keystrokes of [`run`] again with live conversion on: through the

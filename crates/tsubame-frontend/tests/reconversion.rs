@@ -43,7 +43,7 @@ fn a_selection_becomes_a_conversion_with_its_candidates_open() {
     assert!(page.items.contains(&"魚を".to_string()));
     let calls = rig.take_calls();
     assert_eq!(reconverts(&calls), [("猫が肴を食べる".to_string(), 2, 4)]);
-    assert!(calls.contains(&Call::PhraseCandidates(vec![(4, None)])));
+    assert!(calls.contains(&Call::PhrasePage(vec![(4, None)], 0)));
 
     // Choosing another spelling and committing it: the document has it.
     while rig.page().items[rig.page().selected] != "魚を" {
