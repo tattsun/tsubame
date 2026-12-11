@@ -93,9 +93,9 @@ pub struct LlamaScorer {
     plan: Option<ThreadPlan>,
     /// The thread count the context is set to.
     threads: usize,
-    /// Tokens evaluated and time spent in evaluations since this was last
-    /// reset (see `calibrate`).
-    spent: (usize, Duration),
+    /// While `calibrate` runs: every evaluation, as tokens evaluated and
+    /// time taken.
+    timed: Option<Vec<(usize, Duration)>>,
 }
 
 impl LlamaScorer {
@@ -156,7 +156,7 @@ impl LlamaScorer {
             rows: Vec::new(),
             plan,
             threads,
-            spent: (0, Duration::ZERO),
+            timed: None,
         })
     }
 
@@ -177,31 +177,35 @@ impl LlamaScorer {
         let counts = plan
             .as_ref()
             .map_or_else(|| vec![self.options.threads], |plan| plan.counts().to_vec());
-        let mut timings = Vec::with_capacity(counts.len());
-        let mut tokens = 0;
+        let mut passes = Vec::new();
         let mut fastest = Duration::MAX;
         let mut outcome = Ok(());
         for (index, &threads) in std::iter::once(&counts[0]).chain(&counts).enumerate() {
             self.clear_cache();
             self.set_threads(threads);
-            self.spent = (0, Duration::ZERO);
+            self.timed = Some(Vec::new());
             let started = Instant::now();
-            if let Err(error) = self.score(request) {
+            let scored = self.score(request);
+            let took = started.elapsed();
+            let timed = self.timed.take().unwrap_or_default();
+            if let Err(error) = scored {
                 outcome = Err(error);
                 break;
             }
-            let took = started.elapsed();
             // The first pass reads the weights from the file.
             if index > 0 {
-                tokens = self.spent.0;
-                timings.push((threads, self.spent.1));
+                passes.extend(
+                    timed
+                        .into_iter()
+                        .map(|(tokens, took)| (threads, tokens, took)),
+                );
                 fastest = fastest.min(took);
             }
         }
         self.clear_cache();
         match plan {
             Some(plan) => {
-                let plan = ThreadPlan::calibrated(plan.counts()[0], tokens, &timings);
+                let plan = ThreadPlan::calibrated(plan.counts()[0], &passes);
                 self.set_threads(plan.threads());
                 self.plan = Some(plan);
             }
@@ -286,8 +290,9 @@ impl LlamaScorer {
             .context
             .eval(start, &tokens[start..], first_row - start);
         let took = began.elapsed();
-        self.spent.0 += evaluated;
-        self.spent.1 += took;
+        if let (Some(timed), Ok(_)) = (self.timed.as_mut(), &result) {
+            timed.push((evaluated, took));
+        }
         let outcome = match &result {
             Ok(_) => Some(Outcome::Finished),
             Err(EvalError::Cancelled) => Some(Outcome::Stopped),
