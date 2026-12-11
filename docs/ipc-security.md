@@ -548,10 +548,10 @@ needs:
 
 | Limit | Value |
 |---|---|
-| Sandboxed connections open at once | 32, in addition to the ordinary ones, which they cannot take the place of |
+| Sandboxed connections open at once | 32, in addition to the ordinary ones, which they cannot take the place of. Counted once a connection has said something, which is when it is known whose it is; connections that have not yet are held to the handshake's time limit and the accept pace, with a backstop of 128 |
 | Per application (AppContainer package; otherwise process) | 4. A text service opens one per thread with a focused text field |
 | New sandboxed connections | 20 per second on average; more are made to wait, not refused |
-| Host time per connection | a quarter of a second per second, saved up to one second; every request costs at least 1 ms. A connection in debt is not read until it has earned its next request |
+| Host time per connection | a quarter of a second per second, saved up to one second; every request costs at least 1 ms. A connection in debt is not read until it has earned its next request. What a connection leaves when it closes is handed to the next connection of the same application until it has filled up again, so reconnecting does not refill it |
 | Reading | 1,536 bytes (512 kana), a third of the protocol's limit |
 | Everything else | the protocol's limits, timeouts and the slow-reader rule, as for every connection |
 
@@ -569,7 +569,13 @@ a whole processor busy; low-integrity processes are counted per process
 and a sandbox that may start processes can have more than four; 32
 sandboxed connections from several applications at once fill the
 sandboxed room and turn away the next sandboxed application (not ordinary
-ones). The shared work is also a timing signal: a sandboxed application
+ones). An application that keeps connecting and saying nothing uses up
+the accept pace, so that other sandboxed applications wait longer to be
+accepted, and a text service that gives up connecting after a short wait
+may not get through while that goes on; once accepted, they are served.
+(Until the security review of 2026-12-12, 32 silent connections of one
+application turned every other sandboxed application away, and closing a
+connection and opening another gave an application a full time budget.) The shared work is also a timing signal: a sandboxed application
 that measures how long its requests take can tell, coarsely, that the host
 is busy elsewhere. Neither reveals text.
 

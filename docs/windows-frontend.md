@@ -655,8 +655,8 @@ Nothing is composed and nothing is sent to the host in a place that is
 
 * when the application declares one of the password or PIN input scopes
   (`IS_PASSWORD`, `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`,
-  `IS_ALPHANUMERIC_PIN`), which is how browsers and modern frameworks mark
-  such fields;
+  `IS_ALPHANUMERIC_PIN`, `IS_ALPHANUMERIC_PIN_SET`), which is how browsers
+  and modern frameworks mark such fields;
 * when the document is read-only, or the framework's "keyboard disabled" or
   "empty context" flags are set;
 * when the window is a standard edit control with the password style (Windows

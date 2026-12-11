@@ -32,7 +32,7 @@ pub mod import;
 pub(crate) mod index;
 pub mod learning;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -292,11 +292,20 @@ impl UserData {
 
         let mut words: Vec<UserWord> = Vec::new();
         let mut adjusts: Vec<(u32, i32)> = Vec::new();
-        let mut add_word = |word: UserWord| match words.iter_mut().find(|w| {
-            w.surface == word.surface && w.left_id == word.left_id && w.right_id == word.right_id
-        }) {
-            Some(same) => same.cost = same.cost.min(word.cost),
-            None => words.push(word),
+        // Where each (surface, classes) is in `words`: a reading can carry
+        // as many entries as the dictionary holds, and a search per entry
+        // made this quadratic, under the write lock every conversion waits
+        // for (security review of 2026-12-12).
+        let mut placed: HashMap<(Arc<str>, u16, u16), usize> = HashMap::new();
+        let mut add_word = |word: UserWord| {
+            let key = (Arc::clone(&word.surface), word.left_id, word.right_id);
+            match placed.get(&key) {
+                Some(&at) => words[at].cost = words[at].cost.min(word.cost),
+                None => {
+                    placed.insert(key, words.len());
+                    words.push(word);
+                }
+            }
         };
         for entry in &node.entries {
             let class = match entry.kind() {
@@ -395,20 +404,28 @@ impl UserData {
     /// `Ok(Some(nodes))` if it is new, with the nodes to refresh (the
     /// entry's first), `Ok(None)` if the dictionary already had it (its
     /// comment may have changed).
+    ///
+    /// `new` says that the caller knows the dictionary does not have the
+    /// entry yet (a bulk import keeps a set of what it has), which saves the
+    /// search through the entries of its reading.
     fn insert_entry(
         &self,
         inner: &mut Inner,
         entry: UserEntry,
+        new: bool,
     ) -> Result<Option<Vec<u32>>, EntryError> {
         let id = inner.overlay.insert(&entry.reading);
         let node = &mut inner.overlay.nodes[id as usize];
         // The comment is not part of an entry's identity: a second entry
         // that differs only there replaces the first one's comment.
-        if let Some(same) = node
-            .entries
-            .iter_mut()
-            .find(|e| e.word == entry.word && e.pos == entry.pos)
-        {
+        let same = if new {
+            None
+        } else {
+            node.entries
+                .iter_mut()
+                .find(|e| e.word == entry.word && e.pos == entry.pos)
+        };
+        if let Some(same) = same {
             if same.comment != entry.comment {
                 same.comment.clone_from(&entry.comment);
                 if let Some(listed) = inner.entries.iter_mut().find(|e| {
@@ -436,7 +453,7 @@ impl UserData {
     /// by this one's.
     pub fn add_entry(&self, entry: UserEntry) -> Result<bool, EntryError> {
         let mut inner = self.write();
-        match self.insert_entry(&mut inner, entry)? {
+        match self.insert_entry(&mut inner, entry, false)? {
             Some(touched) => {
                 self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
                 let mut changed = false;
@@ -530,6 +547,20 @@ impl UserData {
         let mut report = ImportReport::default();
         let mut touched: Vec<u32> = Vec::new();
         let mut reader = dictionary::LineReader::default();
+        // What the dictionary has, by identity (reading, word, part of
+        // speech; fields hold no tab), with its comment: each entry of the
+        // file is looked up here, not among all the entries of its reading,
+        // which was quadratic for a file with many entries under one
+        // reading (security review of 2026-12-12).
+        let identity = |e: &UserEntry| format!("{}\t{}\t{}", e.reading, e.word, e.pos);
+        let mut known: HashMap<String, String> = inner
+            .entries
+            .iter()
+            .map(|e| (identity(e), e.comment.clone()))
+            .collect();
+        // Duplicates whose comment differs: the comment is replaced, for all
+        // of them in one pass at the end.
+        let mut comments: HashMap<String, String> = HashMap::new();
         for line in text.lines() {
             let entry = match reader.read(line) {
                 Line::Skip => continue,
@@ -539,15 +570,46 @@ impl UserData {
                 }
                 Line::Entry(entry) => entry,
             };
-            match self.insert_entry(inner, entry) {
+            let key = identity(&entry);
+            if let Some(comment) = known.get_mut(&key) {
+                report.duplicates += 1;
+                if *comment != entry.comment {
+                    comment.clone_from(&entry.comment);
+                    comments.insert(key, entry.comment);
+                }
+                continue;
+            }
+            let comment = entry.comment.clone();
+            match self.insert_entry(inner, entry, true) {
                 Ok(Some(nodes)) => {
                     let added = inner.entries.last().expect("an entry was just added");
                     report.count_added(added);
                     touched.extend(nodes);
+                    known.insert(key, comment);
                 }
                 Ok(None) => report.duplicates += 1,
                 Err(_) => report.over_limit += 1,
             }
+        }
+        if !comments.is_empty() {
+            for entry in &mut inner.entries {
+                if let Some(comment) = comments.get(&identity(entry)) {
+                    entry.comment.clone_from(comment);
+                }
+            }
+            let readings: BTreeSet<&str> =
+                inner.entry_readings.iter().map(String::as_str).collect();
+            for reading in readings {
+                let Some(id) = inner.overlay.find(reading) else {
+                    continue;
+                };
+                for entry in &mut inner.overlay.nodes[id as usize].entries {
+                    if let Some(comment) = comments.get(&identity(entry)) {
+                        entry.comment.clone_from(comment);
+                    }
+                }
+            }
+            self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
         }
         touched.sort_unstable();
         touched.dedup();
@@ -842,11 +904,11 @@ impl UserData {
             };
             node = next;
             let words = inner.overlay.node(node);
-            let mut add = |surface: &str| {
-                if !out
-                    .iter()
-                    .any(|(len, s): &(usize, String)| *len == at + 1 && s == surface)
-                {
+            // A set, not a search of `out`: a reading may carry as many
+            // entries as the dictionary holds.
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut add = |surface| {
+                if seen.insert(surface) {
                     out.push((at + 1, surface.to_string()));
                 }
             };

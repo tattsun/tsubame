@@ -2222,7 +2222,11 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
 
 /// Body of a connection's thread.
 pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
-    let reason = read_loop(shared, conn);
+    let mut budget = None;
+    let reason = read_loop(shared, conn, &mut budget);
+    if let (Some(budget), Some(application)) = (budget, conn.application()) {
+        shared.give_back_budget(application, budget);
+    }
     if matches!(
         reason,
         CloseReason::Refused(_) | CloseReason::Malformed | CloseReason::Panicked
@@ -2257,13 +2261,15 @@ fn pace(shared: &Shared, conn: &Conn, budget: &mut Budget) -> bool {
     }
 }
 
-fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
+/// `budget` is the time budget of a sandboxed connection, from the moment
+/// it is known which application it belongs to; the caller keeps what is
+/// left of it when the connection closes.
+fn read_loop(shared: &Shared, conn: &Arc<Conn>, budget: &mut Option<Budget>) -> CloseReason {
     let mut frames = FrameBuffer::new();
     let mut chunk = vec![0u8; 8 * 1024];
     let opened = Instant::now();
     let mut greeted = false;
     let mut announced = false;
-    let mut budget = conn.sandboxed.then(|| Budget::new(opened));
     // When the frame currently being received must be complete.
     let mut frame_deadline: Option<Instant> = None;
 
@@ -2317,12 +2323,12 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
             if conn.sandboxed {
                 // Only now is it known which application it belongs to.
                 let application = Application::of(conn.connection.peer());
-                if !shared.admit_sandboxed(conn, application) {
-                    shared.emit(&Event::SandboxedLimit {
-                        limit: "connections of one sandboxed application",
-                    });
+                if let Err(limit) = shared.admit_sandboxed(conn, application) {
+                    shared.emit(&Event::SandboxedLimit { limit });
                     return CloseReason::TooMany;
                 }
+                // No frame has been handled yet, so nothing was charged.
+                *budget = Some(shared.take_budget(application));
                 shared.emit(&Event::SandboxedConnectionOpened {
                     id: conn.id,
                     pid: conn.peer_pid(),
@@ -2350,7 +2356,7 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
                 }
             };
             completed_a_frame = true;
-            if let Some(budget) = &mut budget
+            if let Some(budget) = budget.as_mut()
                 && !pace(shared, conn, budget)
             {
                 return if shared.is_stopping() {
@@ -2361,7 +2367,7 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
             }
             let started = Instant::now();
             let next = handle_frame(shared, conn, body);
-            if let Some(budget) = &mut budget {
+            if let Some(budget) = budget.as_mut() {
                 budget.charge(Instant::now(), started.elapsed());
             }
             match next {

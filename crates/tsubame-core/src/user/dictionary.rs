@@ -14,6 +14,7 @@
 //! Mozc dictionary data tsubame converts with; see there for what happens to
 //! the ones that do not map.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::dict::source::{ConjugationType, MOZC_CONJUGATIONS};
@@ -312,6 +313,9 @@ pub struct ImportReport {
     /// Part-of-speech names that are not known, with how many added entries
     /// carry each. Those entries are treated as nouns.
     pub unknown_pos: Vec<(String, usize)>,
+    /// Where each name is in `unknown_pos`: a file can carry as many names
+    /// as entries, and a search per entry was quadratic.
+    unknown_at: HashMap<String, usize>,
 }
 
 /// Part-of-speech names are the user's text too.
@@ -336,16 +340,14 @@ impl ImportReport {
             PosKind::Class(_) => {}
             PosKind::SuggestionOnly => self.unused += 1,
             PosKind::Suppress => self.suppressions += 1,
-            PosKind::Unknown => {
-                match self
-                    .unknown_pos
-                    .iter_mut()
-                    .find(|(name, _)| *name == entry.pos)
-                {
-                    Some((_, count)) => *count += 1,
-                    None => self.unknown_pos.push((entry.pos.clone(), 1)),
+            PosKind::Unknown => match self.unknown_at.get(&entry.pos) {
+                Some(&at) => self.unknown_pos[at].1 += 1,
+                None => {
+                    self.unknown_at
+                        .insert(entry.pos.clone(), self.unknown_pos.len());
+                    self.unknown_pos.push((entry.pos.clone(), 1));
                 }
-            }
+            },
         }
     }
 }
