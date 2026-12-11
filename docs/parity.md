@@ -36,7 +36,9 @@ found here and not by the first person who switches.
   command-line tool; *Win* means the Windows text service, which is a test
   build that **no person has used yet** ([windows-frontend.md](windows-frontend.md)).
   **There is no macOS frontend, so on macOS every feature is missing**
-  whatever this column says about the engine.
+  whatever this column says about the engine. Where this column needs more
+  than a few words, the cell holds the mark and links to a note under its
+  table.
 
 **Marks.** ✅ a source confirms it · ◐ partly · ❌ a source says it is
 absent, or it was looked for in the source code and not found · ❓ could not
@@ -63,37 +65,47 @@ in the tables):
 
 1. Nothing shows whether tsubame is in Japanese or direct input, and every
    program starts in Japanese input.
-2. `?`, `!`, digits and the space bar give half-width characters where the
+
+1. `?`, `!`, digits and the space bar give half-width characters where the
    others give full-width ones, and there is no F8/F9/F10. A Latin word
    typed in the middle of a sentence is turned into kana (`Windows` becomes
    `Wいんどws`).
-3. A typing mistake in the middle of a composition cannot be fixed without
+
+1. A typing mistake in the middle of a composition cannot be fixed without
    deleting back to it, and a wrongly split phrase cannot be resized.
-4. Suggestions appear while typing, but only automation has seen them.
+
+1. Suggestions appear while typing, but only automation has seen them.
    The list stays at five where Microsoft IME reportedly grows to nine,
    there is no × button on an entry, and dates are not suggested.
-5. Committed text cannot be converted again. (Now built for Windows, as
+
+1. Committed text cannot be converted again. (Now built for Windows, as
    far as automation can tell: [reconversion.md](reconversion.md).)
-6. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
+
+1. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
    number does not offer digits, and there are no emoji.~~ The engine now
    offers these ([special-conversions.md](special-conversions.md)); nobody
    has used them in an application yet. A postal code needs its hyphen, the
    addresses are one month's edition that nothing updates, and candidates
    carry no notes.
-7. The conversion is the dictionary lane's until the model is fetched by
+
+1. The conversion is the dictionary lane's until the model is fetched by
    hand: the neural lane, which is where tsubame's measured accuracy comes
    from, is in the engine host, but the 74 MB model is not in the package,
    and its result shows only after Space, on a conversion the user has not
    touched.
-8. Settings, word registration and the dictionary tool are plain Windows
+
+1. Settings, word registration and the dictionary tool are plain Windows
    dialogs that only automation has opened, and there is little to set:
    learning, private mode, the key preset, the user dictionary (the user's
    own key table is changed with the command-line tool).
-9. tsubame is absent from the Start menu's search box and from Store
-   applications.
-10. It is installed by an unsigned script, and nothing updates it.
 
-Items 1 to 3 describe the first milestone of the Windows frontend. Its
+1. tsubame is absent from the Start menu's search box and from Store
+   applications.
+
+1. It is installed by an unsigned script, and nothing updates it.
+
+The items on the mode, on widths and Latin words, and on editing inside
+the composition describe the first milestone of the Windows frontend. Its
 second milestone builds them, as far as automation can tell (nobody has used
 it): the rows below say what exists now, and
 [windows-frontend.md](windows-frontend.md) what was and was not verified.
@@ -104,28 +116,108 @@ On macOS there is nothing to switch to yet.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Romaji input | ✅ | ✅ | ✅ its own input source, "Japanese – Romaji" | ✅ engine and Win | — | M1; Z `protocol/config.proto`; A16; R1 |
-| Kana input (JIS kana layout) | ✅ Alt+ImeOn switches it, and Alt+カタカナひらがな if enabled in settings; ❓ on a US layout | ✅ `PreeditMethod` `KANA`; the Windows client asks the keyboard layout with the kana lock on | ✅ "Japanese – Kana" | ✅ Win: the `input.method` setting, or Alt+ImeOn (kept as the setting). The keyboard layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys pressed. On a 101/102-key keyboard, Windows' arrangement for it (ろ left of 1, ー on Shift+ほ, 「」 on Shift+゛゜), from Microsoft's layout sources and compared with the layout by CI; a layout without kana is taken as such a keyboard. Alt+カタカナひらがな is not bound. Typed by automation through the 101/102-key Japanese layout only; no Japanese keyboard has typed | — | M1, M2; Z `protocol/config.proto`, `win32/base/keyevent_handler.cc`; A16; M24; R2, R3, R8 `tsubame-frontend/src/kana_input.rs`, `tsubame-tsf/src/keys.rs` |
-| Thumb shift (NICOLA) | ❓ not looked for | ❌ not built in; the maintainer describes an experimental setup through the romaji table | ❓ not looked for | ❌ | P3 | G3 (2023-05-05) |
-| Full-width digits and symbols while composing (`？`, `！`, `（）`, `１２３`) | ❓ no page states the default | ✅ a width rule per character group; every group is full-width in the composition by default | ✅ "Full-width numeral characters" option | ✅ Win: symbols full-width; digits shown full-width and converted as typed. The rule is in the frontend, not in the romaji table; `1,000` gives `１、０００` | **P1** | Z `config/character_form_manager.cc`; A1; R8 `tsubame-core/src/romaji_default.tsv`, R9 |
-| Full-width space in Japanese mode; the other width with Shift+Space | ✅ sec.: follows the input mode, or always full, or always half; Shift+Space gives the other width | ✅ `space_character_form`; `InsertAlternateSpace` | ❓ | ✅ Win: full-width with nothing typed; Shift+Space is left to the application | **P1** | m1, m5, m6; Z `protocol/config.proto`, `data/keymap/ms-ime.tsv`; R8 `tsubame-frontend/src/machine.rs` |
-| Latin words inside Japanese text: Shift switches to alphanumeric for the rest of the composition | ❓ | ✅ `shift_key_mode_switch`, default alphanumeric | ✅ "Shift key action": katakana or Romaji mode | ✅ Win: a capital letter starts a Latin run that lasts until the commit; after two capitals a small letter is kana again (`PCを`). Not a setting | **P1** | Z `protocol/config.proto`; A1; R9 |
-| Automatic alphanumeric for `http`, `www.` | ❓ | ✅ `auto_switch_composition_mode` | ✅ `http:`, `www.`, `file:` | ❌ | P3 | Z `composer/mode_switching_handler.cc`; A13 |
-| Input modes: hiragana, full- and half-width katakana, full- and half-width alphanumeric | ✅ five modes | ✅ | ✅ each mode can be enabled or hidden | ✅ Win: the five modes, kept in Windows' conversion-mode compartment with Microsoft IME's bits and followed when an application changes it. Half-width alphanumeric is direct input. A mode switched while typing applies to the whole composition. Tested by automation only | — | M1, M2; Z `docs/configurations.md`; A1, A2; R2, R8 `tsubame-frontend/src/mode.rs`, `tsubame-tsf/src/modes.rs` |
-| Switching between Japanese and direct input: 半角/全角, Alt+\` | ✅ | ✅ | — (英数 and かな keys) | ✅ Win, registered with Windows as preserved keys; 変換 switches on from direct input | — | M1; Z `data/keymap/ms-ime.tsv`; R2, R3 |
-| Mode keys: 英数, カタカナひらがな, 無変換 cycling kana types, Shift+無変換 | ✅ the "Microsoft IME" key template | ✅ | ✅ Control+Shift+J/K/L/; and Option+Shift shortcuts, 英数, かな | ✅ Win, Microsoft IME preset: ひらがな, Shift+ひらがな (katakana), 英数 (hiragana or direct input), 無変換 with nothing typed (the three kana modes in turn), Shift+無変換 (full- or half-width alphanumeric), Ctrl+Caps Lock (hiragana), as Microsoft documents its template. Caps Lock was not toggled under Ctrl+Caps Lock with the Japanese keyboard layout of the CI runner; ❓ other layouts | — | M1; Z `data/keymap/ms-ime.tsv`; A2; R3, R8 `tsubame-frontend/src/keymap/ms-ime.tsv` |
-| 変換/無変換 as "IME on"/"IME off"; ImeOn/ImeOff keys | ✅ four keys can be reassigned (無変換, 変換, Ctrl+Space, Shift+Space); dedicated ImeOn/ImeOff keys | ✅ an overlay keymap for 変換/無変換 | — (英数/かな do this) | ◐ ImeOn/ImeOff virtual keys work with Microsoft's template's modifiers (Microsoft IME and ATOK presets): ImeOn hiragana, Shift katakana, Ctrl reconversion, Alt kana/romaji input; ImeOff direct input, Ctrl the kana types as 無変換, Shift full-width letters as F9. Sent by CI as virtual keys; nobody has pressed them. 変換 and 無変換 become on/off keys with two lines of the user's key table (`tsubame keys import`); there is no switch for it | P3 | M1, M5, M7; m6; Z `data/keymap/overlay_henkan_muhenkan_to_ime_on_off.tsv`; R2, R4, R8 `key.rs`, `keymap/ms-ime.tsv` |
-| Key-binding presets | ◐ two templates: Microsoft IME, ATOK | ✅ ATOK, MS-IME, Kotoeri, custom | ◐ one switch, "Windows-like shortcuts" | ✅ Win: Microsoft IME (the default), ATOK and Kotoeri (Google Japanese Input's tables, the ATOK one with the mode keys of Microsoft's ATOK template), and none; `tsubame keys preset` or the settings window. Reconversion is in each (変換, ATOK's Shift+変換, Kotoeri's Ctrl+Shift+R), and so are the keys of the suggestion list, as Google's tables have them. Lines whose command tsubame lacks (committing one phrase, conversion without the history, ...) are left out and listed in each table | — | M1; Z `data/keymap/`; A1, A4; R4, R8, R12 `tsubame-frontend/src/keymap/` |
-| Customising individual keys | ◐ the four keys above only | ✅ a keymap editor with import and export | ❌ none documented | ◐ Win: the user's own key table, in the format Google Japanese Input exports, laid over the preset; imported, checked and exported with the command-line tool (`tsubame keys`), taken by an application within a second while it is typed in, or when it next gets the focus. No editor window | P2 | M7; Z `gui/config_dialog/keymap_editor.cc`; A1; R4 |
-| Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ host, every frontend: the `romaji.table` setting, a whole table in Google Japanese Input's export format, imported, checked and exported with `tsubame romaji` (refused with the line and reason if a rule could hang a key; at most 48 KB and 10,000 rules); symbol keys in it work as pressed (`;`, `t'i`); taken at the next word. No editor window (the settings window does not show it yet); a rule with a capital letter is never used (a capital starts a Latin word). Tried by automation only | P2 | M11, m5; Z `gui/config_dialog/roman_table_editor.cc`, `generic_table_editor.cc`; A14; R4, R8 `tsubame-core/src/romaji.rs`, `tsubame-host/src/romaji.rs` |
-| Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only with a romaji table of the user's (`tsubame romaji import`) | P2 | m1, M2; Z `protocol/config.proto`; A1 |
-| Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ brackets and middle dot only with a romaji table of the user's; `\` is always `￥` | P3 | Z `protocol/config.proto`; A1 |
-| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ Win: the mode's glyph (あ カ ｶ Ａ, A for direct input) for the taskbar's input indicator, clickable; a right-click menu with word registration, the dictionary tool and the settings (greyed in elevated and sandboxed programs), opened as Mozc opens its own; no modes or private mode in the menu, no icon of tsubame's own; the probe calls the item, nobody has seen it on a real taskbar | **P1** | M1, M2; m7; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A18, A21; R2, R3 |
-| Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ Win: a thread starts in direct input unless Windows' own record of the mode says otherwise, and keeps its mode; not a setting | **P1** | M17; Z `win32/tip/tip_thread_context.cc`; A18; R2 |
-| A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m6; Z `renderer/win32/indicator_window.cc`; A2 |
-| Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M16, M8; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P2 |
-| Conversion when a punctuation mark is typed | ❓ | ✅ off by default | ✅ "Convert with punctuation" | ❌ | P3 | G1 (166767); A1 |
-| Correction of mistyped readings | ❌ sec.: a 2025 comparison found none | ◐ "もしかして" correction, with data that only the product has; a typing-correction switch exists in the source without a setting | ✅ "Correct spelling" | ❌ | P3 | m5; Z `rewriter/correction_rewriter.cc`, `docs/about_branding.md`; A1 |
+| Romaji input | ✅ | ✅ | ✅ its own input source, "Japanese – Romaji" | ✅ engine and Win | — | M-ime-support; Z `protocol/config.proto`; A-input-sources-setup; R-readme |
+| Kana input (JIS kana layout) | ✅ Alt+ImeOn switches it, and Alt+カタカナひらがな if enabled in settings; ❓ on a US layout | ✅ `PreeditMethod` `KANA`; the Windows client asks the keyboard layout with the kana lock on | ✅ "Japanese – Kana" | ✅ [note](#row-kana-input) | — | M-ime-support, M-learn-japanese-ime; Z `protocol/config.proto`, `win32/base/keyevent_handler.cc`; A-input-sources-setup; M-layout-samples; R-windows-frontend, R-windows-testing, R-source `tsubame-frontend/src/kana_input.rs`, `tsubame-tsf/src/keys.rs` |
+| Thumb shift (NICOLA) | ❓ not looked for | ❌ not built in; the maintainer describes an experimental setup through the romaji table | ❓ not looked for | ❌ | P3 | G-maintainer-blog (2023-05-05) |
+| Full-width digits and symbols while composing (`？`, `！`, `（）`, `１２３`) | ❓ no page states the default | ✅ a width rule per character group; every group is full-width in the composition by default | ✅ "Full-width numeral characters" option | ✅ [note](#row-full-width-digits) | **P1** | Z `config/character_form_manager.cc`; A-settings; R-source `tsubame-core/src/romaji_default.tsv`, R-convert-runs |
+| Full-width space in Japanese mode; the other width with Shift+Space | ✅ sec.: follows the input mode, or always full, or always half; Shift+Space gives the other width | ✅ `space_character_form`; `InsertAlternateSpace` | ❓ | ✅ Win: full-width with nothing typed; Shift+Space is left to the application | **P1** | m-atmarkit-settings, m-mynavi-series, m-hp-faq; Z `protocol/config.proto`, `data/keymap/ms-ime.tsv`; R-source `tsubame-frontend/src/machine.rs` |
+| Latin words inside Japanese text: Shift switches to alphanumeric for the rest of the composition | ❓ | ✅ `shift_key_mode_switch`, default alphanumeric | ✅ "Shift key action": katakana or Romaji mode | ✅ [note](#row-latin-words) | **P1** | Z `protocol/config.proto`; A-settings; R-convert-runs |
+| Automatic alphanumeric for `http`, `www.` | ❓ | ✅ `auto_switch_composition_mode` | ✅ `http:`, `www.`, `file:` | ❌ | P3 | Z `composer/mode_switching_handler.cc`; A-roman-strings |
+| Input modes: hiragana, full- and half-width katakana, full- and half-width alphanumeric | ✅ five modes | ✅ | ✅ each mode can be enabled or hidden | ✅ [note](#row-input-modes) | — | M-ime-support, M-learn-japanese-ime; Z `docs/configurations.md`; A-settings, A-input-modes; R-windows-frontend, R-source `tsubame-frontend/src/mode.rs`, `tsubame-tsf/src/modes.rs` |
+| Switching between Japanese and direct input: 半角/全角, Alt+\` | ✅ | ✅ | — (英数 and かな keys) | ✅ Win, registered with Windows as preserved keys; 変換 switches on from direct input | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; R-windows-frontend, R-windows-testing |
+| Mode keys: 英数, カタカナひらがな, 無変換 cycling kana types, Shift+無変換 | ✅ the "Microsoft IME" key template | ✅ | ✅ Control+Shift+J/K/L/; and Option+Shift shortcuts, 英数, かな | ✅ [note](#row-mode-keys) | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; A-input-modes; R-windows-testing, R-source `tsubame-frontend/src/keymap/ms-ime.tsv` |
+| 変換/無変換 as "IME on"/"IME off"; ImeOn/ImeOff keys | ✅ four keys can be reassigned (無変換, 変換, Ctrl+Space, Shift+Space); dedicated ImeOn/ImeOff keys | ✅ an overlay keymap for 変換/無変換 | — (英数/かな do this) | ◐ [note](#row-imeon-imeoff-keys) | P3 | M-ime-support, M-keyboard-japan, M-blog-18305; m-hp-faq; Z `data/keymap/overlay_henkan_muhenkan_to_ime_on_off.tsv`; R-windows-frontend, R-user-data, R-source `key.rs`, `keymap/ms-ime.tsv` |
+| Key-binding presets | ◐ two templates: Microsoft IME, ATOK | ✅ ATOK, MS-IME, Kotoeri, custom | ◐ one switch, "Windows-like shortcuts" | ✅ [note](#row-key-presets) | — | M-ime-support; Z `data/keymap/`; A-settings, A-shortcuts; R-user-data, R-source, R-suggestions `tsubame-frontend/src/keymap/` |
+| Customising individual keys | ◐ the four keys above only | ✅ a keymap editor with import and export | ❌ none documented | ◐ [note](#row-custom-keys) | P2 | M-blog-18305; Z `gui/config_dialog/keymap_editor.cc`; A-settings; R-user-data |
+| Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ [note](#row-romaji-table) | P2 | M-supportblog-new-ime, m-mynavi-series; Z `gui/config_dialog/roman_table_editor.cc`, `generic_table_editor.cc`; A-romaji-table; R-user-data, R-source `tsubame-core/src/romaji.rs`, `tsubame-host/src/romaji.rs` |
+| Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only with a romaji table of the user's (`tsubame romaji import`) | P2 | m-atmarkit-settings, M-learn-japanese-ime; Z `protocol/config.proto`; A-settings |
+| Bracket and middle-dot style, `¥` or `\` | ❓ | ✅ symbol style; yen sign on macOS only | ◐ what the `/` and `¥` keys type | ◐ brackets and middle dot only with a romaji table of the user's; `\` is always `￥` | P3 | Z `protocol/config.proto`; A-settings |
+| A mode indicator: an icon in the taskbar or menu bar that shows あ or A, with a menu | ✅ tray icon and right-click menu (modes, IME Pad, add word, settings, private mode); あ カ Ａ ｶ A for the five modes (sec.) | ✅ tray item on Windows; five input modes in the macOS input menu | ✅ input menu; since macOS 14 an indicator at the insertion point | ◐ [note](#row-mode-indicator) | **P1** | M-ime-support, M-learn-japanese-ime; m-fujitsu-faq; Z `win32/tip/tip_lang_bar.cc`, `win32/tip/tip_lang_bar_menu.cc`, `mac/Info.plist`; A-mac-user-guide, A-developer-docs; R-windows-frontend, R-windows-testing |
+| Which mode a program starts in, and remembering it | ◐ a Windows 8.1 document: the mode belongs to each thread and starts off; nothing newer found | ◐ follows the Windows setting for per-thread or global mode | ✅ an option to remember the input source of each document | ◐ [note](#row-starting-mode) | **P1** | M-mode-per-thread; Z `win32/tip/tip_thread_context.cc`; A-mac-user-guide; R-windows-frontend |
+| A mode-change notice near the cursor or on screen | ❌ sec.: not in the current IME (the previous version has one) | ✅ Windows only | ✅ the switcher appears near the insertion point | ❌ | P3 | m-hp-faq; Z `renderer/win32/indicator_window.cc`; A-input-modes |
+| Touch keyboard (12-key flick, 50-on) and handwriting panel | ✅ | ◐ asks Windows for its Japanese touch layout; Microsoft does not let third parties supply their own | — | ❌ nothing implemented, never tried | P2 | M-touch-keyboard, M-blog-2021-input; Z `win32/tip/tip_preferred_touch_keyboard.cc`; P-imes |
+| Conversion when a punctuation mark is typed | ❓ | ✅ off by default | ✅ "Convert with punctuation" | ❌ | P3 | G-help (166767); A-settings |
+| Correction of mistyped readings | ❌ sec.: a 2025 comparison found none | ◐ "もしかして" correction, with data that only the product has; a typing-correction switch exists in the source without a setting | ✅ "Correct spelling" | ❌ | P3 | m-mynavi-series; Z `rewriter/correction_rewriter.cc`, `docs/about_branding.md`; A-settings |
+
+<a id="row-kana-input"></a>**Kana input (JIS kana layout)**: Win: the
+`input.method` setting, or Alt+ImeOn (kept as the setting). The keyboard
+layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before
+them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys
+pressed. On a 101/102-key keyboard, Windows' arrangement for it (ろ left of
+1, ー on Shift+ほ, 「」 on Shift+゛゜), from Microsoft's layout sources and
+compared with the layout by CI; a layout without kana is taken as such a
+keyboard. Alt+カタカナひらがな is not bound. Typed by automation through the
+101/102-key Japanese layout only; no Japanese keyboard has typed
+
+<a id="row-full-width-digits"></a>**Full-width digits and symbols while
+composing (`？`, `！`, `（）`, `１２３`)**: Win: symbols full-width; digits shown
+full-width and converted as typed. The rule is in the frontend, not in the
+romaji table; `1,000` gives `１、０００`
+
+<a id="row-latin-words"></a>**Latin words inside Japanese text: Shift
+switches to alphanumeric for the rest of the composition**: Win: a capital
+letter starts a Latin run that lasts until the commit; after two capitals a
+small letter is kana again (`PCを`). Not a setting
+
+<a id="row-input-modes"></a>**Input modes: hiragana, full- and half-width
+katakana, full- and half-width alphanumeric**: Win: the five modes, kept in
+Windows' conversion-mode compartment with Microsoft IME's bits and followed
+when an application changes it. Half-width alphanumeric is direct input. A
+mode switched while typing applies to the whole composition. Tested by
+automation only
+
+<a id="row-mode-keys"></a>**Mode keys: 英数, カタカナひらがな, 無変換 cycling kana types,
+Shift+無変換**: Win, Microsoft IME preset: ひらがな, Shift+ひらがな (katakana), 英数
+(hiragana or direct input), 無変換 with nothing typed (the three kana modes in
+turn), Shift+無変換 (full- or half-width alphanumeric), Ctrl+Caps Lock
+(hiragana), as Microsoft documents its template. Caps Lock was not toggled
+under Ctrl+Caps Lock with the Japanese keyboard layout of the CI runner; ❓
+other layouts
+
+<a id="row-imeon-imeoff-keys"></a>**変換/無変換 as "IME on"/"IME off";
+ImeOn/ImeOff keys**: ImeOn/ImeOff virtual keys work with Microsoft's
+template's modifiers (Microsoft IME and ATOK presets): ImeOn hiragana, Shift
+katakana, Ctrl reconversion, Alt kana/romaji input; ImeOff direct input,
+Ctrl the kana types as 無変換, Shift full-width letters as F9. Sent by CI as
+virtual keys; nobody has pressed them. 変換 and 無変換 become on/off keys with
+two lines of the user's key table (`tsubame keys import`); there is no
+switch for it
+
+<a id="row-key-presets"></a>**Key-binding presets**: Win: Microsoft IME (the
+default), ATOK and Kotoeri (Google Japanese Input's tables, the ATOK one
+with the mode keys of Microsoft's ATOK template), and none; `tsubame keys
+preset` or the settings window. Reconversion is in each (変換, ATOK's
+Shift+変換, Kotoeri's Ctrl+Shift+R), and so are the keys of the suggestion
+list, as Google's tables have them. Lines whose command tsubame lacks
+(committing one phrase, conversion without the history, ...) are left out
+and listed in each table
+
+<a id="row-custom-keys"></a>**Customising individual keys**: Win: the user's
+own key table, in the format Google Japanese Input exports, laid over the
+preset; imported, checked and exported with the command-line tool (`tsubame
+keys`), taken by an application within a second while it is typed in, or
+when it next gets the focus. No editor window
+
+<a id="row-romaji-table"></a>**Customising the romaji table**: host, every
+frontend: the `romaji.table` setting, a whole table in Google Japanese
+Input's export format, imported, checked and exported with `tsubame romaji`
+(refused with the line and reason if a rule could hang a key; at most 48 KB
+and 10,000 rules); symbol keys in it work as pressed (`;`, `t'i`); taken at
+the next word. No editor window (the settings window does not show it yet);
+a rule with a capital letter is never used (a capital starts a Latin word).
+Tried by automation only
+
+<a id="row-mode-indicator"></a>**A mode indicator: an icon in the taskbar or
+menu bar that shows あ or A, with a menu**: Win: the mode's glyph (あ カ ｶ Ａ, A
+for direct input) for the taskbar's input indicator, clickable; a
+right-click menu with word registration, the dictionary tool and the
+settings (greyed in elevated and sandboxed programs), opened as Mozc opens
+its own; no modes or private mode in the menu, no icon of tsubame's own; the
+probe calls the item, nobody has seen it on a real taskbar
+
+<a id="row-starting-mode"></a>**Which mode a program starts in, and
+remembering it**: Win: a thread starts in direct input unless Windows' own
+record of the mode says otherwise, and keeps its mode; not a setting
 
 Why the top tier: the mode indicator, the starting mode, character widths
 and Latin words are met within the first minute of typing ordinary Japanese
@@ -136,29 +228,66 @@ convenience.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Convert with Space; candidate list; pick with digits; page through | ✅ | ✅ nine per page | ✅ | ✅ Win, nine per page | — | M1; Z `protocol/config.proto`; A3; R3 |
-| Choosing a candidate with the mouse | ❓ not looked up | ❓ not looked up | ✅ tabs are clickable; candidates ❓ | ❌ the window ignores clicks | P2 | A3; R2 |
-| A larger view of the candidates (Tab) | ✅ a table when there are ten or more | ◐ a cascading second window | ✅ tabs that group candidates | ❌ | P3 | M1, M6; Z `protocol/config.proto`; A3 |
-| Moving between phrases (文節) with ← → | ❓ current IME; ✅ old IME, sec. | ✅ | ✅ | ✅ Win | — | m8; Z `data/keymap/ms-ime.tsv`; A3; R3 |
-| Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ✅ engine (`PHRASES` with fixed boundaries, protocol version 2) and Win | **P1** | m8; Z `data/keymap/ms-ime.tsv`; A3, A4; R5, R2 |
+| Convert with Space; candidate list; pick with digits; page through | ✅ | ✅ nine per page | ✅ | ✅ Win, nine per page | — | M-ime-support; Z `protocol/config.proto`; A-candidate-window; R-windows-testing |
+| Choosing a candidate with the mouse | ❓ not looked up | ❓ not looked up | ✅ tabs are clickable; candidates ❓ | ❌ the window ignores clicks | P2 | A-candidate-window; R-windows-frontend |
+| A larger view of the candidates (Tab) | ✅ a table when there are ten or more | ◐ a cascading second window | ✅ tabs that group candidates | ❌ | P3 | M-ime-support, M-blog-18277; Z `protocol/config.proto`; A-candidate-window |
+| Moving between phrases (文節) with ← → | ❓ current IME; ✅ old IME, sec. | ✅ | ✅ | ✅ Win | — | m-pcwatch-keys; Z `data/keymap/ms-ime.tsv`; A-candidate-window; R-windows-testing |
+| Resizing a phrase with Shift+← → | ❓ current IME; ✅ old IME, sec. | ✅ also Ctrl+K/L | ✅ | ✅ engine (`PHRASES` with fixed boundaries, protocol version 2) and Win | **P1** | m-pcwatch-keys; Z `data/keymap/ms-ime.tsv`; A-candidate-window, A-shortcuts; R-ipc-protocol, R-windows-frontend |
 | Committing only the first phrase (Ctrl+↓) | ❓ | ✅ | ❓ | ❌ | P3 | Z `data/keymap/ms-ime.tsv` |
-| Moving the cursor inside the composition, deleting and inserting there | ❓ not on the pages read | ✅ | ❓ | ✅ Win: ← → Home End, Delete, typing and Backspace at the cursor | **P1** | Z `data/keymap/ms-ime.tsv`; R8 `machine.rs` |
-| Re-conversion of committed text | ✅ the 変換 key; Windows key + /. What it takes is not documented; sec.: with no selection, the phrase at the cursor | ✅ Windows: 変換 on a selection only (a caret alone just switches the input method on), Escape twice puts the text back, TSF reconversion function, and the older interface's request for IMM32 programs. macOS: Control+Shift+R, かな twice | ✅ Control+Shift+R, かな twice; "in some apps" | ◐ engine (reverse lookup from text to reading, 85% of the dev set's sentences exactly; protocol version 4) and Win: 変換 (and Ctrl+ImeOn; ATOK preset Shift+変換, Kotoeri preset Ctrl+Shift+R) on a selection or, with a caret, the phrase there; Escape puts the text back; the TSF reconversion function without candidates for the application. Only what the user changes is written, character over character, so bold and italic survive a cancel and an unchanged commit; a changed reconversion is not undoable in that control (one that makes the text longer only partly). Checked by automation in one control (a rich edit control); not for IMM32 programs; Windows key + / not tried; **used by nobody** | **P1** | M1, M15, m9; Z `win32/tip/tip_reconvert_function.cc`, `win32/tip/tip_edit_session.cc`, `win32/tip/tip_edit_session_impl.cc`, `session/session.cc`, `win32/base/imm_reconvert_string.cc`, `mac/mozc_imk_input_controller.mm`; A6; P20; R2, R11 |
-| Undoing the last commit (Ctrl+Backspace) | ❓ current IME; ✅ old IME, sec. | ✅ up to ten steps, and it takes the learning back | ◐ "Undo conversion" keys exist; what they cover after a commit is not stated | ◐ Win: Ctrl+Backspace restores the conversion and takes the learning back, one step, where the application shows its text to input methods (not behind the compatibility layer for older applications); Ctrl+Z or Backspace right after a commit also take the learning back | P2 | m8; Z `session/session.cc`; A4; R5 |
-| F6 hiragana, F7 katakana | ✅ | ✅ | ✅ also Control+J/K | ✅ Win | — | M1; Z `data/keymap/ms-ime.tsv`; A4; R3 |
-| F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ✅ Win, with Ctrl+U, I, O, P, T | **P1** | M1; Z `data/keymap/ms-ime.tsv`; A4; R8 `key.rs` |
-| Ctrl+U/I/O/P/T for the same | ✅ sec. only | ✅ | ✅ its own Control keys | ✅ Win | — | m3, m5; Z `data/keymap/ms-ime.tsv`; R8 `tsubame-frontend/src/keymap/ms-ime.tsv` |
-| 無変換 cycles hiragana → katakana → half-width katakana | ✅ | ✅ | — | ✅ Win: while typing and on a phrase of a conversion; with nothing typed it steps through the kana input modes | — | M1; Z `data/keymap/ms-ime.tsv`; R3 |
-| Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ engine: hiragana and katakana of the phrase (version 2); no half-width katakana, no full-width Latin | P2 | m5; Z `rewriter/transliteration_rewriter.cc`; R5 |
-| Notes beside candidates that tell homophones apart | ❓ current IME; sec.: fewer than ATOK | ✅ a usage dictionary shown in a side window | ✅ dictionary information beside the list | ❌ | P3 | m5; Z `rewriter/usage_rewriter.cc`; A3 |
-| Single-kanji candidates for a reading | ✅ sec.: a system dictionary, off by default | ✅ | ❓ | ❌ | P2 | m5; Z `rewriter/single_kanji_rewriter.cc` |
-| Variant forms (異体字, 旧字体) | ◐ sec.: a character-set setting that includes or excludes IVS | ✅ labelled on single-kanji candidates; IVS variants for some names | ◐ sec. only: "関連文字に変換" | ❌ | P3 | m5; Z `data/single_kanji/variant_rule.txt`; a1, a3 |
+| Moving the cursor inside the composition, deleting and inserting there | ❓ not on the pages read | ✅ | ❓ | ✅ Win: ← → Home End, Delete, typing and Backspace at the cursor | **P1** | Z `data/keymap/ms-ime.tsv`; R-source `machine.rs` |
+| Re-conversion of committed text | ✅ the 変換 key; Windows key + /. What it takes is not documented; sec.: with no selection, the phrase at the cursor | ✅ Windows: 変換 on a selection only (a caret alone just switches the input method on), Escape twice puts the text back, TSF reconversion function, and the older interface's request for IMM32 programs. macOS: Control+Shift+R, かな twice | ✅ Control+Shift+R, かな twice; "in some apps" | ◐ [note](#row-reconversion) | **P1** | M-ime-support, M-shortcuts, m-madonomori-reconversion; Z `win32/tip/tip_reconvert_function.cc`, `win32/tip/tip_edit_session.cc`, `win32/tip/tip_edit_session_impl.cc`, `session/session.cc`, `win32/base/imm_reconvert_string.cc`, `mac/mozc_imk_input_controller.mm`; A-reverse-conversion; P-writing-over-text; R-windows-frontend, R-reconversion |
+| Undoing the last commit (Ctrl+Backspace) | ❓ current IME; ✅ old IME, sec. | ✅ up to ten steps, and it takes the learning back | ◐ "Undo conversion" keys exist; what they cover after a commit is not stated | ◐ [note](#row-undoing-a-commit) | P2 | m-pcwatch-keys; Z `session/session.cc`; A-shortcuts; R-ipc-protocol |
+| F6 hiragana, F7 katakana | ✅ | ✅ | ✅ also Control+J/K | ✅ Win | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; A-shortcuts; R-windows-testing |
+| F8 half-width, F9 full-width alphanumeric, F10 half-width alphanumeric | ✅ | ✅ | ✅ F8–F10, Control+L and Control+; | ✅ Win, with Ctrl+U, I, O, P, T | **P1** | M-ime-support; Z `data/keymap/ms-ime.tsv`; A-shortcuts; R-source `key.rs` |
+| Ctrl+U/I/O/P/T for the same | ✅ sec. only | ✅ | ✅ its own Control keys | ✅ Win | — | m-atmarkit-shortcuts, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-source `tsubame-frontend/src/keymap/ms-ime.tsv` |
+| 無変換 cycles hiragana → katakana → half-width katakana | ✅ | ✅ | — | ✅ Win: while typing and on a phrase of a conversion; with nothing typed it steps through the kana input modes | — | M-ime-support; Z `data/keymap/ms-ime.tsv`; R-windows-testing |
+| Hiragana, katakana and width variants always among the candidates | ✅ sec.: which kinds appear is a setting | ✅ | ❓ | ◐ engine: hiragana and katakana of the phrase (version 2); no half-width katakana, no full-width Latin | P2 | m-mynavi-series; Z `rewriter/transliteration_rewriter.cc`; R-ipc-protocol |
+| Notes beside candidates that tell homophones apart | ❓ current IME; sec.: fewer than ATOK | ✅ a usage dictionary shown in a side window | ✅ dictionary information beside the list | ❌ | P3 | m-mynavi-series; Z `rewriter/usage_rewriter.cc`; A-candidate-window |
+| Single-kanji candidates for a reading | ✅ sec.: a system dictionary, off by default | ✅ | ❓ | ❌ | P2 | m-mynavi-series; Z `rewriter/single_kanji_rewriter.cc` |
+| Variant forms (異体字, 旧字体) | ◐ sec.: a character-set setting that includes or excludes IVS | ✅ labelled on single-kanji candidates; IVS variants for some names | ◐ sec. only: "関連文字に変換" | ❌ | P3 | m-mynavi-series; Z `data/single_kanji/variant_rule.txt`; a-pcwatch-mac, a-mynavi-kanji |
 | Warning label on environment-dependent characters | ❓ | ◐ candidates that cannot be drawn are filtered; IVS is labelled | ❓ | ❌ | P3 | Z `rewriter/environmental_filter_rewriter.cc` |
-| Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M3, M4 |
-| Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M2, M20; G4; A18, A20 |
+| Limiting candidates to a character set (JIS X 0208 only, ...) | ✅ by policy | ❓ not looked for | ❓ | ❌ | P3 | M-policy-eaime, M-policy-textinput |
+| Character tools: handwriting, character list | ✅ IME Pad | ❌ removed; the maintainer wrote in 2020 that handwriting is no longer supported | ◐ Character Viewer; Trackpad Handwriting is documented for Chinese only | ❌ | P3 | M-learn-japanese-ime, M-east-asian-input; G-mozc-issue-477; A-mac-user-guide, A-trackpad-handwriting |
 | Input by Unicode code point | ❓ | ✅ `U+xxxx` | ❓ | ❌ | P3 | Z `rewriter/unicode_rewriter.cc` |
-| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ the engine host runs the display policy and tells the frontend what to show (protocol 7, `EDIT`/`DISPLAY`, with the caret in the reading); settings of the user (`live`, **off by default**, `tsubame live on` or the settings window), presets `steady`/`eager`/`calm`, Enter selectable; its waiting times adapt to the measured model and typist; what the user chose by hand is kept. Measured by simulated typing (with typos, Backspace, caret moves and candidate choices) and by typing through the host; **typed with by nobody**. Win: the frontend shows it while typing when it is on, in hiragana mode, with the keys of the user's key table; Space converts what is shown phrase by phrase; a choice is committed by typing on, never replaced; a reconversion is never live; a changed setting is used from the next composition without a focus change; checked by the frontend's tests and the CI probe, not by a person | P2 | m5; Z `protocol/config.proto` (`use_realtime_conversion`); A5; R1, R2, R10 |
-| Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ◐ a reconversion uses the text before the selection on its line; otherwise only what tsubame itself committed, forgotten when the focus moves | P2 | Z `win32/tip/tip_surrounding_text.cc`; R2, R11 |
+| Live conversion: the text converts as it is typed, without Space | ❓ no official page; sec.: only very long input converts by itself | ◐ the converted sentence appears as a suggestion, not in place | ✅ "Live Conversion" | ◐ [note](#row-live-conversion) | P2 | m-mynavi-series; Z `protocol/config.proto` (`use_realtime_conversion`); A-live-conversion; R-readme, R-windows-frontend, R-live-conversion |
+| Using the text before the cursor | ❓ | ✅ reads surrounding text on Windows and macOS | ❓ | ◐ [note](#row-text-before-cursor) | P2 | Z `win32/tip/tip_surrounding_text.cc`; R-windows-frontend, R-reconversion |
+
+<a id="row-reconversion"></a>**Re-conversion of committed text**: engine
+(reverse lookup from text to reading, 85% of the dev set's sentences
+exactly; protocol version 4) and Win: 変換 (and Ctrl+ImeOn; ATOK preset
+Shift+変換, Kotoeri preset Ctrl+Shift+R) on a selection or, with a caret, the
+phrase there; Escape puts the text back; the TSF reconversion function
+without candidates for the application. Only what the user changes is
+written, character over character, so bold and italic survive a cancel and
+an unchanged commit; a changed reconversion is not undoable in that control
+(one that makes the text longer only partly). Checked by automation in one
+control (a rich edit control); not for IMM32 programs; Windows key + / not
+tried; **used by nobody**
+
+<a id="row-undoing-a-commit"></a>**Undoing the last commit
+(Ctrl+Backspace)**: Win: Ctrl+Backspace restores the conversion and takes
+the learning back, one step, where the application shows its text to input
+methods (not behind the compatibility layer for older applications); Ctrl+Z
+or Backspace right after a commit also take the learning back
+
+<a id="row-live-conversion"></a>**Live conversion: the text converts as it
+is typed, without Space**: the engine host runs the display policy and tells
+the frontend what to show (protocol 7, `EDIT`/`DISPLAY`, with the caret in
+the reading); settings of the user (`live`, **off by default**, `tsubame
+live on` or the settings window), presets `steady`/`eager`/`calm`, Enter
+selectable; its waiting times adapt to the measured model and typist; what
+the user chose by hand is kept. Measured by simulated typing (with typos,
+Backspace, caret moves and candidate choices) and by typing through the
+host; **typed with by nobody**. Win: the frontend shows it while typing when
+it is on, in hiragana mode, with the keys of the user's key table; Space
+converts what is shown phrase by phrase; a choice is committed by typing on,
+never replaced; a reconversion is never live; a changed setting is used from
+the next composition without a focus change; checked by the frontend's tests
+and the CI probe, not by a person
+
+<a id="row-text-before-cursor"></a>**Using the text before the cursor**: a
+reconversion uses the text before the selection on its line; otherwise only
+what tsubame itself committed, forgotten when the focus moves
 
 Why the top tier: phrase resizing and in-place editing are how a wrong
 conversion or a typo is repaired without retyping; re-conversion is what the
@@ -173,16 +302,31 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Suggestions while typing, before Space | ✅ sec.: from the first character by default; five, up to nine once the list is entered | ✅ three by default | ✅ "Predictive candidates" | ✅ engine and Win: from the first kana, five by default (1–9), in a list under the composition; an imported `サジェストのみ` entry is offered here only. The list stays at five when entered. None in sandboxed applications (Store applications, the Start menu's search box), where the list would show a sandbox what the user typed elsewhere; whether the other two show it there is not checked. Seen by automation only | P3 | M1, m5, m7; Z `protocol/config.proto`; A1; R4, R12 |
-| ... from what the user typed before | ✅ | ✅ the last 10,000 entries | ✅ | ✅ engine and Win: whole commits and their phrases, the last 10,000, ranked by use and recency | — | M1, M3; Z `prediction/user_history_storage.cc`; A3; R7, R12 |
-| ... from the system dictionary | ✅ | ✅ from the third character | ❓ | ✅ engine and Win, from the second kana | — | M1; Z `protocol/config.proto`, `prediction/dictionary_decoder.cc`; R12 |
-| Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ✅ Win: Tab, ↓, Shift+Tab, ↑; Space, digits and Enter in the list; typing on commits the selected entry. The keys are in the key table, in Google Japanese Input's `Suggestion` and `Prediction` stages: the ATOK and Kotoeri presets bind them as Google's tables do (Shift+Enter commits the first suggestion there) | — | M1; Z `data/keymap/ms-ime.tsv`, `atok.tsv`, `kotoeri.tsv`; R12 |
-| Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ◐ Win: Ctrl+Delete on an entry from the history, never tried by a person; no × button | P3 | M1; Z `data/keymap/ms-ime.tsv`; G1 (166771); R12 |
-| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ◐ all of them, settings of the user's like the key table (`suggest.*`, `tsubame settings`); no screen | P3 | m5, m6; G1 (166768); A1; R12 |
+| Suggestions while typing, before Space | ✅ sec.: from the first character by default; five, up to nine once the list is entered | ✅ three by default | ✅ "Predictive candidates" | ✅ [note](#row-suggestions) | P3 | M-ime-support, m-mynavi-series, m-fujitsu-faq; Z `protocol/config.proto`; A-settings; R-user-data, R-suggestions |
+| ... from what the user typed before | ✅ | ✅ the last 10,000 entries | ✅ | ✅ engine and Win: whole commits and their phrases, the last 10,000, ranked by use and recency | — | M-ime-support, M-policy-eaime; Z `prediction/user_history_storage.cc`; A-candidate-window; R-learning, R-suggestions |
+| ... from the system dictionary | ✅ | ✅ from the third character | ❓ | ✅ engine and Win, from the second kana | — | M-ime-support; Z `protocol/config.proto`, `prediction/dictionary_decoder.cc`; R-suggestions |
+| Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ✅ [note](#row-picking-a-suggestion) | — | M-ime-support; Z `data/keymap/ms-ime.tsv`, `atok.tsv`, `kotoeri.tsv`; R-suggestions |
+| Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ◐ Win: Ctrl+Delete on an entry from the history, never tried by a person; no × button | P3 | M-ime-support; Z `data/keymap/ms-ime.tsv`; G-help (166771); R-suggestions |
+| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ◐ all of them, settings of the user's like the key table (`suggest.*`, `tsubame settings`); no screen | P3 | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
 | Suggesting the next word after a commit | ❓ | ❌ on desktop | ❓ | ❌ | P3 | Z `protocol/commands.proto` |
-| English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A19 |
-| Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M1, M3, m5; Z `protocol/config.proto`; R1 |
-| Web search for a suggestion (Ctrl+B) | ✅ | ❌ | ❌ | ❌ deliberately | — | M1 |
+| English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A-feature-availability |
+| Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M-ime-support, M-policy-eaime, m-mynavi-series; Z `protocol/config.proto`; R-readme |
+| Web search for a suggestion (Ctrl+B) | ✅ | ❌ | ❌ | ❌ deliberately | — | M-ime-support |
+
+<a id="row-suggestions"></a>**Suggestions while typing, before Space**:
+engine and Win: from the first kana, five by default (1–9), in a list under
+the composition; an imported `サジェストのみ` entry is offered here only. The list
+stays at five when entered. None in sandboxed applications (Store
+applications, the Start menu's search box), where the list would show a
+sandbox what the user typed elsewhere; whether the other two show it there
+is not checked. Seen by automation only
+
+<a id="row-picking-a-suggestion"></a>**Picking a suggestion with Tab or ↓**:
+Win: Tab, ↓, Shift+Tab, ↑; Space, digits and Enter in the list; typing on
+commits the selected entry. The keys are in the key table, in Google
+Japanese Input's `Suggestion` and `Prediction` stages: the ATOK and Kotoeri
+presets bind them as Google's tables do (Shift+Enter commits the first
+suggestion there)
 
 All three products show suggestions by default, and for many people Tab
 on a suggestion is how most recurring phrases (greetings, names,
@@ -193,27 +337,62 @@ from "—" is that no person has typed with it.
 ## 4. Special conversions
 
 The tsubame column was checked by running the command-line converter with
-the Mozc open-source dictionary (`R9`). Every trigger and the rules for where
+the Mozc open-source dictionary (`R-convert-runs`). Every trigger and the rules for where
 these candidates go in the list are in
-[special-conversions.md](special-conversions.md) (`R10`); "engine" in this
+[special-conversions.md](special-conversions.md) (`R-special-conversions`); "engine" in this
 table means the lists the core and the engine host produce, which the Windows
 frontend shows as they are. No person has looked at them there.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Digits with a counter (`3にん` → `3人`) | ❓ not looked up | ❓ not looked up | ❓ | ✅ | — | R9 |
-| Number forms for typed digits: full-width, kanji, 大字, separators, Roman, circled | ❓ | ✅ also hexadecimal, octal, binary, superscript | ✅ full-width, ASCII, `百二十三`, `一二三`, `百弐拾参` | ✅ engine: full-width, digit grouping, kanji, `1万2345`, one kanji per digit, 大字, and for a number alone circled (to 50), Roman (to 12), hexadecimal, octal, binary. No superscript. Forms are offered for a number expression, not inside a sentence's own list | — | Z `base/number_util.h`; A11; R9, R10 |
-| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ◐ engine: `二千二十六年` stays first and `2026年`, `２０２６年` follow it; choosing one twice makes it first. The neural lane can put digits first, where a model is installed | P3 | R1, R9, R10 |
-| Today's date and the time from `きょう`, `あした`, `いま` | ✅ sec.: as suggestions, in several formats | ✅ a long list of readings (days, weekdays, months, years, `いま`, `にちじ`) | ❓ a 2018 article only | ✅ engine: days from three ago to three ahead, weekdays, months, years, `いま`, `じこく`, `にちじ`, after up to three ordinary candidates. Not for typed digits (`1210`) | — | m3, m5; Z `rewriter/date_rewriter.cc`; a2; R9, R10 |
-| Era years ↔ Western years | ❓ | ✅ | ❓ | ✅ engine: both directions, 明治 to 令和 (`へいせい20ねん` → `2008年`, `2019ねん` → `令和元年`, `平成31年`) | — | Z `rewriter/date_rewriter.cc`; R9, R10 |
-| Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ✅ engine: a built-in table of 192 readings, and Mozc's table when the dictionary is built with it (the default). No symbol tab or picker | — | m5; Z `data/symbol/symbol.tsv`; A12; R9, R10, R8 `romaji_default.tsv` |
-| Emoji by reading | ✅ sec.; and the Windows emoji panel (Windows key + .) | ✅ off by default in the source's configuration; `えもじ` lists them | ✅ | ◐ engine: by reading from Mozc's table, up to Emoji 16.0, after six ordinary candidates; no skin tones, no `えもじ` list. Whether the candidate window draws them has not been looked at. The Windows panel belongs to Windows; whether it works while tsubame is selected has not been tried | P3 | m5, M1; Z `rewriter/emoji_rewriter.cc`; A17; R9, R10 |
-| 顔文字 by reading (`かお`) | ✅ sec. | ✅ | ❓ a 2018 article only | ✅ engine: `かお`, `かおもじ`, and the readings of Mozc's table | — | m5; Z `rewriter/emoticon_rewriter.cc`; a2; R9, R10 |
-| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ◐ engine, in the default dictionary: a code typed with its hyphen (`100-0001`) offers its address directly after the first candidate; seven digits without a hyphen are a number, as in Google Japanese Input (for Microsoft IME, ❓: see R10). The data is Japan Post's edition of 2026-11-30 and **nothing updates it**. No codes of large offices; no conversion of three or five digits; no address → code | P2 | m6, m7; Z `rewriter/zipcode_rewriter.cc`; a2; R9, R10 |
-| Katakana word → English spelling (`ぐーぐる` → `Google`) | ❓ | ✅ | ❓ | ❌ | P3 | G1 (166765); R9 |
-| Calculator (`1+1=` → `2`) | ❌ sec.: described as Google's alone | ✅ | ❓ nothing found | ✅ engine: `+ - * / ^`, parentheses, decimals | — | m5; Z `rewriter/calculator_rewriter.cc`; R9, R10 |
-| Names of people and places | ❓ | ◐ name and place word classes; a place list | ◐ uses the user's Contacts | ◐ what the Mozc open-source dictionary has | P3 | Z `data/dictionary_manual/places.tsv`; A10; R9 |
+| Digits with a counter (`3にん` → `3人`) | ❓ not looked up | ❓ not looked up | ❓ | ✅ | — | R-convert-runs |
+| Number forms for typed digits: full-width, kanji, 大字, separators, Roman, circled | ❓ | ✅ also hexadecimal, octal, binary, superscript | ✅ full-width, ASCII, `百二十三`, `一二三`, `百弐拾参` | ✅ [note](#row-number-forms) | — | Z `base/number_util.h`; A-numbers; R-convert-runs, R-special-conversions |
+| Digits for a spelled-out number (`にせんにじゅうろくねん` → `2026年`) | ❓ | ❓ not checked | ❓ | ◐ [note](#row-spelled-out-numbers) | P3 | R-readme, R-convert-runs, R-special-conversions |
+| Today's date and the time from `きょう`, `あした`, `いま` | ✅ sec.: as suggestions, in several formats | ✅ a long list of readings (days, weekdays, months, years, `いま`, `にちじ`) | ❓ a 2018 article only | ✅ [note](#row-date-and-time) | — | m-atmarkit-shortcuts, m-mynavi-series; Z `rewriter/date_rewriter.cc`; a-macfan; R-convert-runs, R-special-conversions |
+| Era years ↔ Western years | ❓ | ✅ | ❓ | ✅ engine: both directions, 明治 to 令和 (`へいせい20ねん` → `2008年`, `2019ねん` → `令和元年`, `平成31年`) | — | Z `rewriter/date_rewriter.cc`; R-convert-runs, R-special-conversions |
+| Symbols by reading (`やじるし` → `→`, `まる` → `○`, `さんかく` → `△`) | ◐ sec.: one example | ✅ a table of about two thousand entries | ✅ and a "Symbols" tab | ✅ [note](#row-symbols-by-reading) | — | m-mynavi-series; Z `data/symbol/symbol.tsv`; A-symbols; R-convert-runs, R-special-conversions, R-source `romaji_default.tsv` |
+| Emoji by reading | ✅ sec.; and the Windows emoji panel (Windows key + .) | ✅ off by default in the source's configuration; `えもじ` lists them | ✅ | ◐ [note](#row-emoji-by-reading) | P3 | m-mynavi-series, M-ime-support; Z `rewriter/emoji_rewriter.cc`; A-welcome; R-convert-runs, R-special-conversions |
+| 顔文字 by reading (`かお`) | ✅ sec. | ✅ | ❓ a 2018 article only | ✅ engine: `かお`, `かおもじ`, and the readings of Mozc's table | — | m-mynavi-series; Z `rewriter/emoticon_rewriter.cc`; a-macfan; R-convert-runs, R-special-conversions |
+| Postal code → address | ✅ sec.: a system dictionary, on by default | ✅ the build fetches Japan Post's data | ❓ a 2018 article only; not in Apple's guide | ◐ [note](#row-postal-codes) | P2 | m-hp-faq, m-fujitsu-faq; Z `rewriter/zipcode_rewriter.cc`; a-macfan; R-convert-runs, R-special-conversions |
+| Katakana word → English spelling (`ぐーぐる` → `Google`) | ❓ | ✅ | ❓ | ❌ | P3 | G-help (166765); R-convert-runs |
+| Calculator (`1+1=` → `2`) | ❌ sec.: described as Google's alone | ✅ | ❓ nothing found | ✅ engine: `+ - * / ^`, parentheses, decimals | — | m-mynavi-series; Z `rewriter/calculator_rewriter.cc`; R-convert-runs, R-special-conversions |
+| Names of people and places | ❓ | ◐ name and place word classes; a place list | ◐ uses the user's Contacts | ◐ what the Mozc open-source dictionary has | P3 | Z `data/dictionary_manual/places.tsv`; A-private-mode; R-convert-runs |
 | Novelties: version string, おみくじ, dice | ❓ | ✅ | ❓ | ❌ | P3 | Z `rewriter/version_rewriter.cc`, `rewriter/fortune_rewriter.cc`, `rewriter/dice_rewriter.cc` |
+
+<a id="row-number-forms"></a>**Number forms for typed digits: full-width,
+kanji, 大字, separators, Roman, circled**: engine: full-width, digit grouping,
+kanji, `1万2345`, one kanji per digit, 大字, and for a number alone circled (to
+50), Roman (to 12), hexadecimal, octal, binary. No superscript. Forms are
+offered for a number expression, not inside a sentence's own list
+
+<a id="row-spelled-out-numbers"></a>**Digits for a spelled-out number
+(`にせんにじゅうろくねん` → `2026年`)**: engine: `二千二十六年` stays first and `2026年`,
+`２０２６年` follow it; choosing one twice makes it first. The neural lane can
+put digits first, where a model is installed
+
+<a id="row-date-and-time"></a>**Today's date and the time from `きょう`, `あした`,
+`いま`**: engine: days from three ago to three ahead, weekdays, months, years,
+`いま`, `じこく`, `にちじ`, after up to three ordinary candidates. Not for typed
+digits (`1210`)
+
+<a id="row-symbols-by-reading"></a>**Symbols by reading (`やじるし` → `→`, `まる`
+→ `○`, `さんかく` → `△`)**: engine: a built-in table of 192 readings, and Mozc's
+table when the dictionary is built with it (the default). No symbol tab or
+picker
+
+<a id="row-emoji-by-reading"></a>**Emoji by reading**: engine: by reading
+from Mozc's table, up to Emoji 16.0, after six ordinary candidates; no skin
+tones, no `えもじ` list. Whether the candidate window draws them has not been
+looked at. The Windows panel belongs to Windows; whether it works while
+tsubame is selected has not been tried
+
+<a id="row-postal-codes"></a>**Postal code → address**: engine, in the
+default dictionary: a code typed with its hyphen (`100-0001`) offers its
+address directly after the first candidate; seven digits without a hyphen
+are a number, as in Google Japanese Input (for Microsoft IME, ❓: see
+R-special-conversions). The data is Japan Post's edition of 2026-11-30 and
+**nothing updates it**. No codes of large offices; no conversion of three or
+five digits; no address → code
 
 Why number forms are in the top tier: numbers are in almost every document,
 and choosing between `100`, `１００` and `百` at conversion time is how people
@@ -226,19 +405,38 @@ after the search) and were built as one.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Adding a word from the input method's menu | ✅ 単語の追加; sec.: Ctrl+F7 opens it (the IME before 2020) | ✅ a dialog that takes the selected text and guesses the reading | ✅ through Text Replacements | ✅ Win: a window, from the indicator's menu and with Ctrl+F7 in Japanese input; the selected text becomes the word, and the reading only if it is kana (no guess for kanji); not from elevated or sandboxed programs. Also `tsubame userdict add`. Only automation has used it | — | M1, M2, m8; Z `gui/word_register_dialog/`, `data/keymap/ms-ime.tsv`; A7; R2, R4 |
-| A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ✅ Win: a window: list, search, sort, add, change, delete, import, export (Google's format); from the indicator's menu, the settings and the Start menu. Also the command line. Only automation has used it | — | M1; Z `gui/dictionary_tool/`; A7; R2, R4 |
-| Parts of speech | ✅ old IME source: 名詞, 短縮よみ, 人名, 地名, 顔文字, その他 | ✅ 45 | ◐ none in Text Replacements; a full list in additional dictionaries | ✅ every Mozc name is mapped | — | M23; Z `protocol/user_dictionary_storage.proto`; A9; R4 |
-| Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A9; R4 |
-| Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A7; R4 |
-| Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R4 |
-| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ command line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code page 932, checked against Windows in CI) and UTF-8; the header recognised; Microsoft's part-of-speech names given Google's as Mozc maps them, the rest reported and treated as nouns. Win: also a window that says what the file holds before importing, with progress and a report, offered once after installation. **Never tried with a real export** | **P1** | m4, m10; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G1 (166752); R4 |
-| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A7, A8 |
-| Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m6; Z `gui/dictionary_tool/dictionary_tool.cc`; A7; R4 |
-| Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A1 |
-| Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M1; G1 (166765); A1 |
-| New words arriving over time | ◐ fixes come with Windows updates; how often the dictionaries change is ❓ | ✅ product: the dictionary is updated automatically, and is built from the web. ❌ Mozc: that vocabulary is not in the open-source dictionary | ❓ | ❌ the Mozc open-source dictionary at a pinned commit, nothing updates it | P2 | M11; G2; Z `data/dictionary_oss/README.txt`; R1 |
-| The user dictionary on all of a person's devices | ❓ | ❌ sync was removed | ✅ through iCloud | ❌ deliberately; files can be exported and imported | P3 | Z `protocol/config.proto`; A7; R4 |
+| Adding a word from the input method's menu | ✅ 単語の追加; sec.: Ctrl+F7 opens it (the IME before 2020) | ✅ a dialog that takes the selected text and guesses the reading | ✅ through Text Replacements | ✅ [note](#row-adding-a-word) | — | M-ime-support, M-learn-japanese-ime, m-pcwatch-keys; Z `gui/word_register_dialog/`, `data/keymap/ms-ime.tsv`; A-user-dictionary; R-windows-frontend, R-user-data |
+| A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ✅ [note](#row-dictionary-tool) | — | M-ime-support; Z `gui/dictionary_tool/`; A-user-dictionary; R-windows-frontend, R-user-data |
+| Parts of speech | ✅ old IME source: 名詞, 短縮よみ, 人名, 地名, 顔文字, その他 | ✅ 45 | ◐ none in Text Replacements; a full list in additional dictionaries | ✅ every Mozc name is mapped | — | M-blog-before-2020; Z `protocol/user_dictionary_storage.proto`; A-parts-of-speech; R-user-data |
+| Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A-parts-of-speech; R-user-data |
+| Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A-user-dictionary; R-user-data |
+| Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R-user-data |
+| Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ [note](#row-import-microsoft-ime) | **P1** | m-atmarkit-import, m-maywork-blog; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G-help (166752); R-user-data |
+| Import from ATOK, Kotoeri, Gboard, macOS's property list | ❓ | ✅ ATOK, Kotoeri, Gboard | ✅ its own property list and text format | ❌ ATOK's and Kotoeri's files are recognised and refused by name | P2 | Z `client/user_dictionary/user_dictionary_importer.h`; A-user-dictionary, A-words-from-file |
+| Export | ✅ sec.: 一覧の出力 | ✅ | ✅ | ✅ `tsubame userdict list`, in Mozc's format | — | m-hp-faq; Z `gui/dictionary_tool/dictionary_tool.cc`; A-user-dictionary; R-user-data |
+| Several user dictionaries | ❓ | ✅ up to 100 | ◐ the user dictionary plus additional dictionaries | ❌ one | P3 | Z `client/user_dictionary/user_dictionary_storage.cc`; A-settings |
+| Switching system dictionaries on and off | ✅ | ✅ a checkbox per kind | ◐ additional dictionaries | ❌ | P3 | M-ime-support; G-help (166765); A-settings |
+| New words arriving over time | ◐ fixes come with Windows updates; how often the dictionaries change is ❓ | ✅ product: the dictionary is updated automatically, and is built from the web. ❌ Mozc: that vocabulary is not in the open-source dictionary | ❓ | ❌ the Mozc open-source dictionary at a pinned commit, nothing updates it | P2 | M-supportblog-new-ime; G-product-page; Z `data/dictionary_oss/README.txt`; R-readme |
+| The user dictionary on all of a person's devices | ❓ | ❌ sync was removed | ✅ through iCloud | ❌ deliberately; files can be exported and imported | P3 | Z `protocol/config.proto`; A-user-dictionary; R-user-data |
+
+<a id="row-adding-a-word"></a>**Adding a word from the input method's
+menu**: Win: a window, from the indicator's menu and with Ctrl+F7 in
+Japanese input; the selected text becomes the word, and the reading only if
+it is kana (no guess for kanji); not from elevated or sandboxed programs.
+Also `tsubame userdict add`. Only automation has used it
+
+<a id="row-dictionary-tool"></a>**A tool to list, edit, delete and search
+entries**: Win: a window: list, search, sort, add, change, delete, import,
+export (Google's format); from the indicator's menu, the settings and the
+Start menu. Also the command line. Only automation has used it
+
+<a id="row-import-microsoft-ime"></a>**Import from Microsoft IME**: command
+line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code
+page 932, checked against Windows in CI) and UTF-8; the header recognised;
+Microsoft's part-of-speech names given Google's as Mozc maps them, the rest
+reported and treated as nouns. Win: also a window that says what the file
+holds before importing, with progress and a report, offered once after
+installation. **Never tried with a real export**
 
 Why the top tier: adding a name or a term of one's trade is among the first
 things a user does with an input method, and it has to be possible without a
@@ -249,35 +447,78 @@ dictionary has to come along in one step.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M1; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A1; R1, R7 |
-| Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M1; G1 (166765); A1; R2, R4 |
-| Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M3; G1 (166765); A1; R4 |
-| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ Ctrl+Delete removes a phrase from the input history; what was learned for conversion cannot be listed (the file is plain text) | P3 | M1, m5; Z `data/keymap/ms-ime.tsv`; R5, R12 |
-| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ a setting of the whole engine host (`private`, protocol version 5), kept in memory only, in the settings window and on the command line (`tsubame settings set private on`); off again when the host restarts; while it is on, no suggestions are shown and nothing is recorded in the input history, as in secure input; no key and not in the indicator's menu. Per connection, "secure input" (protocol version 2) for fields that declare themselves private | P2 | M1; Z `protocol/config.proto`; G2; A10; R2, R4, R5, R12 |
-| Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ Win: a field with the private input scope teaches nothing, records nothing in the input history and shows no suggestions. Tested by automation in a test window that declares the scope, never in a browser | — | M9; Z `win32/tip/tip_input_mode_manager.cc`; R2, R12 |
-| Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R2 |
-| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (`tsubame suggest off`) | P3 | Z `protocol/config.proto`; R12 |
-| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code | — | M1, M2, M4; G1 (173713), G2; Z `docs/about_branding.md`; R1 |
+| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
+| Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
+| Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M-policy-eaime; G-help (166765); A-settings; R-user-data |
+| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ [note](#row-removing-learned-item) | P3 | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions |
+| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ [note](#row-private-mode) | P2 | M-ime-support; Z `protocol/config.proto`; G-product-page; A-private-mode; R-windows-frontend, R-user-data, R-ipc-protocol, R-suggestions |
+| Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
+| Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
+| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (`tsubame suggest off`) | P3 | Z `protocol/config.proto`; R-suggestions |
+| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme |
+
+<a id="row-removing-learned-item"></a>**Removing one learned item**:
+Ctrl+Delete removes a phrase from the input history; what was learned for
+conversion cannot be listed (the file is plain text)
+
+<a id="row-private-mode"></a>**A private mode the user can switch on**: a
+setting of the whole engine host (`private`, protocol version 5), kept in
+memory only, in the settings window and on the command line (`tsubame
+settings set private on`); off again when the host restarts; while it is on,
+no suggestions are shown and nothing is recorded in the input history, as in
+secure input; no key and not in the indicator's menu. Per connection,
+"secure input" (protocol version 2) for fields that declare themselves
+private
+
+<a id="row-private-browser-window"></a>**Private mode by itself in a private
+browser window**: Win: a field with the private input scope teaches nothing,
+records nothing in the input history and shows no suggestions. Tested by
+automation in a test window that declares the scope, never in a browser
 
 ## 7. Environments on Windows
 
 | Feature | Microsoft IME | Google / Mozc | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|
-| Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R2, R3 |
-| 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R2 |
-| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion, the user's key table and kana input, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). No suggestions there: the list would show the input history. **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else. Its inference process runs in an AppContainer of its own since TSU-31; before sandboxed connections may use it they need one of their own, not shared with ordinary applications (ipc-security.md, "No other process, yet"). Live conversion is off there whatever the setting says. Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
-| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ the same second pipe, under the same rules; automation typed through it at low integrity on the CI runner, nobody in a real sandboxed program | P2 | Z `base/win32/win_sandbox.cc`; R6 |
-| Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M21, M10; Z `base/run_level.cc`; R2, R4 |
-| Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
-| Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M14; Z `win32/tip/tip_ui_element_delegate.h`; R2 |
-| Console windows (conhost, Windows Terminal) | ❓ | ❓ | ❓ never tried | P2 | R3 |
-| Older applications that use IMM32 | ◐ known problems; this is why the previous-version switch exists | ◐ a fallback for re-conversion in such controls | ◐ a plain edit control works through the compatibility layer in the automated test; taking a commit back and re-conversion do nothing there | P2 | M12, M13; Z `win32/tip/tip_transitory_extension.h`; R2 |
-| Remote Desktop and RemoteApp | ◐ fixes in 2021 and 2026 | ❓ | ❓ never tried | P2 | M18 |
-| ARM64 Windows | ❓ no official statement; sec.: it is the one that works there | Mozc ✅ a native DLL behind an ARM64X forwarder. Product ❓: a 2024 report says it installed and could not type; nothing newer confirmed | ❌ an ARM64 DLL is compiled and has never been loaded; there is no forwarder | P2 | m2; Z `win32/tip/build_tip_forwarder_dll.py`, `docs/build_mozc_in_windows.md`; g2; R2 |
-| Several monitors with different scaling | ❓ | ✅ per-monitor DPI in the renderer; fixes in 2026 | ◐ designed for it; never run on more than one display | P2 | Z `renderer/win32/mozc_renderer.exe.manifest`; G3 (2026-10); R2 |
-| Screen readers | ◐ release notes: Narrator reads candidates | ❌ no accessibility interface found in the Windows renderer | ❌ none. Microsoft's requirements say a candidate list *must* follow a UI Automation convention | P2 | M19; Z `renderer/win32/`; P1; R2 |
-| Dark mode | ✅ since 2021 | ❌ on Windows | ❌ system colours only | P3 | M8, M21; Z `renderer/`; R2 |
-| High-contrast themes | ❓ | ❓ | ◐ system colours and no colours in the composition, so it should follow; not looked at | P3 | R2 |
+| Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R-windows-frontend, R-windows-testing |
+| 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R-windows-frontend |
+| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ [note](#row-store-applications) | **P1** | M-insider-builds; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R-windows-frontend, R-ipc-security |
+| Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ [note](#row-low-integrity-sandboxes) | P2 | Z `base/win32/win_sandbox.cc`; R-ipc-security |
+| Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M-insider-22557, M-blog-2022-03; Z `base/run_level.cc`; R-windows-frontend, R-user-data |
+| Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M-blog-2022-03; Z `win32/base/tsf_registrar.cc`; G-help (2796482); R-windows-frontend |
+| Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M-qa-uiless; Z `win32/tip/tip_ui_element_delegate.h`; R-windows-frontend |
+| Console windows (conhost, Windows Terminal) | ❓ | ❓ | ❓ never tried | P2 | R-windows-testing |
+| Older applications that use IMM32 | ◐ known problems; this is why the previous-version switch exists | ◐ a fallback for re-conversion in such controls | ◐ [note](#row-imm32-applications) | P2 | M-supportblog-previous-ime, M-revert-previous-ime; Z `win32/tip/tip_transitory_extension.h`; R-windows-frontend |
+| Remote Desktop and RemoteApp | ◐ fixes in 2021 and 2026 | ❓ | ❓ never tried | P2 | M-remoteapp |
+| ARM64 Windows | ❓ no official statement; sec.: it is the one that works there | Mozc ✅ a native DLL behind an ARM64X forwarder. Product ❓: a 2024 report says it installed and could not type; nothing newer confirmed | ❌ an ARM64 DLL is compiled and has never been loaded; there is no forwarder | P2 | m-atmarkit-arm; Z `win32/tip/build_tip_forwarder_dll.py`, `docs/build_mozc_in_windows.md`; g-arm-reports; R-windows-frontend |
+| Several monitors with different scaling | ❓ | ✅ per-monitor DPI in the renderer; fixes in 2026 | ◐ designed for it; never run on more than one display | P2 | Z `renderer/win32/mozc_renderer.exe.manifest`; G-maintainer-blog (2026-10); R-windows-frontend |
+| Screen readers | ◐ release notes: Narrator reads candidates | ❌ no accessibility interface found in the Windows renderer | ❌ none. Microsoft's requirements say a candidate list *must* follow a UI Automation convention | P2 | M-insider-builds; Z `renderer/win32/`; P-ime-requirements; R-windows-frontend |
+| Dark mode | ✅ since 2021 | ❌ on Windows | ❌ system colours only | P3 | M-blog-2021-input, M-insider-22557; Z `renderer/`; R-windows-frontend |
+| High-contrast themes | ❓ | ❓ | ◐ system colours and no colours in the composition, so it should follow; not looked at | P3 | R-windows-frontend |
+
+<a id="row-store-applications"></a>**Store/UWP applications, the Start
+menu's search box, Settings (AppContainer)**: claims *immersive support*;
+the user's host serves sandboxed processes through a second pipe:
+conversions with the user dictionary and lessons, reconversion, the user's
+key table and kana input, but their commits teach nothing and they cannot
+list or edit the user's data or change a setting (Mozc learns from them). No
+suggestions there: the list would show the input history. **Gap against the
+requirement of the same conversions: the language model does not check
+conversions there**, as it does everywhere else. Its inference process runs
+in an AppContainer of its own since TSU-31; before sandboxed connections may
+use it they need one of their own, not shared with ordinary applications
+(ipc-security.md, "No other process, yet"). Live conversion is off there
+whatever the setting says. Automation typed through it in an AppContainer of
+its own on the CI runner; **nobody has tried a real Store application, the
+Start menu or Settings**, and where the candidate window appears there is
+unknown
+
+<a id="row-low-integrity-sandboxes"></a>**Other low-integrity sandboxes**:
+the same second pipe, under the same rules; automation typed through it at
+low integrity on the CI runner, nobody in a real sandboxed program
+
+<a id="row-imm32-applications"></a>**Older applications that use IMM32**: a
+plain edit control works through the compatibility layer in the automated
+test; taking a commit back and re-conversion do nothing there
 
 Why the top tier: the first row is not a feature but the state of the
 evidence, and everything else in the Windows column rests on it. The Start
@@ -292,32 +533,53 @@ measured against.
 
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
-| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R1 |
-| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), switched on by a setting; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A5; R1, R10 |
-| 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ | | A15; Z `mac/mozc_imk_input_controller.mm` |
-| Input modes in the menu bar | ✅ | ✅ five modes | | A2; Z `mac/Info.plist` |
-| An input source per document | ✅ | ❓ | | A18 |
-| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets | | A1; Z `data/keymap/` |
-| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds for Apple silicon in CI | Z `docs/build_mozc_in_osx.md`; G1 (166752); g2 |
-| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs | Z `docs/build_mozc_in_osx.md`; G1 (166752); Q11 |
+| An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), switched on by a setting; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
+| 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ |  | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
+| Input modes in the menu bar | ✅ | ✅ five modes |  | A-input-modes; Z `mac/Info.plist` |
+| An input source per document | ✅ | ❓ |  | A-mac-user-guide |
+| Windows-style keys for people who use both systems | ✅ one switch | ✅ keymap presets |  | A-settings; Z `data/keymap/` |
+| Apple silicon | ❓ not stated | Mozc ✅ universal build. Product: the help page still says it runs under Rosetta; press reports from February 2026 say it is native now | the host builds for Apple silicon in CI | Z `docs/build_mozc_in_osx.md`; G-help (166752); g-arm-reports |
+| Supported versions | — | Mozc: macOS 12 and later. Product help: 11 and later | macOS 26 is the last release for Intel Macs | Z `docs/build_mozc_in_osx.md`; G-help (166752); Q-macos-26-4 |
 | Password fields | ❓ | ❓ no handling in the source | the protocol has secure input | Z `mac/` |
-| VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer | | Z `renderer/mac/` |
-| User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A7 |
+| VoiceOver, dark mode of the candidate window | ❓ | ❓ none found in the renderer |  | Z `renderer/mac/` |
+| User dictionary on all devices | ✅ iCloud | ❌ | deliberately not | A-user-dictionary |
 
 ## 9. Distribution and operations
 
 | Feature | Microsoft IME | Google / Mozc | macOS built-in | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ❌ a zip file and PowerShell scripts run as administrator | **P1** | M1; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R3 |
-| Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P11; R3 |
-| Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ registered but not enabled; the user adds it in Settings, or the script does it for the installing account | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R2, R3 |
-| Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ offers the import window once, when tsubame is first used in an ordinary program and the user dictionary is empty; the user exports the old dictionary to a file first (Microsoft IME's dictionary is not read directly). The offer from the text service is not exercised by CI | **P1** | G1 (166752); R2, R4 |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none | P2 | M11; Z `docs/about_branding.md`; R3 |
-| Uninstalling | — | ✅ | — | ◐ a script, tested by automation; running programs keep the DLL until they exit | P2 | Z `win32/installer/installer_64bit.wxs`; R3 |
-| A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ a window of its own (plain Win32; per-monitor DPI, dark mode as far as Win32 allows, accessible names), from the indicator's menu and the Start menu: learning, private mode, the key preset, live conversion (on and off, the preset, what Enter does), the user dictionary, the language model's state and how to get the model. The user's own key table and the input method (romaji or kana) are on the command line (`tsubame keys import`, `tsubame settings set input.method kana`) and Alt+ImeOn switches the input method; so is the romaji table (`tsubame romaji import`) | **P1** | M1, m1; Z `gui/config_dialog/`; A1; R2 |
-| Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M3, M4; Z `win32/installer/`; A21 |
-| Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ❌ none stated; has run only on Windows Server 2025 runners | P2 | M1; G1 (166752); Z `win32/installer/installer_64bit.wxs`; R2 |
-| Help and settings in Japanese | ✅ | ✅ | ✅ | ◐ the settings program and the indicator's menu are in Japanese (all their text in one file, ready for a second language); the documentation is in English | P2 | M1; G1; A1; R2 |
+| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ❌ a zip file and PowerShell scripts run as administrator | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-windows-testing |
+| Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
+| Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ registered but not enabled; the user adds it in Settings, or the script does it for the installing account | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-windows-frontend, R-windows-testing |
+| Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-windows-testing |
+| Uninstalling | — | ✅ | — | ◐ a script, tested by automation; running programs keep the DLL until they exit | P2 | Z `win32/installer/installer_64bit.wxs`; R-windows-testing |
+| A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
+| Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
+| Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ❌ none stated; has run only on Windows Server 2025 runners | P2 | M-ime-support; G-help (166752); Z `win32/installer/installer_64bit.wxs`; R-windows-frontend |
+| Help and settings in Japanese | ✅ | ✅ | ✅ | ◐ [note](#row-japanese-interface) | P2 | M-ime-support; G-help; A-settings; R-windows-frontend |
+
+<a id="row-previous-dictionary"></a>**Brings the previous input method's
+dictionary along at first run**: offers the import window once, when tsubame
+is first used in an ordinary program and the user dictionary is empty; the
+user exports the old dictionary to a file first (Microsoft IME's dictionary
+is not read directly). The offer from the text service is not exercised by
+CI
+
+<a id="row-settings-screen"></a>**A settings screen**: a window of its own
+(plain Win32; per-monitor DPI, dark mode as far as Win32 allows, accessible
+names), from the indicator's menu and the Start menu: learning, private
+mode, the key preset, live conversion (on and off, the preset, what Enter
+does), the user dictionary, the language model's state and how to get the
+model. The user's own key table and the input method (romaji or kana) are on
+the command line (`tsubame keys import`, `tsubame settings set input.method
+kana`) and Alt+ImeOn switches the input method; so is the romaji table
+(`tsubame romaji import`)
+
+<a id="row-japanese-interface"></a>**Help and settings in Japanese**: the
+settings program and the indicator's menu are in Japanese (all their text in
+one file, ready for a second language); the documentation is in English
 
 Why the top tier: nobody outside the project can try tsubame until there is
 an installer that Windows will let run, and every option in the tables above
@@ -338,40 +600,40 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 
 | Rule | Kind | Where tsubame stands | Source (date) |
 |---|---|---|---|
-| Use the Text Services Framework. Input methods built on IMM32 are blocked. | required | ✅ | P1 (2026-10-02) |
-| "Must be digitally signed"; an input method that does not meet the requirements "is blocked from running". The TSF documentation says providers "should" sign. | required | ❌ unsigned. The unsigned build does load in ordinary and elevated processes on the CI runner, so the block is not universal; where it applies was not established | P2 (2026-10-02), P6 (2025-03-11); R2 |
-| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | tsubame's way out of AppContainers is a pipe whose access list names application packages, as Mozc's is; nothing is circumvented, but whether Defender agrees is not known | P1, P2 |
-| Categories to register: keyboard; display attribute provider (if it supplies attributes); *immersive support* (Store applications); *systray support* (otherwise the taskbar shows the language abbreviation instead of the input method's icon); *UI element enabled* (UI-less mode); *secure mode* (secure desktop); *COM-less*; *input mode compartment*. | each declares a capability | registers keyboard, display attribute provider and COM-less. Mozc registers all but secure mode; Microsoft's sample registers all eight | P1, P3 (2025-03-13), P4 (2025-07-02), P17; Z `win32/base/tsf_registrar.cc`; R8 `tsubame-tsf/src/register.rs` |
-| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | claimed since TSU-15 | P3 |
-| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅ (the installer checks the DLLs' access list). The engine host is reached from a container through a pipe that admits application packages, Mozc's shipped practice; Microsoft's page neither describes nor forbids that | P1; Z `base/win32/win_sandbox.cc`; R6 |
-| Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ❌ no icon | P1, P18 (2024-02-22) |
-| The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P1; R2, R8 `tsubame-tsf/src/window.rs` |
-| Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P1 |
-| UI-less mode (games, full-screen programs): implement `ITfTextInputProcessorEx` and show UI through `ITfUIElementMgr`. | required to work there | ◐ the first is implemented, the second is not | P5 (2025-03-11); R8 `tsubame-tsf/src/service.rs` |
-| Register with `ITfInputProcessorProfileMgr::RegisterProfile`, not by writing the registry. To be usable at once, enable it for the user with `InstallLayoutOrTip`. Do not set the default keyboard through the registry. | required / recommended | ✅ registers through the API. Enabling is done by a PowerShell command in the install script, not `InstallLayoutOrTip` | P1, P8 (2022-03-18); R8 `register.rs`, `packaging/windows/install.ps1` |
-| Install both the 64-bit and the 32-bit text service; do not install into `%WINDIR%\IME`. | required | ✅ | P7 (2025-03-11, content from the Vista era); R2 |
-| Packaging: an MSIX package may not contain modules that are loaded into processes outside the package. Applied to a text service this rules MSIX out; no Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | inference from a general rule | no installer yet | P9 (2025-06-10), P10 (2026-10-07) |
-| Smart App Control: in enforcement mode, code runs only if Microsoft's service recognises it or it is signed with a certificate from the Trusted Root Program; unknown unsigned code is blocked. | stated behaviour | ❌ tsubame does not load there | P11 (2026-10-06) |
-| SmartScreen reputation is earned per signing identity and per file; unsigned files start again with every release. An EV certificate no longer gives reputation at once (changed in 2024). | stated behaviour | no identity yet | P12 (2026-08-17, 2026-08-24) |
-| Microsoft's signing service (Artifact Signing, formerly Trusted Signing): public-trust certificates for organisations in a list of countries that includes Japan; "individual developers must be located in the United States or Canada". | eligibility | a decision for the owner: an organisation in Japan qualifies, an individual in Japan does not | P13 (2026-11-20) |
-| Some processes load only Microsoft-signed (optionally Store-signed) code. A third-party text service cannot be loaded there. Which shipped applications do this, and what the user then gets, is ❓. | stated mitigation | not looked at | P14 (2024-02-22, 2026-12-05) |
-| ARM64: an ARM64 process loads only ARM64 code, and x64 and ARM64 processes share one registry view, so one registered path must serve both: an ARM64X binary or an ARM64X forwarder to two DLLs. | hard constraint | ❌ as described in [windows-frontend.md](windows-frontend.md); Mozc uses the forwarder | P15 (2025-11-07, 2026-03-25); Z `win32/tip/build_tip_forwarder_dll.py`; R2 |
-| Windows versions receiving updates on 2026-12-09: Windows 11 26H2, 26H1 (new devices only), 25H2; 24H2 for Enterprise and Education only; 23H2 has ended. Windows 10 ended on 2025-10-14, with paid or enrolled extended updates until 2027-10-12 for consumers and up to three years for organisations. | lifecycle | no supported versions stated | P16 (2026-12-09, 2026-11-12) |
+| Use the Text Services Framework. Input methods built on IMM32 are blocked. | required | ✅ | P-ime-requirements (2026-10-02) |
+| "Must be digitally signed"; an input method that does not meet the requirements "is blocked from running". The TSF documentation says providers "should" sign. | required | ❌ unsigned. The unsigned build does load in ordinary and elevated processes on the CI runner, so the block is not universal; where it applies was not established | P-imes (2026-10-02), P-tip-registration (2025-03-11); R-windows-frontend |
+| Windows Defender removes input methods it judges malicious; trying to get around AppContainer rules can get an input method treated as malware. | stated behaviour | tsubame's way out of AppContainers is a pipe whose access list names application packages, as Mozc's is; nothing is circumvented, but whether Defender agrees is not known | P-ime-requirements, P-imes |
+| Categories to register: keyboard; display attribute provider (if it supplies attributes); *immersive support* (Store applications); *systray support* (otherwise the taskbar shows the language abbreviation instead of the input method's icon); *UI element enabled* (UI-less mode); *secure mode* (secure desktop); *COM-less*; *input mode compartment*. | each declares a capability | registers keyboard, display attribute provider and COM-less. Mozc registers all but secure mode; Microsoft's sample registers all eight | P-ime-requirements, P-third-party-imes (2025-03-13), P-category-values (2025-07-02), P-sampleime; Z `win32/base/tsf_registrar.cc`; R-source `tsubame-tsf/src/register.rs` |
+| Without *immersive support*, Windows 8 did not run the input method in Store applications. Whether Windows 11 still behaves so, and what the user gets instead, is ❓. | stated for Windows 8 | claimed since TSU-15 | P-third-party-imes |
+| Inside an AppContainer the input method has the application's restrictions. Dictionaries belong under Program Files or Windows, which containers can read. For sharing data between applications the page offers only "use a web service". | required | files are under Program Files ✅ (the installer checks the DLLs' access list). The engine host is reached from a container through a pipe that admits application packages, Mozc's shipped practice; Microsoft's page neither describes nor forbids that | P-ime-requirements; Z `base/win32/win_sandbox.cc`; R-ipc-security |
+| Show the mode through the input indicator: a mode icon passed with `GUID_LBI_INPUTMODE`, a branding icon; icons black and white, six sizes. | required to have an icon | ❌ no icon | P-ime-requirements, P-langbariteminfo (2024-02-22) |
+| The candidate window must be an *owned* window (owner from `ITfContextView::GetWnd`), must announce itself with `EVENT_OBJECT_IME_SHOW`/`HIDE`/`CHANGE`, must not sit under the touch keyboard, and must not declare a DPI awareness of its own. | required | ❌ a topmost window without an owner; no events; touch keyboard not considered. DPI: follows the rule by design | P-ime-requirements; R-windows-frontend, R-source `tsubame-tsf/src/window.rs` |
+| Candidate lists "must" expose a UI Automation convention (fixed automation ids for conversion and prediction lists, menu-opened and selection events, candidate text as the name). | required | ❌ | P-ime-requirements |
+| UI-less mode (games, full-screen programs): implement `ITfTextInputProcessorEx` and show UI through `ITfUIElementMgr`. | required to work there | ◐ the first is implemented, the second is not | P-uiless (2025-03-11); R-source `tsubame-tsf/src/service.rs` |
+| Register with `ITfInputProcessorProfileMgr::RegisterProfile`, not by writing the registry. To be usable at once, enable it for the user with `InstallLayoutOrTip`. Do not set the default keyboard through the registry. | required / recommended | ✅ registers through the API. Enabling is done by a PowerShell command in the install script, not `InstallLayoutOrTip` | P-ime-requirements, P-installlayoutortip (2022-03-18); R-source `register.rs`, `packaging/windows/install.ps1` |
+| Install both the 64-bit and the 32-bit text service; do not install into `%WINDIR%\IME`. | required | ✅ | P-64-bit (2025-03-11, content from the Vista era); R-windows-frontend |
+| Packaging: an MSIX package may not contain modules that are loaded into processes outside the package. Applied to a text service this rules MSIX out; no Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | inference from a general rule | no installer yet | P-msix (2025-06-10), P-distribution-path (2026-10-07) |
+| Smart App Control: in enforcement mode, code runs only if Microsoft's service recognises it or it is signed with a certificate from the Trusted Root Program; unknown unsigned code is blocked. | stated behaviour | ❌ tsubame does not load there | P-smart-app-control (2026-10-06) |
+| SmartScreen reputation is earned per signing identity and per file; unsigned files start again with every release. An EV certificate no longer gives reputation at once (changed in 2024). | stated behaviour | no identity yet | P-smartscreen (2026-08-17, 2026-08-24) |
+| Microsoft's signing service (Artifact Signing, formerly Trusted Signing): public-trust certificates for organisations in a list of countries that includes Japan; "individual developers must be located in the United States or Canada". | eligibility | a decision for the owner: an organisation in Japan qualifies, an individual in Japan does not | P-artifact-signing (2026-11-20) |
+| Some processes load only Microsoft-signed (optionally Store-signed) code. A third-party text service cannot be loaded there. Which shipped applications do this, and what the user then gets, is ❓. | stated mitigation | not looked at | P-signature-policy (2024-02-22, 2026-12-05) |
+| ARM64: an ARM64 process loads only ARM64 code, and x64 and ARM64 processes share one registry view, so one registered path must serve both: an ARM64X binary or an ARM64X forwarder to two DLLs. | hard constraint | ❌ as described in [windows-frontend.md](windows-frontend.md); Mozc uses the forwarder | P-arm64x (2025-11-07, 2026-03-25); Z `win32/tip/build_tip_forwarder_dll.py`; R-windows-frontend |
+| Windows versions receiving updates on 2026-12-09: Windows 11 26H2, 26H1 (new devices only), 25H2; 24H2 for Enterprise and Education only; 23H2 has ended. Windows 10 ended on 2025-10-14, with paid or enrolled extended updates until 2027-10-12 for consumers and up to three years for organisations. | lifecycle | no supported versions stated | P-windows-releases (2026-12-09, 2026-11-12) |
 | Consoles and Remote Desktop | — | no guidance for input-method authors was found | — |
-| Dark mode and high contrast | — | no stated requirement was found; the only visual rules are about icons and scaling | P1 |
+| Dark mode and high contrast | — | no stated requirement was found; the only visual rules are about icons and scaling | P-ime-requirements |
 
 ### macOS
 
 | Rule | Kind | Source (date) |
 |---|---|---|
-| An input method is a background application built on InputMethodKit, described by keys in its `Info.plist` (connection name, controller class, icon, character repertoire, input modes). | required by the framework | Q1 (undated reference; framework from Mac OS X 10.5), Q3 (2005, archived) |
-| It is installed in `/Library/Input Methods` (all users) or `~/Library/Input Methods` (one user) and can be registered with `TISRegisterInputSource`. Apple states this only in an SDK header from 2006–2008; no current guide was found. | stated in a header | Q2 |
-| Logging out and in after installing: common practice among third-party input methods (Mozc's installer logs the user out at the end); Apple does not state it. | observed practice | Q10; G3 (2026-10) |
-| Software distributed outside the Mac App Store must be signed with a Developer ID, use the hardened runtime and be notarized (since macOS 10.15). Since macOS 15, software that is not cannot be opened with a Control-click; the user has to go through System Settings. | required | Q4 (undated), Q5 (2024-08-06) |
-| An installer package is signed with a Developer ID Installer certificate, notarized, and the ticket stapled to it. | required / recommended | Q6 (undated) |
-| The Mac App Store is not an option: Apple's developer support has said so for input methods (2020, repeated in April 2026). Its rules require sandboxing and forbid installing into shared locations. The keyboard-extension rules in the App Review Guidelines are for iOS. | Apple's answer | Q7 (2026-10-16), Q8 |
-| Sandboxing is therefore not required. A sandboxed InputMethodKit application is possible with an exception entitlement for registering its connection name; one open-source input method does it that way, another ships unsandboxed. | observed practice | Q9 (2017, archived), Q10 |
-| Build universal binaries. macOS 26 is the last release for Intel Macs; macOS 27 runs on Apple silicon only. The current Xcode builds for macOS 12 and later. Apple publishes no support lifecycle. | recommended; facts | Q11 (undated) |
+| An input method is a background application built on InputMethodKit, described by keys in its `Info.plist` (connection name, controller class, icon, character repertoire, input modes). | required by the framework | Q-inputmethodkit (undated reference; framework from Mac OS X 10.5), Q-tn2128 (2005, archived) |
+| It is installed in `/Library/Input Methods` (all users) or `~/Library/Input Methods` (one user) and can be registered with `TISRegisterInputSource`. Apple states this only in an SDK header from 2006–2008; no current guide was found. | stated in a header | Q-textinputsources |
+| Logging out and in after installing: common practice among third-party input methods (Mozc's installer logs the user out at the end); Apple does not state it. | observed practice | Q-open-source-imes; G-maintainer-blog (2026-10) |
+| Software distributed outside the Mac App Store must be signed with a Developer ID, use the hardened runtime and be notarized (since macOS 10.15). Since macOS 15, software that is not cannot be opened with a Control-click; the user has to go through System Settings. | required | Q-notarizing (undated), Q-sequoia-protection (2024-08-06) |
+| An installer package is signed with a Developer ID Installer certificate, notarized, and the ticket stapled to it. | required / recommended | Q-notarization-workflow (undated) |
+| The Mac App Store is not an option: Apple's developer support has said so for input methods (2020, repeated in April 2026). Its rules require sandboxing and forbid installing into shared locations. The keyboard-extension rules in the App Review Guidelines are for iOS. | Apple's answer | Q-app-review (2026-10-16), Q-forum-134115 |
+| Sandboxing is therefore not required. A sandboxed InputMethodKit application is possible with an exception entitlement for registering its connection name; one open-source input method does it that way, another ships unsandboxed. | observed practice | Q-sandbox-exceptions (2017, archived), Q-open-source-imes |
+| Build universal binaries. macOS 26 is the last release for Intel Macs; macOS 27 runs on Apple silicon only. The current Xcode builds for macOS 12 and later. Apple publishes no support lifecycle. | recommended; facts | Q-macos-26-4 (undated) |
 | Whether an InputMethodKit input method needs a privacy permission (Input Monitoring, Accessibility), and what happens to it in password fields, is ❓: no Apple page says. | — | — |
 
 For tsubame the consequences are: a signing identity is needed on both
@@ -402,13 +664,13 @@ speed or accuracy; it is a list of properties.
   tool only**. The engine host has a stand-in where the model will go, so
   an installed tsubame converts with the dictionary lane alone. No such
   feature was found in Microsoft IME, in Google Japanese Input or in macOS's
-  input method; Microsoft offers a separate product, Copilot Keyboard (M22),
+  input method; Microsoft offers a separate product, Copilot Keyboard (M-copilot-keyboard),
   which was not examined.
 * **Nothing leaves the machine, by construction.** There is no network code
   in any tsubame program, and the dependency list is four packages. Microsoft IME can send what is typed to an online service if
-  the user switches that on (M1); Google Japanese Input can send usage
+  the user switches that on (M-ime-support); Google Japanese Input can send usage
   statistics and crash reports if the user opts in, and states that typed
-  text is not sent (G1, G2). The price of tsubame's position is in the
+  text is not sent (G-help, G-product-page). The price of tsubame's position is in the
   tables: no online candidates, no dictionary updates, no sync, and an
   updater would have to be a separate program.
 * **Nothing typed is logged, and the user's data is plain text** in one
@@ -435,28 +697,35 @@ speed or accuracy; it is a list of properties.
 Ranked by how much each item stands between a Microsoft IME or Google
 Japanese Input user and switching, and by what has to exist first. Items
 marked *decision* need a choice by the owner before work can start.
-(State on 2026-12-10: items 2, 4 and 5 are in progress or scheduled, item 7
-is built and waits for review, and item 11 is built except the candidate
-window and has not been tried on a real machine.)
+(State on 2026-12-10: [the mode indicator](#next-mode-indicator),
+[editing inside the composition](#next-editing-composition) and
+[the neural lane](#next-neural-lane) are in progress or scheduled,
+[re-conversion](#next-reconversion) is built and waits for review, and
+[Store applications](#next-store-applications) is built except the
+candidate window and has not been tried on a real machine.)
 
-1. **A person uses the Windows build in real applications** and works
+1. <a id="next-person-tries-windows"></a>**A person uses the Windows build in real applications** and works
    through the list in [windows-testing.md](windows-testing.md). Everything
    known about the frontend comes from automation. *Depends on:* a
    Windows 11 machine or virtual machine.
-2. **Mode indicator and mode memory.** An icon in the taskbar's input
+
+1. <a id="next-mode-indicator"></a>**Mode indicator and mode memory.** An icon in the taskbar's input
    indicator with a menu; stop forcing Japanese input on activation;
    register the mode keys as preserved keys. *Depends on:* the *systray
    support* category and icons; nothing in the engine.
-3. **Character widths and Latin text.** Full-width punctuation, digits and
+
+1. <a id="next-widths-latin"></a>**Character widths and Latin text.** Full-width punctuation, digits and
    space by default, with the other width on Shift+Space; F8, F9, F10 and
    their Ctrl equivalents; Shift to type Latin words inside a composition.
    *Depends on:* the frontend state machine and the kana module.
-4. **Editing inside the composition, on protocol version 2.** Cursor
+
+1. <a id="next-editing-composition"></a>**Editing inside the composition, on protocol version 2.** Cursor
    movement, Delete and insertion; phrase resizing with Shift+← →; real
    phrases and their candidates from the engine instead of the frontend's
    guesses; Ctrl+Backspace; the secure-input flag. *Depends on:* the
    thread-free client learning version 2.
-5. **The neural lane in front of the user.** The engine host runs it (the
+
+1. <a id="next-neural-lane"></a>**The neural lane in front of the user.** The engine host runs it (the
    model in a process of its own, results pushed as updates), and the
    Windows frontend takes an update for a conversion the user has not
    touched, and shows what the display policy decides while typing when
@@ -465,20 +734,24 @@ window and has not been tried on a real machine.)
    installed product has the accuracy this project reports: people typing
    with it, and the model on the machine. *Depends on:* how the 74 MB model is delivered (*decision*:
    today a script the user runs).
-6. **Suggestions while typing: what is left.** The list is built: from
+
+1. <a id="next-suggestions"></a>**Suggestions while typing: what is left.** The list is built: from
    the input history, the user dictionary and the system dictionary,
    picked with Tab, forgotten with Ctrl+Delete. It has been seen by
    automation only ([suggestions.md](suggestions.md)). What remains:
-   * a person types with it (item 1);
+   * a person types with it ([a person uses the Windows build](#next-person-tries-windows));
    * the list grows to nine when it is entered, as Microsoft IME
      reportedly does;
    * an × button on an entry;
-   * dates and times as suggestions, from the rewriting stage of item 8;
-   * the settings on the settings screen (item 9);
+   * dates and times as suggestions, from the rewriting stage of
+     [candidate rewriting](#next-candidate-rewriting);
+   * the settings on [the settings screen](#next-settings-windows);
    * continuations from the neural model.
 
-   *Depends on:* item 1 for the first; the rest are small.
-7. **Re-conversion of committed text** (変換 key, Windows key + /). Built
+   *Depends on:* [a person using the build](#next-person-tries-windows) for the first;
+   the rest are small.
+
+1. <a id="next-reconversion"></a>**Re-conversion of committed text** (変換 key, Windows key + /). Built
    in the engine, protocol version 4 and the Windows frontend
    ([reconversion.md](reconversion.md)). What remains: a person trying it
    (Windows key + /, Office, browsers), and comparing what the three input
@@ -487,8 +760,10 @@ window and has not been tried on a real machine.)
    programs that use the older
    interface, which need its reconversion request sent to them as Mozc
    does; candidates for applications that draw their own
-   (`GetReconversion`); macOS, with the frontend (item 15).
-8. **Candidate rewriting: numbers, dates, symbols, emoji, postal codes.**
+   (`GetReconversion`); macOS, with the frontend
+   ([macOS frontend](#next-macos)).
+
+1. <a id="next-candidate-rewriting"></a>**Candidate rewriting: numbers, dates, symbols, emoji, postal codes.**
    Built in the engine ([special-conversions.md](special-conversions.md)).
    What remains: a person looking at these lists in an application; a way
    for a newer edition of the postal codes to reach an installed tsubame
@@ -496,7 +771,8 @@ window and has not been tried on a real machine.)
    Japan Post changes them every month; this is one case of the question of
    how any dictionary or model update reaches users); notes beside
    candidates; the rows of §4 that are still ❌.
-9. **Settings screen and dictionary windows.** Built, in plain Win32, and
+
+1. <a id="next-settings-windows"></a>**Settings screen and dictionary windows.** Built, in plain Win32, and
    so far opened only by automation: the settings (learning, private mode,
    the user dictionary, the language model's state), word registration
    (the indicator's menu, Ctrl+F7), the dictionary tool, the import window,
@@ -507,13 +783,15 @@ window and has not been tried on a real machine.)
    which UI toolkit a project with four dependencies will accept
    (*decision*; plain Win32 for now, with what a change would cost in
    [windows-frontend.md](windows-frontend.md#what-another-toolkit-would-cost)).
-10. **Installer and signing.** A signed installer that registers the text
+
+1. <a id="next-installer-signing"></a>**Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
     an update mechanism as a separate program. *Depends on:* a signing
     identity (*decision*: Microsoft's service takes organisations in Japan,
     not individuals) and an update policy that fits "no network code"
     (*decision*).
-11. **Store applications and the Start menu.** Done in TSU-15: *immersive
+
+1. <a id="next-store-applications"></a>**Store applications and the Start menu.** Done in TSU-15: *immersive
     support* claimed, a second, untrusted way into the user's host for
     sandboxed processes (option B, as Mozc ships it, with the connections
     marked untrusted; see
@@ -527,31 +805,42 @@ window and has not been tried on a real machine.)
     process of their own, its work counted against their budget, hostile
     tests with the lane) is in
     [ipc-security.md](ipc-security.md#no-other-process-yet). Left: try it in
-    real Store applications, the Start menu and Settings (item 1), and
+    real Store applications, the Start menu and Settings
+    ([a person using the build](#next-person-tries-windows)), and
     rebuild the candidate window as an owned window that follows the
     light-dismiss rules, or support UI-less mode, as those environments
-    need. Item 10 (signing) is not required by Microsoft's current page
+    need. [Signing](#next-installer-signing) is not required by Microsoft's current page
     for loading there; processes that load only Microsoft-signed code
     refuse tsubame either way.
-12. **Candidate window to Microsoft's requirements:** the UI Automation
+
+1. <a id="next-candidate-window"></a>**Candidate window to Microsoft's requirements:** the UI Automation
     convention for screen readers, UI-less mode for games, mouse clicks,
-    dark mode. *Depends on:* the window rebuilt in item 11.
-13. **Kana input and the romaji table.** The five input modes, the
+    dark mode. *Depends on:* the window rebuilt for
+    [Store applications](#next-store-applications).
+
+1. <a id="next-kana-romaji"></a>**Kana input and the romaji table.** The five input modes, the
     key-binding presets (Microsoft IME, ATOK, Kotoeri), kana-layout input
     and the user's own key table and romaji table (through the command-line
     tool) are in the Windows build; left are editors for the tables in the
-    settings window. *Depends on:* item 9 for the editors.
-14. **ARM64 Windows:** the forwarder DLL, an install branch, CI on an ARM
-    runner. *Depends on:* item 10.
-15. **macOS frontend**, with live conversion, the 英数/かな keys, a signed
+    settings window. *Depends on:* [the settings screen](#next-settings-windows) for the
+    editors.
+
+1. <a id="next-arm64"></a>**ARM64 Windows:** the forwarder DLL, an install branch, CI on an ARM
+    runner. *Depends on:* [installer and signing](#next-installer-signing).
+
+1. <a id="next-macos"></a>**macOS frontend**, with live conversion, the 英数/かな keys, a signed
     and notarized package, and the host under launchd. *Depends on:* a
-    Developer ID (*decision*); item 4's protocol work is shared.
-16. **For organisations and for Japan:** policy settings, unattended
+    Developer ID (*decision*); the protocol work of
+    [editing inside the composition](#next-editing-composition) is shared.
+
+1. <a id="next-organisations"></a>**For organisations and for Japan:** policy settings, unattended
     install, a statement of supported Windows versions, documentation and
-    interface text in Japanese. *Depends on:* items 9 and 10.
-17. **Dictionary depth:** a way to deliver new words, single-kanji
-    candidates, conjugation of user verbs, usage notes. *Depends on:* item
-    10's update mechanism for the first.
+    interface text in Japanese. *Depends on:* [the settings screen](#next-settings-windows)
+    and [installer and signing](#next-installer-signing).
+
+1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, single-kanji
+    candidates, conjugation of user verbs, usage notes. *Depends on:* the
+    update mechanism of [installer and signing](#next-installer-signing) for the first.
 
 ## Not confirmed
 
@@ -624,51 +913,51 @@ on 2026-12-10. Secondary sources are in lower case.
 
 | Key | Source | Date |
 |---|---|---|
-| M1 | [Microsoft Japanese IME](https://support.microsoft.com/en-us/windows/microsoft-japanese-ime-da40471d-6b91-4042-ae8b-713a96476916) (Microsoft Support) | undated |
-| M2 | [Japanese IME](https://learn.microsoft.com/en-us/globalization/input/japanese-ime) (Microsoft Learn, globalization) | 2024-06-20 |
-| M3 | [Policy CSP: ADMX_EAIME](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-eaime) | 2026-10-14 |
-| M4 | [Policy CSP: TextInput](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-textinput) | 2026-10-14 |
-| M5 | [Keyboard Japan: ImeOn / ImeOff implementation](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime) | 2020-10-28 |
-| M6 | [Windows Blog for Japan: build 18277, Japanese input](https://blogs.windows.com/japan/2018/11/08/windows-10-insider-preview-build-18277-japanese-input/) | 2018-11-08 |
-| M7 | [Windows Blog for Japan: build 18305, Japanese input](https://blogs.windows.com/japan/2018/12/20/windows-10-insider-preview-build-18305-japanese-input/) | 2018-12-20 |
-| M8 | [Windows Blog for Japan: Japanese input improvements](https://blogs.windows.com/japan/2021/05/10/windows-10-japanese-input-improvements/) | 2021-05-10 |
-| M9 | [Windows Insider Blog: build 19564](https://blogs.windows.com/windows-insider/2020/02/12/announcing-windows-10-insider-preview-build-19564/) | 2020-02-12 |
-| M10 | [Windows Blog for Japan: March 2022](https://blogs.windows.com/japan/2022/03/15/windows-11-march-2022-bug-bash/) | 2022-03-15 |
-| M11 | [Microsoft Japan Windows support blog: the new Microsoft IME](https://jpwinsup.github.io/blog/2021/02/26/UserInterfaceAndApps/LanguageSupport_IME/new_microsoft_IME/) | 2021-02-26 |
-| M12 | [Microsoft Japan Windows support blog: the previous version of the IME](https://jpwinsup.github.io/blog/2021/10/03/UserInterfaceAndApps/LanguageSupport_IME/previous_ime/) | 2021-10-03 |
-| M13 | [Revert to a previous version of an IME](https://support.microsoft.com/en-us/windows/hardware/input-devices/revert-to-a-previous-version-of-an-input-method-editor-ime) (Microsoft Support) | undated |
-| M14 | [Microsoft Q&A: candidates not shown in UI-less mode](https://learn.microsoft.com/en-us/answers/questions/4323379/when-using-the-microsoft-japanese-ime-the-conversi) | 2022-09-13 |
-| M15 | [Keyboard shortcuts in Windows](https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec) | undated |
-| M16 | [Get to know the touch keyboard](https://support.microsoft.com/en-us/windows/hardware/input-devices/get-to-know-the-touch-keyboard) | undated |
-| M17 | [IME mode model changed from per user to per thread](https://learn.microsoft.com/en-us/windows/compatibility/ime-mode-model-changed-from-per-user-to-per-thread) (Windows 8.1) | 2021-11-17 |
-| M18 | [IME issues in RemoteApp](https://learn.microsoft.com/en-us/troubleshoot/windows-server/remote/input-method-editor-issue-remoteapp); [KB5120998](https://support.microsoft.com/en-us/servicing/os/windows-11/2026/08/kb5120998-windows-11-24h2-25h2-update) | 2026-02-12; 2026-08-27 |
-| M19 | Windows Insider Blog: [build 25272](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/), [build 18242](https://blogs.windows.com/windows-insider/2018/09/18/announcing-windows-10-insider-preview-build-18242/) | 2023-01-05; 2018-09-18 |
-| M20 | [Advanced input methods for East Asian languages](https://support.microsoft.com/ja-JP/Windows/Hardware/Input-Devices/advanced-input-methods-for-east-asian-languages) (Microsoft Support) | undated |
-| M21 | [Windows Insider Blog: build 22557](https://blogs.windows.com/windows-insider/2022/02/16/announcing-windows-11-insider-preview-build-22557/) | 2022-02-16 |
-| M22 | [Copilot Keyboard](https://www.microsoft.com/ja-jp/area/atlife/copilotkeyboard) (Microsoft Japan) | undated |
-| M23 | Windows Blog for Japan, about the IME before 2020: [2017-01-10](https://blogs.windows.com/japan/2017/01/10/windows-10-insider-preview-15002-pc-ime/), [2017-02-17](https://blogs.windows.com/japan/2017/02/17/imejptips4/) | 2017 |
-| M24 | Windows driver samples: the Japanese keyboard layouts, [`input/layout/fe_kbds/jpn`](https://github.com/microsoft/Windows-driver-samples/tree/main/input/layout/fe_kbds/jpn) (`106/kbd106.c` for a Japanese keyboard, `101/kbd101.c` for a 101/102-key one; the kana columns of their tables) | read 2026-12-10 |
-| m1 | @IT: [settings of the new IME](https://atmarkit.itmedia.co.jp/ait/articles/2202/17/news021.html) | 2022-02-17 |
-| m2 | @IT: [IME on Windows 11, including ARM](https://atmarkit.itmedia.co.jp/ait/articles/2504/18/news040.html) | 2025-04-18 |
-| m3 | @IT: [IME shortcuts and conversions](https://atmarkit.itmedia.co.jp/ait/articles/2608/14/news008.html) | 2026-08-14 |
-| m4 | @IT: [importing a dictionary from a text file](https://atmarkit.itmedia.co.jp/ait/articles/1911/15/news013.html) | 2019-11-15 |
-| m5 | Mynavi TECH+ series on Japanese input, parts 3, 5, 6, 7, 8, 12, 13, 16 (`https://news.mynavi.jp/techplus/article/JPInput-Speedup-<n>/`) | 2025-08 to 2025-11 |
-| m6 | HP Japan support FAQ, items 93, 94, 95, 115, 116, 123, 163, 177, 178 (`https://jp.ext.hp.com/v-ivr/common/os-howto/faq/<n>/`) | undated |
-| m7 | Fujitsu support FAQ ([postal codes](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=9507-8134), [prediction](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=6811-3704), [the input mode icon](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4907-4473)) | 2024; the icon page 2022-09-27 |
-| m8 | PC Watch: [Microsoft IME keys](https://pc.watch.impress.co.jp/docs/column/tukaikonashijuku/1009039.html) (the IME before 2020) | 2016-07-09 |
-| m9 | 窓の杜: [reconversion with Windows key + /](https://forest.watch.impress.co.jp/docs/shseri/usefulkeys/2074743.html): with nothing selected Microsoft IME reconverts the phrase at the cursor, Google Japanese Input does nothing | read 2026-12-10 |
-| m10 | maywork.net, a personal blog: [registering words in the Windows 10 IME](https://maywork.net/computer/windows10-ime-add-word/) (the export dialog's "Unicode" box: UTF-16LE when ticked, Shift-JIS when not) | 2023-09-12 |
+| M-blog-18277 | [Windows Blog for Japan: build 18277, Japanese input](https://blogs.windows.com/japan/2018/11/08/windows-10-insider-preview-build-18277-japanese-input/) | 2018-11-08 |
+| M-blog-18305 | [Windows Blog for Japan: build 18305, Japanese input](https://blogs.windows.com/japan/2018/12/20/windows-10-insider-preview-build-18305-japanese-input/) | 2018-12-20 |
+| M-blog-2021-input | [Windows Blog for Japan: Japanese input improvements](https://blogs.windows.com/japan/2021/05/10/windows-10-japanese-input-improvements/) | 2021-05-10 |
+| M-blog-2022-03 | [Windows Blog for Japan: March 2022](https://blogs.windows.com/japan/2022/03/15/windows-11-march-2022-bug-bash/) | 2022-03-15 |
+| M-blog-before-2020 | Windows Blog for Japan, about the IME before 2020: [2017-01-10](https://blogs.windows.com/japan/2017/01/10/windows-10-insider-preview-15002-pc-ime/), [2017-02-17](https://blogs.windows.com/japan/2017/02/17/imejptips4/) | 2017 |
+| M-copilot-keyboard | [Copilot Keyboard](https://www.microsoft.com/ja-jp/area/atlife/copilotkeyboard) (Microsoft Japan) | undated |
+| M-east-asian-input | [Advanced input methods for East Asian languages](https://support.microsoft.com/ja-JP/Windows/Hardware/Input-Devices/advanced-input-methods-for-east-asian-languages) (Microsoft Support) | undated |
+| M-ime-support | [Microsoft Japanese IME](https://support.microsoft.com/en-us/windows/microsoft-japanese-ime-da40471d-6b91-4042-ae8b-713a96476916) (Microsoft Support) | undated |
+| M-insider-19564 | [Windows Insider Blog: build 19564](https://blogs.windows.com/windows-insider/2020/02/12/announcing-windows-10-insider-preview-build-19564/) | 2020-02-12 |
+| M-insider-22557 | [Windows Insider Blog: build 22557](https://blogs.windows.com/windows-insider/2022/02/16/announcing-windows-11-insider-preview-build-22557/) | 2022-02-16 |
+| M-insider-builds | Windows Insider Blog: [build 25272](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/), [build 18242](https://blogs.windows.com/windows-insider/2018/09/18/announcing-windows-10-insider-preview-build-18242/) | 2023-01-05; 2018-09-18 |
+| M-keyboard-japan | [Keyboard Japan: ImeOn / ImeOff implementation](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime) | 2020-10-28 |
+| M-layout-samples | Windows driver samples: the Japanese keyboard layouts, [`input/layout/fe_kbds/jpn`](https://github.com/microsoft/Windows-driver-samples/tree/main/input/layout/fe_kbds/jpn) (`106/kbd106.c` for a Japanese keyboard, `101/kbd101.c` for a 101/102-key one; the kana columns of their tables) | read 2026-12-10 |
+| M-learn-japanese-ime | [Japanese IME](https://learn.microsoft.com/en-us/globalization/input/japanese-ime) (Microsoft Learn, globalization) | 2024-06-20 |
+| M-mode-per-thread | [IME mode model changed from per user to per thread](https://learn.microsoft.com/en-us/windows/compatibility/ime-mode-model-changed-from-per-user-to-per-thread) (Windows 8.1) | 2021-11-17 |
+| M-policy-eaime | [Policy CSP: ADMX_EAIME](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-eaime) | 2026-10-14 |
+| M-policy-textinput | [Policy CSP: TextInput](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-textinput) | 2026-10-14 |
+| M-qa-uiless | [Microsoft Q&A: candidates not shown in UI-less mode](https://learn.microsoft.com/en-us/answers/questions/4323379/when-using-the-microsoft-japanese-ime-the-conversi) | 2022-09-13 |
+| M-remoteapp | [IME issues in RemoteApp](https://learn.microsoft.com/en-us/troubleshoot/windows-server/remote/input-method-editor-issue-remoteapp); [KB5120998](https://support.microsoft.com/en-us/servicing/os/windows-11/2026/08/kb5120998-windows-11-24h2-25h2-update) | 2026-02-12; 2026-08-27 |
+| M-revert-previous-ime | [Revert to a previous version of an IME](https://support.microsoft.com/en-us/windows/hardware/input-devices/revert-to-a-previous-version-of-an-input-method-editor-ime) (Microsoft Support) | undated |
+| M-shortcuts | [Keyboard shortcuts in Windows](https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec) | undated |
+| M-supportblog-new-ime | [Microsoft Japan Windows support blog: the new Microsoft IME](https://jpwinsup.github.io/blog/2021/02/26/UserInterfaceAndApps/LanguageSupport_IME/new_microsoft_IME/) | 2021-02-26 |
+| M-supportblog-previous-ime | [Microsoft Japan Windows support blog: the previous version of the IME](https://jpwinsup.github.io/blog/2021/10/03/UserInterfaceAndApps/LanguageSupport_IME/previous_ime/) | 2021-10-03 |
+| M-touch-keyboard | [Get to know the touch keyboard](https://support.microsoft.com/en-us/windows/hardware/input-devices/get-to-know-the-touch-keyboard) | undated |
+| m-atmarkit-arm | @IT: [IME on Windows 11, including ARM](https://atmarkit.itmedia.co.jp/ait/articles/2504/18/news040.html) | 2025-04-18 |
+| m-atmarkit-import | @IT: [importing a dictionary from a text file](https://atmarkit.itmedia.co.jp/ait/articles/1911/15/news013.html) | 2019-11-15 |
+| m-atmarkit-settings | @IT: [settings of the new IME](https://atmarkit.itmedia.co.jp/ait/articles/2202/17/news021.html) | 2022-02-17 |
+| m-atmarkit-shortcuts | @IT: [IME shortcuts and conversions](https://atmarkit.itmedia.co.jp/ait/articles/2608/14/news008.html) | 2026-08-14 |
+| m-fujitsu-faq | Fujitsu support FAQ ([postal codes](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=9507-8134), [prediction](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=6811-3704), [the input mode icon](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4907-4473)) | 2024; the icon page 2022-09-27 |
+| m-hp-faq | HP Japan support FAQ, items 93, 94, 95, 115, 116, 123, 163, 177, 178 (`https://jp.ext.hp.com/v-ivr/common/os-howto/faq/<n>/`) | undated |
+| m-madonomori-reconversion | 窓の杜: [reconversion with Windows key + /](https://forest.watch.impress.co.jp/docs/shseri/usefulkeys/2074743.html): with nothing selected Microsoft IME reconverts the phrase at the cursor, Google Japanese Input does nothing | read 2026-12-10 |
+| m-maywork-blog | maywork.net, a personal blog: [registering words in the Windows 10 IME](https://maywork.net/computer/windows10-ime-add-word/) (the export dialog's "Unicode" box: UTF-16LE when ticked, Shift-JIS when not) | 2023-09-12 |
+| m-mynavi-series | Mynavi TECH+ series on Japanese input, parts 3, 5, 6, 7, 8, 12, 13, 16 (`https://news.mynavi.jp/techplus/article/JPInput-Speedup-<n>/`) | 2025-08 to 2025-11 |
+| m-pcwatch-keys | PC Watch: [Microsoft IME keys](https://pc.watch.impress.co.jp/docs/column/tukaikonashijuku/1009039.html) (the IME before 2020) | 2016-07-09 |
 
 ### Google Japanese Input and Mozc
 
 | Key | Source | Date |
 |---|---|---|
-| G1 | Google Japanese Input Help, `https://support.google.com/ime/japanese/answer/<id>`: 166752 (requirements), 166759 (basics), 166764–166769 (settings), 166771 (FAQ), 173713 (usage statistics), 2796482 (known issues) | undated; old in places |
-| G2 | [Google Japanese Input product page](https://www.google.co.jp/ime/) | undated |
-| G3 | Articles by Mozc's maintainer on a personal blog, not an official Google channel: [2023-05-05](https://zenn.dev/komatsuh/articles/f3be1b8890fce6), [2023-10-10](https://zenn.dev/komatsuh/articles/9b88d84c0590f6), [2025-10-10](https://zenn.dev/komatsuh/articles/komatsuh_mozc_updates_from_2024_10), [2026-10](https://zenn.dev/komatsuh/articles/komatsuh_mozc_updates_from_2025_10) | 2023 to 2026 |
-| G4 | [Mozc issue 477](https://github.com/google/mozc/issues/477) | 2020-12-06 |
+| G-help | Google Japanese Input Help, `https://support.google.com/ime/japanese/answer/<id>`: 166752 (requirements), 166759 (basics), 166764–166769 (settings), 166771 (FAQ), 173713 (usage statistics), 2796482 (known issues) | undated; old in places |
+| G-maintainer-blog | Articles by Mozc's maintainer on a personal blog, not an official Google channel: [2023-05-05](https://zenn.dev/komatsuh/articles/f3be1b8890fce6), [2023-10-10](https://zenn.dev/komatsuh/articles/9b88d84c0590f6), [2025-10-10](https://zenn.dev/komatsuh/articles/komatsuh_mozc_updates_from_2024_10), [2026-10](https://zenn.dev/komatsuh/articles/komatsuh_mozc_updates_from_2025_10) | 2023 to 2026 |
+| G-mozc-issue-477 | [Mozc issue 477](https://github.com/google/mozc/issues/477) | 2020-12-06 |
+| G-product-page | [Google Japanese Input product page](https://www.google.co.jp/ime/) | undated |
 | Z | Mozc source, paths under [`src/`](https://github.com/google/mozc/tree/2b9916deb8204f121a91e6ddad7bf88f0567d706/src) (`docs/` paths are at the top of the repository) at commit `2b9916d` | 2026-12-07 |
-| g2 | Reports on ARM and Apple silicon: [jetstream.blog](https://jetstream.blog/2024/11/13/windows-google-japanese-input-arm-support-provisional/), [applech2.com](https://applech2.com/archives/20260217-google-japanese-support-apple-silicon-mac.html) | 2024-11-13; 2026-02-17 |
+| g-arm-reports | Reports on ARM and Apple silicon: [jetstream.blog](https://jetstream.blog/2024/11/13/windows-google-japanese-input-arm-support-provisional/), [applech2.com](https://applech2.com/archives/20260217-google-japanese-support-apple-silicon-mac.html) | 2024-11-13; 2026-02-17 |
 
 ### macOS
 
@@ -677,84 +966,84 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 
 | Key | Source |
 |---|---|
-| A1 | Settings (`jpim662a12b9`) |
-| A2 | Switching input modes (`jpimf6ffb247`) |
-| A3 | The candidate window (`jpim10262`) |
-| A4 | Keyboard shortcuts (`jpim10263`) |
-| A5 | Entering text, Live Conversion (`jpim10265`) |
-| A6 | Reverse conversion (`jpim10309`) |
-| A7 | User dictionary (`jpim10228`) |
-| A8 | Adding words from a text file (`jpim10226`) |
-| A9 | Parts of speech (`jpim10211`) |
-| A10 | Private Mode (`jpime16330d9`) |
-| A11 | Converting numbers (`jpim10245`) |
-| A12 | Symbols (`jpim10286`) |
-| A13 | Roman strings (`jpim10232`) |
-| A14 | Romaji table (`jpim10277`) |
-| A15 | Changing character type (`jpim10231`) |
-| A16 | Setting up the input sources (`jpim10267`) |
-| A17 | Welcome (`welcome`) |
-| A18 | macOS User Guide: [input sources](https://support.apple.com/guide/mac-help/mchl84525d76/26/mac/26), [emoji and symbols](https://support.apple.com/guide/mac-help/mchlp1560/26/mac/26), [text replacements backup](https://support.apple.com/guide/mac-help/mchl2a7bd795/26/mac/26) |
-| A19 | [macOS feature availability](https://www.apple.com/macos/feature-availability/) |
-| A20 | [Trackpad Handwriting (Chinese input guide)](https://support.apple.com/guide/chinese-input-method/scim27935/mac) |
-| A21 | Apple developer documentation: [text cursor indicators](https://developer.apple.com/documentation/appkit/adopting-the-system-text-cursor-in-custom-text-views), [device management restrictions](https://developer.apple.com/documentation/devicemanagement/restrictions) |
-| a1 | PC Watch: [macOS Japanese input](https://pc.watch.impress.co.jp/docs/column/macinfo/1412151.html), 2022-05-27 |
-| a2 | Mac Fan: [Japanese input on High Sierra](https://macfan.book.mynavi.jp/article/m88495/), 2018-02-16 |
-| a3 | Mynavi: [looking up kanji on a Mac](https://news.mynavi.jp/article/20250205-iphone_mac/), 2025-02-05 |
+| A-candidate-window | The candidate window (`jpim10262`) |
+| A-character-type | Changing character type (`jpim10231`) |
+| A-developer-docs | Apple developer documentation: [text cursor indicators](https://developer.apple.com/documentation/appkit/adopting-the-system-text-cursor-in-custom-text-views), [device management restrictions](https://developer.apple.com/documentation/devicemanagement/restrictions) |
+| A-feature-availability | [macOS feature availability](https://www.apple.com/macos/feature-availability/) |
+| A-input-modes | Switching input modes (`jpimf6ffb247`) |
+| A-input-sources-setup | Setting up the input sources (`jpim10267`) |
+| A-live-conversion | Entering text, Live Conversion (`jpim10265`) |
+| A-mac-user-guide | macOS User Guide: [input sources](https://support.apple.com/guide/mac-help/mchl84525d76/26/mac/26), [emoji and symbols](https://support.apple.com/guide/mac-help/mchlp1560/26/mac/26), [text replacements backup](https://support.apple.com/guide/mac-help/mchl2a7bd795/26/mac/26) |
+| A-numbers | Converting numbers (`jpim10245`) |
+| A-parts-of-speech | Parts of speech (`jpim10211`) |
+| A-private-mode | Private Mode (`jpime16330d9`) |
+| A-reverse-conversion | Reverse conversion (`jpim10309`) |
+| A-romaji-table | Romaji table (`jpim10277`) |
+| A-roman-strings | Roman strings (`jpim10232`) |
+| A-settings | Settings (`jpim662a12b9`) |
+| A-shortcuts | Keyboard shortcuts (`jpim10263`) |
+| A-symbols | Symbols (`jpim10286`) |
+| A-trackpad-handwriting | [Trackpad Handwriting (Chinese input guide)](https://support.apple.com/guide/chinese-input-method/scim27935/mac) |
+| A-user-dictionary | User dictionary (`jpim10228`) |
+| A-welcome | Welcome (`welcome`) |
+| A-words-from-file | Adding words from a text file (`jpim10226`) |
+| a-macfan | Mac Fan: [Japanese input on High Sierra](https://macfan.book.mynavi.jp/article/m88495/), 2018-02-16 |
+| a-mynavi-kanji | Mynavi: [looking up kanji on a Mac](https://news.mynavi.jp/article/20250205-iphone_mac/), 2025-02-05 |
+| a-pcwatch-mac | PC Watch: [macOS Japanese input](https://pc.watch.impress.co.jp/docs/column/macinfo/1412151.html), 2022-05-27 |
 
 ### Platform rules
 
 | Key | Source | Date |
 |---|---|---|
-| P1 | [Input Method Editor (IME) requirements](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements) | 2026-10-02; Windows 8-era content |
-| P2 | [Input Method Editors (IME)](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors) | 2026-10-02; Windows 8-era content |
-| P3 | [Third-party input method editors](https://learn.microsoft.com/en-us/windows/win32/w8cookbook/third-party-input-method-editors) (Windows 8 compatibility cookbook) | 2025-03-13 |
-| P4 | [Predefined category values](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-category-values) | 2025-07-02 |
-| P5 | [UILess mode overview](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview) | 2025-03-11; Vista-era content |
-| P6 | [Text service registration](https://learn.microsoft.com/en-us/windows/win32/tsf/text-service-registration) | 2025-03-11 |
-| P7 | [64-bit platform considerations](https://learn.microsoft.com/en-us/windows/win32/tsf/64-bit-platform-considerations) | 2025-03-11; Vista-era content |
-| P8 | [InstallLayoutOrTip](https://learn.microsoft.com/en-us/windows/win32/tsf/installlayoutortip) | 2022-03-18 |
-| P9 | [Prepare to package a desktop application (MSIX)](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare) | 2025-06-10 |
-| P10 | [Choose a distribution path](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path) | 2026-10-07 |
-| P11 | [Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview); [code signing for it](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control) | 2026-10-06; 2026-09-28 |
-| P12 | [SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation); [distribution feature status](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/distribution-feature-status) | 2026-08-17; 2026-08-24 |
-| P13 | [Artifact Signing quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) | 2026-11-20 |
-| P14 | [Binary signature policy](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_binary_signature_policy); [exploit protection reference](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection-reference) | 2024-02-22; 2026-12-05 |
-| P15 | [Arm64X PE files](https://learn.microsoft.com/en-us/windows/arm/arm64x-pe), [building Arm64X](https://learn.microsoft.com/en-us/windows/arm/arm64x-build), [x86 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation); [Arm64EC](https://learn.microsoft.com/en-us/windows/arm/arm64ec) | 2025-11-07; 2026-03-25 |
-| P16 | [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information); extended security updates for Windows 10, [for organisations](https://learn.microsoft.com/en-us/windows/whats-new/extended-security-updates) and [for consumers](https://www.microsoft.com/en-us/windows/extended-security-updates) | 2026-12-09; 2026-11-12; undated |
-| P17 | Microsoft's [SampleIME, `Register.cpp`](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/IME/cpp/SampleIME/Register.cpp) | undated |
-| P18 | [TF_LANGBARITEMINFO](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/ns-ctfutb-tf_langbariteminfo) | 2024-02-22 |
-| P19 | [ITfFnReconversion](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion) and its [QueryRange](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange); [ITfFunctionProvider](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itffunctionprovider); the TSF team's blog on [candidates from an application](https://learn.microsoft.com/en-us/archive/blogs/tsfaware/generating-candidates-from-an-application) | read 2026-12-10 |
-| P20 | Writing over existing text: [ITfContextComposition::StartComposition](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextcomposition-startcomposition), [ITfRange::SetText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-settext) (`TF_ST_CORRECTION`), [ITfRange::GetFormattedText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-getformattedtext), [ITfRange::InsertEmbedded](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-insertembedded), [embedded objects](https://learn.microsoft.com/en-us/windows/win32/tsf/embedded-objects); rich edit controls: [EM_REPLACESEL](https://learn.microsoft.com/en-us/windows/win32/controls/em-replacesel) (replacement text takes the format of the first character replaced), [EM_GETEDITSTYLE](https://learn.microsoft.com/en-us/windows/win32/controls/em-geteditstyle) (`SES_USECTF`, `SES_CTFALLOWEMBED`); Microsoft's SampleIME, [`Composition.cpp`](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/IME/cpp/SampleIME/Composition.cpp) | read 2026-12-10 |
-| Q1 | [InputMethodKit](https://developer.apple.com/documentation/inputmethodkit), [IMKServer](https://developer.apple.com/documentation/inputmethodkit/imkserver) | undated; Mac OS X 10.5 onwards |
-| Q2 | Apple's `TextInputSources.h` (HIToolbox, copyright 2006–2008), read in a third-party mirror of the macOS 11.3 SDK | 2008 |
-| Q3 | [Technical Note TN2128](https://developer.apple.com/library/archive/technotes/tn2005/tn2128.html) | 2005-06-24, archived |
-| Q4 | [Notarizing macOS software before distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) | undated |
-| Q5 | [Apple developer news: runtime protection in macOS Sequoia](https://developer.apple.com/news/?id=saqachfa) | 2024-08-06 |
-| Q6 | [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow); [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) | undated |
-| Q7 | [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), 2.4.5 and 4.4.1 | 2026-10-16 |
-| Q8 | [Apple Developer Forums, thread 134115](https://developer.apple.com/forums/thread/134115) | 2020-06; reply 2026-04 |
-| Q9 | [App Sandbox temporary exception entitlements](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/AppSandboxTemporaryExceptionEntitlements.html) | 2017-03-27, archived |
-| Q10 | Entitlements and readme of two open-source input methods ([azooKey-Desktop](https://github.com/azooKey/azooKey-Desktop), [Squirrel](https://github.com/rime/squirrel)), as observed practice | read 2026-12-10 |
-| Q11 | [macOS 26.4 release notes](https://developer.apple.com/documentation/macos-release-notes/macos-26_4-release-notes); [Xcode support](https://developer.apple.com/support/xcode/); [universal binaries](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary) | undated |
+| P-64-bit | [64-bit platform considerations](https://learn.microsoft.com/en-us/windows/win32/tsf/64-bit-platform-considerations) | 2025-03-11; Vista-era content |
+| P-arm64x | [Arm64X PE files](https://learn.microsoft.com/en-us/windows/arm/arm64x-pe), [building Arm64X](https://learn.microsoft.com/en-us/windows/arm/arm64x-build), [x86 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation); [Arm64EC](https://learn.microsoft.com/en-us/windows/arm/arm64ec) | 2025-11-07; 2026-03-25 |
+| P-artifact-signing | [Artifact Signing quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) | 2026-11-20 |
+| P-category-values | [Predefined category values](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-category-values) | 2025-07-02 |
+| P-distribution-path | [Choose a distribution path](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path) | 2026-10-07 |
+| P-ime-requirements | [Input Method Editor (IME) requirements](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements) | 2026-10-02; Windows 8-era content |
+| P-imes | [Input Method Editors (IME)](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors) | 2026-10-02; Windows 8-era content |
+| P-installlayoutortip | [InstallLayoutOrTip](https://learn.microsoft.com/en-us/windows/win32/tsf/installlayoutortip) | 2022-03-18 |
+| P-itffnreconversion | [ITfFnReconversion](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion) and its [QueryRange](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange); [ITfFunctionProvider](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itffunctionprovider); the TSF team's blog on [candidates from an application](https://learn.microsoft.com/en-us/archive/blogs/tsfaware/generating-candidates-from-an-application) | read 2026-12-10 |
+| P-langbariteminfo | [TF_LANGBARITEMINFO](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/ns-ctfutb-tf_langbariteminfo) | 2024-02-22 |
+| P-msix | [Prepare to package a desktop application (MSIX)](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare) | 2025-06-10 |
+| P-sampleime | Microsoft's [SampleIME, `Register.cpp`](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/IME/cpp/SampleIME/Register.cpp) | undated |
+| P-signature-policy | [Binary signature policy](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_binary_signature_policy); [exploit protection reference](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection-reference) | 2024-02-22; 2026-12-05 |
+| P-smart-app-control | [Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview); [code signing for it](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control) | 2026-10-06; 2026-09-28 |
+| P-smartscreen | [SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation); [distribution feature status](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/distribution-feature-status) | 2026-08-17; 2026-08-24 |
+| P-third-party-imes | [Third-party input method editors](https://learn.microsoft.com/en-us/windows/win32/w8cookbook/third-party-input-method-editors) (Windows 8 compatibility cookbook) | 2025-03-13 |
+| P-tip-registration | [Text service registration](https://learn.microsoft.com/en-us/windows/win32/tsf/text-service-registration) | 2025-03-11 |
+| P-uiless | [UILess mode overview](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview) | 2025-03-11; Vista-era content |
+| P-windows-releases | [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information); extended security updates for Windows 10, [for organisations](https://learn.microsoft.com/en-us/windows/whats-new/extended-security-updates) and [for consumers](https://www.microsoft.com/en-us/windows/extended-security-updates) | 2026-12-09; 2026-11-12; undated |
+| P-writing-over-text | Writing over existing text: [ITfContextComposition::StartComposition](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextcomposition-startcomposition), [ITfRange::SetText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-settext) (`TF_ST_CORRECTION`), [ITfRange::GetFormattedText](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-getformattedtext), [ITfRange::InsertEmbedded](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfrange-insertembedded), [embedded objects](https://learn.microsoft.com/en-us/windows/win32/tsf/embedded-objects); rich edit controls: [EM_REPLACESEL](https://learn.microsoft.com/en-us/windows/win32/controls/em-replacesel) (replacement text takes the format of the first character replaced), [EM_GETEDITSTYLE](https://learn.microsoft.com/en-us/windows/win32/controls/em-geteditstyle) (`SES_USECTF`, `SES_CTFALLOWEMBED`); Microsoft's SampleIME, [`Composition.cpp`](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/IME/cpp/SampleIME/Composition.cpp) | read 2026-12-10 |
+| Q-app-review | [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), 2.4.5 and 4.4.1 | 2026-10-16 |
+| Q-forum-134115 | [Apple Developer Forums, thread 134115](https://developer.apple.com/forums/thread/134115) | 2020-06; reply 2026-04 |
+| Q-inputmethodkit | [InputMethodKit](https://developer.apple.com/documentation/inputmethodkit), [IMKServer](https://developer.apple.com/documentation/inputmethodkit/imkserver) | undated; Mac OS X 10.5 onwards |
+| Q-macos-26-4 | [macOS 26.4 release notes](https://developer.apple.com/documentation/macos-release-notes/macos-26_4-release-notes); [Xcode support](https://developer.apple.com/support/xcode/); [universal binaries](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary) | undated |
+| Q-notarization-workflow | [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow); [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) | undated |
+| Q-notarizing | [Notarizing macOS software before distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) | undated |
+| Q-open-source-imes | Entitlements and readme of two open-source input methods ([azooKey-Desktop](https://github.com/azooKey/azooKey-Desktop), [Squirrel](https://github.com/rime/squirrel)), as observed practice | read 2026-12-10 |
+| Q-sandbox-exceptions | [App Sandbox temporary exception entitlements](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/AppSandboxTemporaryExceptionEntitlements.html) | 2017-03-27, archived |
+| Q-sequoia-protection | [Apple developer news: runtime protection in macOS Sequoia](https://developer.apple.com/news/?id=saqachfa) | 2024-08-06 |
+| Q-textinputsources | Apple's `TextInputSources.h` (HIToolbox, copyright 2006–2008), read in a third-party mirror of the macOS 11.3 SDK | 2008 |
+| Q-tn2128 | [Technical Note TN2128](https://developer.apple.com/library/archive/technotes/tn2005/tn2128.html) | 2005-06-24, archived |
 
 ### This repository
 
 | Key | Source |
 |---|---|
-| R1 | [README](../README.md) |
-| R2 | [windows-frontend.md](windows-frontend.md) |
-| R3 | [windows-testing.md](windows-testing.md) |
-| R4 | [user-data.md](user-data.md) |
-| R5 | [ipc-protocol.md](ipc-protocol.md) |
-| R6 | [ipc-security.md](ipc-security.md) |
-| R7 | [learning.md](learning.md) |
-| R8 | Source files under `crates/` and `packaging/`, named in the cell |
-| R9 | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
-| R10 | [special-conversions.md](special-conversions.md) |
-| R10 | [live-conversion.md](live-conversion.md) |
-| R11 | [reconversion.md](reconversion.md) |
-| R12 | [suggestions.md](suggestions.md) |
+| R-convert-runs | Conversions run with `tsubame convert --romaji` and the Mozc open-source dictionary on 2026-12-10, by the AI model that wrote this document |
+| R-ipc-protocol | [ipc-protocol.md](ipc-protocol.md) |
+| R-ipc-security | [ipc-security.md](ipc-security.md) |
+| R-learning | [learning.md](learning.md) |
+| R-live-conversion | [live-conversion.md](live-conversion.md) |
+| R-readme | [README](../README.md) |
+| R-reconversion | [reconversion.md](reconversion.md) |
+| R-source | Source files under `crates/` and `packaging/`, named in the cell |
+| R-special-conversions | [special-conversions.md](special-conversions.md) |
+| R-suggestions | [suggestions.md](suggestions.md) |
+| R-user-data | [user-data.md](user-data.md) |
+| R-windows-frontend | [windows-frontend.md](windows-frontend.md) |
+| R-windows-testing | [windows-testing.md](windows-testing.md) |
 
 ## Keeping this document true
 
@@ -763,3 +1052,18 @@ request. When somebody uses one of these input methods and finds a row
 wrong, fix the row and replace the source with what they saw, saying who
 looked and on which version. A ❓ that turns into a fact is as valuable as a
 new feature.
+
+So that pull requests made at the same time do not edit the same lines:
+
+* A row's *tsubame today* cell holds its mark; once its explanation is
+  longer than a short phrase, the explanation goes into a note under the
+  table (`<a id="row-...">`), in the order of the rows. A change of status
+  edits the cell, a change of wording the note.
+* A new source gets a key of its own made of its letter and a name
+  (`M-mode-per-thread`), never the next number, and goes into its table in
+  key order.
+* *The short version* changes only when a row's mark changes, not for
+  wording.
+* *What to build next* is ranked: a new item goes where it ranks, written
+  `1.` with an anchor of its own (`next-...`), with a blank line around it.
+  Items refer to each other by link, never by number.

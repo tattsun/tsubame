@@ -301,6 +301,10 @@ while kana are being typed (dotted underline), "converting" after Space
 Please try, and note what happens in each. The first group is new in this
 milestone; nobody has seen any of it on a real machine.
 
+<!-- Every item is written "1." and Markdown numbers them: add a new item at
+the end of its group, and refer to items by their bold title, never by
+number (CONTRIBUTING.md, "Shared files"). -->
+
 **The mode**
 
 1. **The indicator.** Is there an あ / A next to the clock when tsubame is
