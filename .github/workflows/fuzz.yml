@@ -48,7 +48,10 @@ env:
   CARGO_TERM_COLOR: always
   # The sanitizers need a nightly compiler. Pinned, like the stable one.
   FUZZ_TOOLCHAIN: nightly-2026-12-01
+  # cargo-fuzz is built from its crates.io source, checked against this
+  # SHA-256 first (the one the crates.io index records for the version).
   CARGO_FUZZ_VERSION: "0.13.2"
+  CARGO_FUZZ_SHA256: 5acfd01930e49823e58c30dd8012d3338a620377d7c7d4cc140ca4b2169400e2
 
 jobs:
   # The targets are the files in fuzz/fuzz_targets: adding a target means
@@ -107,7 +110,15 @@ jobs:
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --no-self-update
       - name: Install cargo-fuzz
         if: env.SELECTED == 'true'
-        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+        run: |
+          set -euo pipefail
+          crate="$RUNNER_TEMP/cargo-fuzz-$CARGO_FUZZ_VERSION.crate"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 -o "$crate" \
+            "https://static.crates.io/crates/cargo-fuzz/cargo-fuzz-$CARGO_FUZZ_VERSION.crate"
+          echo "$CARGO_FUZZ_SHA256  $crate" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-fuzz-src"
+          tar -xzf "$crate" -C "$RUNNER_TEMP/cargo-fuzz-src"
+          cargo install --locked --path "$RUNNER_TEMP/cargo-fuzz-src/cargo-fuzz-$CARGO_FUZZ_VERSION"
       - name: Check that fuzz/Cargo.lock is current
         if: env.SELECTED == 'true'
         # cargo-fuzz has no --locked; a lockfile that is current is not
