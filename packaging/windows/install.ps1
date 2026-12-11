@@ -15,7 +15,9 @@
 #   4. registers the text service, 64-bit and 32-bit, with regsvr32,
 #   5. makes the engine host start when a user signs in,
 #   6. tells Windows Firewall to keep the inference program (the process
-#      that runs the optional language model) off the network.
+#      that runs the optional language model) off the network,
+#   7. puts the settings, the dictionary tool and word registration in the
+#      Start menu (folder "tsubame", for all users).
 #
 # It downloads nothing. The language model is optional and is fetched by a
 # separate script that you run yourself: fetch-model.ps1.
@@ -47,6 +49,18 @@ $ProfileGuid = '{3517F251-76BE-44A2-81E0-D582196CAE09}'
 $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'tsubame-host'
 $FirewallRules = @('tsubame-infer-out', 'tsubame-infer-in')
+# The Start menu folder of all users. Its shortcuts have Japanese names,
+# spelled with character codes because this file is ASCII-only.
+$StartMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\tsubame'
+function Get-Text([int[]]$Codes) { return -join ($Codes | ForEach-Object { [char]$_ }) }
+$Shortcuts = @(
+    # "tsubame no settei" (the settings)
+    @{ Name = 'tsubame ' + (Get-Text @(0x306E, 0x8A2D, 0x5B9A)); Arguments = '' },
+    # "tsubame jisho tsuuru" (the dictionary tool)
+    @{ Name = 'tsubame ' + (Get-Text @(0x8F9E, 0x66F8, 0x30C4, 0x30FC, 0x30EB)); Arguments = 'dictionary' },
+    # "tsubame tango no touroku" (word registration)
+    @{ Name = 'tsubame ' + (Get-Text @(0x5358, 0x8A9E, 0x306E, 0x767B, 0x9332)); Arguments = 'word' }
+)
 
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
@@ -147,6 +161,7 @@ function Get-Installed {
     if (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue) {
         $found += "registry value $RunName in $RunKey"
     }
+    if (Test-Path -LiteralPath $StartMenu) { $found += "Start menu folder $StartMenu" }
     try {
         foreach ($rule in @(Get-NetFirewallRule -Name $FirewallRules -ErrorAction SilentlyContinue)) {
             $found += "Windows Firewall rule $($rule.Name)"
@@ -273,7 +288,7 @@ try {
     # Everything else in the package (the inference program, scripts,
     # notices, tools) is optional. A model that was fetched earlier stays
     # where it is.
-    foreach ($extra in @('tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
+    foreach ($extra in @('tsubame-settings.exe', 'tsubame-infer.exe', 'models.lock', 'fetch-model.ps1',
             'install.ps1', 'uninstall.ps1', 'diagnose.ps1', 'check-load.ps1', 'README.txt', 'BUILD-INFO.txt')) {
         if (Test-Path -LiteralPath (Join-Path $Source $extra)) { Install-File $extra }
     }
@@ -299,6 +314,36 @@ try {
         $command = '"' + $hostExe + '" serve --dict "' + $dict + '" --quiet'
         Set-ItemProperty -Path $RunKey -Name $RunName -Value $command
         Write-Host 'The engine host will start when a user signs in'
+    }
+
+    # The settings program, for all users. It is also opened from the input
+    # indicator's menu, and with Ctrl+F7 for word registration, so a failure
+    # here is said and is not a reason to take the installation back.
+    $settingsExe = Join-Path $Dest 'tsubame-settings.exe'
+    if (Test-Path -LiteralPath $settingsExe) {
+        try {
+            if (Test-Path -LiteralPath $StartMenu) { Remove-Item -LiteralPath $StartMenu -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
+            $shell = New-Object -ComObject WScript.Shell
+            $number = 0
+            foreach ($shortcut in $Shortcuts) {
+                # WScript.Shell saves through the ANSI code page, so a
+                # Japanese name fails on a Windows whose code page is not
+                # Japanese: the shortcut is saved under a plain name and
+                # then renamed, which PowerShell does in Unicode.
+                $number += 1
+                $plain = Join-Path $StartMenu "new-$number.lnk"
+                $link = $shell.CreateShortcut($plain)
+                $link.TargetPath = $settingsExe
+                $link.Arguments = $shortcut.Arguments
+                $link.WorkingDirectory = $Dest
+                $link.Save()
+                Rename-Item -LiteralPath $plain -NewName ($shortcut.Name + '.lnk')
+            }
+            Write-Host 'The settings, the dictionary tool and word registration are in the Start menu (tsubame)'
+        } catch {
+            Write-Host "note: could not add tsubame to the Start menu: $($_.Exception.Message)"
+        }
     }
 
     # The inference program only computes. On Windows the restrictions it is

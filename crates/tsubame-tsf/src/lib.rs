@@ -75,6 +75,8 @@ pub mod service;
 #[cfg(windows)]
 pub mod ticker;
 #[cfg(windows)]
+pub mod tools;
+#[cfg(windows)]
 pub mod trace;
 #[cfg(windows)]
 pub mod window;
