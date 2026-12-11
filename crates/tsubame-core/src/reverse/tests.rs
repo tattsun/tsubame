@@ -417,6 +417,26 @@ fn a_reconversion_in_secure_input_teaches_nothing() {
 }
 
 #[test]
+fn a_reconversion_in_a_session_that_may_not_teach_teaches_nothing() {
+    let dict = mini_dict();
+    let user = learner(&dict);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_teaching(false);
+    session.reconvert("京は良い天気です").unwrap();
+    // The change that teaches in an ordinary session (above).
+    let report = session.commit_reconversion("京は良い転機です", "京は良い天気です");
+    assert!(report.recognized);
+    assert_eq!(report.learned, 0);
+    assert!(learned(&user).is_empty());
+    // It keeps its place in the text, and has nothing to take back.
+    assert!(session.left_context().ends_with("京は良い転機です"));
+    assert!(session.undo_commit());
+    assert!(learned(&user).is_empty());
+    session.set_reading("てんき");
+    assert_eq!(session.best().unwrap().text, "天気");
+}
+
+#[test]
 fn undoing_a_reconversion_takes_back_exactly_its_lessons() {
     let dict = mini_dict();
     let user = learner(&dict);

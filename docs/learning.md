@@ -101,6 +101,23 @@ context (a password field) nothing is learned and the commit leaves no
 trace, and so it is everywhere while the user has private mode on; see
 [user-data.md](user-data.md).
 
+**Sandboxed applications teach nothing.** On Windows, a commit from a
+sandboxed application (a Store application, the Start menu's search box,
+Settings, a low-integrity process; they reach the host through an endpoint
+of their own) changes nothing that is kept: no lesson, no learned word, and
+no renewal of the lessons about its reading. That includes the commit of a
+reconversion, however much of it the user changed, and a number form or
+symbol chosen there. What was learned elsewhere
+applies to their conversions as to any. The committed text is still the
+context of that connection's next conversion. A commit there can be taken
+back (`UNDO_COMMIT`), and there is nothing to take back. Why: a sandboxed
+application may be hostile, and lessons from it would steer the user's
+conversions in every application and could crowd real lessons out. The
+price is that corrections made there are not remembered, which Microsoft's
+input method and Google Japanese Input do remember. The reasoning is in
+[ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection);
+in the code it is `Session::set_teaching(false)`.
+
 **Cost.** Lessons live in a small trie of readings next to the system
 dictionary's; building the lattice walks both. A commit that agrees with
 the converter costs one extra search for the committed text; one that

@@ -66,7 +66,12 @@ code checks its socket directory ([ipc-security.md](ipc-security.md)):
   elevated process of the user creates) and is given a *protected*
   access-control list with one entry: full control for the user, inherited
   by the files in it. Protected means nothing is inherited from the folder
-  above, so a permissive parent does not open it.
+  above, so a permissive parent does not open it. It also gets a medium
+  integrity label that forbids reading and writing from below, inherited
+  by the files: a low-integrity process (a browser's sandbox, say) runs as
+  the user, and without the label could read the files although the host
+  refuses to tell it anything. A directory made by an earlier version is
+  labelled the next time the host opens it.
 
 If a check fails the host says so in its log (a fixed phrase naming the
 reason) and runs **without** user data rather than with data somebody
@@ -162,6 +167,16 @@ weakness too: the host can be restarted behind the user's back (it is
 restarted when it fails), and then private mode is off without the user
 having said so. The settings window shows the state the host reports
 whenever it is opened.
+
+## Sandboxed applications
+
+On Windows, applications in a sandbox (Store applications, the Start
+menu's search box, Settings, low-integrity processes) reach the user's host
+through an endpoint of their own. They get conversions with the user
+dictionary and what was learned, and nothing else: they cannot list,
+add or remove words, read how much was learned, switch learning off or
+clear it, and their commits teach nothing ([learning.md](learning.md)).
+Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
 
 ## Never logged
 
@@ -406,7 +421,9 @@ What does not carry over:
   Linux and macOS in CI (macOS in the nightly run, not on pull requests).
   The Windows access-control list is tested in CI on
   Windows (the directory's list is read back and must hold exactly one
-  entry, the user's).
+  entry, the user's), and so is the integrity label (read back on the
+  directory and its files, and a low-integrity process is refused when it
+  tries to read a file).
 * The Windows and macOS code was written without access to either system:
   what is known about it is what those CI jobs show.
 * The checks are made on paths. Between a check and the use that follows

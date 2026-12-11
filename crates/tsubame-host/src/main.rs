@@ -81,6 +81,10 @@ serve: listen for frontends of the current user and convert for them
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
                                 dictionary alone, read and write no other file
+        --sandboxed-endpoint    Also serve sandboxed applications, through a
+                                second endpoint where a client may only type
+                                [default: on Windows]
+        --no-sandboxed-endpoint Serve no sandboxed applications
         --now <WHEN>            Tests and measurements: the date and time for
                                 きょう, いま and the like, YYYY-MM-DD or
                                 YYYY-MM-DDTHH:MM[:SS] [default: the system's
@@ -123,6 +127,7 @@ struct Args {
     neural_ignore_taught: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
+    sandboxed_endpoint: Option<bool>,
     now: Option<String>,
     quiet: bool,
     help: bool,
@@ -175,6 +180,8 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--neural-ignore-taught" => args.neural_ignore_taught = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
+            "--sandboxed-endpoint" => args.sandboxed_endpoint = Some(true),
+            "--no-sandboxed-endpoint" => args.sandboxed_endpoint = Some(false),
             "--now" => args.now = Some(value(name)?),
             "-q" | "--quiet" => args.quiet = true,
             "-h" | "--help" | "help" => args.help = true,
@@ -282,6 +289,9 @@ fn serve(args: &Args, endpoint: Endpoint) -> ExitCode {
     }
     options.neural = neural_options(args);
     options.user_data.dir = user_data_dir(args);
+    // Sandboxed applications exist on Windows; elsewhere the endpoint is
+    // for tests. An elevated host does not open it (it says so in its log).
+    options.sandboxed_endpoint = args.sandboxed_endpoint.unwrap_or(cfg!(windows));
     if !args.quiet {
         // A log nobody reads any more (a closed pipe) must not stop the
         // host: the write may fail, and `eprintln!` would panic.

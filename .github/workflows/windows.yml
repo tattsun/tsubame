@@ -316,6 +316,32 @@ jobs:
             if ($LASTEXITCODE) { Write-Host "class not registered in the $view-bit view"; exit 1 }
             reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID" /reg:$view | Out-Null
             if ($LASTEXITCODE) { Write-Host "profile not registered in the $view-bit view"; exit 1 }
+            # System tray support (claimed before) and immersive support,
+            # without which Windows does not offer tsubame in sandboxed
+            # applications.
+            foreach ($category in '{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}', '{13A016DF-560B-46CD-947A-4C3AF1E0E35D}') {
+              reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID\Category\Category\$category" /reg:$view | Out-Null
+              if ($LASTEXITCODE) { Write-Host "category $category not registered in the $view-bit view"; exit 1 }
+            }
+          }
+      - name: Sandboxed applications may read the text service, and nothing more of it than before
+        shell: powershell
+        run: |
+          $dir = "$env:ProgramFiles\tsubame"
+          foreach ($file in 'x64\tsubame_tsf.dll', 'x86\tsubame_tsf.dll', 'tsubame-host.exe') {
+            Write-Host "${file}:"
+            icacls "$dir\$file"
+          }
+          $sid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-15-2-1'
+          foreach ($file in 'x64\tsubame_tsf.dll', 'x86\tsubame_tsf.dll') {
+            $acl = [System.IO.File]::GetAccessControl("$dir\$file", [System.Security.AccessControl.AccessControlSections]::Access)
+            $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+              Where-Object { $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' })
+            $granted = 0
+            foreach ($rule in $rules) { $granted = $granted -bor [int]$rule.FileSystemRights }
+            # Read and execute (0x1200a9) and nothing that writes.
+            if (($granted -band 0x1200a9) -ne 0x1200a9) { Write-Host "$file is not readable by AppContainers"; exit 1 }
+            if ($granted -band 0x000d0156) { Write-Host ("$file grants AppContainers more than reading: {0:x}" -f $granted); exit 1 }
           }
 
       # The welcome (the offer to import another input method's dictionary)
@@ -347,6 +373,33 @@ jobs:
           & "$dir\tools\tsubame-tsf-probe.exe" run --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\medium.bmp" |
             Tee-Object -FilePath evidence\probe-medium.txt
           if ($LASTEXITCODE) { exit 1 }
+
+      # Sandboxed applications: the probe, as an ordinary program, teaches
+      # the user's host a word and a conversion, then starts itself in an
+      # AppContainer (as Store applications, the Start menu's search and
+      # Settings run) and at low integrity (as some browsers' sandboxes
+      # run). In there it must convert with what was taught, teach nothing,
+      # be refused everything else, and type through the text service.
+      - name: Type through it (sandboxed program, AppContainer)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          & "$dir\tools\tsubame-tsf-probe.exe" sandboxed --as appcontainer --integrity medium --host "$dir\tsubame-host.exe" |
+            Tee-Object -FilePath evidence\probe-appcontainer.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Type through it (sandboxed program, low integrity level)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          & "$dir\tools\tsubame-tsf-probe.exe" sandboxed --as low --integrity medium --host "$dir\tsubame-host.exe" |
+            Tee-Object -FilePath evidence\probe-low.txt
+          if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (64-bit program, elevated)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -375,7 +428,7 @@ jobs:
             echo 'Measured inside the DLL while the probe typed. `key_down` is a consumed key from start to finish:'
             echo 'the request to the engine host and, when the application grants the edit at once, updating the'
             echo 'document and the candidate window. Percentiles are upper bounds of histogram buckets.'
-            for arch in medium x64 x86; do
+            for arch in medium appcontainer low x64 x86; do
               if [ -f "evidence/probe-$arch.txt" ]; then
                 echo
                 echo "$arch run:"
@@ -403,7 +456,9 @@ jobs:
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
               'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
               'tsubame-infer.exe: the DLLs it needs are here',
-              'no model installed', 'firewall rules that block the inference program: 2 of 2') {
+              'no model installed', 'firewall rules that block the inference program: 2 of 2',
+              'readable by sandboxed applications: yes', '64-bit usable in sandboxed applications (immersive support): declared',
+              '32-bit usable in sandboxed applications (immersive support): declared') {
             if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
               Write-Host "diagnose.ps1 did not print: $expected"
               exit 1

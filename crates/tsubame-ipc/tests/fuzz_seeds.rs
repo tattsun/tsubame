@@ -52,4 +52,18 @@ fn every_seed_is_a_valid_input() {
         assert_eq!(frames, requests.len() + replies.len(), "{}", path.display());
         assert!(!framer.has_partial_frame(), "{}", path.display());
     }
+
+    // A `sandboxed_session` seed is a stream of request frames.
+    for (path, stream) in seeds("sandboxed_session") {
+        let mut framer = FrameBuffer::new();
+        framer.extend(&stream);
+        let mut frames = 0;
+        while let Some(body) = framer.next_frame().unwrap() {
+            decode_request(body)
+                .unwrap_or_else(|e| panic!("{}: frame {frames}: {e:?}", path.display()));
+            frames += 1;
+        }
+        assert!(frames > 0, "{}", path.display());
+        assert!(!framer.has_partial_frame(), "{}", path.display());
+    }
 }

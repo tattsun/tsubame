@@ -395,9 +395,45 @@ milestone; nobody has seen any of it on a real machine.
     blurry there; is it in the right place)?
 32. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
-33. **The Start menu's search box and a Store app**: these are sandboxed, and
-    tsubame is not offered there yet (it will be). What does Windows do
-    instead: fall back to its own Japanese input, or something worse?
+33. **Sandboxed applications.** These run in a sandbox, and tsubame reaches
+    its host from there through a way in of its own, where it may only type
+    ([why and how](ipc-security.md#sandboxed-processes)). CI has typed in a
+    sandbox of its own making, never in these. In each, check that tsubame
+    is offered at all (the indicator shows あ / A, Win+Space lists it), type
+    `nihongo` Space Enter (→ 日本語), convert a word you added to your user
+    dictionary, and look at **where the candidate window appears** (Space
+    twice), whether it is above the application, and whether the mode icon
+    next to the clock follows Alt+\` there. If tsubame is not offered or
+    nothing converts, run `diagnose.ps1` from an ordinary PowerShell and
+    look for `immersive support: declared`, `readable by sandboxed
+    applications: yes` and `pipe: present (for sandboxed programs)`.
+    * **The Start menu's search box** (press the Windows key and type). Windows
+      draws its own candidate list there for input methods that support
+      that; tsubame does not, so its own window should appear, or nothing.
+      Say which.
+    * **Settings** (Win+I): its search field.
+    * **A Store application**: Calculator's or Photos' search, the Microsoft
+      Store's search box, or Sticky Notes.
+    * **Browsers**: tsubame should simply work in Edge, Chrome and Firefox
+      (they take text input outside their sandbox). If you know a program
+      that runs at low integrity (Process Explorer's *Integrity* column
+      says *Low*) and has a text field, try that too.
+    * **Corrections are not learned there, by design**: pick the second
+      candidate in the search box, then convert the same word in Notepad.
+      Notepad should *not* have learned it. A word you taught in Notepad
+      should come first in the search box.
+    * **Reconversion there**: in the search box, select a word you typed and
+      press 変換 (or Windows key + /). The candidates should open as in
+      Notepad; pick another one and Enter. Notepad should not have learned
+      that either.
+    * **Your key table there**: choose another preset (`keys preset atok`,
+      see [Other key tables](#other-key-tables)), click into the search box,
+      type `nihongo` and press Ctrl+Space: with ATOK's keys it converts, as
+      in Notepad (with Microsoft IME's it does nothing). Then `keys reset`.
+    * **Without a host running**: end `tsubame-host.exe` in Task Manager and
+      type in the search box. Keys should go through as plain letters, with
+      no delay, and no host should start; type in Notepad (which starts
+      one), and the search box converts again within a few seconds.
 
 **When things go wrong**
 
@@ -582,6 +618,16 @@ contain any: they are states, counts and timings.
   words it adds to your user dictionary. If you interrupt it, check with
   `tsubame.exe learning status` (and `learning on`) and `tsubame.exe
   userdict list`.
+* `C:\Program Files\tsubame\tools\tsubame-tsf-probe.exe sandboxed --as
+  appcontainer` (or `--as low`), from an ordinary PowerShell, repeats CI's
+  test of sandboxed applications: it starts itself in an AppContainer (or at
+  low integrity), checks there what a sandboxed application may and may not
+  ask the host, and types into a small window (do not touch the keyboard or
+  the mouse meanwhile). It needs a running host. It adds one made-up word
+  to your user dictionary and teaches one conversion of かんじ, with
+  learning switched on for the moment, and takes all three back at the
+  end; if you interrupt it, check as above. From an elevated PowerShell add
+  `--integrity medium`.
 
 When reporting a problem, the most useful things are: the application and its
 version, what you pressed, what you expected, what happened, and the output of

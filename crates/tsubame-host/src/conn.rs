@@ -20,10 +20,13 @@
 //! * the reading of a composition, and everything derived from it, is
 //!   bounded, so the memory held per connection is bounded;
 //! * a panic while handling a request ends that connection only.
+//!
+//! A connection from the sandboxed endpoint is untrusted and has further
+//! rules: see [`crate::sandbox`].
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session};
@@ -45,6 +48,7 @@ use tsubame_ipc::transport::Connection;
 use crate::event::{CloseReason, Event};
 use crate::late::JobSpec;
 use crate::neural::NeuralRequest;
+use crate::sandbox::{self, Application, Budget};
 use crate::settings::Refused;
 use crate::userdata::Store;
 use crate::{Engine, Shared, lock};
@@ -169,12 +173,25 @@ pub(crate) struct Conn {
     /// Copy of `State::generation` readable without the lock.
     generation: AtomicU64,
     closed: AtomicBool,
+    /// Whether the connection came through the sandboxed endpoint: an
+    /// untrusted client (see [`crate::sandbox`]). Fixed for its lifetime.
+    pub sandboxed: bool,
+    /// The application a sandboxed connection counts against, once the
+    /// client has been identified.
+    application: OnceLock<Application>,
 }
 
 impl Conn {
-    pub(crate) fn new(id: u64, connection: Connection, table: Arc<RomajiTable>) -> Self {
+    pub(crate) fn new(
+        id: u64,
+        connection: Connection,
+        table: Arc<RomajiTable>,
+        sandboxed: bool,
+    ) -> Self {
         Conn {
             id,
+            sandboxed,
+            application: OnceLock::new(),
             connection,
             writer: Mutex::new(()),
             state: Mutex::new(State {
@@ -199,6 +216,25 @@ impl Conn {
 
     pub(crate) fn peer_pid(&self) -> Option<u32> {
         self.connection.peer().pid
+    }
+
+    /// The application this sandboxed connection counts against, if known.
+    pub(crate) fn application(&self) -> Option<Application> {
+        self.application.get().copied()
+    }
+
+    /// Records the application; see [`Shared::admit_sandboxed`].
+    pub(crate) fn set_application(&self, application: Application) {
+        let _ = self.application.set(application);
+    }
+
+    /// Longest reading this connection may have, in bytes.
+    fn max_reading_bytes(&self) -> usize {
+        if self.sandboxed {
+            sandbox::MAX_READING_BYTES
+        } else {
+            MAX_READING_BYTES
+        }
     }
 
     /// Ends the connection and wakes its thread.
@@ -516,7 +552,7 @@ impl State {
 
     /// The core, created on first use; an error code if the engine cannot
     /// convert (yet).
-    fn core(&mut self, shared: &Shared) -> Result<&mut Core, ErrorCode> {
+    fn core(&mut self, shared: &Shared, conn: &Conn) -> Result<&mut Core, ErrorCode> {
         if self.core.is_none() {
             let mut session = match &*lock(&shared.engine) {
                 Engine::Ready {
@@ -527,6 +563,9 @@ impl State {
                 Engine::Failed => return Err(ErrorCode::EngineUnavailable),
             };
             session.set_private(self.keeps_nothing(shared));
+            // A sandboxed client converts with what the user taught but
+            // teaches nothing (see `crate::sandbox`).
+            session.set_teaching(!conn.sandboxed);
             session.set_left_context(&self.left_context);
             self.core = Some(Core {
                 composer: Composer::with_table(Arc::clone(&self.table)),
@@ -573,15 +612,17 @@ impl State {
             verified.told.get_or_insert_with(Instant::now);
         }
 
-        let late =
-            (self.late.candidates > 0 && shared.late.is_some() && !reading.is_empty()).then(|| {
-                LateRequest {
-                    revision,
-                    reading: reading.clone(),
-                    left_context: self.left_context.clone(),
-                    draft: draft.clone(),
-                    want: self.late,
-                }
+        // Nothing of a sandboxed connection goes to another lane.
+        let late = (self.late.candidates > 0
+            && shared.late.is_some()
+            && !reading.is_empty()
+            && !conn.sandboxed)
+            .then(|| LateRequest {
+                revision,
+                reading: reading.clone(),
+                left_context: self.left_context.clone(),
+                draft: draft.clone(),
+                want: self.late,
             });
         let mut composition = Composition {
             revision,
@@ -627,6 +668,9 @@ impl State {
             }
             (_, Some(version)) => version,
         };
+        if conn.sandboxed && !sandbox::may(&request) {
+            return Outcome::error(ErrorCode::NotPermitted);
+        }
         if request.min_version() > version {
             // Not part of the version this connection agreed on.
             return Outcome::error(ErrorCode::Unsupported);
@@ -645,17 +689,27 @@ impl State {
                     Engine::Ready { dictionary, .. } => dictionary.num_entries(),
                     _ => 0,
                 };
+                // A sandboxed client is not told how many others use the
+                // host (which says when the user types elsewhere), and has
+                // no late updates to be told about.
+                let connections = if conn.sandboxed {
+                    0
+                } else {
+                    shared.connection_count().min(usize::from(u16::MAX)) as u16
+                };
+                let late_updates_available = !conn.sandboxed
+                    && (shared.late.is_some()
+                        || shared
+                            .neural
+                            .as_ref()
+                            .is_some_and(|lane| lane.is_available()));
                 Outcome::reply(Reply::Status(Status {
                     state: shared.engine_state(),
                     protocol_version: version,
                     host_version: env!("CARGO_PKG_VERSION").to_string(),
                     dictionary_entries,
-                    connections: shared.connection_count().min(usize::from(u16::MAX)) as u16,
-                    late_updates_available: shared.late.is_some()
-                        || shared
-                            .neural
-                            .as_ref()
-                            .is_some_and(|lane| lane.is_available()),
+                    connections,
+                    late_updates_available,
                 }))
             }
             Request::NeuralStatus => Outcome::reply(Reply::NeuralStatus(
@@ -667,7 +721,7 @@ impl State {
             )),
             Request::Input { keys, want } => {
                 let base_len = self.base.len();
-                let core = match self.core(shared) {
+                let core = match self.core(shared, conn) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
                 };
@@ -675,14 +729,14 @@ impl State {
                 core.composer.push_str(&keys);
                 let reading = base_len + core.composer.reading().len();
                 let preedit = base_len + core.composer.kana().len() + core.composer.pending().len();
-                if reading.max(preedit) > MAX_READING_BYTES {
+                if reading.max(preedit) > conn.max_reading_bytes() {
                     core.composer = before;
                     return Outcome::error(ErrorCode::LimitExceeded);
                 }
                 self.composition(shared, conn, want)
             }
             Request::Backspace { want } => {
-                let core = match self.core(shared) {
+                let core = match self.core(shared, conn) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
                 };
@@ -692,7 +746,10 @@ impl State {
                 self.composition(shared, conn, want)
             }
             Request::SetReading { reading, want } => {
-                let core = match self.core(shared) {
+                if reading.len() > conn.max_reading_bytes() {
+                    return Outcome::error(ErrorCode::LimitExceeded);
+                }
+                let core = match self.core(shared, conn) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
                 };
@@ -701,7 +758,7 @@ impl State {
                 self.composition(shared, conn, want)
             }
             Request::Candidates { want, prefix } => {
-                if let Err(code) = self.core(shared) {
+                if let Err(code) = self.core(shared, conn) {
                     return Outcome::error(code);
                 }
                 let core = self.core.as_mut().expect("the core was just created");
@@ -795,7 +852,7 @@ impl State {
             }
             Request::Phrases { fixed } => {
                 let revision = self.revision;
-                let core = match self.core(shared) {
+                let core = match self.core(shared, conn) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
                 };
@@ -828,7 +885,7 @@ impl State {
             }
             Request::PhraseCandidates { fixed, count } => {
                 let revision = self.revision;
-                let core = match self.core(shared) {
+                let core = match self.core(shared, conn) {
                     Ok(core) => core,
                     Err(code) => return Outcome::error(code),
                 };
@@ -969,7 +1026,7 @@ impl State {
                 Outcome::reply(Reply::Ack { revision })
             }
             Request::Reconvert { text, start, end } => {
-                if let Err(code) = self.core(shared) {
+                if let Err(code) = self.core(shared, conn) {
                     return Outcome::error(code);
                 }
                 // Whatever was being composed is given up.
@@ -994,7 +1051,9 @@ impl State {
                     })
                     .collect();
                 let size: usize = phrases.iter().map(phrase_len).sum();
-                let fits = found.reading.len() <= MAX_READING_BYTES
+                // A sandboxed connection's reading is shorter, however it
+                // came about.
+                let fits = found.reading.len() <= conn.max_reading_bytes()
                     && phrases.len() <= MAX_PHRASES
                     && RECONVERSION_OVERHEAD + size <= MAX_FRAME_LEN
                     && phrases
@@ -1192,7 +1251,10 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
         // Something changed that the neural lane's work depends on: what
         // it is doing for this connection is to be dropped, and what it
         // should do instead is this.
-        let neural = (outcome.is_ok() && shared.neural.is_some() && state.generation != before)
+        let neural = (outcome.is_ok()
+            && shared.neural.is_some()
+            && !conn.sandboxed
+            && state.generation != before)
             .then(|| (state.generation, state.neural_request(shared)));
         (outcome, neural)
     };
@@ -1253,12 +1315,29 @@ pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
     });
 }
 
+/// Waits until a sandboxed connection may make its next request. Returns
+/// false if the connection or the host closed meanwhile.
+fn pace(shared: &Shared, conn: &Conn, budget: &mut Budget) -> bool {
+    loop {
+        if conn.closed.load(Ordering::SeqCst) || shared.is_stopping() {
+            return false;
+        }
+        let wait = budget.wait(Instant::now());
+        if wait.is_zero() {
+            return true;
+        }
+        // In steps, so that closing the connection is noticed.
+        std::thread::sleep(wait.min(Duration::from_millis(50)));
+    }
+}
+
 fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
     let mut frames = FrameBuffer::new();
     let mut chunk = vec![0u8; 8 * 1024];
     let opened = Instant::now();
     let mut greeted = false;
     let mut announced = false;
+    let mut budget = conn.sandboxed.then(|| Budget::new(opened));
     // When the frame currently being received must be complete.
     let mut frame_deadline: Option<Instant> = None;
 
@@ -1309,10 +1388,25 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
             // On Windows the frontend's identity is only confirmed by the
             // first successful read, so the connection is announced here.
             announced = true;
-            shared.emit(&Event::ConnectionOpened {
-                id: conn.id,
-                pid: conn.peer_pid(),
-            });
+            if conn.sandboxed {
+                // Only now is it known which application it belongs to.
+                let application = Application::of(conn.connection.peer());
+                if !shared.admit_sandboxed(conn, application) {
+                    shared.emit(&Event::SandboxedLimit {
+                        limit: "connections of one sandboxed application",
+                    });
+                    return CloseReason::TooMany;
+                }
+                shared.emit(&Event::SandboxedConnectionOpened {
+                    id: conn.id,
+                    pid: conn.peer_pid(),
+                });
+            } else {
+                shared.emit(&Event::ConnectionOpened {
+                    id: conn.id,
+                    pid: conn.peer_pid(),
+                });
+            }
         }
         frames.extend(&chunk[..n]);
         let mut completed_a_frame = false;
@@ -1330,7 +1424,21 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>) -> CloseReason {
                 }
             };
             completed_a_frame = true;
-            match handle_frame(shared, conn, body) {
+            if let Some(budget) = &mut budget
+                && !pace(shared, conn, budget)
+            {
+                return if shared.is_stopping() {
+                    CloseReason::Shutdown
+                } else {
+                    CloseReason::PeerClosed
+                };
+            }
+            let started = Instant::now();
+            let next = handle_frame(shared, conn, body);
+            if let Some(budget) = &mut budget {
+                budget.charge(Instant::now(), started.elapsed());
+            }
+            match next {
                 // Only frames of a frontend that has said hello get this
                 // far, so the handshake deadline no longer applies.
                 Next::Continue => greeted = true,

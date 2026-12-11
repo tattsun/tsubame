@@ -148,7 +148,8 @@ fuzz targets are unaffected (they cover the codec, which both clients share).
 | No host | keys pass through as direct input; the DLL asks the thread pool to start the host; conversion begins a moment later | one failed `CreateFile` per attempt; attempts are spaced out |
 | Host slow or hung | the key that hits the deadline passes through or is kept unconverted in the composition | at most **100 ms** for a request, **50 ms** for connecting, once; then nothing is tried for 1 s, doubling to 60 s, and each attempt after such a pause gets only **30 ms** until the host has answered one call. A host that hangs for good costs one 100 ms stall and then 30 ms at ever longer intervals. `host_stalls` in the diagnostics counts them |
 | Host refuses the connection (wrong owner, failed trust checks) | direct input | retried every 5 s |
-| This process may not use a host (sandboxed, system account) | direct input | decided once; never retried |
+| Sandboxed process (AppContainer, low integrity) | conversion through the host's sandboxed endpoint; if no host is running, direct input until one is (the DLL does not start one from a sandbox) | as "host running" or "no host", without the start |
+| This process may not use a host (restricted token, system account) | direct input | decided once; never retried |
 | Host dies mid-composition | the composition stays on screen; the next keys are added to it unconverted; when a new host is up the composition is sent to it again and conversion continues | as "no host" |
 
 The last row is a decision: the frontend keeps its own copy of the reading
@@ -709,7 +710,8 @@ application loads the 32-bit DLL and talks to the same 64-bit host.
   not trust a host that ordinary programs can control, see
   `ipc-security.md`), and nothing else starts that one. Starts are rate
   limited by the link (at once the first time, then pauses doubling from one
-  second to a minute).
+  second to a minute). It never starts one from a sandboxed application:
+  the host would inherit the sandbox.
 * On Windows the host is built as a program without a console window, since
   a console program started at sign-in would show one. Its output is still
   available when redirected, which is what `diagnose.ps1` does.
@@ -964,14 +966,12 @@ accounts that chose it.
 Categories claimed: *keyboard text service*, *display attribute provider*,
 *COM-less* (the DLL does not rely on COM being initialized in the
 application), *input mode compartment* (the mode is kept in the standard
-compartments) and *systray support* (the mode icon is made for the taskbar's
-indicator). Categories **not** claimed, with the consequence that Windows
-does not load tsubame there:
+compartments), *systray support* (the mode icon is made for the taskbar's
+indicator) and *immersive support* (AppContainer applications; see
+[Sandboxed applications](#sandboxed-applications)). Categories **not**
+claimed, with the consequence that Windows does not load tsubame there:
 
 * *secure mode*: the sign-in screen and other secure desktops. Deliberate;
-* *immersive support*: AppContainer applications. Not yet: claiming it
-  without the rest of [Sandboxed applications](#sandboxed-applications)
-  would load a tsubame that cannot reach its host;
 * *UI-less mode*: applications that draw candidates themselves.
 
 ## The C runtime, and what the package may depend on
@@ -1157,101 +1157,88 @@ sound:
 
 ## Sandboxed applications
 
-*Decided by the owner: tsubame will work in sandboxed applications. It is
-the next piece of Windows work after this milestone and after the neural
-lane runs in the host (TSU-15). This section is the analysis for that work.
-None of it has been tried on a machine.*
+*Built in TSU-15. CI runs it in an AppContainer and at low integrity of
+its own making; nobody has tried it in a real Store application, the Start
+menu's search box or Settings yet. The security design (why the user's
+ordinary host serves sandboxes, what they may do, what an attacker there
+gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
 
-**What happens today.**
+**Where this applies.**
 
-* **AppContainer applications** (Store/UWP applications, the Start menu's
-  search box, the Settings application, parts of the shell). Windows offers
-  such applications only text services that claim the *immersive support*
-  category. tsubame does not yet, so it is not loaded there. What the user
-  then gets, as far as the documentation goes, is the system's own Japanese
-  input method inside those applications; **what Windows 11 really does
-  should be checked by the owner** (the testing guide asks for it).
-* **Low-integrity processes that are not AppContainers** (older sandboxes).
-  The DLL is loaded; the IPC layer refuses to connect from a sandboxed token
-  and says so once; the link is then blocked for the life of the process and
-  every key passes through as direct input. No retries, no host start.
-* **Browsers.** Chrome, Edge and Firefox do text input in their unsandboxed
-  main process; the sandboxed renderers never load an input method. They
-  should behave like ordinary applications (untested).
-* **Packaged desktop applications** (Windows 11 Notepad, Windows Terminal) run
-  with full trust at medium integrity; they are ordinary applications here.
+* **AppContainer applications**: Store/UWP applications, the Start menu's
+  search box, the Settings application, parts of the shell. Windows offers
+  them only text services that claim the *immersive support* category;
+  tsubame now claims it.
+* **Low-integrity processes that are not AppContainers**: some browsers'
+  sandboxed processes and older programs' protected modes. Windows loads
+  the DLL there anyway.
+* **Browsers.** Chrome, Edge and Firefox do text input in their main
+  process, which is not sandboxed; their sandboxed renderers do not load
+  input methods. The CI probe types into Edge as an ordinary application.
+* **Packaged desktop applications** (Windows 11 Notepad, Windows Terminal)
+  run with full trust at medium integrity: ordinary applications.
 
-**What has to be true for it to work.**
+**How it works.**
 
-1. *Windows loads the DLL there.* The text service claims
-   `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`, and its files are readable by
-   application packages. `%ProgramFiles%` grants "all application packages"
-   read and execute by default; the install script should set it explicitly
-   on tsubame's directory rather than rely on inheritance.
-2. *The DLL works inside an AppContainer.* It uses no API that is forbidden
-   there as far as reading the documentation can tell, it creates no thread
-   and reads no file (its one setting, the key table, comes from the host),
-   and the mode button is the mechanism immersive
-   applications show. Open: the candidate window is an ordinary top-level
-   window, and showing one over an immersive application has rules of its
-   own (the documented route is the framework's UI-element interfaces, which
-   let the application or the system draw the list). This is the part that
-   needs a real machine.
-3. *The sandboxed process can reach a host.* The host's pipe admits only the
-   user at medium integrity or above. Letting a sandbox in means a pipe whose
-   access list names "all application packages" (and "all restricted
-   application packages" for the stricter kind) and whose integrity label
-   admits low-integrity writers.
-4. *Reaching the host does not weaken the sandbox or the user's privacy.*
-   The host would be parsing bytes from sandboxed code at medium integrity:
-   a sandbox-escape surface (the codec is safe Rust and fuzzed; the neural
-   lane's C++ is not). And a host that learns from the user must not let a
-   sandboxed application read that history back through candidate order, or
-   poison it.
+1. *Windows loads the DLL there.* The text service registers
+   `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT` (CI checks the registry for it), and
+   AppContainers can read and run its two DLLs: `%ProgramFiles%` grants
+   *all application packages* read and execute, the files inherit it, and
+   the install script checks that it is so and grants it on the two DLLs
+   if an administrator took it away. CI checks the DLLs' access lists after
+   installing.
+2. *The DLL finds the host.* In a sandboxed process the IPC layer computes
+   the name of the sandboxed endpoint (`...-s`) instead of the ordinary one,
+   and checks the pipe it opens: labelled low, created by an ordinary
+   process of the user. Nothing else in the DLL changes: it creates no
+   thread and reads no file (its one setting, the key table, comes from
+   the host).
+3. *It never starts a host there.* A host started from inside a sandbox
+   would inherit the sandbox; the DLL leaves that to the sign-in start and
+   to ordinary applications. Until one has started a host, keys in a
+   sandboxed application pass through as direct input, and the DLL tries
+   again with its usual pauses.
+4. *The host serves it under a stricter contract:* conversions with the
+   user's dictionary and lessons, nothing taught, no way to read or change
+   the user's data, no neural lane, limits of its own. A sandboxed DLL
+   asks for nothing that is refused there: it types, converts, reconverts,
+   commits, takes a commit back and reads the key table's two settings, so
+   keys do what they do in every other application. It changes no setting
+   (the command-line tool does that, outside any sandbox).
+
+**Differences the user can notice:**
+
+* Corrections made in a sandboxed application are not learned. What was
+  learned elsewhere applies.
+* The language model does not check conversions there.
+* Readings are limited to 512 kana (elsewhere 1,365); a key beyond that
+  is refused by the host as at the ordinary limit.
+* If no host is running, nothing starts one from there.
+
+**Still open** (needs a real machine):
+
+* *The candidate window* is an ordinary top-level window of the
+  application's process. Over an immersive application (the Start menu's
+  search, a Store application) Windows has rules for such windows, and the
+  documented route is the framework's UI-element interfaces, which let the
+  application or the system draw the list. The search box in particular
+  draws candidates itself for input methods that support UI-less mode and
+  its search interfaces, which tsubame does not. Whether tsubame's window
+  shows, where, and above what, is the first thing to look at.
+* Whether the Start menu's search host, Settings or particular Store
+  applications refuse DLLs that are not signed by Microsoft (a process
+  mitigation; signing tsubame would not help there).
+* `SetTimer` on the DLL's message-only window (pushed updates; sandboxed
+  connections get none anyway) and the mode icon in the taskbar indicator
+  while an immersive application has the focus.
 
 **How another input method does it.** Mozc (the open-source base of Google
-Japanese Input) takes the direct route: its IPC pipe's security descriptor
-grants access to "all application packages", its installer grants them read
-access to its program files, and its text service claims immersive support.
-As far as that reading goes, its converter process then serves sandboxed
-clients with the same state as everyone else, the user's history included.
-That is option B below without the "untrusted" flag. (From reading its documentation and
-source for the idea; no code is taken from it.)
-
-**Options.**
-
-| | What it is | Cost | Risk |
-|---|---|---|---|
-| **A. Leave as is** | tsubame is absent from AppContainer applications; direct input in other sandboxes | none | not acceptable for the product: the Start menu's search box is where many people type first |
-| **B. A second, untrusted endpoint in the same host** | a second pipe that admits AppContainer and low-integrity clients; connections on it get no learning and no user dictionary, in either direction, and tighter limits; the DLL claims immersive support | contained in `tsubame-ipc` (a second listener with its own security descriptor), `tsubame-host` (a per-connection "untrusted" flag) and the DLL; perhaps a week, most of it on a real machine getting the candidate list right | the medium-integrity host parses sandboxed input; acceptable only while everything that touches that input is safe Rust |
-| **C. A separate, sandboxed host for sandboxed clients** | the main host starts a second host process that itself runs at low integrity with read access to the dictionary (and the model) only, and serves the untrusted pipe | B plus process supervision; no personalization for sandboxed applications by construction | lowest: a compromised sandboxed application gains nothing it did not have |
-
-**Recommendation.** C, built as B first: the untrusted endpoint and the
-per-connection flag are needed either way, and moving the listener into a
-second process is the smaller step afterwards. Once the neural lane's C++
-runs in the host, input from a sandbox should not reach the process that
-holds the user's data.
-
-**What this milestone keeps open for it.**
-
-* The DLL assumes nothing about the trust of the process it is in beyond
-  what the IPC layer tells it (`Blocked` means direct input), and takes no
-  decision from an environment variable, a per-user setting or a file the
-  process could influence.
-* Everything a client can ask the host is a protocol request on a
-  connection, and secure input, learning and the user dictionary are
-  per-connection or host-wide switches in the host, not in the frontend. An
-  "untrusted connection" can be made a property of the listener that
-  accepted it without changing the frontend.
-* The frontend already works with a host that refuses requests
-  (`Unsupported`, `Refused`) request by request, so an untrusted connection
-  that is denied `UNDO_COMMIT` or the user data status needs no new code
-  paths.
-* The mode is shown through the language bar item, not a window of our own.
-* Not done, and to do with it: the candidate window (above), the install
-  script's access-control entries, and a look at whether `SetTimer` on a
-  message-only window (used for pushed updates) is allowed in every kind of
-  container; if not, updates are simply not polled there.
+Japanese Input) grants *all application packages* access to its converter's
+pipe and read access to its program files, and claims immersive support.
+Its converter then serves sandboxed clients with the same state as
+everyone else, the user's history included, and learns from them. tsubame's
+design is that route with the connections marked untrusted. (From reading
+Mozc's source for the idea; no code is taken from it.)
 
 ## ARM64
 
@@ -1282,7 +1269,9 @@ tsubame is meant to replace the input method people use now. These are not
 optional extras; they are later work, and nothing in this milestone is built
 in a way that assumes they will not come:
 
-* **Sandboxed applications** (above; next).
+* **Sandboxed applications**: built (above); the candidate window over
+  immersive applications and the Start menu's own candidate list need a
+  real machine.
 * **ARM64** (above).
 * **Settings that the text service follows.** The settings are kept by
   the engine host and read from it over the protocol, so that an elevated
@@ -1415,6 +1404,23 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   once a new host is up; a host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has
   moved in.
+
+**Sandboxed processes**, in two more runs of the installed probe. As an
+ordinary program it adds a made-up word to the user dictionary and teaches
+the user's host one conversion, then starts itself in an AppContainer of
+its own (a profile it creates and deletes) and, in the second run, at low
+integrity. Inside, it checks that it is where it should be (integrity
+level, AppContainer or not), that the plain endpoint is the sandboxed one,
+that the word and the taught conversion are there, that committing another
+conversion teaches nothing, that every request a sandboxed client may not
+make is refused while the connection keeps converting, that the status is
+the reduced one and that a reading of 513 kana is refused; then it types
+`nihongo`, Space, Enter in a rich edit control through the text service
+and expects `日本語`, and checks that the DLL did not try to start a host.
+Outside again it checks that the user's data is as it left it and takes
+the word and the lesson back. The workflow also checks the immersive
+support category in both registry views and that the DLLs' access lists
+let AppContainers read and run them and nothing more.
 
 Then `diagnose.ps1` and `uninstall.ps1` run, and the workflow checks the
 diagnostics' new lines and that nothing is left registered, running or

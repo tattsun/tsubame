@@ -206,10 +206,9 @@ impl Session {
     /// back by [`Session::undo_commit`] like any commit's.
     pub fn commit_reconversion(&mut self, text: &str, original: &str) -> CommitReport {
         self.refresh();
-        let learner = self
-            .user
-            .clone()
-            .filter(|user| user.learning_enabled() && !self.private && text != original);
+        let learner = self.user.clone().filter(|user| {
+            user.learning_enabled() && !self.private && self.teaching && text != original
+        });
         let changes = match &learner {
             Some(user) => {
                 let changes = self.learn_changes(user, text, original);

@@ -30,6 +30,12 @@
 //! * **A model that cannot take the host down.** The neural lane
 //!   ([`neural`]) runs its model in another process with reduced rights.
 //!   Whatever happens to that process, the dictionary lane goes on.
+//! * **Sandboxed applications type, and only type.** On Windows the
+//!   ordinary host also serves sandboxed processes (Store apps, the Start
+//!   menu's search, Settings, browser sandboxes) through a second endpoint.
+//!   Those connections are untrusted: an allow-list of requests, no
+//!   teaching, nothing passed to another process, and limits of their own
+//!   (`src/sandbox.rs`; the reasons are in `docs/ipc-security.md`).
 //!
 //! Other asynchronous sources plug in through [`late::LateSource`].
 
@@ -40,6 +46,7 @@ mod conn;
 pub mod event;
 pub mod late;
 pub mod neural;
+mod sandbox;
 pub mod settings;
 pub mod userdata;
 
@@ -119,6 +126,13 @@ pub struct HostOptions {
     /// Whether and where the user dictionary and learning data are kept.
     /// Not at all by default.
     pub user_data: UserDataOptions,
+    /// Whether to serve sandboxed processes too, through the sandboxed
+    /// endpoint that belongs to `endpoint`, with the rules for untrusted
+    /// clients (see `docs/ipc-security.md`). Off by default; `tsubame-host`
+    /// switches it on on Windows. If that endpoint cannot be opened the host
+    /// runs without it, says so in an event, and tries again from time to
+    /// time.
+    pub sandboxed_endpoint: bool,
 }
 
 impl HostOptions {
@@ -135,6 +149,7 @@ impl HostOptions {
             upkeep: Duration::from_secs(600),
             events: None,
             user_data: UserDataOptions::default(),
+            sandboxed_endpoint: false,
         }
     }
 }
@@ -147,6 +162,7 @@ impl fmt::Debug for HostOptions {
             .field("late_source", &self.late_source.is_some())
             .field("neural", &self.neural.is_some())
             .field("timeouts", &self.timeouts)
+            .field("sandboxed_endpoint", &self.sandboxed_endpoint)
             .finish_non_exhaustive()
     }
 }
@@ -219,6 +235,10 @@ pub(crate) struct Shared {
     private_mode: Arc<AtomicBool>,
     accepted: AtomicU64,
     rejected: AtomicU64,
+    /// The next connection number. Shared by both endpoints' listeners.
+    next_id: AtomicU64,
+    /// Closes the sandboxed endpoint's listener, while there is one.
+    sandboxed_closer: Mutex<Option<ListenerCloser>>,
 }
 
 impl Shared {
@@ -244,6 +264,35 @@ impl Shared {
 
     pub(crate) fn connection_count(&self) -> usize {
         lock(&self.connections).len()
+    }
+
+    /// Lets a sandboxed connection of `application` in, unless that
+    /// application has [`sandbox::MAX_PER_APPLICATION`] open already.
+    /// Checked and recorded under one lock, so that connections arriving
+    /// together cannot all pass.
+    pub(crate) fn admit_sandboxed(&self, conn: &Conn, application: sandbox::Application) -> bool {
+        let connections = lock(&self.connections);
+        let open = connections
+            .values()
+            .filter(|other| other.id != conn.id && other.application() == Some(application))
+            .count();
+        if open >= sandbox::MAX_PER_APPLICATION {
+            return false;
+        }
+        conn.set_application(application);
+        true
+    }
+
+    /// Waits for `duration`, or less if the host stops meanwhile.
+    fn pause(&self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while !self.is_stopping() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
     }
 
     /// The user's data, once the engine is ready and if the host keeps any.
@@ -305,6 +354,9 @@ impl Shared {
         }
         if let Some(lane) = &self.neural {
             lane.stop();
+        }
+        if let Some(closer) = &*lock(&self.sandboxed_closer) {
+            closer.close();
         }
         let connections: Vec<Arc<Conn>> = lock(&self.connections).values().cloned().collect();
         for conn in connections {
@@ -369,6 +421,8 @@ impl Host {
             private_mode: Arc::new(AtomicBool::new(false)),
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
+            next_id: AtomicU64::new(1),
+            sandboxed_closer: Mutex::new(None),
         });
         shared.emit(&Event::Listening);
 
@@ -393,9 +447,19 @@ impl Host {
         };
         let accept = {
             let shared = Arc::clone(&shared);
-            spawn("tsubame-accept", move || accept_loop(&shared, &listener))
+            spawn("tsubame-accept", move || {
+                accept_loop(&shared, &listener, false)
+            })
         };
         let mut threads = vec![warm, late, accept];
+        if options.sandboxed_endpoint {
+            let shared = Arc::clone(&shared);
+            let endpoint = options.endpoint.clone().sandboxed();
+            let upkeep = options.upkeep;
+            threads.push(spawn("tsubame-sandboxed-accept", move || {
+                serve_sandboxed(&shared, &endpoint, upkeep);
+            }));
+        }
         if shared.neural.is_some() {
             // Started now, not when the dictionary is ready: the model
             // loads in its own process while the dictionary is verified in
@@ -557,12 +621,72 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
     shared.emit(&event);
 }
 
-fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
-    let mut next_id = 1u64;
+/// How long the host waits before it tries again to open the sandboxed
+/// endpoint.
+const SANDBOXED_RETRY: Duration = Duration::from_secs(30);
+
+/// Body of the thread that serves the sandboxed endpoint: opens it, accepts
+/// on it, and opens it again if it is lost or could not be opened, for as
+/// long as the host runs.
+fn serve_sandboxed(shared: &Arc<Shared>, endpoint: &Endpoint, upkeep: Duration) {
+    let mut reported = false;
+    while !shared.is_stopping() {
+        match Listener::bind(endpoint) {
+            Ok(mut listener) => {
+                listener.set_upkeep_interval(upkeep);
+                *lock(&shared.sandboxed_closer) = Some(listener.closer());
+                // `begin_stop` may have looked for the closer just before
+                // it was there.
+                if shared.is_stopping() {
+                    return;
+                }
+                reported = false;
+                shared.emit(&Event::SandboxedListening);
+                accept_loop(shared, &listener, true);
+                *lock(&shared.sandboxed_closer) = None;
+            }
+            // This host is not one that may serve sandboxed processes (an
+            // elevated one, on Windows). That will not change.
+            Err(TransportError::Forbidden(reason) | TransportError::InvalidEndpoint(reason)) => {
+                shared.emit(&Event::SandboxedUnavailable { reason });
+                return;
+            }
+            Err(e) => {
+                if !reported {
+                    reported = true;
+                    let reason = match e {
+                        TransportError::AlreadyRunning => "another host serves it",
+                        TransportError::Untrusted(why) => why,
+                        _ => "the system refused",
+                    };
+                    shared.emit(&Event::SandboxedUnavailable { reason });
+                }
+            }
+        }
+        shared.pause(SANDBOXED_RETRY);
+    }
+}
+
+/// Accepts connections on `listener` until it is closed or lost.
+/// `sandboxed`: it is the sandboxed endpoint, whose connections are
+/// untrusted.
+fn accept_loop(shared: &Arc<Shared>, listener: &Listener, sandboxed: bool) {
+    let mut pace = sandbox::AcceptPace::new(Instant::now());
     loop {
+        if sandboxed {
+            shared.pause(pace.take(Instant::now()));
+        }
         let connection = match listener.accept() {
             Ok(connection) => connection,
             Err(TransportError::Closed) => return,
+            Err(TransportError::EndpointLost) if sandboxed => {
+                // Only sandboxed processes lose the host; it is opened
+                // again.
+                shared.emit(&Event::SandboxedUnavailable {
+                    reason: "the endpoint was taken away",
+                });
+                return;
+            }
             Err(TransportError::EndpointLost) => {
                 // No frontend can find this host any more, and while it
                 // lives no other can start. Make room.
@@ -594,7 +718,6 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
             return;
         }
 
-        let id = next_id;
         let conn = {
             let mut connections = lock(&shared.connections);
             // Checked under the lock that shutdown takes to list the
@@ -604,17 +727,39 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
                 connection.shutdown();
                 return;
             }
-            if connections.len() >= shared.max_connections {
+            // Ordinary and sandboxed connections are counted apart, so that
+            // neither can use up the other's room.
+            let open = connections
+                .values()
+                .filter(|conn| conn.sandboxed == sandboxed)
+                .count();
+            let limit = if sandboxed {
+                sandbox::MAX_CONNECTIONS
+            } else {
+                shared.max_connections
+            };
+            if open >= limit {
                 drop(connections);
                 connection.shutdown();
-                shared.emit(&Event::ConnectionLimit);
+                shared.emit(&if sandboxed {
+                    Event::SandboxedLimit {
+                        limit: "sandboxed connections open at once",
+                    }
+                } else {
+                    Event::ConnectionLimit
+                });
                 continue;
             }
-            let conn = Arc::new(Conn::new(id, connection, Arc::clone(&shared.default_table)));
+            let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+            let conn = Arc::new(Conn::new(
+                id,
+                connection,
+                Arc::clone(&shared.default_table),
+                sandboxed,
+            ));
             connections.insert(id, Arc::clone(&conn));
             conn
         };
-        next_id += 1;
         shared.accepted.fetch_add(1, Ordering::Relaxed);
 
         let spawned = {
@@ -624,7 +769,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
         };
         if spawned.is_err() {
             conn.close();
-            shared.remove_connection(id);
+            shared.remove_connection(conn.id);
             shared.emit(&Event::AcceptFailed {
                 kind: std::io::ErrorKind::OutOfMemory,
             });

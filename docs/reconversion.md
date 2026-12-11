@@ -195,6 +195,11 @@ and it may not be the user's own writing at all:
   and the text before the selection is not used.
 * **In a password field** nothing is read at all: the key is not
   tsubame's.
+* **In a sandboxed application** on Windows (a Store application, the
+  Start menu's search box) reconversion works, and its commit teaches
+  nothing, like every commit there; the reading it finds is held to the
+  shorter limit of a sandboxed connection
+  ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)).
 * **If the connection to the host is lost** during a reconversion, the
   frontend tells the new host to cancel rather than commit, so nothing is
   learned from it.
