@@ -130,7 +130,7 @@ next needs one, and the host still speaks the old text service's protocol
 version ([ipc-protocol.md](ipc-protocol.md#handshake-and-versions)), so
 typing goes on. Programs started after the upgrade load the new DLL. The
 installer says none of this, because it has no dialogs; the release notes
-and the updater should.
+and the updater ([updater.md](updater.md)) should.
 
 The machine-wide settings key `HKLM\SOFTWARE\tsubame` (the trace switch of
 `diagnose.ps1`) is removed with the older version, so tracing is off again
@@ -301,8 +301,8 @@ nuget.org.
   activities" with an annual gross revenue of at least US$10,000; it does
   not apply to binaries compiled from source. Version 5.0.2 (2024-10-05)
   has no such terms. The MSI format has not changed since; what a newer
-  WiX would add is fixes and new features of the compiler. A decision for
-  the owner, below.
+  WiX would add is fixes and new features of the compiler. The owner
+  decided to stay on 5.0.2 (below).
 
 **Alternatives considered:**
 
@@ -318,12 +318,14 @@ nuget.org.
 Not done yet: there is no certificate. The owner decided (2026-12-12) that
 the organization's name may appear in the code-signing certificate, so
 the route is Azure Artifact Signing under the organization's identity. The
-release workflow (a separate change) is to sign the programs and DLLs
-before the package is built, so that what the package installs is signed,
-and the package after; it stays switched off until the signing account
-exists.
+release workflow ([release.md](release.md#signing)) has the steps in place,
+switched off until the signing account exists: it signs the programs and
+DLLs before the package is built, so that what the package installs is
+signed, and the package after.
 
 ## Decisions for the owner
+
+Decided items keep their date; what is still open says so.
 
 1. **The publisher's name** (`Manufacturer`, shown in Settings > Apps; the
    build's default is `tsubame`). It should match the name in the
@@ -334,17 +336,18 @@ exists.
    from a repository variable. Left to do: set that variable to the exact
    name of the validated certificate profile once validation is done;
    until then test builds say `tsubame`.
-2. **WiX 5.0.2 or a current WiX.** Recommendation: stay on 5.0.2 while it
-   builds what is needed; if a fix of a later version is needed, either
-   pay the maintenance fee (if it applies) or build WiX from its tagged
-   source in CI and pin that.
+2. **WiX 5.0.2 or a current WiX.** Decided (2026-12-12): WiX stays at
+   5.0.2. If a fix of a later version is ever needed: pay the maintenance
+   fee (if it applies), or build WiX from its tagged source in CI and pin
+   that.
 3. **A minimal user interface** (a licence page and a last page that says
    programs already running use the new version after they are
    restarted). WiX's `WixUI_Minimal` adds no custom action code to the
    package but needs WiX's UI extension at build time, a second pinned
-   package. Recommendation: add it, before the first release.
+   package. Decided (2026-12-12): wanted, before the first release; not
+   built yet (TSU-61).
 4. **Enabling for the installing user by default** (`ENABLEFORUSER=1`), as
-   Mozc does and Microsoft recommends. Recommendation: keep.
+   Mozc does and Microsoft recommends. Open; recommendation: keep.
 5. **The upgrade code** `34A2FC1E-0A10-48B1-8FE7-86661EFFA227` identifies
    tsubame to Windows Installer for good; changing it after a release
    would leave two installations side by side. Nothing to decide unless

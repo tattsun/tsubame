@@ -1,0 +1,235 @@
+# Releases (Windows)
+
+[`release.yml`](../.github/workflows/release.yml) builds a release: the
+installer with the language model, `SHA256SUMS`, a software bill of
+materials, and build provenance. No release has been made yet.
+
+## How it runs
+
+Started only by a tag `v<version>` (which must match the version in
+`Cargo.toml`) or by hand:
+
+```
+gh workflow run release.yml --ref <branch or tag>          # files only
+gh workflow run release.yml --ref <tag> -f attest=true     # with attestations
+```
+
+1. **`windows.yml`, whole**, on the same commit: build, the import check,
+   the fresh-machine installation, typing through it, the installer's own
+   tests, uninstalling. What is released is what passed.
+2. **The release job** takes the package that job built and tested:
+   - builds the installer's custom actions;
+   - fetches the model from the address in `models.lock` (an immutable
+     revision), checked by size and SHA-256 by the package's own
+     `fetch-model.ps1`, and again by `build-installer.ps1`;
+   - *signing, switched off*: the programs and DLLs, before the installer
+     is built;
+   - builds `tsubame-<version>-x64.msi` with the model
+     ([installer.md](installer.md));
+   - *signing, switched off*: the installer, then every signature checked;
+   - the SBOM, `tsubame-<version>-x64.cdx.json` (CycloneDX 1.5): the Rust
+     dependencies of every crate whose code is in the installer, from
+     [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo)
+     0.5.10 built from its crates.io source after checking that against a
+     pinned SHA-256; and, from the files that pin them, llama.cpp, the
+     model, Mozc's dictionary data, Japan Post's edition, and the tools
+     that built it ([`scripts/release-sbom.py`](../scripts/release-sbom.py));
+   - `SHA256SUMS` of the installer and the SBOM;
+   - on a tag, or by hand with `attest=true`: GitHub attestations, the
+     build provenance of the installer and the SBOM bound to it;
+   - the files as a workflow artifact, kept 14 days.
+3. **A tag only**: a *draft* release with those files. A person reads it and
+   publishes it; nothing in the workflow publishes.
+
+Why attestations are not made on every run by hand: they are signed through
+Sigstore and recorded in its public transparency log, permanently, with
+the repository, workflow and commit. That is the point for a release, and
+noise for a trial run.
+
+**Caches.** The release job restores none. `windows.yml`, its first job,
+restores four, which a tag's run can read only from `main` (GitHub scopes
+caches to the ref and the default branch, so a pull request cannot write
+one a release reads): the llama.cpp source archive (checked against its
+SHA-256 again after restoring), the llama.cpp build, the dictionary data
+(checked file by file again), and the model (used by tests only; the
+release fetches its own). The llama.cpp build is the one not checked again.
+Building a release without any cache needs a switch in `windows.yml` for
+those steps. Decided (2026-12-12): releases are built without caches; the
+switch is not built yet and is needed before the first release.
+
+**Third-party actions** in the workflow, each pinned by commit:
+`actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
+`actions/attest`, and, only with signing on, `azure/login` and
+`Azure/artifact-signing-action`.
+
+## Checking a release
+
+```
+sha256sum -c SHA256SUMS
+gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame
+```
+
+The second shows which workflow run, on which commit, built the file.
+Once signing is on, Windows shows the publisher when the installer is
+opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
+
+## Signing
+
+Switched off: `SIGNING: "off"` at the top of the workflow. There is no
+certificate and no credential anywhere; the steps exist so that switching
+on is a reviewed change of one line plus the setup below.
+
+What is signed: every `.exe` and `.dll` of the package and the custom
+actions DLL, before the installer is built (so that what Windows Installer
+installs and runs is signed), then the installer. SHA-256 digests, RFC 3161
+timestamps (a signature stays valid after the certificate expires).
+
+Why it matters: Smart App Control in enforcement mode runs only code that
+is signed with a certificate from Microsoft's Trusted Root Program (or
+that Microsoft's service already knows); SmartScreen warns about unsigned
+downloads; the Store requires signed MSI files
+([parity.md](parity.md#platform-rules-for-third-party-input-methods)).
+
+### With Azure Artifact Signing (as designed in)
+
+Microsoft's signing service (formerly Trusted Signing). Decided by the
+owner (2026-12-12): the organisation's name may appear in the
+certificate, so this is the route, with a *public trust* certificate
+profile validated for the organisation (Microsoft accepts organisations in
+Japan; individuals only in the United States or Canada). The validated
+name is the publisher Windows shows, and the installer's publisher in
+Settings > Apps must be the same: it reaches the build from the
+repository variable `PUBLISHER_NAME` (the name is not written in the
+repository), and with signing on the workflow refuses to finish if a
+signature is not by that name.
+
+**What the owner does, in order.** Names of the Azure portal as in
+Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)
+(read 2026-12-12). Nothing here is a secret; no password or key goes to
+GitHub.
+
+*In Azure (the organisation's Microsoft Entra tenant):*
+
+1. A Microsoft Entra tenant and an Azure subscription in it. A Partner
+   Center account that signs in with a personal Microsoft account has no
+   tenant: **Partner Center** > gear icon > **Account settings** >
+   **Tenants** > **Create Microsoft Entra ID** makes one, with a work
+   account (`name@<directory>.onmicrosoft.com`) as its global
+   administrator ([Microsoft's page](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/create-new-azure-ad-tenant)).
+   Every step below is done signed in with that work account. In the
+   **Azure portal**, **Subscriptions** > **Add**: a pay-as-you-go
+   subscription in the organisation's name.
+2. **Subscriptions** > the subscription > **Resource providers** >
+   `Microsoft.CodeSigning` > **Register**.
+3. **Artifact Signing Accounts** > **Create**: the subscription, a new
+   resource group, an account name (3 to 24 letters and digits, globally
+   unique), region **Japan East** (endpoint
+   `https://jpe.codesigning.azure.net`), pricing **Basic**.
+4. On the new account, **Access control (IAM)** > **Add role
+   assignment**: *Artifact Signing Identity Verifier* for the person who
+   fills in the validation.
+5. On the account, **Identity validations** > **Organization** > **New
+   identity** > **Public**. The organisation's legal name, its website, a
+   primary email (a person's own mailbox on the organisation's domain; the
+   links sent there expire in seven days), a secondary email on the same
+   domain, a business identifier (in Japan, the corporate number), the
+   **Seller ID** from Partner Center, the registered address, and the first
+   and last name of the person who represents the organisation, exactly as
+   on their identity document. Check **Certificate subject preview**, then
+   **Create**.
+6. When the status turns to **Action Required**, that person completes
+   their own identity verification through the link (sent by email too;
+   Microsoft Authenticator holds the verified ID). If Microsoft asks for
+   documents (business registration, domain registration), upload them in
+   the portal. Microsoft takes 1 to 30 business days; the status becomes
+   **Completed**.
+7. On the account, **Certificate profiles** > **Create** > **Public
+   Trust**: a profile name (5 to 100 letters and digits), **Verified CN and
+   O** = the validation above; street address and postal code left out.
+   The subject preview shows the name Windows will show: that exact text
+   is the publisher name for step 13.
+
+*The identity the workflow signs in as (OIDC, no secret):*
+
+8. **Microsoft Entra ID** > **App registrations** > **New registration**:
+   a name such as "tsubame release signing", this tenant only, no
+   redirect address. Note its *Application (client) ID* and the *Directory
+   (tenant) ID*.
+9. In that registration, **Certificates & secrets** > **Federated
+   credentials** > **Add credential** > *GitHub Actions deploying Azure
+   resources*: organisation `tattsun`, repository `tsubame`, entity type
+   **Environment**, environment name `release`. Create no client secret.
+10. On the certificate profile of step 7, **Access control (IAM)** > **Add
+    role assignment**: *Artifact Signing Certificate Profile Signer* for
+    that app registration.
+
+*In GitHub (the repository's Settings):*
+
+11. **Environments** > **New environment** `release`: **Required
+    reviewers** (the owner), and **Deployment branches and tags** limited
+    to tags `v*`. Only a run a reviewer approves gets the OIDC token that
+    step 9 trusts.
+12. **Secrets and variables** > **Actions** > **Variables** (variables,
+    not secrets; none of them grants anything without step 9):
+    `AZURE_CLIENT_ID` (step 8), `AZURE_TENANT_ID` (step 8),
+    `AZURE_SUBSCRIPTION_ID`, `ARTIFACT_SIGNING_ENDPOINT`
+    (`https://jpe.codesigning.azure.net`), `ARTIFACT_SIGNING_ACCOUNT` (step
+    3), `ARTIFACT_SIGNING_PROFILE` (step 7).
+13. Also a variable `PUBLISHER_NAME`: the name from step 7's subject
+    preview, character for character.
+
+*Then, in a pull request (reviewed like any other):*
+
+14. In `release.yml`: `SIGNING: "azure"`, and `environment: release` on
+    the release job. From then on the release job waits for a reviewer's
+    approval, and runs only for tags.
+15. The first tag's run is the first signed build: its log lists each file
+    as signed by the publisher, or fails. To try signing before a tag,
+    allow the pull request's branch in the environment for that one run by
+    hand, and take it out again.
+
+Supply chain: the signing action downloads its tools when it runs (a
+PowerShell Gallery module, NuGet packages of Microsoft's signing client and
+SDK build tools), not pinned by hash; with `cache-dependencies: false` they
+are fetched fresh, from Microsoft. They run only in the release job, with
+signing on. A stricter alternative is to call `signtool` with Microsoft's
+signing client DLL from NuGet packages downloaded and checked against
+pinned hashes by the workflow itself.
+
+### With another certificate authority
+
+Since 2023-06-01 the CA/Browser Forum requires code-signing keys to be
+generated and kept in hardware (FIPS 140-2 level 2 or Common Criteria EAL
+4+). So a certificate from another CA means one of:
+
+- **The CA's own cloud signing service** (several offer one). The workflow
+  calls its tool instead of the Azure steps, with a credential stored as a
+  secret, or OIDC where the CA supports it.
+- **A key in a cloud HSM or KMS** the owner runs (Azure Key Vault Premium or
+  Managed HSM, Google Cloud KMS, AWS KMS), with the certificate issued for
+  that key, and a signing tool that talks to it (`jsign`, or
+  `AzureSignTool` for Key Vault), pinned like everything else.
+- **A USB token** on a machine of the owner's: signing by hand, or a
+  self-hosted runner, which this public repository should not have.
+- **SignPath Foundation**, which signs open-source projects free of charge
+  with a certificate of its own after reviewing the project; the publisher
+  shown is then the foundation, not tsubame's owner.
+
+In each case the steps marked *Signing* are replaced; the rest of the
+workflow stays.
+
+## Decisions for the owner
+
+All decided by the owner on 2026-12-12.
+
+1. **Who signs, under which name.** Azure Artifact Signing under the
+   organisation's name, as designed in. The owner is setting it up (a
+   tenant made from Partner Center, a pay-as-you-go subscription, the
+   provider registered; the signing account and the identity validation
+   next): the steps above.
+2. **A release build without caches.** Yes. Not built yet: a switch of
+   `windows.yml` used only by this workflow, before the first release.
+3. **Attestations on every tag.** Yes, as designed.
+4. **The `release` environment with required reviewers.** Yes. Set up
+   together with signing (steps 11 and 14 above); `release.yml` gets
+   `environment: release` in that change.
