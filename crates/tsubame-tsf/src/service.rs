@@ -144,9 +144,9 @@ const POLL_FOR: Duration = Duration::from_millis(1500);
 
 /// How long it keeps looking for a host that is on its way, while a
 /// composition waits for it (`Machine::waits_for_engine`). The machine
-/// stops waiting by itself three seconds after the host went missing,
-/// unless the host is there and still loading its dictionary; this bounds
-/// that too.
+/// stops waiting by itself three seconds after the link asked for a host
+/// (`Link::host_starting`), unless the host is there and still loading its
+/// dictionary; this bounds that too.
 const WAIT_FOR_HOST: Duration = Duration::from_secs(10);
 
 /// The key left of `1` on a US keyboard.
