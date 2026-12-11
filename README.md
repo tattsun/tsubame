@@ -814,6 +814,18 @@ all of it the round trip itself (compare the empty round trip). That is more
 than ten times the conversion it carries, and about fifty times below the
 2 ms goal.
 
+A phrase's candidate list comes in pages of up to 64 (protocol version 8).
+`tsubame bench ipc` also times the pages of the four longest lists (こう,
+しょう, かん, き; こう's runs to 505 candidates). From the CI run of the pull
+request that brought paging (benchmark line `AMD EPYC 9V74 80-Core Processor
+| 4 logical cores`, 4,080 calls of each kind), at p50 / p95 / p99: the
+whole list as one reply of 64, as before, 341.6 µs / 959.8 µs / 1.26 ms;
+the first page 329.6 µs / 950.8 µs / 1.24 ms; the second page, which makes
+the rest of the list once, 1.15 / 2.19 / 2.75 ms; every later page 32.1 /
+48.9 / 176.0 µs, as the host keeps the list it made. The first page costs
+what the one reply cost, and a user waits for the second only after moving
+past the 64th candidate.
+
 The transport differs by operating system, so CI also measures it on macOS
 (nightly, see [below](#dependencies-and-supply-chain)) and Windows runners.
 Those jobs use the 13-entry fixture dictionary, which
