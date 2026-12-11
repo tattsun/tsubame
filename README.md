@@ -77,8 +77,8 @@ model read it, so that what has been shown rarely changes again.
 [`docs/live-conversion.md`](docs/live-conversion.md) has the rules, the
 presets and the measurements. The engine host runs it for a frontend that
 asks (protocol version 7) when the user has switched it on
-(`tsubame live on`; off by default), and the Windows frontend shows what
-it says.
+(`tsubame live on`, or the settings window's 入力 tab; off by default),
+and the Windows frontend shows what it says.
 
 In the engine host the async lane is split in two once more: the loop and
 the lattice stay in the host, and the model answers its questions from a

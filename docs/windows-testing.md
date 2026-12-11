@@ -556,11 +556,13 @@ has opened these windows)
     what the program does with it.
 44. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-45. **The settings window.** Its three tabs (with the mouse, with Ctrl+Tab
+45. **The settings window.** Its four tabs (with the mouse, with Ctrl+Tab
     and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
     and convert while it is on: nothing should be learned; restart the host
     and it is off again); the key preset (choose ATOK, then try ATOK's keys
-    in a program you switch to); the language model's line, and the command
+    in a program you switch to); live conversion on the 入力 tab (switch it
+    on, then type in a program you switch to: see
+    [Live conversion](#live-conversion)); the language model's line, and the command
     shown when there is no model. Change something with `tools\tsubame.exe` while
     the window is open: the window should follow within two seconds.
 46. **The dictionary tool.** Search, sort by clicking a column, change a word
@@ -624,8 +626,8 @@ Not in the build yet, so not worth reporting: thumb-shift input, modes and
 private mode in the indicator's menu, a key for private mode, clicking in
 the candidate window or the suggestion list, an × button on a suggestion,
 the suggestion list growing past its setting when entered, the suggestion
-and live conversion settings in the settings window (they are on the
-command line). Live conversion is [below](#live-conversion).
+settings in the settings window (they are on the command line). Live
+conversion is [below](#live-conversion).
 
 ### Other key tables
 
@@ -734,12 +736,15 @@ real machine yet: everything below is new.
 ```
 
 Then click back into the program you type in (the setting is read when the
-focus comes to a text field, or after the next thing you commit there).
-`live status` shows whether it is on, the preset, what Enter does, and the
-waiting times the host has adapted to your typing and to the model. These
-are settings like the key table's (`tsubame settings` lists them all:
-`live`, `live.preset`, `live.policy`, `live.enter`); the settings window
-does not show them yet. Others, each taking effect the same way:
+focus comes to a text field; in a program you go on typing in, such as the
+terminal you typed the command in, from the next thing you start typing a
+second or so later). `live status` shows whether it is on, the preset,
+what Enter does, and the waiting times the host has adapted to your typing
+and to the model. These are settings like the key table's (`tsubame
+settings` lists them all: `live`, `live.preset`, `live.policy`,
+`live.enter`); the settings window has the switch, the preset and Enter on
+its 入力 tab (設定 in the input indicator's menu). Others, each taking
+effect the same way:
 
 ```powershell
 & "C:\Program Files\tsubame\tools\tsubame.exe" live preset calm      # steady (default), eager, calm
@@ -811,6 +816,13 @@ Please try, in Notepad and in a browser at least:
     application; item 36): there is no live conversion there, by design.
     The text should stay kana until Space, and Enter commit it as typed,
     while Notepad next to it goes on converting as you type.
+69. **Switching it without leaving the program**: in PowerShell, type
+    `& "C:\Program Files\tsubame\tools\tsubame.exe" live off` with
+    Japanese input off, run it, then switch Japanese input on and type a
+    word there: it should stay kana until Space (as live conversion off),
+    without clicking anywhere. Then `live on` the same way: the next word
+    you type should convert as you type. The settings window's switch (入力
+    tab) should do the same for the program you go back to.
 
 Afterwards `live off` puts everything back as it was.
 

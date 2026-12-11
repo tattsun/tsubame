@@ -784,8 +784,10 @@ fn window_corner(context: &ITfContext) -> Option<RECT> {
 impl State {
     /// Asks the host for the user's key table and input method if it is
     /// time ([`UserKeys::refresh`]), and has the machine use them if they
-    /// changed. Returns whether kana input was switched on or off, which
-    /// the conversion compartment shows ([`Service::write_kana_input`]).
+    /// changed; then live conversion's settings, if those may have changed
+    /// too ([`Machine::settings_changed`]). Returns whether kana input was
+    /// switched on or off, which the conversion compartment shows
+    /// ([`Service::write_kana_input`]).
     fn refresh_keys(&mut self) -> bool {
         if self.secure {
             // A secure desktop's host keeps no user data.
@@ -802,7 +804,10 @@ impl State {
         };
         trace::count(Counter::KeyTables);
         self.machine.set_keymap(chosen.keymap);
-        self.machine.set_kana_input(chosen.kana_input)
+        let switched = self.machine.set_kana_input(chosen.kana_input);
+        self.machine
+            .settings_changed(chosen.generation, &mut self.engine);
+        switched
     }
 
     /// Keeps the user's switch between kana and romaji input (Alt+あ) as
@@ -1780,8 +1785,9 @@ impl Core {
             state.machine.key_up(&mut state.engine);
             // The host is asked about the user's keys here, at most once a
             // second, where a round trip is not felt: a changed key table
-            // is used from the next key on, without waiting for the focus
-            // to move.
+            // is used from the next key on, and a changed live conversion
+            // setting from the next composition, without waiting for the
+            // focus to move.
             let switched = state.refresh_keys();
             state.publish();
             if switched {

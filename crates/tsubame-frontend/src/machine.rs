@@ -1438,7 +1438,7 @@ pub struct Machine {
     /// What the host last said about live conversion.
     live_known: Option<LiveKnown>,
     /// [`Machine::live_known`] was asked for since the last composition
-    /// started.
+    /// started, and the settings are not known to have changed since.
     live_fresh: bool,
     stats: Stats,
     /// What the keys do.
@@ -1584,6 +1584,26 @@ impl Machine {
         let changed = self.kana_input != on;
         self.kana_input = on;
         changed
+    }
+
+    /// The user's settings in the host are at `generation` now (as
+    /// [`UserKeys::refresh`](crate::user_keys::UserKeys::refresh) found
+    /// them): if live conversion's were read at another, they are asked for
+    /// again before the next composition, at once if nothing is composed.
+    /// A change made elsewhere (`tsubame live`, the settings window) is
+    /// then used without waiting for the focus to move. Never asks when
+    /// the generation is the one already read.
+    pub fn settings_changed(&mut self, generation: u32, engine: &mut dyn Engine) {
+        let Some(connection) = engine.connection() else {
+            return;
+        };
+        let current = self.live_known.is_some_and(|known| {
+            known.connection == connection && (known.generation == generation || !known.supported)
+        });
+        if !current {
+            self.live_fresh = false;
+            self.refresh_live(engine);
+        }
     }
 
     /// Whether keys type the kana printed on them (kana input) rather
@@ -1938,9 +1958,13 @@ impl Machine {
         if self.policy != Policy::Disabled && self.open && !self.engine_ok {
             self.ask_engine(engine);
         }
-        // The live conversion setting, for the next composition: asked
-        // here, once per composition, so that the key that starts one does
-        // not wait for it.
+        self.refresh_live(engine);
+    }
+
+    /// The live conversion setting, for the next composition: asked with
+    /// nothing composed, once per composition (or after the settings
+    /// changed), so that the key that starts one does not wait for it.
+    fn refresh_live(&mut self, engine: &mut dyn Engine) {
         if self.policy != Policy::Disabled
             && self.open
             && self.engine_ok
@@ -2350,6 +2374,12 @@ impl Machine {
         if self.open != open {
             self.open = open;
             out.mode_changed = true;
+            if open {
+                // The setting may have changed while Japanese input was off
+                // (in a terminal, typed in this very program): asked again
+                // when the key that switched it on is released, not now.
+                self.live_fresh = false;
+            }
         }
         if open && self.policy != Policy::Disabled {
             self.ask_engine(engine);

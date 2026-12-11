@@ -36,6 +36,7 @@ pub enum T {
     ImportTitle,
     // The settings window.
     PageGeneral,
+    PageInput,
     PageDictionary,
     PageNeural,
     /// The accessible name of the row of tabs.
@@ -49,6 +50,13 @@ pub enum T {
     GroupKeys,
     KeyPresetLabel,
     KeyPresetHelp,
+    GroupLive,
+    LiveToggle,
+    LiveHelp,
+    LivePresetLabel,
+    LivePresetHelp,
+    LiveEnterLabel,
+    LiveEnterHelp,
     NeuralHelp,
     NeuralHowToGet,
     LearningToggle,
@@ -124,6 +132,7 @@ impl T {
             T::ImportTitle => "辞書の取り込み - tsubame",
 
             T::PageGeneral => "全般",
+            T::PageInput => "入力",
             T::PageDictionary => "辞書と学習",
             T::PageNeural => "言語モデル",
             T::Pages => "設定のページ",
@@ -144,6 +153,20 @@ impl T {
                  (Google 日本語入力のキー設定の形式)は、コマンド tsubame keys import で、ここで選んだものの\
                  上に重ねられます。開いているアプリには、次にそのアプリに切り替えたときから使われます。"
             }
+            T::GroupLive => "ライブ変換",
+            T::LiveToggle => "入力しながら変換する(&V)",
+            T::LiveHelp => {
+                "入力している間に、かなを漢字かな混じりに変えて表示します。Space を押すと、表示している\
+                 ものを文節ごとに変換し直して候補から選べます。自分で選んだものが書き換えられることは\
+                 ありません。ストア アプリなど、保護された環境で動くアプリでは使えません。"
+            }
+            T::LivePresetLabel => "変換する時機(&S):",
+            T::LivePresetHelp => {
+                "標準では、入力している語は、次の語を入力し始めるか手を止めると変換されます。\
+                 コマンド tsubame live policy で細かく決めた設定は、ここで選び直すと消えます。"
+            }
+            T::LiveEnterLabel => "Enter キー(&E):",
+            T::LiveEnterHelp => "かなのままの部分が残っているときに Enter を押したときの動きです。",
             T::NeuralHelp => {
                 "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
                  動き、入力した内容が外に出ることはありません。モデルがないときや遅すぎるときは、辞書だけで\
@@ -257,11 +280,14 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
     let t = match item {
         Item::Toggle(Toggle::Learning) => T::LearningToggle,
         Item::Toggle(Toggle::PrivateMode) => T::PrivateModeToggle,
+        Item::Toggle(Toggle::LiveConversion) => T::LiveToggle,
         Item::Action(Action::ClearLearning) => T::ClearLearning,
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
         Item::Action(Action::ImportDictionary) => T::ImportDictionary,
         Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
+        Item::Choice(Choice::LivePreset) => T::LivePresetLabel,
+        Item::Choice(Choice::LiveEnter) => T::LiveEnterLabel,
         Item::Count(Count::Entries) | Item::Count(Count::Lessons) | Item::NeuralLane => return "",
     };
     t.get(lang)
@@ -275,6 +301,14 @@ pub fn choice_value(lang: Lang, choice: Choice, value: &'static str) -> &'static
         (Lang::Ja, Choice::KeyPreset, "atok") => "ATOK",
         (Lang::Ja, Choice::KeyPreset, "kotoeri") => "ことえり (macOS)",
         (Lang::Ja, Choice::KeyPreset, "none") => "なし (自分のキー設定だけ)",
+        (Lang::Ja, Choice::LivePreset, "steady") => "標準 (入力中の語の手前まで)",
+        (Lang::Ja, Choice::LivePreset, "eager") => "すぐ (入力中の語も)",
+        (Lang::Ja, Choice::LivePreset, "calm") => "ゆっくり (2 語手前まで)",
+        (Lang::Ja, Choice::LivePreset, "held") => "比較用: 確かめた語だけ",
+        (Lang::Ja, Choice::LivePreset, "raw") => "比較用: 届いたまま",
+        (Lang::Ja, Choice::LiveEnter, "shown") => "表示どおりに確定",
+        (Lang::Ja, Choice::LiveEnter, "convert") => "残りも変換して確定",
+        (Lang::Ja, Choice::LiveEnter, "twice") => "残りを変換、もう一度で確定",
         _ => value,
     }
 }
@@ -285,6 +319,9 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::Learning) => Some(T::LearningHelp.get(lang)),
         Item::Toggle(Toggle::PrivateMode) => Some(T::PrivateModeHelp.get(lang)),
         Item::Choice(Choice::KeyPreset) => Some(T::KeyPresetHelp.get(lang)),
+        Item::Toggle(Toggle::LiveConversion) => Some(T::LiveHelp.get(lang)),
+        Item::Choice(Choice::LivePreset) => Some(T::LivePresetHelp.get(lang)),
+        Item::Choice(Choice::LiveEnter) => Some(T::LiveEnterHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
@@ -601,11 +638,15 @@ mod tests {
     }
 
     #[test]
-    fn every_key_preset_has_a_name() {
+    fn every_value_of_a_choice_has_a_name() {
         let values = Choice::KeyPreset.values();
         assert!(values.contains(&"ms-ime") && values.len() >= 4);
-        for value in values {
-            assert_ne!(choice_value(Lang::Ja, Choice::KeyPreset, value), *value);
+        assert_eq!(Choice::LivePreset.values().len(), 5);
+        assert_eq!(Choice::LiveEnter.values().len(), 3);
+        for choice in [Choice::KeyPreset, Choice::LivePreset, Choice::LiveEnter] {
+            for value in choice.values() {
+                assert_ne!(choice_value(Lang::Ja, choice, value), *value);
+            }
         }
     }
 
@@ -624,6 +665,9 @@ mod tests {
             T::LearningToggle,
             T::PrivateModeToggle,
             T::KeyPresetLabel,
+            T::LiveToggle,
+            T::LivePresetLabel,
+            T::LiveEnterLabel,
             T::ClearLearning,
             T::AddWord,
             T::OpenDictionary,
@@ -662,6 +706,9 @@ mod tests {
                 T::LearningToggle,
                 T::PrivateModeToggle,
                 T::KeyPresetLabel,
+                T::LiveToggle,
+                T::LivePresetLabel,
+                T::LiveEnterLabel,
                 T::ClearLearning,
                 T::AddWord,
                 T::OpenDictionary,

@@ -8,9 +8,10 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Call, Change, Rig, insert};
+use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{InputMode, Key, KeyEvent, Phase, Policy, Preset};
 use tsubame_ipc::proto::{Display, EnterMode};
 
@@ -577,6 +578,85 @@ fn the_setting_takes_effect_with_the_next_composition() {
         rig.take_calls(),
         [Call::Input("n".into()), Call::Input("e".into())]
     );
+}
+
+/// A change made elsewhere (`tsubame live on` typed in a terminal, the
+/// settings window) reaches a program where a changed key table does: after
+/// a key release, at most once a second, the text service asks for the
+/// user's keys, and when the settings' generation moved the machine asks
+/// for live conversion's again. The next composition follows the change,
+/// without a focus change and without a composition in between.
+#[test]
+fn a_changed_setting_is_used_without_a_focus_change() {
+    use tsubame_ipc::settings::LIVE;
+
+    let mut rig = Rig::new();
+    let mut keys = UserKeys::new();
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    // What the text service does after every key release (`refresh_keys`).
+    let released = |rig: &mut Rig, keys: &mut UserKeys, now: Instant| {
+        if let Some(chosen) = keys.refresh(&mut rig.engine.inner, now) {
+            rig.machine
+                .settings_changed(chosen.generation, &mut rig.engine);
+        }
+    };
+    // The first question on the connection: nothing changed since the
+    // focus came here, and live conversion is not asked again.
+    let asked = rig.engine.live_asked;
+    released(&mut rig, &mut keys, at(0));
+    assert_eq!(rig.engine.live_asked, asked);
+
+    rig.set_live(EAGER, EnterMode::Shown);
+    released(&mut rig, &mut keys, at(1000));
+    assert_eq!(rig.engine.live_asked, asked + 1);
+    rig.take_calls();
+    rig.type_keys("ne");
+    let calls = rig.take_calls();
+    assert!(calls.ends_with(&edits("ne")), "{calls:?}");
+    rig.key(Key::Escape);
+
+    // Off: not seen within a second of the last question, seen after it.
+    rig.set_setting(LIVE, "off");
+    released(&mut rig, &mut keys, at(1500));
+    released(&mut rig, &mut keys, at(2000));
+    rig.take_calls();
+    rig.type_keys("ne");
+    let calls = rig.take_calls();
+    assert!(
+        no_edits(&calls) && calls.ends_with(&[Call::Input("n".into()), Call::Input("e".into())]),
+        "{calls:?}"
+    );
+
+    // Seen in the middle of a composition: that one stays as it began,
+    // and the next one follows the change.
+    rig.set_live(EAGER, EnterMode::Shown);
+    released(&mut rig, &mut keys, at(3000));
+    rig.type_keys("ko");
+    assert_eq!(rig.preedit(), "ねこ");
+    rig.key(Key::Escape);
+    rig.take_calls();
+    rig.type_keys("ne");
+    let calls = rig.take_calls();
+    assert!(calls.ends_with(&edits("ne")), "{calls:?}");
+    rig.key(Key::Escape);
+
+    // Changed while Japanese input is off, as when the command is typed
+    // in the terminal the user goes on typing in, and switched on within
+    // the second: the release of the key that switches it on asks.
+    rig.key(Key::ToggleMode);
+    assert!(!rig.machine.is_open());
+    rig.set_setting(LIVE, "off");
+    rig.key(Key::ToggleMode);
+    assert!(rig.machine.is_open());
+    rig.take_calls();
+    rig.type_keys("ne");
+    let calls = rig.take_calls();
+    assert!(
+        no_edits(&calls) && calls.ends_with(&[Call::Input("n".into()), Call::Input("e".into())]),
+        "{calls:?}"
+    );
+    assert_eq!(rig.engine.live_asked_on_key, 0);
 }
 
 #[test]
