@@ -6,9 +6,10 @@
 //!
 //! For CI on the Windows runner, after installation
 //! (`docs/windows-testing.md`). It is not in the package: it changes the
-//! user dictionary (adds made-up words and removes them again), the mark
-//! that the welcome was shown, and with `--scale` the display scale, which
-//! it puts back at the end.
+//! user dictionary (adds made-up words and removes them again), the user's
+//! settings and romaji and key tables (and puts them back), the mark that
+//! the welcome was shown, and with `--scale` the display scale, which it
+//! puts back at the end.
 //!
 //! ```text
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>

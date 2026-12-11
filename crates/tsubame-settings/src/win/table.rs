@@ -11,7 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS};
+use windows_sys::Win32::System::SystemServices::{
+    SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_PATHELLIPSIS,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, IDCANCEL, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
@@ -133,7 +135,9 @@ impl Window {
             STATIC,
             "",
             ID_FILE,
-            paragraph | SS_PATHELLIPSIS,
+            // One line that never wraps: with SS_LEFT's word breaking the
+            // path ellipsis was left out and the end of a path cut off.
+            WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_PATHELLIPSIS,
             MARGIN + choose_width + 6,
             y + 3,
             WIDTH - choose_width - 6,

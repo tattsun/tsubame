@@ -97,7 +97,7 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; installed and typed with by one person on one machine so far, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
-| `crates/tsubame-settings` | The settings program (`tsubame-settings.exe`): the settings window, word registration, the dictionary tool and the import of another IME's dictionary, in plain Win32 over a model that has no UI and its own tests. The text service starts it from the input indicator's menu and Ctrl+F7; [`docs/windows-frontend.md`](docs/windows-frontend.md#the-settings-program). |
+| `crates/tsubame-settings` | The settings program (`tsubame-settings.exe`): the settings window, the romaji and key table windows, word registration, the dictionary tool and the import of another IME's dictionary, in plain Win32 over a model that has no UI and its own tests. The text service starts it from the input indicator's menu and Ctrl+F7; [`docs/windows-frontend.md`](docs/windows-frontend.md#the-settings-program). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
@@ -243,6 +243,12 @@ target/release/tsubame settings set input.method kana   # the kana printed on a 
 target/release/tsubame romaji import romaji.txt   # a romaji table exported from Google Japanese Input
 target/release/tsubame settings                    # every setting, its value and what it takes
 ```
+
+On Windows these are in the settings window too: the input method on
+its 全般 tab with a window for the romaji table, the key preset on キー操作
+with a window for the user's own key table (each reads a file, says what
+it holds before anything changes, writes the table in use to a file, and
+goes back to the built-in one), and the suggestions on サジェスト.
 
 ### As a library
 
