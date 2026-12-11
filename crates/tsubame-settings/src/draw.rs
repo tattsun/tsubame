@@ -1,0 +1,543 @@
+//! What the windows' own drawing needs that is plain arithmetic: colours,
+//! anti-aliased rounded shapes on the pixels of a 32-bit bitmap, the two
+//! palettes of the Windows 11 look, and labels without their access keys.
+//! Nothing here calls the operating system, so it is tested on every
+//! platform; `src/win` puts it on the screen.
+
+// Only the Windows program draws; elsewhere only the tests use this.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+/// A colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    pub const fn hex(value: u32) -> Rgb {
+        Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+    }
+
+    /// As GDI's COLORREF (0x00BBGGRR).
+    pub fn colorref(self) -> u32 {
+        u32::from(self.0) | (u32::from(self.1) << 8) | (u32::from(self.2) << 16)
+    }
+
+    pub fn from_colorref(value: u32) -> Rgb {
+        Rgb(value as u8, (value >> 8) as u8, (value >> 16) as u8)
+    }
+
+    /// As a pixel of a 32-bit bitmap (0x00RRGGBB).
+    pub fn pixel(self) -> u32 {
+        (u32::from(self.0) << 16) | (u32::from(self.1) << 8) | u32::from(self.2)
+    }
+
+    fn from_pixel(pixel: u32) -> Rgb {
+        Rgb((pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8)
+    }
+
+    /// `self` laid over `under` with opacity `alpha` (0 to 1).
+    pub fn over(self, under: Rgb, alpha: f32) -> Rgb {
+        let mix =
+            |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
+        Rgb(
+            mix(self.0, under.0),
+            mix(self.1, under.1),
+            mix(self.2, under.2),
+        )
+    }
+}
+
+/// A rectangle in pixels: left, top, right, bottom. Pixel `x` covers
+/// `x..x + 1`, so a rectangle from 0 to 10 covers ten pixels exactly.
+pub type Rect = [f32; 4];
+
+/// `rect` grown by `by` on every side (shrunk if negative).
+pub fn outset(rect: Rect, by: f32) -> Rect {
+    [rect[0] - by, rect[1] - by, rect[2] + by, rect[3] + by]
+}
+
+/// The pixels of a bitmap, top row first, seen through a window: what is
+/// drawn at `(x, y)` lands on pixel `(x - origin.0, y - origin.1)`. A
+/// control paints the dialog's background under it this way, with the
+/// dialog's coordinates.
+#[derive(Debug)]
+pub struct Canvas<'a> {
+    pub pixels: &'a mut [u32],
+    pub width: usize,
+    pub height: usize,
+    pub origin: (f32, f32),
+}
+
+impl Canvas<'_> {
+    pub fn fill(&mut self, color: Rgb) {
+        self.pixels.fill(color.pixel());
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, x: usize, y: usize) -> Rgb {
+        Rgb::from_pixel(self.pixels[y * self.width + x])
+    }
+
+    /// Paints every pixel of `area` with `color`, as much as `coverage`
+    /// says (0 to 1) for the pixel's centre.
+    fn shape(&mut self, area: Rect, color: Rgb, coverage: impl Fn(f32, f32) -> f32) {
+        let (ox, oy) = self.origin;
+        let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+        let left = clamp((area[0] - ox).floor(), self.width);
+        let top = clamp((area[1] - oy).floor(), self.height);
+        let right = clamp((area[2] - ox).ceil(), self.width);
+        let bottom = clamp((area[3] - oy).ceil(), self.height);
+        for y in top..bottom {
+            for x in left..right {
+                let alpha = coverage(x as f32 + 0.5 + ox, y as f32 + 0.5 + oy);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let index = y * self.width + x;
+                let under = Rgb::from_pixel(self.pixels[index]);
+                self.pixels[index] = color.over(under, alpha.min(1.0)).pixel();
+            }
+        }
+    }
+
+    /// A filled rectangle with rounded corners.
+    pub fn round_rect(&mut self, rect: Rect, radius: f32, color: Rgb) {
+        self.shape(rect, color, |x, y| coverage(distance(x, y, rect, radius)));
+    }
+
+    /// The outline of a rectangle with rounded corners, `width` pixels
+    /// wide, inside `rect`.
+    pub fn round_rect_stroke(&mut self, rect: Rect, radius: f32, width: f32, color: Rgb) {
+        self.round_rect_stroke_in(rect, radius, width, color, rect);
+    }
+
+    /// The part of that outline inside `area`: a control's darker lower
+    /// edge is its outline below a line.
+    pub fn round_rect_stroke_in(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        color: Rgb,
+        area: Rect,
+    ) {
+        let inner = outset(rect, -width);
+        let inner_radius = (radius - width).max(0.0);
+        let area = [
+            area[0].max(rect[0]),
+            area[1].max(rect[1]),
+            area[2].min(rect[2]),
+            area[3].min(rect[3]),
+        ];
+        if area[0] >= area[2] || area[1] >= area[3] {
+            return;
+        }
+        self.shape(area, color, |x, y| {
+            let outside = coverage(distance(x, y, rect, radius));
+            let inside = if inner[0] < inner[2] && inner[1] < inner[3] {
+                coverage(distance(x, y, inner, inner_radius))
+            } else {
+                0.0
+            };
+            outside - inside
+        });
+    }
+
+    /// A filled circle.
+    pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb) {
+        let area = [cx - radius, cy - radius, cx + radius, cy + radius];
+        self.shape(area, color, |x, y| {
+            coverage(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - radius)
+        });
+    }
+}
+
+/// The signed distance from a point to a rounded rectangle: negative
+/// inside.
+fn distance(x: f32, y: f32, rect: Rect, radius: f32) -> f32 {
+    let [left, top, right, bottom] = rect;
+    let radius = radius
+        .min((right - left) / 2.0)
+        .min((bottom - top) / 2.0)
+        .max(0.0);
+    let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
+    let qx = (x - cx).abs() - ((right - left) / 2.0 - radius);
+    let qy = (y - cy).abs() - ((bottom - top) / 2.0 - radius);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - radius
+}
+
+/// How much of a pixel a shape covers, from the distance of the pixel's
+/// centre to the shape's edge.
+fn coverage(distance: f32) -> f32 {
+    (0.5 - distance).clamp(0.0, 1.0)
+}
+
+/// The colours of the windows: WinUI's theme resources for Windows 11,
+/// laid over the background where they are translucent (GDI draws
+/// opaque colours only). In high contrast the system's colours are used
+/// instead (`src/win/theme.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// The window, around the cards (Mica's colour without the wallpaper).
+    pub background: Rgb,
+    /// A card, and a dialog's content above its row of buttons.
+    pub card: Rgb,
+    pub card_hover: Rgb,
+    pub card_pressed: Rgb,
+    pub card_stroke: Rgb,
+    pub text: Rgb,
+    pub text_secondary: Rgb,
+    pub text_disabled: Rgb,
+    /// A button, a drop-down list.
+    pub control: Rgb,
+    pub control_hover: Rgb,
+    pub control_pressed: Rgb,
+    pub control_disabled: Rgb,
+    pub control_stroke: Rgb,
+    /// The darker lower edge of a control.
+    pub control_stroke_bottom: Rgb,
+    /// A text field.
+    pub field: Rgb,
+    pub field_stroke_bottom: Rgb,
+    pub accent: Rgb,
+    pub accent_hover: Rgb,
+    pub accent_pressed: Rgb,
+    pub on_accent: Rgb,
+    /// A switch or a check box that is off.
+    pub toggle_off: Rgb,
+    pub toggle_stroke: Rgb,
+    pub nav_hover: Rgb,
+    pub nav_selected: Rgb,
+    pub nav_selected_text: Rgb,
+    /// An open list.
+    pub flyout: Rgb,
+    pub focus_outer: Rgb,
+    pub focus_inner: Rgb,
+    pub high_contrast: bool,
+}
+
+impl Palette {
+    pub const fn light() -> Palette {
+        Palette {
+            background: Rgb::hex(0xF3F3F3),
+            card: Rgb::hex(0xFBFBFB),
+            card_hover: Rgb::hex(0xF6F6F6),
+            card_pressed: Rgb::hex(0xF5F5F5),
+            card_stroke: Rgb::hex(0xE5E5E5),
+            text: Rgb::hex(0x1A1A1A),
+            text_secondary: Rgb::hex(0x5D5D5D),
+            text_disabled: Rgb::hex(0xA0A0A0),
+            control: Rgb::hex(0xFEFEFE),
+            control_hover: Rgb::hex(0xF9F9F9),
+            control_pressed: Rgb::hex(0xF5F5F5),
+            control_disabled: Rgb::hex(0xF5F5F5),
+            control_stroke: Rgb::hex(0xE5E5E5),
+            control_stroke_bottom: Rgb::hex(0xCCCCCC),
+            field: Rgb::hex(0xFFFFFF),
+            field_stroke_bottom: Rgb::hex(0x868686),
+            accent: Rgb::hex(0x005FB8),
+            accent_hover: Rgb::hex(0x196EBF),
+            accent_pressed: Rgb::hex(0x327EC5),
+            on_accent: Rgb::hex(0xFFFFFF),
+            toggle_off: Rgb::hex(0xF5F5F5),
+            toggle_stroke: Rgb::hex(0x8B8B8B),
+            nav_hover: Rgb::hex(0xEAEAEA),
+            nav_selected: Rgb::hex(0xEAEAEA),
+            nav_selected_text: Rgb::hex(0x1A1A1A),
+            flyout: Rgb::hex(0xF9F9F9),
+            focus_outer: Rgb::hex(0x1A1A1A),
+            focus_inner: Rgb::hex(0xFFFFFF),
+            high_contrast: false,
+        }
+    }
+
+    pub const fn dark() -> Palette {
+        Palette {
+            background: Rgb::hex(0x202020),
+            card: Rgb::hex(0x2B2B2B),
+            card_hover: Rgb::hex(0x323232),
+            card_pressed: Rgb::hex(0x282828),
+            card_stroke: Rgb::hex(0x1D1D1D),
+            text: Rgb::hex(0xFFFFFF),
+            text_secondary: Rgb::hex(0xCFCFCF),
+            text_disabled: Rgb::hex(0x787878),
+            control: Rgb::hex(0x373737),
+            control_hover: Rgb::hex(0x3C3C3C),
+            control_pressed: Rgb::hex(0x323232),
+            control_disabled: Rgb::hex(0x2F2F2F),
+            control_stroke: Rgb::hex(0x434343),
+            control_stroke_bottom: Rgb::hex(0x3A3A3A),
+            field: Rgb::hex(0x2D2D2D),
+            field_stroke_bottom: Rgb::hex(0x9A9A9A),
+            accent: Rgb::hex(0x60CDFF),
+            accent_hover: Rgb::hex(0x5BBDEA),
+            accent_pressed: Rgb::hex(0x56AED7),
+            on_accent: Rgb::hex(0x000000),
+            toggle_off: Rgb::hex(0x272727),
+            toggle_stroke: Rgb::hex(0x9E9E9E),
+            nav_hover: Rgb::hex(0x2D2D2D),
+            nav_selected: Rgb::hex(0x2D2D2D),
+            nav_selected_text: Rgb::hex(0xFFFFFF),
+            flyout: Rgb::hex(0x2C2C2C),
+            focus_outer: Rgb::hex(0xFFFFFF),
+            focus_inner: Rgb::hex(0x000000),
+            high_contrast: false,
+        }
+    }
+
+    /// High contrast: the colours the user's scheme gives windows, text,
+    /// buttons, selected things and what cannot be used, and nothing else.
+    pub fn high_contrast(system: &SystemColors) -> Palette {
+        let SystemColors {
+            window,
+            window_text,
+            button,
+            button_text,
+            highlight,
+            highlight_text,
+            gray_text,
+        } = *system;
+        Palette {
+            background: window,
+            card: window,
+            card_hover: window,
+            card_pressed: window,
+            card_stroke: window_text,
+            text: window_text,
+            text_secondary: window_text,
+            text_disabled: gray_text,
+            control: button,
+            control_hover: button,
+            control_pressed: button,
+            control_disabled: button,
+            control_stroke: button_text,
+            control_stroke_bottom: button_text,
+            field: window,
+            field_stroke_bottom: window_text,
+            accent: highlight,
+            accent_hover: highlight,
+            accent_pressed: highlight,
+            on_accent: highlight_text,
+            toggle_off: window,
+            toggle_stroke: window_text,
+            nav_hover: window,
+            nav_selected: highlight,
+            nav_selected_text: highlight_text,
+            flyout: window,
+            focus_outer: window_text,
+            focus_inner: window,
+            high_contrast: true,
+        }
+    }
+}
+
+/// The colours of a high contrast scheme that the windows use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemColors {
+    pub window: Rgb,
+    pub window_text: Rgb,
+    pub button: Rgb,
+    pub button_text: Rgb,
+    pub highlight: Rgb,
+    pub highlight_text: Rgb,
+    pub gray_text: Rgb,
+}
+
+/// What a label shows while the access keys are hidden (until Alt is
+/// pressed): without the access key in brackets as Japanese labels write
+/// it (`(&M)`), without a lone `&` (`&&` is one `&`), and without a
+/// trailing colon or ellipsis, as Windows 11's Settings shows its labels.
+/// The window text keeps all of it: it is the accessible name, and its
+/// access key works whether it is shown or not.
+pub fn shown_label(label: &str) -> String {
+    let mut out = String::new();
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' if chars.peek() == Some(&'&') => {
+                let rest: Vec<char> = chars.clone().take(3).collect();
+                if rest.len() == 3 && rest[2] == ')' {
+                    for _ in 0..3 {
+                        chars.next();
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            '&' => {
+                if chars.peek() == Some(&'&') {
+                    out.push('&');
+                    chars.next();
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.trim_end()
+        .trim_end_matches("...")
+        .trim_end_matches('…')
+        .trim_end_matches(':')
+        .trim_end_matches('：')
+        .trim_end()
+        .to_string()
+}
+
+/// What a label shows while the access keys are shown (Alt has been
+/// pressed): the access key too, underlined (`&` stays for that), but
+/// still without the trailing colon or ellipsis.
+pub fn cue_label(label: &str) -> String {
+    label
+        .trim_end()
+        .trim_end_matches("...")
+        .trim_end_matches('…')
+        .trim_end_matches(':')
+        .trim_end_matches('：')
+        .trim_end()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canvas(pixels: &mut Vec<u32>, size: usize) -> Canvas<'_> {
+        pixels.resize(size * size, 0);
+        Canvas {
+            pixels,
+            width: size,
+            height: size,
+            origin: (0.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn a_rectangle_without_corners_covers_its_pixels_exactly() {
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 10);
+        c.round_rect([2.0, 2.0, 8.0, 8.0], 0.0, Rgb(255, 255, 255));
+        assert_eq!(c.get(2, 2), Rgb(255, 255, 255));
+        assert_eq!(c.get(7, 7), Rgb(255, 255, 255));
+        assert_eq!(c.get(1, 5), Rgb(0, 0, 0));
+        assert_eq!(c.get(8, 5), Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn rounded_corners_are_partly_covered() {
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 20);
+        c.round_rect([0.0, 0.0, 20.0, 20.0], 8.0, Rgb(200, 200, 200));
+        // The corner pixel is outside the arc, the middle of an edge is
+        // inside, and a pixel on the arc is in between.
+        assert_eq!(c.get(0, 0), Rgb(0, 0, 0));
+        assert_eq!(c.get(10, 0), Rgb(200, 200, 200));
+        let arc = c.get(2, 2).0;
+        assert!(arc > 0 && arc < 200, "{arc}");
+    }
+
+    #[test]
+    fn a_stroke_leaves_the_inside_alone() {
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 20);
+        c.round_rect_stroke([0.0, 0.0, 20.0, 20.0], 4.0, 1.0, Rgb(255, 0, 0));
+        assert_eq!(c.get(10, 0), Rgb(255, 0, 0));
+        assert_eq!(c.get(10, 10), Rgb(0, 0, 0));
+        assert_eq!(c.get(10, 1), Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn a_canvas_with_an_origin_shows_its_part_of_the_picture() {
+        // A canvas for the pixels 10..20 of a picture: a shape from 0 to
+        // 15 covers its first five columns.
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 10);
+        c.origin = (10.0, 10.0);
+        c.round_rect([0.0, 0.0, 15.0, 15.0], 0.0, Rgb(9, 9, 9));
+        assert_eq!(c.get(4, 4), Rgb(9, 9, 9));
+        assert_eq!(c.get(5, 4), Rgb(0, 0, 0));
+        assert_eq!(c.get(4, 5), Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn colours_convert_both_ways() {
+        let color = Rgb::hex(0x005FB8);
+        assert_eq!(color, Rgb(0x00, 0x5F, 0xB8));
+        assert_eq!(color.colorref(), 0x00B8_5F00);
+        assert_eq!(Rgb::from_colorref(color.colorref()), color);
+        assert_eq!(
+            Rgb(255, 255, 255).over(Rgb(0, 0, 0), 0.5),
+            Rgb(128, 128, 128)
+        );
+    }
+
+    #[test]
+    fn labels_lose_their_access_keys_and_colons() {
+        assert_eq!(
+            shown_label("ローマ字入力・かな入力(&M):"),
+            "ローマ字入力・かな入力"
+        );
+        assert_eq!(shown_label("ローマ字テーブル(&R)..."), "ローマ字テーブル");
+        assert_eq!(shown_label("&Save && quit"), "Save & quit");
+        assert_eq!(shown_label("(a) b"), "(a) b");
+        assert_eq!(shown_label("("), "(");
+        assert_eq!(shown_label("(&"), "(");
+        assert_eq!(cue_label("ローマ字テーブル(&R)..."), "ローマ字テーブル(&R)");
+        assert_eq!(cue_label("検索(&S):"), "検索(&S)");
+    }
+
+    #[test]
+    fn a_stroke_can_be_drawn_in_part() {
+        // Only the lower edge: the top stays as it was.
+        let mut pixels = Vec::new();
+        let mut c = canvas(&mut pixels, 20);
+        c.round_rect_stroke_in(
+            [0.0, 0.0, 20.0, 20.0],
+            4.0,
+            1.0,
+            Rgb(0, 0, 255),
+            [0.0, 10.0, 20.0, 20.0],
+        );
+        assert_eq!(c.get(10, 19), Rgb(0, 0, 255));
+        assert_eq!(c.get(10, 0), Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn the_text_of_both_palettes_stands_out_from_their_cards() {
+        // WCAG's contrast ratio, at least 4.5 for text and 3 for the
+        // switch's outline.
+        fn luminance(c: Rgb) -> f32 {
+            let channel = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.039_28 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(c.0) + 0.7152 * channel(c.1) + 0.0722 * channel(c.2)
+        }
+        fn ratio(a: Rgb, b: Rgb) -> f32 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        let system = SystemColors {
+            window: Rgb(0, 0, 0),
+            window_text: Rgb(255, 255, 255),
+            button: Rgb(0, 0, 0),
+            button_text: Rgb(255, 255, 255),
+            highlight: Rgb(0x1A, 0xEB, 0xFF),
+            highlight_text: Rgb(0, 0, 0),
+            gray_text: Rgb(0x3F, 0xF2, 0x3F),
+        };
+        for p in [
+            Palette::light(),
+            Palette::dark(),
+            Palette::high_contrast(&system),
+        ] {
+            assert!(ratio(p.text, p.card) >= 4.5, "{p:?}");
+            assert!(ratio(p.text_secondary, p.card) >= 4.5, "{p:?}");
+            assert!(ratio(p.text, p.field) >= 4.5, "{p:?}");
+            assert!(ratio(p.on_accent, p.accent) >= 4.5, "{p:?}");
+            assert!(ratio(p.toggle_stroke, p.card) >= 3.0, "{p:?}");
+        }
+    }
+}

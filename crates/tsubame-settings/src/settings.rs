@@ -148,10 +148,11 @@ pub struct Group {
     pub items: &'static [Item],
 }
 
-/// A page of groups. The window shows tabs only when there is more than
-/// one page. Pages keep the window short enough for a laptop's display at
-/// a high scale (1920x1080 at 175% leaves about 600 pixels of height at
-/// 96 dpi): all groups on one page came to about 840.
+/// A page of groups. The window lists the pages beside them. Pages keep
+/// the window short enough for a laptop's display at a high scale
+/// (1920x1080 at 175% leaves about 600 pixels of height at 96 dpi): all
+/// groups on one page came to about 840. A page that is still too tall
+/// scrolls.
 #[derive(Debug)]
 pub struct Page {
     pub title: T,
