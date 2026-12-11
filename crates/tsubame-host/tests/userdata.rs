@@ -17,6 +17,7 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{ErrorCode, FixedPhrase, UserEntry, Want};
+use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -386,6 +387,80 @@ fn secure_input_learns_and_stores_nothing() {
     drop(client);
     drop(other);
     host.shutdown();
+}
+
+/// Whether private mode is on, as the setting says.
+fn private(client: &Client) -> bool {
+    let setting = client.setting(PRIVATE).unwrap();
+    assert_eq!(setting.user_set, setting.value != "off");
+    setting.value == "on"
+}
+
+#[test]
+fn private_mode_covers_every_connection_until_it_is_switched_off() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let settings = fixture.client();
+    let other = fixture.client();
+    // A frontend that knows nothing of private mode, with a session that
+    // existed before it was switched on.
+    let options = InlineOptions {
+        call_timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(10),
+    };
+    let mut old = InlineClient::connect_up_to(&fixture.endpoint, options, 1).unwrap();
+    old.set_reading("さかな", Want::BEST).unwrap();
+    old.cancel().unwrap();
+
+    assert!(!private(&settings));
+    settings.set_setting(PRIVATE, "on").unwrap();
+    assert!(private(&settings));
+    assert!(private(&other));
+    // It is not secure input: that stays the business of each connection.
+    assert!(!other.user_data().unwrap().secure_input);
+
+    other.set_left_context("ひみつ").unwrap();
+    commit(&other, "ねこ", "ネコ");
+    assert_eq!(best(&other, "ねこ"), "猫");
+    other.cancel().unwrap();
+    old.set_reading("さかな", Want::BEST).unwrap();
+    old.commit("肴").unwrap();
+    assert_eq!(settings.user_data().unwrap().lessons, 0);
+    // A protocol 1 connection cannot ask, but is covered all the same.
+    assert!(old.set_reading("さかな", Want::BEST).is_ok());
+    old.cancel().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!exists(&fixture, LEARNING_FILE));
+
+    // Not saved with the other settings.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(file(&fixture, "settings.tsv").is_none_or(|text| !text.contains("private")));
+
+    // Off again: learning as before.
+    settings.set_setting(PRIVATE, "off").unwrap();
+    assert!(!private(&other));
+    commit(&other, "ねこ", "ネコ");
+    assert_eq!(best(&other, "ねこ"), "ネコ");
+    other.cancel().unwrap();
+    assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)));
+    let learned = file(&fixture, LEARNING_FILE).unwrap();
+    assert!(!learned.contains('肴') && !learned.contains("ひみつ"));
+
+    // In memory only: a host that starts again starts with it off.
+    settings.set_setting(PRIVATE, "on").unwrap();
+    // The value is checked like any other.
+    assert!(matches!(
+        settings.set_setting(PRIVATE, "yes"),
+        Err(ClientError::Host(ErrorCode::InvalidSetting))
+    ));
+    assert!(private(&settings));
+    drop((settings, other, old));
+    first.shutdown();
+    let second = host(&fixture);
+    let client = fixture.client();
+    assert!(!private(&client));
+    drop(client);
+    second.shutdown();
 }
 
 #[test]

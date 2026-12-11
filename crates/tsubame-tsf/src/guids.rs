@@ -51,5 +51,9 @@ pub const PRESERVED_ALT_GRAVE: GUID = GUID::from_u128(0x6c71d07d_744e_406d_bd35_
 /// does is the key table's.
 pub const PRESERVED_ALT_IME_ON: GUID = GUID::from_u128(0xf16879cc_711c_4e23_a42f_99c1c0383e20);
 
+/// The preserved key that opens word registration, Ctrl+F7 as in
+/// Microsoft IME: `{03FDE4CF-10D6-4696-8924-25B362EBD2F5}`.
+pub const PRESERVED_ADD_WORD: GUID = GUID::from_u128(0x03fde4cf_10d6_4696_8924_25b362ebd2f5);
+
 /// The file name of the DLL, for looking the loaded module up by name.
 pub const DLL_NAME: &str = "tsubame_tsf.dll";

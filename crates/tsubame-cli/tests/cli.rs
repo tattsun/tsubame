@@ -841,6 +841,13 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     );
     assert!(!run(&["settings", "set", "nothing", "x"]).status.success());
     assert!(!run(&["settings", "get"]).status.success());
+    // Private mode is one of them, and says that it is not saved.
+    assert!(listed.contains("private = off (the default)"), "{listed}");
+    assert!(listed.contains("not saved"), "{listed}");
+    assert!(stdout(&run(&["settings", "set", "private", "on"])).contains("private is now on"));
+    assert_eq!(stdout(&run(&["settings", "get", "private"])), "on\n");
+    assert!(stdout(&run(&["settings", "reset", "private"])).contains("back to its default"));
+    assert_eq!(stdout(&run(&["settings", "get", "private"])), "off\n");
     // A keymap as Google Japanese Input exports it, with a line tsubame
     // cannot use.
     let keymap = ws.dir.join("keymap.txt");
