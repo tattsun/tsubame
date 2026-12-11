@@ -98,6 +98,12 @@ been verified and by whom. For installing and trying a build, see
   back; applications can ask through the framework's reconversion
   function. See [Reconversion](#reconversion) and
   [reconversion.md](reconversion.md).
+* **Suggestions while typing** (protocol version 6): a list under the
+  composition, without Space, from the user's input history and the
+  dictionaries. Its keys are in the key table; with Microsoft IME's: Tab
+  or ↓ to enter it, Enter or a digit to commit, Ctrl+Delete to forget a
+  phrase. See
+  [Candidate window](#candidate-window) and [suggestions.md](suggestions.md).
 * **Settings, word registration and the dictionary tool**, in a program of
   their own, opened from the mode icon's right-click menu, with Ctrl+F7 (word
   registration, with the selected text) and from the Start menu; the import
@@ -292,6 +298,19 @@ keep the keyboard), topmost, without an owner window.
   fits and above it otherwise.
 * This reasoning has **not been checked on a multi-monitor machine**. The CI
   runner has one display at 100%.
+* **Suggestions** use the same window while typing, placed the same way
+  under the composition. Candidates and suggestions never show at once:
+  Space replaces the suggestions with candidates. The list is numbered
+  once it is entered. While the selected entry came from the history,
+  the list ends with a line saying that Ctrl+Delete removes it. The state
+  machine decides when there is a list, at all only:
+  * while typing;
+  * with the cursor at the end;
+  * outside a Latin run;
+  * in an ordinary field.
+
+  So the window shows nothing in a private field, whatever the host
+  sends.
 
 ### Phrases and their candidates
 
@@ -520,7 +539,9 @@ windows) is composed in normally, with the connection in the host's
 nothing, keeps nothing of the text and forgets its context. If the host
 cannot be put into that mode (a version 1 host, or the setting was lost with
 a connection and not yet restored) the composition is cancelled at the host
-instead of committed, as the first milestone always did.
+instead of committed, as the first milestone always did. No suggestions are
+shown there: the host sends none in secure input, and the state machine
+shows none outside an ordinary field.
 
 ### Input modes
 
@@ -761,12 +782,16 @@ character typed without Ctrl or Alt is always typed); a key the table has
 no line for does nothing in the middle of a composition and is the
 application's otherwise. The stages, keys and commands are those of Google
 Japanese Input's keymap export (`DirectInput`, `Precomposition`,
-`Composition`, `Conversion`; `Ctrl Shift Henkan`; `ConvertToHiragana`), so
-that a table exported from it can be read as it is, plus a few commands of
+`Composition`, `Conversion`, and `Suggestion` and `Prediction` for the
+list of suggestions; `Ctrl Shift Henkan`; `ConvertToHiragana`), so that a
+table exported from it can be read as it is, plus a few commands of
 tsubame's own for what Microsoft's templates do and Google's tables have no
 name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
-`IMEOnAndReconvertSelection`, `ToggleKanaInput`), and `None`, which removes
-a binding.
+`IMEOnAndReconvertSelection`, `PredictAndConvertPrev`, `ToggleKanaInput`),
+and `None`, which removes a binding. As in Google Japanese Input,
+`Suggestion` (the list is shown, nothing in it selected) falls back to
+`Composition`, and `Prediction` (an entry is selected) to `Conversion`; what
+each preset binds there is in [suggestions.md](suggestions.md#what-tsubame-does).
 
 **Presets.** A table that ships with tsubame, chosen with the `keys.preset`
 setting ([user-data.md](user-data.md#settings)):
@@ -790,10 +815,11 @@ setting ([user-data.md](user-data.md#settings)):
 
 Google's tables are from the Mozc source (BSD licence, attributed in
 `THIRD_PARTY_NOTICES`). Lines whose command tsubame does not have
-(prediction, the configuration dialogs) are left out, and
-each table's header lists them. One consequence in the ATOK table: ↓ while
-converting commits the first phrase in ATOK; here it walks the candidates,
-until tsubame can commit one phrase.
+(conversion without the history, the configuration dialogs) are left out,
+and each table's header lists them. Their lines for the list of
+suggestions are in, as Google has them. One consequence in the ATOK table:
+↓ while converting commits the first phrase in ATOK; here it walks the
+candidates, until tsubame can commit one phrase.
 
 **The user's table** (the `keys.table` setting, `keys.tsv` in the user-data
 directory) is laid over the preset: each of its lines replaces the preset's
@@ -1364,6 +1390,9 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
    to ordinary applications. Until one has started a host, keys in a
    sandboxed application pass through as direct input, and the DLL tries
    again with its usual pauses.
+   Nor does it ask for suggestions there: the list would show a sandbox
+   the user's input history, and the host refuses it
+   ([suggestions.md](suggestions.md#sandboxed-applications)).
 4. *The host serves it under a stricter contract:* conversions with the
    user's dictionary and lessons, nothing taught, no way to read or change
    the user's data, no neural lane, limits of its own. A sandboxed DLL
@@ -1377,6 +1406,8 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
 * Corrections made in a sandboxed application are not learned. What was
   learned elsewhere applies.
 * The language model does not check conversions there.
+* No list of suggestions appears while typing, and what is committed
+  there is not offered as a suggestion elsewhere.
 * Readings are limited to 512 kana (elsewhere 1,365); a key beyond that
   is refused by the host as at the ordinary limit.
 * If no host is running, nothing starts one from there.
@@ -1568,7 +1599,8 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   converted, and removed again.
 * *Secrets*: a password edit control and a control that declares the
   password input scope get plain letters; in a control that declares the
-  private scope conversion works and nothing is learned.
+  private scope conversion works, nothing is learned and no suggestion is
+  shown.
 * *Reconversion*, in the rich edit control:
   * 変換 on a selection gives a conversion with the list open, and Escape
     goes to the reading and then back to the original;
@@ -1591,6 +1623,12 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 
   In the plain edit control nothing is reconverted and nothing changes.
   In both password fields 変換 never reaches the reconversion.
+* *Suggestions*: typing `arigatou` without Space shows the list (the
+  window is on screen and `suggestions_shown` counted it). Tab enters it,
+  and Enter commits a suggestion, which differs from what was typed. The
+  list then closes. This is checked in both controls, and the list is
+  painted into a screenshot. The probe types with learning off, so the
+  input history is not exercised there, and neither is Ctrl+Delete.
 * *The host*: killed in the middle of a composition, the word is finished
   in kana once a new host is up, with the keys after the kill and Enter
   arriving while the text service starts it (`host-death`), and while a

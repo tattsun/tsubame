@@ -12,13 +12,15 @@
 //! * a request a sandboxed client may not make is answered with
 //!   `NotPermitted` and nothing else, and leaves the connection open;
 //! * no reply carries the user's data (user dictionary, learning state,
-//!   the neural lane's state), and a status says nothing about other
-//!   connections; of the user's settings only the key table's are read;
+//!   the neural lane's state, suggestions or the size of the input
+//!   history), and a status says nothing about other connections; of the
+//!   user's settings only the key table's are read;
 //! * the host closes the connection only after an error it calls fatal;
 //! * after every input, the user's data is what it was: the same number of
 //!   words and lessons, learning on, the lesson the user taught still
-//!   decides the conversion, and the settings (and their count of changes)
-//!   are as they were. Commits from the sandbox teach nothing.
+//!   decides the conversion, the input history has as many entries, and
+//!   the settings (and their count of changes) are as they were. Commits
+//!   from the sandbox teach and record nothing.
 //!
 //! The host runs in this process, with the test dictionary of
 //! `tsubame-core`, in a directory of its own under the temporary directory.
@@ -65,7 +67,10 @@ fn allowed(request: &Request) -> bool {
             | Request::RemoveEntry { .. }
             | Request::ListEntries { .. }
             | Request::NeuralStatus
-            | Request::Configure(Setting::RomajiTable(_))
+            | Request::Configure(Setting::RomajiTable(_) | Setting::Suggestions(_))
+            | Request::SuggestionStatus
+            | Request::ForgetSuggestion { .. }
+            | Request::ClearHistory
     )
 }
 
@@ -141,6 +146,15 @@ struct World {
     raw: Option<Raw>,
     before: (bool, u32, u32),
     settings: [SettingValue; 3],
+    /// Entries in the input history.
+    history: u32,
+}
+
+fn history(client: &Client) -> u32 {
+    client
+        .suggestion_status()
+        .expect("the history's size is read")
+        .history
 }
 
 fn settings(client: &Client) -> [SettingValue; 3] {
@@ -204,6 +218,8 @@ fn world() -> World {
         .set_setting(KEYS_TABLE, "Composition\tCtrl k\tCommit\n")
         .unwrap();
     let settings = settings(&ordinary);
+    let history = history(&ordinary);
+    assert!(history > 0, "the commit above is in the input history");
     World {
         _host: host,
         sandboxed: endpoint.sandboxed(),
@@ -211,6 +227,7 @@ fn world() -> World {
         raw: None,
         before: (status.learning, status.lessons, status.entries),
         settings,
+        history,
     }
 }
 
@@ -242,8 +259,12 @@ fn session(world: &mut World, stream: &[u8]) {
             Reply::UserData(_)
             | Reply::Entries(_)
             | Reply::NeuralStatus(_)
+            | Reply::Suggestions(_)
             | Reply::Count { .. } => {
                 panic!("a sandboxed client got the user's data: {request:?} -> {reply:?}")
+            }
+            Reply::Composition(composition) if !composition.suggestions.is_empty() => {
+                panic!("a sandboxed client got suggestions: {request:?} -> {reply:?}")
             }
             Reply::Status(status) => {
                 assert_eq!(status.connections, 0, "{request:?}");
@@ -276,6 +297,11 @@ fn session(world: &mut World, stream: &[u8]) {
         settings(&world.ordinary),
         world.settings,
         "a sandboxed session changed a setting"
+    );
+    assert_eq!(
+        history(&world.ordinary),
+        world.history,
+        "a sandboxed session changed the input history"
     );
 }
 

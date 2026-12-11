@@ -52,6 +52,16 @@ use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 ///
 /// `GetSetting` (protocol 5) is allowed for the settings in
 /// [`READABLE_SETTINGS`] only; `SetSetting` never is.
+///
+/// Suggestions (protocol 6) are refused, all of them, and a sandboxed
+/// application shows no list while the user types. `Configure(Suggestions)`
+/// would have every composition come back with the input history's and the
+/// user dictionary's entries that begin with what was typed: what the user
+/// wrote in other applications, readable one prefix at a time. A list of
+/// the system dictionary's words alone would tell nothing of the user, but
+/// it would be another list than the one the user knows from every other
+/// application, so there is none. `SuggestionStatus` tells the history's
+/// size; `ForgetSuggestion` and `ClearHistory` change it.
 pub(crate) fn may(request: &Request) -> bool {
     if let Request::GetSetting { name } = request {
         return READABLE_SETTINGS.contains(&name.as_str());
@@ -213,7 +223,10 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
-    use tsubame_ipc::settings::PRIVATE;
+    use tsubame_ipc::settings::{
+        PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
+        SUGGEST_SHOW,
+    };
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -334,6 +347,18 @@ mod tests {
                 },
                 false,
             ),
+            // No suggestions in a sandbox: they show the input history.
+            (Request::Configure(Setting::Suggestions(5)), false),
+            (Request::Configure(Setting::Suggestions(0)), false),
+            (
+                Request::ForgetSuggestion {
+                    reading: "つばめ".into(),
+                    text: "燕".into(),
+                },
+                false,
+            ),
+            (Request::SuggestionStatus, false),
+            (Request::ClearHistory, false),
         ]
     }
 
@@ -356,6 +381,7 @@ mod tests {
                 Setting::LateUpdates(_) => 9,
                 Setting::RomajiTable(_) => 10,
                 Setting::SecureInput(_) => 11,
+                Setting::Suggestions(_) => 25,
             },
             Request::UndoCommit => 12,
             Request::Phrases { .. } => 13,
@@ -370,9 +396,12 @@ mod tests {
             Request::Reconvert { .. } => 22,
             Request::GetSetting { .. } => 23,
             Request::SetSetting { .. } => 24,
+            Request::ForgetSuggestion { .. } => 26,
+            Request::SuggestionStatus => 27,
+            Request::ClearHistory => 28,
         }
     }
-    const KINDS: usize = 25;
+    const KINDS: usize = 29;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
@@ -397,6 +426,13 @@ mod tests {
         (KEYS_TABLE, true),
         (INPUT_METHOD, true),
         (PRIVATE, false),
+        // Suggestions are not shown in a sandbox, so nothing there needs
+        // their settings.
+        (SUGGEST_SHOW, false),
+        (SUGGEST_COUNT, false),
+        (SUGGEST_MIN_CHARS, false),
+        (SUGGEST_HISTORY, false),
+        (SUGGEST_DICTIONARY, false),
     ];
 
     #[test]
