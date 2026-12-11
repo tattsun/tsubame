@@ -486,7 +486,11 @@ text service's own
   hidden window; it measures nothing and moves nothing. Windows delivers a
   timer message only once the application's thread has no key, no posted
   message and nothing to paint left. So the composition is on screen
-  first, and a burst of keys is drawn once, when it is over.
+  first, and a burst of keys is usually drawn once, when it is over. A
+  timer that falls due while keys are still arriving can go off between
+  two of them (the probe saw it in the plain edit control on slow
+  runners); the list is then drawn once more, between keys, never inside
+  one.
 * **The rectangle** (the third row). The key's session no longer asks
   where the composition is. The timer asks the application for a read-only
   edit session, reads the rectangle there, and measures, places and shows
@@ -711,12 +715,15 @@ Verified:
     window does, typing shows no list. Where the host keeps no user data
     (the elevated runs) private mode cannot be switched, and the check is
     noted as skipped;
-  * the list is drawn after the keys: a burst of keys with no timer or
-    painting in between draws nothing, and the list is drawn once after
-    it; Tab and Enter in the same burst commit a suggestion that was never
-    drawn; a composition ended by Escape or by a focus change before the
-    timer goes off gets no list; and where no message comes for 150 ms,
-    the next key draws the list itself;
+  * the list is drawn after the keys: no key of a burst draws the list
+    itself, and a burst with no timer or painting in between draws
+    nothing while its keys are handled and the list once after it; Tab
+    and Enter in the same burst commit a suggestion that was never drawn;
+    a composition ended by Escape or by a focus change before the timer
+    goes off gets no list; and where no message comes for 150 ms, the next
+    key draws the list itself. The checks go by the text service's
+    counters; where the timer went off between keys handed over through
+    the input queue, the attempt is repeated;
   * in the rich edit control, the list follows the text when the
     control's margin grows and when the control moves in its window.
 

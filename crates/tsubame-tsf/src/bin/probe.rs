@@ -186,7 +186,7 @@ mod probe {
         MF_BYPOSITION, MF_GRAYED, MsgWaitForMultipleObjects, PM_QS_INPUT, PM_QS_SENDMESSAGE,
         QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
         SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, WM_GETTEXT,
-        WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP,
+        WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP, WM_TIMER,
     };
 
     // Virtual-key codes the tests press.
@@ -308,6 +308,9 @@ mod probe {
         /// The keys that reached the windows (that no text service took),
         /// while they are being written down.
         static ARRIVED: RefCell<Option<Vec<u16>>> = const { RefCell::new(None) };
+        /// Timer messages [`queue_keys`] took out of the queue between the
+        /// keys and did not hand on.
+        static TIMERS_HELD: Cell<u64> = const { Cell::new(0) };
     }
 
     /// Starts writing down the keys that reach the windows.
@@ -436,7 +439,9 @@ mod probe {
     /// released, all in one go, and then handles the thread's input, posted
     /// and sent messages until the releases have been handled and nothing
     /// of that kind is waiting. Timers and painting wait: as with
-    /// [`hand_key`], nothing comes between the keys. This is the way to
+    /// [`hand_key`], nothing comes between the keys, as far as this loop
+    /// decides (a timer message that comes out of the queue anyway is held
+    /// back and counted, [`timers_held`]). This is the way to
     /// hand keys to a control that takes them through IMM32, such as the
     /// plain edit control; the framework does not take keys handed to its
     /// keystroke manager directly there. Returns how many presses the
@@ -471,6 +476,16 @@ mod probe {
                             consumed += 1;
                         }
                         WM_KEYUP | WM_SYSKEYUP => released += 1,
+                        // A timer that had fallen due, which something on
+                        // this thread had already made into a posted
+                        // message (a look at the queue that leaves the
+                        // message there does that). Not handed on: the
+                        // timer stays set and goes off again once the
+                        // thread handles all its messages.
+                        WM_TIMER => {
+                            TIMERS_HELD.with(|held| held.set(held.get() + 1));
+                            continue;
+                        }
                         _ => {}
                     }
                     TranslateMessage(&message);
@@ -491,6 +506,58 @@ mod probe {
                     QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE,
                 );
             }
+        }
+    }
+
+    /// How many timer messages [`queue_keys`] has held back so far.
+    fn timers_held() -> u64 {
+        TIMERS_HELD.with(Cell::get)
+    }
+
+    /// The text service's counters that say who drew the list of
+    /// suggestions: a key itself (`late`: only when the list has waited
+    /// too long for its timer), or the timer (`timers`) after keys left it
+    /// to it (`deferred`).
+    #[derive(Clone, Copy)]
+    struct ListCounts {
+        drawn: u64,
+        deferred: u64,
+        late: u64,
+        timers: u64,
+    }
+
+    impl ListCounts {
+        fn now() -> ListCounts {
+            ListCounts {
+                drawn: counter("suggestions_shown"),
+                deferred: counter("lists_deferred"),
+                late: counter("lists_late"),
+                timers: counter("list_timers"),
+            }
+        }
+
+        /// What happened since `before`.
+        fn since(self, before: ListCounts) -> ListCounts {
+            ListCounts {
+                drawn: self.drawn.saturating_sub(before.drawn),
+                deferred: self.deferred.saturating_sub(before.deferred),
+                late: self.late.saturating_sub(before.late),
+                timers: self.timers.saturating_sub(before.timers),
+            }
+        }
+
+        /// Nothing was drawn and no timer went off: the keys were handled
+        /// as one burst.
+        fn burst(self) -> bool {
+            self.drawn == 0 && self.timers == 0
+        }
+
+        fn said(self) -> String {
+            format!(
+                "drawn {} time(s), keys that drew it themselves {}, keys that left it to the \
+                 timer {}, the timer went off {} time(s)",
+                self.drawn, self.late, self.deferred, self.timers
+            )
         }
     }
 
@@ -2285,11 +2352,19 @@ mod probe {
         /// no timer or painting in between ([`Hand`]: to the keystroke
         /// manager in the rich edit control, through the input queue in the
         /// plain one), are a burst: none of them draws the list, and it is
-        /// drawn once afterwards. Tab and Enter
-        /// work on the suggestions the state machine holds, before anything
-        /// was drawn. A composition that is gone before the timer goes off
-        /// (Escape, or the focus moving to `other`) gets no list. And where
-        /// the timer is not delivered, a later key draws the list itself.
+        /// drawn once afterwards. Tab and Enter work on the suggestions the
+        /// state machine holds, before anything was drawn. A composition
+        /// that is gone before the timer goes off (Escape, or the focus
+        /// moving to `other`) gets no list. And where the timer is not
+        /// delivered, a later key draws the list itself.
+        ///
+        /// The checks go by the text service's counters ([`ListCounts`]):
+        /// that no key drew the list itself is required in every attempt.
+        /// The rest needs the keys handled as one burst, which the counters
+        /// show (nothing drawn and no timer gone off meanwhile). Through the
+        /// input queue the timer went off between the keys on slow runners
+        /// (PR #43's and PR #41's runs); such an attempt is reported and
+        /// repeated, at most three times.
         fn deferred_list(&mut self, kind: &str, control: HWND, other: HWND) {
             let name = |what: &str| format!("{kind}/{what}");
             if !self.suggesting(&name("suggestions-later")) {
@@ -2303,91 +2378,172 @@ mod probe {
                 );
                 return;
             };
-            let hand_word = |word: &str| hand.word(word);
-
+            let arigatou: Vec<u16> = "ARIGATOU".bytes().map(u16::from).collect();
+            let with = |more: &[u16]| [arigatou.as_slice(), more].concat();
+            // Each scenario needs the keys handled as one burst. Through the
+            // input queue (the plain edit control) the timer can still go
+            // off between them on a slow runner; the counters say so, and
+            // the scenario is repeated. That no key draws the list itself
+            // is checked in every attempt.
+            const ATTEMPTS: usize = 3;
+            let held_from = |held: u64| {
+                let held = timers_held() - held;
+                if held > 0 {
+                    format!(", timer messages the probe held back between the keys: {held}")
+                } else {
+                    String::new()
+                }
+            };
             self.focus(control);
             self.japanese();
-            self.clear(control);
-            let drawn_before = counter("suggestions_shown");
-            let deferred_before = counter("lists_deferred");
-            let eaten = hand_word("arigatou");
-            let drawn_in_keys = counter("suggestions_shown") - drawn_before;
-            let up_in_keys = list_visible();
-            let deferred = counter("lists_deferred") - deferred_before;
-            let listed = wait_for(Duration::from_secs(2), list_visible);
-            // Long enough for a second drawing, if anything asked for one.
-            pump(Duration::from_millis(300));
-            let drawn = counter("suggestions_shown") - drawn_before;
+
+            let mut tries = Vec::new();
+            let mut verdict = None;
+            for _ in 0..ATTEMPTS {
+                self.clear(control);
+                let (before, held) = (ListCounts::now(), timers_held());
+                let eaten = hand.keys(&arigatou);
+                let keys = ListCounts::now().since(before);
+                let held = held_from(held);
+                let up_in_keys = list_visible();
+                let listed = wait_for(Duration::from_secs(2), list_visible);
+                // Long enough for a second drawing, if anything asked for one.
+                pump(Duration::from_millis(300));
+                let all = ListCounts::now().since(before);
+                tries.push(format!(
+                    "all consumed: {eaten}; while the keys were handled: {}{held}, on screen: \
+                     {up_in_keys}; on screen afterwards: {listed}; drawn {} time(s) in all",
+                    keys.said(),
+                    all.drawn
+                ));
+                if keys.late > 0 {
+                    verdict = Some(false);
+                    break;
+                }
+                if keys.burst() {
+                    verdict =
+                        Some(eaten && keys.deferred > 0 && !up_in_keys && listed && all.drawn == 1);
+                    break;
+                }
+            }
             self.check(
                 &name("suggestions-after-keys"),
-                eaten && drawn_in_keys == 0 && !up_in_keys && listed && drawn == 1,
+                verdict == Some(true),
                 format!(
-                    "`arigatou` handed over as a burst (all consumed: {eaten}); while the keys \
-                     were handled the list was drawn {drawn_in_keys} time(s) and was on screen: \
-                     {up_in_keys}; keys that left it to the timer: {deferred}; on screen \
-                     afterwards: {listed}; drawn {drawn} time(s) in all"
+                    "`arigatou` handed over as a burst: {}",
+                    tries.join("; again: ")
                 ),
             );
 
-            self.clear(control);
-            let drawn_before = counter("suggestions_shown");
-            let taken_before = counter("suggestions_committed");
-            let word_tab_enter: Vec<u16> = "ARIGATOU".bytes().map(u16::from).collect();
-            let eaten = hand.keys(&[word_tab_enter, vec![VK_TAB, VK_RETURN]].concat());
-            let committed = wait_for(TEXT_TIMEOUT, || {
-                !text_of(control).is_empty() && self.phase() == "idle"
-            });
-            pump(Duration::from_millis(200));
-            let got = text_of(control);
-            let drawn = counter("suggestions_shown") - drawn_before;
-            let taken = counter("suggestions_committed") - taken_before;
-            let up = list_visible();
+            let mut tries = Vec::new();
+            let mut verdict = None;
+            for _ in 0..ATTEMPTS {
+                self.clear(control);
+                let (before, held) = (ListCounts::now(), timers_held());
+                let taken_before = counter("suggestions_committed");
+                let eaten = hand.keys(&with(&[VK_TAB, VK_RETURN]));
+                let keys = ListCounts::now().since(before);
+                let held = held_from(held);
+                let committed = wait_for(TEXT_TIMEOUT, || {
+                    !text_of(control).is_empty() && self.phase() == "idle"
+                });
+                pump(Duration::from_millis(200));
+                let got = text_of(control);
+                let all = ListCounts::now().since(before);
+                let taken = counter("suggestions_committed") - taken_before;
+                let up = list_visible();
+                tries.push(format!(
+                    "all consumed: {eaten}; while the keys were handled: {}{held}; {taken} \
+                     suggestion(s) committed; drawn {} time(s) in all, on screen afterwards: \
+                     {up}; the control has {}",
+                    keys.said(),
+                    all.drawn,
+                    code_points(&got)
+                ));
+                if keys.late > 0 {
+                    verdict = Some(false);
+                    break;
+                }
+                if keys.burst() {
+                    verdict = Some(
+                        eaten
+                            && committed
+                            && taken == 1
+                            && all.drawn == 0
+                            && !up
+                            && got != "ありがとう",
+                    );
+                    break;
+                }
+            }
             self.check(
                 &name("suggestion-before-drawn"),
-                eaten && committed && taken == 1 && drawn == 0 && !up && got != "ありがとう",
+                verdict == Some(true),
                 format!(
-                    "`arigatou`, Tab and Enter handed over as a burst (all consumed: {eaten}); \
-                     {taken} suggestion(s) committed; the list was drawn {drawn} time(s), on \
-                     screen afterwards: {up}; the control has {}",
-                    code_points(&got)
+                    "`arigatou`, Tab and Enter handed over as a burst: {}",
+                    tries.join("; again: ")
                 ),
             );
 
-            self.clear(control);
-            let drawn_before = counter("suggestions_shown");
-            let word_escape: Vec<u16> = "ARIGATOU".bytes().map(u16::from).collect();
-            let eaten = hand.keys(&[word_escape, vec![VK_ESCAPE]].concat());
-            pump(Duration::from_millis(300));
-            let escaped = (
-                counter("suggestions_shown") - drawn_before,
-                list_visible(),
-                text_of(control),
-            );
-            self.clear(control);
-            let drawn_before = counter("suggestions_shown");
-            let eaten = eaten && hand_word("arigatou");
-            self.focus_now(other);
-            pump(Duration::from_millis(300));
-            let left = (
-                counter("suggestions_shown") - drawn_before,
-                list_visible(),
-                text_of(control),
-            );
+            // The composition ends before the timer goes off, by Escape in
+            // the same burst or by the focus moving to `other` after it:
+            // nothing is drawn afterwards, and no list is on screen.
+            let mut said = Vec::new();
+            let mut verdicts = Vec::new();
+            for by_focus in [false, true] {
+                let mut tries = Vec::new();
+                let mut verdict = None;
+                for _ in 0..ATTEMPTS {
+                    self.focus(control);
+                    self.clear(control);
+                    let (before, held) = (ListCounts::now(), timers_held());
+                    let eaten = if by_focus {
+                        hand.keys(&arigatou)
+                    } else {
+                        hand.keys(&with(&[VK_ESCAPE]))
+                    };
+                    let keys = ListCounts::now().since(before);
+                    let held = held_from(held);
+                    if by_focus {
+                        self.focus_now(other);
+                    }
+                    pump(Duration::from_millis(300));
+                    let after = ListCounts::now().since(before);
+                    let up = list_visible();
+                    tries.push(format!(
+                        "all consumed: {eaten}; while the keys were handled: {}{held}; drawn {} \
+                         time(s) afterwards, on screen: {up}; the control has {}",
+                        keys.said(),
+                        after.drawn - keys.drawn,
+                        code_points(&text_of(control))
+                    ));
+                    if keys.late > 0 {
+                        verdict = Some(false);
+                        break;
+                    }
+                    if keys.burst() {
+                        verdict = Some(eaten && after.drawn == 0 && !up);
+                        break;
+                    }
+                }
+                said.push(format!(
+                    "{}: {}",
+                    if by_focus {
+                        "by the focus moving to the other control"
+                    } else {
+                        "by Escape"
+                    },
+                    tries.join("; again: ")
+                ));
+                verdicts.push(verdict == Some(true));
+            }
             self.focus(control);
             self.check(
                 &name("suggestions-gone"),
-                eaten && escaped.0 == 0 && !escaped.1 && left.0 == 0 && !left.1,
+                verdicts.iter().all(|&ok| ok),
                 format!(
-                    "compositions ended before the timer went off (keys consumed: {eaten}): by \
-                     Escape, drawn {} time(s), on screen: {}, the control has {}; by the focus \
-                     moving to the other control, drawn {} time(s), on screen: {}, the control \
-                     has {}",
-                    escaped.0,
-                    escaped.1,
-                    code_points(&escaped.2),
-                    left.0,
-                    left.1,
-                    code_points(&left.2)
+                    "compositions ended before the timer went off: {}",
+                    said.join(". ")
                 ),
             );
 
@@ -2396,23 +2552,41 @@ mod probe {
             // between the keys, and the last one comes after the list has
             // waited longer than the text service lets it. That key draws
             // the list itself.
-            self.clear(control);
-            let drawn_before = counter("suggestions_shown");
-            let late_before = counter("lists_late");
-            let eaten = hand_word("arig");
-            std::thread::sleep(Duration::from_millis(150));
-            let drawn_early = counter("suggestions_shown") - drawn_before;
-            let eaten = eaten && hand.key(b'A'.into()).0;
-            let drawn = counter("suggestions_shown") - drawn_before;
-            let late = counter("lists_late") - late_before;
-            let up = list_visible();
+            let mut tries = Vec::new();
+            let mut verdict = None;
+            for _ in 0..ATTEMPTS {
+                self.clear(control);
+                let (before, held) = (ListCounts::now(), timers_held());
+                let eaten = hand.word("arig");
+                let first = ListCounts::now().since(before);
+                let held = held_from(held);
+                std::thread::sleep(Duration::from_millis(150));
+                let eaten = eaten && hand.key(b'A'.into()).0;
+                let all = ListCounts::now().since(before);
+                let up = list_visible();
+                tries.push(format!(
+                    "all consumed: {eaten}; while `arig` was handled: {}{held}; after 150 ms \
+                     without a message and `a`: drawn {} time(s) in all, keys that drew it \
+                     because the timer was late {}; on screen: {up}",
+                    first.said(),
+                    all.drawn,
+                    all.late
+                ));
+                if first.late > 0 {
+                    verdict = Some(false);
+                    break;
+                }
+                if first.burst() {
+                    verdict = Some(eaten && all.drawn == 1 && all.late == 1 && up);
+                    break;
+                }
+            }
             self.check(
                 &name("suggestions-late-timer"),
-                eaten && drawn_early == 0 && drawn == 1 && late == 1 && up,
+                verdict == Some(true),
                 format!(
-                    "`arig`, 150 ms without a message, `a` (all consumed: {eaten}): drawn \
-                     {drawn_early} time(s) before the last key and {drawn} in all; keys that \
-                     drew it because the timer was late: {late}; on screen: {up}"
+                    "`arig`, 150 ms without a message, `a`: {}",
+                    tries.join("; again: ")
                 ),
             );
             self.clear(control);
