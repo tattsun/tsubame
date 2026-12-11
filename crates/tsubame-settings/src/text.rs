@@ -513,10 +513,10 @@ pub fn import_summary(lang: Lang, file: &ImportFile) -> Vec<String> {
             number(*n)
         ));
     }
-    if file.inflected > 0 {
+    if file.unconjugated > 0 {
         lines.push(format!(
-            "動詞・形容詞が {} 語あります。書かれた形のまま登録し、活用した形は作りません。",
-            number(file.inflected)
+            "動詞・形容詞のうち {} 語は、終わりが品詞の基本形と合わないため、書かれた形のまま登録します(活用した形は作りません)。",
+            number(file.unconjugated)
         ));
     }
     if file.suppressions > 0 {

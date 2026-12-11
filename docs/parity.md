@@ -416,7 +416,7 @@ after the search) and were built as one.
 | Adding a word from the input method's menu | ✅ 単語の追加; sec.: Ctrl+F7 opens it (the IME before 2020) | ✅ a dialog that takes the selected text and guesses the reading | ✅ through Text Replacements | ✅ [note](#row-adding-a-word) | — | M-ime-support, M-learn-japanese-ime, m-pcwatch-keys; Z `gui/word_register_dialog/`, `data/keymap/ms-ime.tsv`; A-user-dictionary; R-windows-frontend, R-user-data |
 | A tool to list, edit, delete and search entries | ✅ ユーザー辞書ツール | ✅ | ✅ | ✅ [note](#row-dictionary-tool) | — | M-ime-support; Z `gui/dictionary_tool/`; A-user-dictionary; R-windows-frontend, R-user-data |
 | Parts of speech | ✅ old IME source: 名詞, 短縮よみ, 人名, 地名, 顔文字, その他 | ✅ 45 | ◐ none in Text Replacements; a full list in additional dictionaries | ✅ every Mozc name is mapped | — | M-blog-before-2020; Z `protocol/user_dictionary_storage.proto`; A-parts-of-speech; R-user-data |
-| Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ❌ registered in the form written | P3 | A-parts-of-speech; R-user-data |
+| Conjugating a user's verbs and adjectives | ❓ | ✅ | ✅ in additional dictionaries | ✅ [note](#row-conjugating) | — | Z `data/rules/user_pos.def`, `data/rules/cforms.def`; A-parts-of-speech; R-user-data |
 | Hiding an unwanted word (抑制単語) | ❓ | ✅ | ❌ built-in entries cannot be deleted | ✅ engine | — | Z `protocol/user_dictionary_storage.proto`; A-user-dictionary; R-user-data |
 | Import from Google Japanese Input / Mozc | ❓ | ✅ | ❌ not mentioned | ✅ command line | — | Z `client/user_dictionary/user_dictionary_importer.h`; R-user-data |
 | Import from Microsoft IME | ✅ its own text format (sec.: tab-separated; UTF-16LE with the export dialog's "Unicode" box ticked, Shift-JIS without; its import takes those two) | ✅ the text format (recognised by its `!Microsoft IME` header; UTF-16, UTF-8 or Shift-JIS), and directly from the installed IME at first run | ❌ not mentioned | ◐ [note](#row-import-microsoft-ime) | **P1** | m-atmarkit-import, m-maywork-blog; Z `client/user_dictionary/user_dictionary_importer.cc`, `data/rules/third_party_pos_map.def`, `gui/base/msime_user_dictionary_importer.cc`; G-help (166752); R-user-data |
@@ -438,11 +438,21 @@ entries**: Win: a window: list, search, sort, add, change, delete, import,
 export (Google's format); from the indicator's menu, the settings and the
 Start menu. Also the command line. Only automation has used it
 
+<a id="row-conjugating"></a>**Conjugating a user's verbs and adjectives**:
+engine: every form of an entry, each with the system dictionary's class
+for that form, from Mozc's tables; three of Mozc's choices done otherwise
+(`カ変` forms each with their own class, `イ段` adjectives, and Microsoft
+IME's `カ行促音便` and `ワ行ウ音便` kept as types of their own). A form
+costs what a user's word costs and can lose to the system dictionary's
+words for its reading. Tested by the test suite and on lists of made-up
+verbs by the AI model that built it; **used by nobody**
+
 <a id="row-import-microsoft-ime"></a>**Import from Microsoft IME**: command
 line: UTF-16 (with or without a byte order mark), Shift-JIS (Windows' code
 page 932, checked against Windows in CI) and UTF-8; the header recognised;
-Microsoft's part-of-speech names given Google's as Mozc maps them, the rest
-reported and treated as nouns. Win: also a window that says what the file
+Microsoft's part-of-speech names given Google's as Mozc maps them (two verb
+types that Mozc folds into their rows are kept), the rest reported and
+treated as nouns. Win: also a window that says what the file
 holds before importing, with progress and a report, offered once after
 installation. **Never tried with a real export**
 
@@ -846,9 +856,10 @@ candidate window and has not been tried on a real machine.)
     interface text in Japanese. *Depends on:* [the settings screen](#next-settings-windows)
     and [installer and signing](#next-installer-signing).
 
-1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, conjugation
-    of user verbs, usage notes; [single-kanji candidates](#row-single-kanji)
-    are in the engine but stop at a list's 64th candidate. *Depends on:* the
+1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, usage
+    notes; [single-kanji candidates](#row-single-kanji) are in the engine but
+    stop at a list's 64th candidate, and a user's verbs and adjectives
+    [conjugate](#row-conjugating). *Depends on:* the
     update mechanism of [installer and signing](#next-installer-signing) for the first.
 
 ## Not confirmed

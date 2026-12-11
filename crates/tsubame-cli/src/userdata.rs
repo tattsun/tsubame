@@ -129,12 +129,12 @@ pub fn render(file: &ImportFile, name: &str) -> String {
             let _ = writeln!(out, "    {count:>6}  {from} -> {to}");
         }
     }
-    if file.inflected > 0 {
+    if file.unconjugated > 0 {
         let _ = writeln!(
             out,
-            "  {} verbs and adjectives: registered in the form they are written in; \
-             their other forms are not generated",
-            file.inflected
+            "  {} verbs and adjectives do not end as the dictionary form of their part of \
+             speech does: registered in the form they are written in, without their other forms",
+            file.unconjugated
         );
     }
     if file.suppressions > 0 {
@@ -524,6 +524,7 @@ mod tests {
 はしる\t走る\t動詞ラ行五段\t
 あかい\t赤い\t形容詞\t
 ぐぐる\tググる\t動詞ラ行五段
+ぐぐり\tググり\t動詞ラ行五段
 ねこ\t猫\t抑制単語\t
 めーる\tfoo@example.com\tサジェストのみ\t
 ほげ\tホゲ\t謎の品詞\t
@@ -534,23 +535,28 @@ this line has no tab
 \tempty reading\t名詞\t
 ";
         let file = import::read(text.as_bytes()).unwrap();
-        assert_eq!(file.entries.len(), 9);
-        assert_eq!(file.invalid_line_numbers, [11, 13]);
+        assert_eq!(file.entries.len(), 10);
+        assert_eq!(file.invalid_line_numbers, [12, 14]);
         assert_eq!(file.suggestion_only, 1);
         assert_eq!(file.suppressions, 1);
-        assert_eq!(file.inflected, 3);
+        // `走る`, `赤い` and `ググる` conjugate; `ググり` does not end as a
+        // dictionary form does.
+        assert_eq!(file.unconjugated, 1);
         assert_eq!(
             file.unmapped,
             [("謎の品詞".to_string(), 2), ("Noun".to_string(), 1)]
         );
         let report = render(&file, "export.txt");
         assert!(
-            report.starts_with("export.txt: 9 entries (UTF-8)\n"),
+            report.starts_with("export.txt: 10 entries (UTF-8)\n"),
             "{report}"
         );
         assert!(report.contains("2 lines are not entries"), "{report}");
-        assert!(report.contains("(line 11, 13)"), "{report}");
-        assert!(report.contains("3 verbs and adjectives"), "{report}");
+        assert!(report.contains("(line 12, 14)"), "{report}");
+        assert!(
+            report.contains("1 verbs and adjectives do not end"),
+            "{report}"
+        );
         assert!(report.contains("     2  謎の品詞\n"), "{report}");
         // The words themselves are not echoed.
         assert!(!report.contains('燕') && !report.contains("example.com"));

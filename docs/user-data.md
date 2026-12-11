@@ -495,7 +495,8 @@ given Google Japanese Input's name at import (the import lists each
 renaming and how many entries it concerns), and the entry is stored under
 the new name; the list is Microsoft IME's section of Mozc's
 `third_party_pos_map.def` (`msime_pos` in
-`crates/tsubame-core/src/user/import.rs`). The common ones:
+`crates/tsubame-core/src/user/import.rs`), except for two verb types that
+Mozc folds into their rows and tsubame keeps (below). The common ones:
 
 | Microsoft IME | Stored as |
 | --- | --- |
@@ -503,6 +504,8 @@ the new name; the list is Microsoft IME's section of Mozc's
 | `形容動詞`, `形動名詞`, `さ変形動名詞` | `名詞形動` |
 | `地名その他` and the place classes (`国`, `県`, `市`, `駅`, …) | `地名` |
 | `か行五段` … `ら行五段`, `あわ行五段` | `動詞カ行五段` … `動詞ラ行五段`, `動詞ワ行五段` |
+| `か行促音便` (`行く`), `あわ行う音便` (`問う`) | `動詞カ行促音便`, `動詞ワ行ウ音便` (Mozc: `動詞カ行五段`, `動詞ワ行五段`) |
+| `ハ行四段` | `動詞ハ行四段` |
 | `一段動詞` | `動詞一段` |
 | `接尾語`; `姓名接尾語`, `地名接尾語` | `接尾一般`; `接尾人名`, `接尾地名` |
 | `姓名接頭語`, `地名接頭語` | `接頭語` |
@@ -523,7 +526,7 @@ own; in tsubame it is an ordinary noun, as in Google Japanese Input.
 | `数`, `アルファベット`, `記号`, `顔文字`, `独立語` | Number, alphabet, and general symbol (the last three, as in Mozc) |
 | `副詞`, `連体詞`, `接続詞`, `感動詞`, `接頭語`, `終助詞`, `句読点` | The class of that name |
 | `助数詞`, `接尾一般`, `接尾人名`, `接尾地名` | The matching suffix class |
-| `動詞ワ行五段`, the other `動詞…五段` and `動詞ハ行四段` (one class for all of those, as in Mozc), `動詞一段`, `動詞カ変`, `動詞サ変`, `動詞ザ変`, `動詞ラ変`, `形容詞` | **Registered in the form written, with the class of the dictionary form. Other forms are not generated** (see below) |
+| `動詞ワ行五段`, the other `動詞…五段`, `動詞ハ行四段`, `動詞一段`, `動詞カ変`, `動詞サ変`, `動詞ザ変`, `動詞ラ変`, `形容詞`; tsubame's `動詞カ行促音便` and `動詞ワ行ウ音便` | **Conjugated**: every form, each with its class ([below](#verbs-and-adjectives)) |
 | `抑制単語` | Not a word to add but one to take away: the system dictionary's words with this reading and this spelling are no longer offered |
 | `サジェストのみ` | Offered only as a suggestion while typing its reading, never as a conversion ([suggestions.md](suggestions.md)) |
 | Anything else | Kept under its name, **converted as a noun**; `import` lists these names and how many entries have each |
@@ -533,14 +536,57 @@ Every name of Mozc's list is in the table (a test checks the list), so
 Nothing is dropped: an entry tsubame does not use or does not understand
 is still kept, listed and exported under the name it came with.
 
+### Verbs and adjectives
+
+A verb or adjective is entered in its dictionary form (`ジワる`, `チルい`,
+neither of them in the system dictionary), and every form of it converts:
+`じわった` gives `ジワった`, `じわらない` `ジワらない`, `ちるかった`
+`チルかった` (before, `じわっ他`, `時笑ない` and `散る買った`). Each form is
+a word of its own for the converter, with the class the system dictionary
+gives that form (`連用タ接続` for `ジワっ`), so it connects to what follows
+as the system dictionary's verbs do; reconversion reads the forms back too.
+
+The forms come from Mozc's table of conjugation endings
+(`src/data/rules/cforms.def`, fetched by `scripts/fetch-data.sh` at the
+same commit as the dictionary) and their classes from its `id.def`; the
+dictionary build records them (`conj.<type>=` lines in the dictionary's
+metadata, `MOZC_CONJUGATIONS` in `crates/tsubame-core/src/dict/source.rs`).
+The types and classes are those Mozc uses for a user's words, with three
+differences:
+
+* `動詞カ変` forms have the class of each form; Mozc gives every form of a
+  user's `カ変` verb the class of `仮定形`. A verb written with `くる`
+  (`もってくる`) conjugates in kana (`もってきた`), one written with `来る`
+  in kanji.
+* An adjective whose stem ends in an `い`-row kana (`美しい`, `大きい`) gets
+  the `イ段` table, as the system dictionary's do (`美しゅう`, not
+  `美しう`); Mozc gives every user adjective the other one.
+* `動詞カ行促音便` (`行く`: `行った`) and `動詞ワ行ウ音便` (`問う`:
+  `問うた`) are types of their own. Microsoft IME has them; Google Japanese
+  Input does not, and conjugates those verbs as `動詞カ行五段` (`行いた`)
+  and `動詞ワ行五段` (`問った`). They are tsubame's names: Google Japanese
+  Input does not know them in an exported file.
+
+An entry whose word or reading does not end as the dictionary form of its
+type does (`ジワり` entered as `動詞ラ行五段`), or is nothing but that
+ending, is converted in the form written only, as before; `import` counts
+such entries. A dictionary built without `cforms.def` (or before tsubame
+read it) has no tables: verbs and adjectives are then converted in the form
+written only.
+
+Every form costs what a user's word costs. A form competes with the system
+dictionary's words for its reading: `ばえない` (`映える`, `動詞一段`) gives
+`ば得ない` first and `映えない` second; committing `映えない` once teaches
+it.
+
+The forms are entries of the in-memory index, about six readings per verb:
+on the development machine, 10,000 entries take about 22 MiB as nouns and
+61 MiB as `五段` verbs, 100,000 about 142 MiB and 490 MiB, and loading
+100,000 verbs takes about a second (0.25 s for nouns). Adding one entry
+takes about 20 µs.
+
 What does not carry over:
 
-* **Conjugation.** Mozc generates every conjugated form from a verb or
-  adjective entry. tsubame does not: `走る` entered as `動詞ラ行五段`
-  converts as `走る` and does not make `走った` available. Most user
-  dictionaries are names and nouns, where this does not matter; a user
-  with many verb entries will notice. `import` reports how many entries
-  this concerns.
 * **The cost of a word** is the same for every user entry (a fairly common
   word), not derived from its part of speech as in Mozc. A user word
   competes with the system dictionary's words for the same reading; if it

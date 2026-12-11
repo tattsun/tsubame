@@ -74,6 +74,10 @@ fetch "$MOZC_BASE/LICENSE"                                 "$dest/mozc/LICENSE" 
 fetch "$MOZC_BASE/$mozc_dict/README.txt"                   "$dest/mozc/README.txt"                   6b1de66bc6fa30e0b45dc45b8c8f6c57bd78aff923c261a3efffac8eb86f7bac
 fetch "$MOZC_BASE/$mozc_dict/id.def"                       "$dest/mozc/id.def"                       07a05a268c3783b7e02b36e4aa591555a2dd19a1f3c93891576740761c154f2d
 fetch "$MOZC_BASE/$mozc_dict/connection_single_column.txt" "$dest/mozc/connection_single_column.txt" 07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5
+# The endings of each conjugation type, from which the dictionary build makes
+# the forms of the verbs and adjectives in a user dictionary (`走る` →
+# `走らない`, `走った`, …). Used if it is there.
+fetch "$MOZC_BASE/src/data/rules/cforms.def"               "$dest/mozc/cforms.def"                   947d82de803181bb9df8bb4fede6d0d3c3677c7de88c946ff3a35dbfc2bce0ab
 fetch "$MOZC_BASE/$mozc_dict/dictionary00.txt"             "$dest/mozc/dictionary00.txt"             039b20a4b438ab7093b5ac4cef156dac0b14b1a9085eaa8e2f1fb22be7c25e69
 fetch "$MOZC_BASE/$mozc_dict/dictionary01.txt"             "$dest/mozc/dictionary01.txt"             520eff6061e4c5e353c9be3e5c1a15045073cf9f0a923dddac49a9ad326c1271
 fetch "$MOZC_BASE/$mozc_dict/dictionary02.txt"             "$dest/mozc/dictionary02.txt"             179724de6225d211ccaff4b9cffc77bb3c0efdb741b8048d732cc21f5732c2f1

@@ -771,7 +771,8 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert!(report.contains(": 4 entries"), "{report}");
     assert!(report.contains("1 lines are not entries"), "{report}");
     assert!(report.contains("(line 7)"), "{report}");
-    assert!(report.contains("1 verbs and adjectives"), "{report}");
+    // The verb conjugates: nothing to say about it.
+    assert!(!report.contains("verbs and adjectives"), "{report}");
     assert!(report.contains("1  謎の品詞"), "{report}");
     assert!(report.contains("nothing was changed"), "{report}");
     let output = run(&["userdict", "import", &export]);

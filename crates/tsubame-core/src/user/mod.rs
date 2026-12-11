@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::convert::{SUPPRESS, UserWord};
-use crate::dict::Dictionary;
+use crate::dict::{Dictionary, Ending};
 use dictionary::{EntryError, ImportReport, Line, MAX_ENTRIES, PosKind, UserEntry};
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
@@ -86,6 +86,9 @@ pub struct UserData {
     params: LearningParams,
     /// Class ids of the parts of speech the dictionary lists.
     pos_classes: HashMap<&'static str, u16>,
+    /// The dictionary's tables of conjugation endings, by type (see
+    /// [`UserEntry::conjugation`]).
+    conjugations: HashMap<&'static str, Vec<Ending>>,
     inner: RwLock<Inner>,
     /// What the user committed (see [`history`]). Not part of `inner`:
     /// conversions never read it, and a commit that records in it must not
@@ -122,10 +125,23 @@ impl UserData {
             .iter()
             .filter_map(|(key, _)| Some((*key, dict.pos_class(key)?)))
             .collect();
+        // A table is only used if its first form is the dictionary form the
+        // entries are cut at (the builder checks it; this is a dictionary
+        // from elsewhere).
+        let conjugations = crate::dict::source::MOZC_CONJUGATIONS
+            .iter()
+            .filter_map(|kind| {
+                let endings = dict.conjugation(kind.name)?;
+                let base = endings.first()?;
+                (*base.value == *kind.value_ending && *base.key == *kind.key_ending)
+                    .then_some((kind.name, endings))
+            })
+            .collect();
         Arc::new(UserData {
             dict,
             params,
             pos_classes,
+            conjugations,
             inner: RwLock::new(Inner::default()),
             history: Mutex::new(History::default()),
             learning: AtomicBool::new(true),
@@ -189,6 +205,63 @@ impl UserData {
             .unwrap_or_else(|| self.dict.unknown_id())
     }
 
+    /// The class of a user-dictionary entry: that of its dictionary form if
+    /// it conjugates, else the one its part of speech maps to (see
+    /// [`UserData::class_of`]).
+    fn entry_class(&self, entry: &UserEntry, key: &str) -> u16 {
+        entry
+            .conjugation()
+            .and_then(|kind| self.conjugations.get(kind.name))
+            .map_or_else(|| self.class_of(key), |endings| endings[0].class)
+    }
+
+    /// The conjugated forms of a verb or adjective entry other than its
+    /// dictionary form, as (reading, word, class); none for other entries,
+    /// or if the dictionary has no table for its type.
+    fn inflections(&self, entry: &UserEntry) -> Vec<(String, Arc<str>, u16)> {
+        let Some(kind) = entry.conjugation() else {
+            return Vec::new();
+        };
+        let Some(endings) = self.conjugations.get(kind.name) else {
+            return Vec::new();
+        };
+        // `conjugation` has checked that both end so.
+        let word = &entry.word[..entry.word.len() - kind.value_ending.len()];
+        let reading = &entry.reading[..entry.reading.len() - kind.key_ending.len()];
+        endings[1..]
+            .iter()
+            .map(|ending| {
+                (
+                    format!("{reading}{}", ending.key),
+                    format!("{word}{}", ending.value).into(),
+                    ending.class,
+                )
+            })
+            .collect()
+    }
+
+    /// Puts the conjugated forms of an entry into the index, or takes them
+    /// out. Returns the nodes whose forms changed.
+    fn place_forms(&self, inner: &mut Inner, entry: &UserEntry, add: bool) -> Vec<u32> {
+        let mut touched = Vec::new();
+        for (reading, word, class) in self.inflections(entry) {
+            if add {
+                let id = inner.overlay.insert(&reading);
+                inner.overlay.nodes[id as usize]
+                    .inflected
+                    .push((word, class));
+                touched.push(id);
+            } else if let Some(id) = inner.overlay.find(&reading) {
+                let forms = &mut inner.overlay.nodes[id as usize].inflected;
+                if let Some(at) = forms.iter().position(|f| f.0 == word && f.1 == class) {
+                    forms.swap_remove(at);
+                    touched.push(id);
+                }
+            }
+        }
+        touched
+    }
+
     /// Recomputes what the converter sees for one reading. Returns whether
     /// it changed.
     fn refresh(&self, inner: &mut Inner, id: u32) -> bool {
@@ -217,7 +290,7 @@ impl UserData {
         };
         for entry in &node.entries {
             let class = match entry.kind() {
-                PosKind::Class(key) => self.class_of(key),
+                PosKind::Class(key) => self.entry_class(entry, key),
                 PosKind::Unknown => self.class_of("noun"),
                 PosKind::SuggestionOnly => continue,
                 PosKind::Suppress => {
@@ -234,6 +307,14 @@ impl UserData {
                 right_id: class,
                 cost: self.params.user_word_cost + weight_of(&entry.word),
                 surface: entry.word.as_str().into(),
+            });
+        }
+        for (word, class) in &node.inflected {
+            add_word(UserWord {
+                left_id: *class,
+                right_id: *class,
+                cost: self.params.user_word_cost + weight_of(word),
+                surface: word.clone(),
             });
         }
         if learning {
@@ -292,9 +373,15 @@ impl UserData {
 
     // ----- the user dictionary ---------------------------------------------
 
-    /// Adds an entry to the lists. `Ok(Some(node))` if it is new, `Ok(None)`
-    /// if the dictionary already had it (its comment may have changed).
-    fn insert_entry(&self, inner: &mut Inner, entry: UserEntry) -> Result<Option<u32>, EntryError> {
+    /// Adds an entry to the lists, and its conjugated forms to the index.
+    /// `Ok(Some(nodes))` if it is new, with the nodes to refresh (the
+    /// entry's first), `Ok(None)` if the dictionary already had it (its
+    /// comment may have changed).
+    fn insert_entry(
+        &self,
+        inner: &mut Inner,
+        entry: UserEntry,
+    ) -> Result<Option<Vec<u32>>, EntryError> {
         let id = inner.overlay.insert(&entry.reading);
         let node = &mut inner.overlay.nodes[id as usize];
         // The comment is not part of an entry's identity: a second entry
@@ -320,8 +407,10 @@ impl UserData {
         }
         node.entries.push(entry.clone());
         inner.entry_readings.insert(entry.reading.clone());
+        let mut touched = vec![id];
+        touched.extend(self.place_forms(inner, &entry, true));
         inner.entries.push(entry);
-        Ok(Some(id))
+        Ok(Some(touched))
     }
 
     /// Adds an entry. Returns false if the dictionary already had it (the
@@ -330,9 +419,12 @@ impl UserData {
     pub fn add_entry(&self, entry: UserEntry) -> Result<bool, EntryError> {
         let mut inner = self.write();
         match self.insert_entry(&mut inner, entry)? {
-            Some(id) => {
+            Some(touched) => {
                 self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
-                let changed = self.refresh(&mut inner, id);
+                let mut changed = false;
+                for id in touched {
+                    changed |= self.refresh(&mut inner, id);
+                }
                 self.changed(changed);
                 Ok(true)
             }
@@ -350,21 +442,31 @@ impl UserData {
             return 0;
         };
         let node = &mut inner.overlay.nodes[id as usize];
-        let before = node.entries.len();
-        node.entries.retain(|e| e.word != word);
-        let removed = before - node.entries.len();
+        let (gone, kept): (Vec<UserEntry>, Vec<UserEntry>) = std::mem::take(&mut node.entries)
+            .into_iter()
+            .partition(|e| e.word == word);
+        node.entries = kept;
         if node.entries.is_empty() {
             inner.entry_readings.remove(&reading);
         }
-        if removed > 0 {
+        if !gone.is_empty() {
             inner
                 .entries
                 .retain(|e| !(e.reading == reading && e.word == word));
             self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
-            let changed = self.refresh(&mut inner, id);
+            let mut touched = vec![id];
+            for entry in &gone {
+                touched.extend(self.place_forms(&mut inner, entry, false));
+            }
+            touched.sort_unstable();
+            touched.dedup();
+            let mut changed = false;
+            for id in touched {
+                changed |= self.refresh(&mut inner, id);
+            }
             self.changed(changed);
         }
-        removed
+        gone.len()
     }
 
     /// The entries, in the order they were added.
@@ -389,8 +491,9 @@ impl UserData {
         let mut inner = self.write();
         let mut touched = Vec::new();
         for (id, node) in inner.overlay.nodes.iter_mut().enumerate() {
-            if !node.entries.is_empty() {
+            if !(node.entries.is_empty() && node.inflected.is_empty()) {
                 node.entries.clear();
+                node.inflected.clear();
                 touched.push(id as u32);
             }
         }
@@ -418,10 +521,10 @@ impl UserData {
                 Line::Entry(entry) => entry,
             };
             match self.insert_entry(inner, entry) {
-                Ok(Some(id)) => {
+                Ok(Some(nodes)) => {
                     let added = inner.entries.last().expect("an entry was just added");
                     report.count_added(added);
-                    touched.push(id);
+                    touched.extend(nodes);
                 }
                 Ok(None) => report.duplicates += 1,
                 Err(_) => report.over_limit += 1,
@@ -641,6 +744,7 @@ impl UserData {
             let id = inner.overlay.insert(&node.reading);
             let new = &mut inner.overlay.nodes[id as usize];
             new.entries = node.entries;
+            new.inflected = node.inflected;
             new.lessons = node.lessons;
         }
         inner.sweep = 0;

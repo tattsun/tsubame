@@ -243,6 +243,96 @@ fn the_store_is_bounded() {
     assert_eq!(user.lesson_count(), 0);
 }
 
+/// The test dictionary with tables of conjugation endings, as a build from
+/// Mozc's data records them, and the auxiliaries `た` and `ない`. The
+/// endings are a few of the real ones; the classes are the test's.
+fn conjugating_dict() -> Arc<crate::dict::Dictionary> {
+    use crate::dict::source::RawEntry;
+    use crate::testutil::{ADJECTIVE, AUXILIARY, VERB, mini_source};
+    let mut source = mini_source();
+    source.description.push_str(&format!(
+        "conj.godan-ra=る,る,{VERB} ら,ら,{VERB} り,り,{VERB} っ,っ,{VERB}\n\
+         conj.ichidan=る,る,{VERB} ,,{VERB} れ,れ,{VERB}\n\
+         conj.adjective=い,い,{ADJECTIVE} かっ,かっ,{ADJECTIVE} く,く,{ADJECTIVE}\n"
+    ));
+    for aux in ["た", "ない"] {
+        source.entries.push(RawEntry {
+            reading: aux.to_string(),
+            surface: aux.to_string(),
+            left_id: AUXILIARY,
+            right_id: AUXILIARY,
+            cost: 500,
+        });
+    }
+    let (bytes, _) = crate::dict::builder::compile(source).unwrap();
+    Arc::new(crate::dict::Dictionary::from_bytes(bytes).unwrap())
+}
+
+#[test]
+fn verbs_and_adjectives_conjugate() {
+    let dict = conjugating_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    user.import_entries(
+        "ぐぐる\tググる\t動詞ラ行五段\n\
+         ばえる\t映える\t動詞一段\n\
+         えもい\tエモい\t形容詞\n\
+         ぐぐり\tググり\t動詞ラ行五段\n",
+    );
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    let mut best = |reading: &str| {
+        session.set_reading(reading);
+        session.best().unwrap().text
+    };
+    assert_eq!(best("ぐぐる"), "ググる");
+    assert_eq!(best("ぐぐった"), "ググった");
+    assert_eq!(best("ぐぐらない"), "ググらない");
+    assert_eq!(best("ばえない"), "映えない");
+    assert_eq!(best("ばえれ"), "映えれ");
+    assert_eq!(best("えもかった"), "エモかった");
+    assert_eq!(best("えもくない"), "エモくない");
+    // `ググり` is not a dictionary form: it is converted as written, and
+    // makes nothing else.
+    assert_eq!(best("ぐぐり"), "ググり");
+    assert!(user.read().overlay.find("ぐぐりっ").is_none());
+    // Reconversion reads a conjugated form back.
+    let read = crate::reverse::reading_of(&dict, Some(&user), "ググった").unwrap();
+    assert_eq!(read.reading, "ぐぐった");
+
+    // Removing the entry removes its forms, and only its forms.
+    assert_eq!(user.remove_entry("ぐぐる", "ググる"), 1);
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    let mut best = |reading: &str| {
+        session.set_reading(reading);
+        session.best().unwrap().text
+    };
+    assert_ne!(best("ぐぐった"), "ググった");
+    assert_eq!(best("ぐぐり"), "ググり");
+    assert_eq!(best("えもかった"), "エモかった");
+    // Loading a file replaces the forms with the file's.
+    user.load_entries("ぐぐる\tググる\t動詞ラ行五段\n");
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("ぐぐった");
+    assert_eq!(session.best().unwrap().text, "ググった");
+    session.set_reading("えもかった");
+    assert_ne!(session.best().unwrap().text, "エモかった");
+    user.load_entries("");
+    assert_eq!(user.read().overlay.live_nodes(), 0);
+}
+
+#[test]
+fn without_tables_a_verb_is_converted_as_written() {
+    // A dictionary built without Mozc's `cforms.def`.
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    user.add_entry(UserEntry::new("ぐぐる", "ググる", "動詞ラ行五段").unwrap())
+        .unwrap();
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("ぐぐる");
+    assert_eq!(session.best().unwrap().text, "ググる");
+    session.set_reading("ぐぐった");
+    assert_ne!(session.best().unwrap().text, "ググった");
+}
+
 /// A tiny generator for the mutation test below (xorshift).
 struct Rng(u64);
 
