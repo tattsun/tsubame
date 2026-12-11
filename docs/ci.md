@@ -60,7 +60,7 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run (README) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
-| Host start-up: the fastest of five starts until the host converts, divided by a reference pass timed on the runner | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
+| Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
 | The same: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
@@ -158,78 +158,148 @@ The engine host converts nothing until it has verified the whole dictionary
 logging in, or after the host was restarted, before the first conversion.
 Two steps check it against a limit: "Host start-up" in `accuracy + latency
 benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in
-`Windows frontend`, limit 1.5. Both run on every pull request: each is five
-starts of the host with the full dictionary, which the job has built anyway,
-and took about a second in the runs below. Where a start over the limit
-fails:
+`Windows frontend`, limit 1.5. Each is five starts of the host with the full
+dictionary, which the job has built anyway, and takes about two seconds.
+Where a start over the limit fails:
 
 | Step | Pull request | Push to `main` | Every night | By hand |
 | --- | --- | --- | --- | --- |
 | Linux, limit 1.3 | fails | fails | fails | fails |
-| Windows, limit 1.5 | warns (an annotation with the ratio and the limit) | fails | (no nightly run) | fails |
+| Windows, limit 1.5 | fails (it only warned from PR #43 until the change below) | fails | (no nightly run) | fails |
+
+**How it is measured.** `tsubame bench ipc` starts the host five times, one
+after the other, and just before each start it times a reference: one pass
+of FNV-1a over 64 MiB in memory on each of three threads at once, as many
+threads as the host verifies the dictionary on, from the moment the first
+begins until the last ends. It divides the fastest of the five starts, from
+launch until the host converts, by the fastest of the five references. The
+reference is the kind of work the start waits for (the dictionary's
+checksum, the longest of the parts the host verifies at the same time, is
+FNV-1a too) and its size is fixed, so the ratio stays about the same from a
+fast runner to a slow one, while a larger dictionary or more work before the
+first conversion raises it on every runner. On as many threads as the start,
+and just before each one, it is slowed with the start when other programs
+take processors away (below). The fastest of each is taken because the
+shared machine can only slow them down, not speed them up.
+
+After the verdict the benchmark prints two more lines:
+
+* One thread alone, the fastest of five passes before the starts, and the
+  fastest start against it: how the start was judged until December 2026.
+  "The fastest reference took N times that" says how busy the runner was:
+  0.98 to 1.01 on an idle runner, more when other programs took processors.
+* The dictionary's parts one after the other and the index of the search by
+  beginning of reading, in the benchmark's own process, on a mapping of the
+  file of its own: what a host that verified the parts in turn, as before
+  PR #32, would wait for at least (a host also has a process to start), in
+  times the reference, and whether that is over the limit.
+
+The Windows step then prints the engine hosts already running, the free
+memory, whether the antivirus service (`MsMpEng`) ran and how much processor
+time it used, and the eight processes that used the most processor time
+meanwhile, with the services that run in each.
 
 **If it trips on an unrelated change.** If either step fails on a change
 that does not touch the host's start, and passes when the job is run again,
-do not raise the limit: record the run on TSU-39 and move the step to the
-runs on pushes to `main` and every night, where the other measurements are.
-A timing check that fails pull requests for nothing costs more than it
-finds.
+do not raise the limit. Look at what the step printed beside the benchmark
+(above) and at the ratio against one thread alone, record the run on the
+issue that tracks the check, and find out what slowed it. If it cannot be
+made reliable, move the step to the runs on pushes to `main` and every
+night, where the other measurements are: a timing check that fails pull
+requests for nothing costs more than it finds.
 
-That happened to the Windows step, three times on December 11, 2026, all on
-processors that reported themselves as `AMD64 Family 25 Model 1`:
+**What tripped the Windows step in December 2026 (TSU-54).** Until then the
+reference ran on one thread, before the starts. On December 11, 2026 the
+Windows step went over its limit on changes that did not touch the host's
+start: 1.53 and 1.58 in two runs started by hand on PR #40's branch
+(48720665467, 48724425633), 1.64 in PR #42's run (48737632516); and after
+the step began to print what ran beside it (PR #43), in 6 of 42 runs, at
+1.50 to 1.64, among them the runs on `main` for the merges of PR #48
+(48772337043) and PR #53 (48781983246). Three more of the 42 measured 1.32
+to 1.40. From that day the Windows step only warned on pull requests.
 
-* 1.53 and 1.58, in two runs started by hand on the branch of PR #40
-  (48720665467 and 48724425633), which touched only the text service;
-* 1.64, in the first attempt of PR #42's run 48737632516, which changed
-  only the names a user dictionary export writes. It passed when the job
-  was run again.
+In each of the nine runs at 1.32 or more that printed the processes, one
+service host process (`svchost`) used 1.7 to 2.8 s of processor time during
+the 1.0 to 1.6 s of the benchmark, about two of the runner's four logical
+processors, the `System` process 250 to 360 ms (15 to 60 otherwise), and the
+free memory was 1 to 2 GiB lower than in the other runs. None of the other
+33 runs had such a process. Every part of the start took longer by about the
+same factor; on `AMD64 Family 25 Model 1`, medians of the slow runs against
+the others: the checksum 129 against 92 ms, the reverse index 83 against 49,
+the entries 55 against 33, launch until the host accepted 11.6 against 7.9
+ms; the one-thread reference 86.8 against 83.8 ms. One thread had a
+processor to itself; the start's three did not. Seven of the nine were on
+runner image 20261207.648 (of 17 runs on it), two on 20261111.635 (of 25).
+The step then read the processes by the counters' names (`svchost#57`),
+which can change while it runs, so a figure could have been a process's
+whole life; the time of `System`, the free memory and the starts themselves
+agree with the load. It now reads them by process identifier. Once the step
+printed the services, a run started by hand named the busy one: `wuauserv`,
+Windows Update (3.2 s of processor time in 2.5 s). Another showed the
+Windows servicing worker (`TiWorker`), less busy. The antivirus service was
+running in every run that printed it and used 0 ms of processor time during
+the benchmark; no installer process was among the busy ones (the package is
+installed about eight minutes before the step). One run at 1.28 had no busy
+process; its five starts measured 1.28 to 1.71.
 
-Since then the Windows step only warns on pull requests; it still fails on
-`main`, where a slow start would then be seen on the next push. The cause is
-not known. In all three, the reference was as usual (86 to 87 ms, against
-84 ms in a passing run on main on the same kind of processor), but every
-start's checksum of the dictionary took 105 to 159 ms, against 90 to 95 ms
-in that passing run: the extra time was in reading the mapped dictionary
-file, not in the arithmetic. The two runs on
-PR #40's branch had left an extra engine host running before the step, but
-PR #42's run had not, so that is probably not it. For the next slow start,
-the step prints, after the benchmark: the engine hosts already running, the
-free memory, and the other processes that used the most processor time
-meanwhile. A run that passes prints the same, for comparison. The Linux
-step has not tripped and still fails pull requests.
+**How often it trips now.** Each run below judged the same five starts both
+ways: against the fastest of the references on three threads (the check)
+and against one thread alone (how it was judged before). In the runs started
+by hand on the change's branch, the step also measured again with one and
+two threads kept busy beside the references and the starts (`bench ipc
+--start-load N`), as another program would.
 
-Each step first times one pass of FNV-1a over 64 MiB in memory, the fastest
-of five, in its own process (`tsubame bench ipc`), then starts the host five
-times, one after the other, and divides the fastest time from launch until
-the host converts by that reference. The reference is the kind of work the
-start waits for (the dictionary's checksum is the longest of the parts the
-host verifies at the same time) and its size is fixed, so the ratio stays
-about the same from a fast runner to a slow one, while a larger dictionary
-or more work before the first conversion raises it on every runner. The
-fastest of five is taken because a start can only be slowed by the shared
-machine, not sped up.
+| Windows runs, December 11, 2026 | Runs | Over 1.5 against one thread | Over 1.5 against three threads (the check) | Range, one thread | Range, three threads |
+| --- | --- | --- | --- | --- | --- |
+| Started by hand on the change (20) and its pull request's run (1) | 21 | 1 (1.53) | 0 | 1.18 to 1.53 | 1.09 to 1.26 |
+| of these, with nothing else busy | 12 | 0 | 0 | 1.18 to 1.24 | 1.18 to 1.23 |
+| of these, with another process over 0.5 s of processor time (Windows Update in 4, the servicing worker or other services in 5) | 9 | 1 | 0 | 1.23 to 1.53 | 1.09 to 1.26 |
+| The first 6 again, with one busy thread beside it | 6 | 1 (1.79) | 0 | 1.19 to 1.79 | 1.09 to 1.27 |
+| The first 6 again, with two busy threads beside it | 6 | 2 (1.87, 2.45) | 0 | 1.28 to 2.45 | 1.00 to 1.27 |
+| For comparison, the runs before the change (one thread only), above | 49 | 9 | | 1.16 to 1.64 | |
 
-The figures were recorded in three runs of each job in the pull request
-that set the limits (December 2026), each the fastest of five starts: on
-Linux 1.00 to 1.02, on an Intel Xeon 6975P-C, an Intel Xeon Platinum 8573C
-and an AMD EPYC 7763; on Windows, the installed host, 1.19 to 1.24, on
-processors that reported themselves as `AMD64 Family 25 Model 1` and
-`AMD64 Family 26 Model 2`. The limits are 27% (Linux) and 21% (Windows)
-above the highest. Three runs a side is few: a processor not seen yet may
-sit closer to the limit. The host before that pull request verified the
-parts one after the other and would have been at about 1.7 (Linux) and 2.1
-(Windows).
+On an idle runner three threads took 0.99 to 1.01 times one thread; with
+another process busy, up to 1.32, and with two threads added, up to 2.11. So
+the step fails on pull requests again: in these 33 measurements the check
+never came closer to its limit than 1.27, while the old way of judging went
+over it four times. The runs are 48787425808 to 48787525752 (the first six)
+and 48790814232 to 48791108017 (the rest); two of the latter failed in
+another step (the probe's `browser/edge`), not this one.
+
+What the three-thread reference gives up: when processors are taken away,
+the ratio can read lower than on an idle runner (down to 1.00, against 1.18
+to 1.23), because three equal threads need more processor time than the
+start, whose other lanes end before the checksum. A host that verified the
+parts one after the other was at 1.87 to 2.55 times the reference in these
+runs without added threads, and at 1.48 to 2.51 with them: in the one run
+where Windows Update was busy and two threads were added, at 1.48, under the
+limit. On a runner that busy the check could miss the host of before PR #32;
+on the others it catches it, so a regression of that size fails within a
+push or two.
+
+The figures were recorded in three runs of each job in the pull request that
+set the limits (December 2026), each the fastest of five starts, then
+against one thread: on Linux 1.00 to 1.02, on an Intel Xeon 6975P-C, an
+Intel Xeon Platinum 8573C and an AMD EPYC 7763; on Windows, the installed
+host, 1.19 to 1.24, on processors that reported themselves as `AMD64 Family
+25 Model 1` and `AMD64 Family 26 Model 2`. The limits are 27% (Linux) and
+21% (Windows) above the highest. On an idle runner the three-thread
+reference takes as long as one thread (0.98 to 1.01 times, in 12 Windows
+runs and 3 Linux runs), so the figures and the limits hold for it unchanged:
+the Windows runs above measured 1.18 to 1.23 when nothing else was busy, and
+the Linux job 1.02 in three runs (on an Intel Xeon 6975P-C, an AMD EPYC 9V45
+and an Intel Xeon Platinum 8573C), where a host that verified the parts in
+turn was at 1.82 to 1.98. The host before PR #32 verified the parts one
+after the other and would have been at about 1.7 (Linux) and 2.1 (Windows).
 
 What it cannot see: a start that grows by less than the margin, about a
 fifth on Windows and a quarter on Linux; the time to load the user's own
 data (CI starts the host with none, so a large user dictionary or learning
-file is not measured); and a runner with fewer logical cores than the
-verification has threads (three), on which they would share cores and the
-ratio would be higher without anything having changed (every runner seen
-had four). On Windows the limit is checked by the step itself, not by
-`scripts/ci-thresholds.py`: the benchmark ends with a sentence that gives
-the ratio and the limit, and the step turns it into a warning on a pull
-request and a failure elsewhere.
+file is not measured); and, on a runner that other programs keep busy, a
+loss of parallelism in the host's start (above). On Windows the limit is
+checked by the step itself, not by `scripts/ci-thresholds.py`: the benchmark
+ends with a sentence that gives the ratio and the limit, and the step turns
+it into a failure with an annotation that gives the ratio and the limit.
 
 ### What the accuracy limits cannot see
 

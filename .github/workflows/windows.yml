@@ -585,13 +585,14 @@ jobs:
       # processors in some runs, slowed the start by a third and the
       # reference by a few percent, and the step failed on changes that did
       # not touch the host (docs/ci.md, "The host's start-up"). Over the
-      # limit, the step fails on pushes to main and in runs started by hand;
-      # on a pull request it only warns. Do not raise the limit. The step
-      # prints what else used the processor while the host started (with the
-      # services in each service host), whether the antivirus service ran,
-      # and the free memory; the benchmark prints each start's own parts, the
-      # ratio against one thread alone, and where a host that verified the
-      # parts one after the other would be.
+      # limit the step fails, on pull requests too (it only warned there
+      # from PR #43 until the three-thread reference had held in 21 runs).
+      # Do not raise the limit. The step prints what else used the processor
+      # while the host started (with the services in each service host),
+      # whether the antivirus service ran, and the free memory; the benchmark
+      # prints each start's own parts, the ratio against one thread alone,
+      # and where a host that verified the parts one after the other would
+      # be.
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -600,12 +601,14 @@ jobs:
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           # Processor time of every process (the protected ones included),
-          # in 100 ns units.
+          # in 100 ns units, by process identifier: the counters' names for
+          # processes of the same program (svchost#57) change as others start
+          # and end.
           function Busy {
             $table = @{}
             Get-CimInstance Win32_PerfRawData_PerfProc_Process |
               Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } |
-              ForEach-Object { $table["$($_.Name) (pid $($_.IDProcess))"] = [double]$_.PercentProcessorTime }
+              ForEach-Object { $table[[int]$_.IDProcess] = [pscustomobject]@{ Name = $_.Name; Time = [double]$_.PercentProcessorTime } }
             $table
           }
           $before = $null
@@ -626,8 +629,8 @@ jobs:
             if ($before) {
               $after = Busy
               $used = @($after.GetEnumerator() | ForEach-Object {
-                $earlier = if ($before.ContainsKey($_.Key)) { $before[$_.Key] } else { 0 }
-                [pscustomobject]@{ Process = $_.Key; 'Processor ms' = [math]::Round(($_.Value - $earlier) / 10000) }
+                $earlier = if ($before.ContainsKey($_.Key)) { $before[$_.Key].Time } else { 0 }
+                [pscustomobject]@{ Process = "$($_.Value.Name) (pid $($_.Key))"; 'Processor ms' = [math]::Round(($_.Value.Time - $earlier) / 10000) }
               } | Sort-Object 'Processor ms' -Descending)
               $antivirus = @($used | Where-Object { $_.Process -like 'MsMpEng *' })
               if ($antivirus) {
@@ -648,13 +651,11 @@ jobs:
             }
           } catch { Write-Host "what ran beside the benchmark could not be read: $_" }
           if ($code) {
-            # The limit is the benchmark's last check: if it says OVER and
-            # got to its last line, nothing else failed.
+            # Over the limit: say so at the top of the run.
             $text = Get-Content -LiteralPath evidence\start-up.txt -Encoding UTF8 -Raw
             $over = [regex]::Match($text, 'fastest start until converting: ([\d.]+) times the reference, limit ([\d.]+): OVER')
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $over.Success -and $text.Contains('with suggestions p95')) {
-              Write-Host "::warning title=Host start-up over its limit::the host's fastest start took $($over.Groups[1].Value) times the reference, over the limit of $($over.Groups[2].Value). On a pull request this is a warning; on main it fails (docs/ci.md, ""The host's start-up"")."
-              exit 0
+            if ($over.Success) {
+              Write-Host "::error title=Host start-up over its limit::the host's fastest start took $($over.Groups[1].Value) times the reference, over the limit of $($over.Groups[2].Value). Before anything else, see what the step printed beside the benchmark (docs/ci.md, ""The host's start-up"")."
             }
             exit 1
           }
