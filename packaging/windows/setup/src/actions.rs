@@ -6,6 +6,13 @@
 //! Each action logs every step into the installation's log and returns
 //! success: see the crate's documentation for why none fails the
 //! installation.
+//!
+//! The actions that run elevated (`Impersonate="no"`: as the local system
+//! account) touch only the installation directory, after checking that it
+//! is `tsubame` in Program Files ([`installation_dir`]), the machine's
+//! registry, and processes running from the installation directory. What
+//! is in a user's profile or registry is done by an impersonated action,
+//! as that user ([`RemoveOwnProfiles`]), or not at all.
 
 use core::ptr::{null, null_mut};
 use std::ffi::OsString;
@@ -18,6 +25,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
 };
@@ -33,9 +41,10 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -139,6 +148,36 @@ fn log_moves(install: &Install, moved: &[Moved]) {
     }
 }
 
+/// The installation directory given to an elevated action, if it is the
+/// one the package fixes: `tsubame` in Program Files, as the machine's
+/// registry records Program Files (`files::is_installation_dir`). The
+/// package does not let it be changed (`InstallDir` is a private
+/// property); this is the action's own check. For any other directory the
+/// action logs why and does nothing.
+fn installation_dir(install: &Install, given: Option<&String>) -> Option<PathBuf> {
+    let given = given.map_or("", String::as_str);
+    let program_files = Key::open(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+    )
+    .and_then(|key| key.string("", "ProgramFilesDir"));
+    match program_files {
+        Some(base) if files::is_installation_dir(given, &base) => Some(PathBuf::from(given)),
+        Some(base) => {
+            install.log(&format!(
+                "'{given}' is not {}\\{}: nothing done",
+                base.trim_end_matches('\\'),
+                files::DIR_NAME
+            ));
+            None
+        }
+        None => {
+            install.log("Program Files is not in the machine's registry: nothing done");
+            None
+        }
+    }
+}
+
 /// Deferred, elevated; before the files of an earlier version are removed
 /// (`RemoveExistingProducts`) or this version's are (uninstalling). Data:
 /// `<installation directory>|<stamp>`.
@@ -146,11 +185,14 @@ fn log_moves(install: &Install, moved: &[Moved]) {
 pub extern "system" fn SetAsideFiles(handle: MSIHANDLE) -> u32 {
     run(handle, "SetAsideFiles", |install| {
         let data = install.data();
-        let (Some(dir), Some(stamp)) = (data.first(), data.get(1)) else {
-            install.log("no data");
+        let Some(dir) = installation_dir(install, data.first()) else {
             return;
         };
-        log_moves(install, &files::set_aside(Path::new(dir), stamp));
+        let Some(stamp) = data.get(1) else {
+            install.log("no stamp");
+            return;
+        };
+        log_moves(install, &files::set_aside(&dir, stamp));
     })
 }
 
@@ -159,11 +201,14 @@ pub extern "system" fn SetAsideFiles(handle: MSIHANDLE) -> u32 {
 pub extern "system" fn PutBackFiles(handle: MSIHANDLE) -> u32 {
     run(handle, "PutBackFiles", |install| {
         let data = install.data();
-        let (Some(dir), Some(stamp)) = (data.first(), data.get(1)) else {
-            install.log("no data");
+        let Some(dir) = installation_dir(install, data.first()) else {
             return;
         };
-        log_moves(install, &files::put_back(Path::new(dir), stamp));
+        let Some(stamp) = data.get(1) else {
+            install.log("no stamp");
+            return;
+        };
+        log_moves(install, &files::put_back(&dir, stamp));
     })
 }
 
@@ -175,11 +220,9 @@ pub extern "system" fn PutBackFiles(handle: MSIHANDLE) -> u32 {
 pub extern "system" fn StopPrograms(handle: MSIHANDLE) -> u32 {
     run(handle, "StopPrograms", |install| {
         let data = install.data();
-        let Some(dir) = data.first().filter(|dir| !dir.is_empty()) else {
-            install.log("no data");
-            return;
-        };
-        stop_programs(install, Path::new(dir));
+        if let Some(dir) = installation_dir(install, data.first()) {
+            stop_programs(install, &dir);
+        }
     })
 }
 
@@ -193,19 +236,10 @@ pub extern "system" fn StopPrograms(handle: MSIHANDLE) -> u32 {
 pub extern "system" fn RemoveOldFiles(handle: MSIHANDLE) -> u32 {
     run(handle, "RemoveOldFiles", |install| {
         let data = install.data();
-        let Some(dir) = data.first().filter(|dir| !dir.is_empty()) else {
-            install.log("no data");
+        let Some(dir) = installation_dir(install, data.first()) else {
             return;
         };
-        let dir = PathBuf::from(dir);
         let everything = data.get(1).is_some_and(|mode| mode == "uninstall");
-        if everything && !files::is_own_dir(&dir) {
-            install.log(&format!(
-                "{} is not a directory named tsubame: only renamed files are removed",
-                dir.display()
-            ));
-        }
-        let everything = everything && files::is_own_dir(&dir);
         let (mut deleted, mut later) = (0, 0);
         for file in files::files_under(&dir) {
             let name = file
@@ -254,16 +288,15 @@ pub extern "system" fn RemoveOldFiles(handle: MSIHANDLE) -> u32 {
     })
 }
 
-/// Deferred, elevated, uninstalling (and installing, for what earlier
-/// versions left): the AppContainer profiles of inference processes that
-/// engine hosts left behind, for every user of the machine, and the
-/// firewall rules of early test builds. Data: `uninstall` when the user
-/// uninstalls (not when a newer version replaces this one), which also
-/// removes what `regsvr32 /u` left of the text service's registration.
+/// Deferred, elevated, installing or upgrading (not repairing) and
+/// uninstalling: the firewall rules that early test builds added (the
+/// machine's firewall policy). Data: `uninstall` when the user uninstalls
+/// (not when a newer version replaces this one), which also removes what
+/// `regsvr32 /u` left of the text service's registration in the machine's
+/// registry. Nothing in users' profiles: see [`RemoveOwnProfiles`].
 #[unsafe(no_mangle)]
 pub extern "system" fn RemoveLeftovers(handle: MSIHANDLE) -> u32 {
     run(handle, "RemoveLeftovers", |install| {
-        remove_profiles(install);
         remove_firewall_rules(install);
         if install
             .data()
@@ -273,6 +306,21 @@ pub extern "system" fn RemoveLeftovers(handle: MSIHANDLE) -> u32 {
             remove_registration(install);
         }
     })
+}
+
+/// Deferred, impersonated (as the user who installs or uninstalls),
+/// installing or upgrading (not repairing) and uninstalling: the
+/// AppContainer profiles of inference processes that this user's engine
+/// hosts left behind. They are found by their names among the profiles
+/// registered in the user's own registry and removed by Windows
+/// (`DeleteAppContainerProfile`), as the user: nothing here can reach what
+/// the user could not remove themselves. A profile whose engine host still
+/// runs is left alone. Other users' profiles are not the installer's: a
+/// host replaces a left-over profile when it gets the same process id, and
+/// cleaning them up at the host's start is proposed in docs/installer.md.
+#[unsafe(no_mangle)]
+pub extern "system" fn RemoveOwnProfiles(handle: MSIHANDLE) -> u32 {
+    run(handle, "RemoveOwnProfiles", remove_own_profiles)
 }
 
 /// What is left of the text service's registration after the DLL's own
@@ -395,15 +443,16 @@ fn enable(install: &Install, on: bool) {
     }
 }
 
-fn stop_programs(install: &Install, dir: &Path) {
-    let prefix = format!("{}\\", dir.display().to_string().trim_end_matches('\\')).to_lowercase();
-    // SAFETY: the snapshot and process handles are opened and closed here;
-    // every buffer is as long as announced.
+/// The processes running one of the installation's programs, wherever
+/// from: process id and program name (lower case). `None` if they could
+/// not be listed.
+fn programs_running() -> Option<Vec<(u32, String)>> {
+    // SAFETY: the snapshot is opened and closed here; the entry's size is
+    // set as the functions require.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            install.log("the processes could not be listed");
-            return;
+            return None;
         }
         let mut entry = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -424,7 +473,20 @@ fn stop_programs(install: &Install, dir: &Path) {
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
         CloseHandle(snapshot);
-        let mut stopped = 0;
+        Some(found)
+    }
+}
+
+fn stop_programs(install: &Install, dir: &Path) {
+    let prefix = format!("{}\\", dir.display().to_string().trim_end_matches('\\')).to_lowercase();
+    let Some(found) = programs_running() else {
+        install.log("the processes could not be listed");
+        return;
+    };
+    let mut stopped = 0;
+    // SAFETY: each process handle is opened and closed here; the buffer is
+    // as long as announced.
+    unsafe {
         for (pid, name) in found {
             let process = OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
@@ -469,19 +531,36 @@ fn stop_programs(install: &Install, dir: &Path) {
             }
             CloseHandle(process);
         }
-        install.log(&format!("{stopped} program(s) of the installation stopped"));
     }
+    install.log(&format!("{stopped} program(s) of the installation stopped"));
 }
 
 /// A registry key, closed when dropped.
 struct Key(HKEY);
 
 impl Key {
+    /// Opens a key for reading, in the 64-bit view of the registry.
     fn open(parent: HKEY, path: &str) -> Option<Key> {
         let path = wide(path);
         let mut key: HKEY = null_mut();
         // SAFETY: the path is NUL-terminated; the key is closed on drop.
-        let status = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, KEY_READ, &mut key) };
+        let status = unsafe {
+            RegOpenKeyExW(
+                parent,
+                path.as_ptr(),
+                0,
+                KEY_READ | KEY_WOW64_64KEY,
+                &mut key,
+            )
+        };
+        (status == ERROR_SUCCESS).then_some(Key(key))
+    }
+
+    /// The registry of the user this code runs as.
+    fn current_user() -> Option<Key> {
+        let mut key: HKEY = null_mut();
+        // SAFETY: the key is closed on drop.
+        let status = unsafe { RegOpenCurrentUser(KEY_READ, &mut key) };
         (status == ERROR_SUCCESS).then_some(Key(key))
     }
 
@@ -558,86 +637,82 @@ impl Drop for Key {
     }
 }
 
-fn starts_with_prefix(name: &str) -> bool {
-    name.len() >= crate::PROFILE_PREFIX.len()
-        && name[..crate::PROFILE_PREFIX.len()].eq_ignore_ascii_case(crate::PROFILE_PREFIX)
-}
+/// Where Windows registers a user's AppContainer profiles: one key per
+/// profile, named by its SID, with the profile's name as `Moniker`.
+const MAPPINGS: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings";
 
-/// An AppContainer profile has a folder in its user's
-/// `AppData\Local\Packages` and two keys in the user's classes hive. The
-/// folders are found through the machine's list of profiles; the keys
-/// where the user's hive is loaded (the user who uninstalls, users signed
-/// in), as `uninstall.ps1` does.
-fn remove_profiles(install: &Install) {
-    let mut removed = 0;
-    if let Some(list) = Key::open(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
-    ) {
-        for sid in list.subkeys() {
-            let Some(home) = list.string(&sid, "ProfileImagePath") else {
-                continue;
-            };
-            let packages = Path::new(&home).join(r"AppData\Local\Packages");
-            let Ok(entries) = std::fs::read_dir(&packages) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if starts_with_prefix(&name) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    match std::fs::remove_dir_all(entry.path()) {
-                        Ok(()) => removed += 1,
-                        Err(error) => install.log(&format!(
-                            "{} could not be removed: {error}",
-                            entry.path().display()
-                        )),
-                    }
-                }
-            }
+fn remove_own_profiles(install: &Install) {
+    let Some(mappings) = Key::current_user().and_then(|user| Key::open(user.0, MAPPINGS)) else {
+        install.log("the user has no AppContainer profiles");
+        return;
+    };
+    let Some(running) = programs_running() else {
+        install.log("the processes could not be listed: nothing done");
+        return;
+    };
+    let hosts: Vec<u32> = running
+        .into_iter()
+        .filter(|(_, name)| name == "tsubame-host.exe")
+        .map(|(pid, _)| pid)
+        .collect();
+    let (mut removed, mut kept) = (0, 0);
+    for sid in mappings.subkeys() {
+        let Some(moniker) = mappings.string(&sid, "Moniker") else {
+            continue;
+        };
+        let Some(host) = crate::host_of(&moniker) else {
+            continue;
+        };
+        if hosts.contains(&host) {
+            install.log(&format!(
+                "{moniker}: its engine host may still run: left alone"
+            ));
+            kept += 1;
+            continue;
         }
-    }
-    let container = r"Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer";
-    if let Some(users) = Key::open(HKEY_USERS, "") {
-        for hive in users
-            .subkeys()
-            .into_iter()
-            .filter(|name| name.ends_with("_Classes"))
-        {
-            if let Some(mappings) = Key::open(HKEY_USERS, &format!(r"{hive}\{container}\Mappings"))
-            {
-                for sid in mappings.subkeys() {
-                    if mappings
-                        .string(&sid, "Moniker")
-                        .is_some_and(|moniker| starts_with_prefix(&moniker))
-                        && mappings.delete_tree(&sid)
-                    {
-                        removed += 1;
-                    }
-                }
-            }
-            if let Some(storage) = Key::open(HKEY_USERS, &format!(r"{hive}\{container}\Storage")) {
-                for name in storage
-                    .subkeys()
-                    .into_iter()
-                    .filter(|name| starts_with_prefix(name))
-                {
-                    if storage.delete_tree(&name) {
-                        removed += 1;
-                    }
-                }
-            }
+        let name = wide(&moniker);
+        // SAFETY: the name is NUL-terminated. Windows removes the profile
+        // of this name of the user this code runs as, and nothing else.
+        let result = unsafe { DeleteAppContainerProfile(name.as_ptr()) };
+        if result >= 0 {
+            removed += 1;
+        } else {
+            install.log(&format!(
+                "{moniker} could not be removed ({:#010x})",
+                result as u32
+            ));
         }
     }
     install.log(&format!(
-        "{removed} folder(s) and key(s) of inference processes' AppContainer profiles removed"
+        "{removed} AppContainer profile(s) of inference processes removed, {kept} left alone"
     ));
 }
 
+/// Windows' system directory, as Windows reports it (not from the
+/// environment, which the process inherits).
+fn system_dir() -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: the buffer is as long as announced, in characters.
+        let length =
+            unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        if length == 0 {
+            return None;
+        }
+        if length >= buffer.len() {
+            buffer = vec![0u16; length + 1];
+            continue;
+        }
+        return Some(PathBuf::from(OsString::from_wide(&buffer[..length])));
+    }
+}
+
 fn remove_firewall_rules(install: &Install) {
-    let Some(root) = std::env::var_os("SystemRoot") else {
+    let Some(system) = system_dir() else {
+        install.log("the system directory is unknown: the firewall rules are left");
         return;
     };
-    let netsh = PathBuf::from(root).join(r"System32\netsh.exe");
+    let netsh = system.join("netsh.exe");
     for rule in crate::OLD_FIREWALL_RULES {
         // No window: CREATE_NO_WINDOW.
         let result = std::process::Command::new(&netsh)

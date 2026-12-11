@@ -236,8 +236,11 @@ process, started by the elevated frontend, with the elevated token. For
 that to be safe the host program and its dictionary must be installed
 where unelevated code cannot replace them (under `Program Files`); a
 per-user install directory would turn the frontend's "start the host" into
-an elevation of privilege. That is a requirement on the installer and is
-not checked by code yet.
+an elevation of privilege. That is a requirement on the installer: the MSI
+package's directory is fixed to Program Files and cannot be changed, and
+its elevated actions check it
+([installer.md](installer.md#what-runs-elevated)); `install.ps1` has a
+fixed one there too.
 
 **Why sandboxed processes do not use the ordinary pipe.** A low-integrity
 or AppContainer process is one that Windows, or the application itself, has
@@ -1042,13 +1045,19 @@ the package's import check for this.
 right. A profile stays only if the host is killed between registering it
 and deleting it (milliseconds, once per start of the inference process); a
 host that later gets the same process id finds it and replaces it. The
-uninstaller removes every `tsubame.inference.*` profile for every user of
-the machine: the folder in each user's profile directory, and the
-registration in each user's registry that is loaded at the time (the user
-running the uninstaller, and users who are signed in). A user who is not
-signed in keeps the registration of such a profile, two registry keys that
-name a folder that no longer exists. CI leaves a profile behind on purpose
-before uninstalling and checks that it goes.
+MSI package removes the `tsubame.inference.*` profiles of the user who
+installs, upgrades or uninstalls, as that user (`DeleteAppContainerProfile`
+in an impersonated action), and no one else's: an action that runs as the
+system account must not act in a user's profile, where the user could
+steer it ([installer.md](installer.md#what-runs-elevated)). Other users'
+left-overs stay (a folder and two registry keys each) until their host
+deals with them; that the host removes its own user's at start is
+proposed there. `uninstall.ps1`, the development script, still removes
+every user's: the folder in each user's profile directory, and the
+registration in each user's registry that is loaded at the time. CI leaves
+profiles behind on purpose and checks that both uninstallers remove them,
+and that the MSI package leaves a canary planted in other users' profiles
+alone.
 
 **Less privileged than an ordinary AppContainer.** The worker is a *less
 privileged AppContainer* (`PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`):

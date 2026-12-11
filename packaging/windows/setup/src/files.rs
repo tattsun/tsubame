@@ -150,16 +150,20 @@ pub fn put_back(dir: &Path, stamp: &str) -> Vec<Moved> {
     moved
 }
 
-/// Whether `dir` is one the installer may empty completely: an absolute
-/// path whose last part is `tsubame`. A guard against an installation
-/// directory set to something else on the command line.
-pub fn is_own_dir(dir: &Path) -> bool {
-    dir.is_absolute()
-        && dir.components().count() >= 3
-        && dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("tsubame"))
+/// The installation directory's name in Program Files (`tsubame.wxs`).
+pub const DIR_NAME: &str = "tsubame";
+
+/// Whether `given` is the installation directory the package fixes:
+/// `tsubame` directly in the system's Program Files (`program_files`, as
+/// Windows records it), in any case, with or without a final separator.
+/// The elevated actions do nothing to any other directory: one that
+/// someone other than an administrator can write to would let them steer
+/// what the actions rename, stop or delete (docs/installer.md, "What runs
+/// elevated").
+pub fn is_installation_dir(given: &str, program_files: &str) -> bool {
+    let trim = |path: &str| path.trim_end_matches(['\\', '/']).to_lowercase();
+    let base = trim(program_files);
+    !base.is_empty() && trim(given) == format!("{base}\\{DIR_NAME}")
 }
 
 /// Deletes `file`, or says why it could not.
@@ -257,14 +261,25 @@ mod tests {
     }
 
     #[test]
-    fn own_dir_only() {
-        #[cfg(windows)]
-        let (good, bad) = (r"C:\Program Files\tsubame", r"C:\Program Files");
-        #[cfg(not(windows))]
-        let (good, bad) = ("/opt/programs/tsubame", "/opt/programs");
-        assert!(is_own_dir(Path::new(good)));
-        assert!(!is_own_dir(Path::new(bad)));
-        assert!(!is_own_dir(Path::new("tsubame")));
+    fn installation_dir_only() {
+        let base = r"C:\Program Files";
+        assert!(is_installation_dir(r"C:\Program Files\tsubame\", base));
+        assert!(is_installation_dir(r"c:\program files\TSUBAME", base));
+        assert!(is_installation_dir(
+            r"C:\Program Files\tsubame\",
+            r"C:\Program Files\"
+        ));
+        assert!(!is_installation_dir(r"C:\Program Files\", base));
+        assert!(!is_installation_dir(r"C:\Program Files\tsubame\x64\", base));
+        assert!(!is_installation_dir(r"C:\Users\someone\tsubame\", base));
+        assert!(!is_installation_dir(
+            r"C:\Program Files\..\Users\someone\tsubame",
+            base
+        ));
+        assert!(!is_installation_dir(r"\\?\C:\Program Files\tsubame", base));
+        assert!(!is_installation_dir(r"D:\Program Files\tsubame", base));
+        assert!(!is_installation_dir(r"\tsubame", ""));
+        assert!(!is_installation_dir("", ""));
     }
 
     #[test]

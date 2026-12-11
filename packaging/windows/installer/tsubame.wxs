@@ -47,8 +47,10 @@
          below set the files aside instead, so it is switched off. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <!-- 1: add tsubame to the keyboards of the user who installs it (the
-         first installation only). 0: leave the user's keyboards alone. -->
-    <Property Id="ENABLEFORUSER" Value="1" />
+         first installation only). 0: leave the user's keyboards alone.
+         Secure: honoured when given to an installation that Windows
+         elevates (a public property that is not secure is dropped there). -->
+    <Property Id="ENABLEFORUSER" Value="1" Secure="yes" />
     <!-- 1: do not start the engine host when a user signs in; the text
          service starts it when first used instead. -->
     <Property Id="NOAUTOSTART" Secure="yes" />
@@ -56,8 +58,17 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tattsun/tsubame" />
     <Property Id="ARPHELPLINK" Value="https://github.com/tattsun/tsubame/blob/main/docs/windows-testing.md" />
 
+    <!-- The installation directory cannot be changed: tsubame in the
+         system's Program Files, where only administrators can write. Its Id
+         has lower-case letters, so it is a private property, which Windows
+         Installer takes from no command line. The text service's DLL is
+         loaded into every program and the elevated actions below work in
+         this directory: in one that a user can write to, that user could
+         replace what every other user and the system run, or steer what the
+         actions rename and delete. The actions check the directory again
+         themselves (tsubame_setup.dll, installation_dir). -->
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="tsubame" />
+      <Directory Id="InstallDir" Name="tsubame" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="MenuFolder" Name="tsubame" />
@@ -71,7 +82,7 @@
 
     <!-- The engine host starts when a user signs in, so that it is ready,
          with the dictionary checked, before the first key. -->
-    <Component Id="Autostart" Directory="INSTALLFOLDER" Condition="NOT NOAUTOSTART">
+    <Component Id="Autostart" Directory="InstallDir" Condition="NOT NOAUTOSTART">
       <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="tsubame-host"
                      Type="string" Value="&quot;[#HostExe]&quot; serve --dict &quot;[#Dictionary]&quot; --quiet"
                      KeyPath="yes" />
@@ -81,11 +92,11 @@
          users: "tsubame no settei", "tsubame jisho tsuuru", "tsubame tango
          no touroku", as install.ps1 names them. -->
     <Component Id="Shortcuts" Directory="MenuFolder">
-      <Shortcut Id="SettingsShortcut" Name="tsubame の設定" Target="[#SettingsExe]" WorkingDirectory="INSTALLFOLDER" />
+      <Shortcut Id="SettingsShortcut" Name="tsubame の設定" Target="[#SettingsExe]" WorkingDirectory="InstallDir" />
       <Shortcut Id="DictionaryShortcut" Name="tsubame 辞書ツール" Target="[#SettingsExe]" Arguments="dictionary"
-                WorkingDirectory="INSTALLFOLDER" />
+                WorkingDirectory="InstallDir" />
       <Shortcut Id="WordShortcut" Name="tsubame 単語の登録" Target="[#SettingsExe]" Arguments="word"
-                WorkingDirectory="INSTALLFOLDER" />
+                WorkingDirectory="InstallDir" />
       <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
       <RegistryValue Root="HKLM" Key="SOFTWARE\tsubame\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
       <!-- The machine's settings of tsubame (the trace switch of
@@ -93,9 +104,9 @@
       <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\tsubame" Action="removeOnUninstall" />
       <!-- Installing over an installation made by install.ps1: its scripts
            would act on this installation behind Windows Installer's back. -->
-      <RemoveFile Id="ScriptInstall" Directory="INSTALLFOLDER" Name="install.ps1" On="install" />
-      <RemoveFile Id="ScriptUninstall" Directory="INSTALLFOLDER" Name="uninstall.ps1" On="install" />
-      <RemoveFile Id="ScriptReadme" Directory="INSTALLFOLDER" Name="README.txt" On="install" />
+      <RemoveFile Id="ScriptInstall" Directory="InstallDir" Name="install.ps1" On="install" />
+      <RemoveFile Id="ScriptUninstall" Directory="InstallDir" Name="uninstall.ps1" On="install" />
+      <RemoveFile Id="ScriptReadme" Directory="InstallDir" Name="README.txt" On="install" />
     </Component>
 
     <Binary Id="SetupActions" SourceFile="$(SetupDll)" />
@@ -110,9 +121,9 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopPrograms" BinaryRef="SetupActions" DllEntry="StopPrograms"
                   Execute="deferred" Impersonate="no" Return="ignore" />
-    <SetProperty Id="PutBackFiles" Value="[INSTALLFOLDER]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="SetAsideFiles" Value="[INSTALLFOLDER]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="StopPrograms" Value="[INSTALLFOLDER]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="PutBackFiles" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="SetAsideFiles" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="StopPrograms" Value="[InstallDir]" Before="InstallInitialize" Sequence="execute" />
 
     <!-- The text service is registered by its own DllRegisterServer, which
          calls ITfInputProcessorProfileMgr::RegisterProfile as Microsoft's
@@ -135,13 +146,23 @@
     <CustomAction Id="EnableForUser" BinaryRef="SetupActions" DllEntry="EnableForUser"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
 
+    <!-- What earlier versions and killed engine hosts left: the firewall
+         rules of early test builds (elevated: the machine's firewall), and
+         the AppContainer profiles of the installing user's inference
+         processes (impersonated: as that user, in that user's profile).
+         Elevated actions touch only the installation directory, the
+         machine's registry and processes running from the installation
+         directory; nothing in a user's profile (docs/installer.md, "What
+         runs elevated"). -->
     <CustomAction Id="RemoveLeftovers" BinaryRef="SetupActions" DllEntry="RemoveLeftovers"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveOwnProfiles" BinaryRef="SetupActions" DllEntry="RemoveOwnProfiles"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
     <!-- Deleting the files set aside cannot be taken back, so it waits until
          the installation has succeeded (a commit action). -->
     <CustomAction Id="RemoveOldFiles" BinaryRef="SetupActions" DllEntry="RemoveOldFiles"
                   Execute="commit" Impersonate="no" Return="ignore" />
-    <SetProperty Id="RemoveOldFiles" Value="[INSTALLFOLDER]|install" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="RemoveOldFiles" Value="[InstallDir]|install" Before="InstallInitialize" Sequence="execute" />
 
     <!-- Uninstalling (not as part of an upgrade): out of the user's
          keyboards, unregistered, the programs stopped, the files set aside
@@ -153,13 +174,13 @@
     <CustomAction Id="DisableForUser" BinaryRef="SetupActions" DllEntry="DisableForUser"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="Register64Rollback" Directory="System64Folder" Execute="rollback" Impersonate="no" Return="ignore"
-                  ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[INSTALLFOLDER]x64\tsubame_tsf.dll&quot;" />
+                  ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[InstallDir]x64\tsubame_tsf.dll&quot;" />
     <CustomAction Id="Register32Rollback" Directory="SystemFolder" Execute="rollback" Impersonate="no" Return="ignore"
-                  ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s &quot;[INSTALLFOLDER]x86\tsubame_tsf.dll&quot;" />
+                  ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s &quot;[InstallDir]x86\tsubame_tsf.dll&quot;" />
     <CustomAction Id="Unregister64" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
-                  ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /u /s &quot;[INSTALLFOLDER]x64\tsubame_tsf.dll&quot;" />
+                  ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /u /s &quot;[InstallDir]x64\tsubame_tsf.dll&quot;" />
     <CustomAction Id="Unregister32" Directory="SystemFolder" Execute="deferred" Impersonate="no" Return="ignore"
-                  ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /u /s &quot;[INSTALLFOLDER]x86\tsubame_tsf.dll&quot;" />
+                  ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /u /s &quot;[InstallDir]x86\tsubame_tsf.dll&quot;" />
     <CustomAction Id="PutBackFilesRemoving" BinaryRef="SetupActions" DllEntry="PutBackFiles"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="SetAsideFilesRemoving" BinaryRef="SetupActions" DllEntry="SetAsideFiles"
@@ -168,12 +189,14 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RemoveLeftoversRemoving" BinaryRef="SetupActions" DllEntry="RemoveLeftovers"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveOwnProfilesRemoving" BinaryRef="SetupActions" DllEntry="RemoveOwnProfiles"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="RemoveAllFiles" BinaryRef="SetupActions" DllEntry="RemoveOldFiles"
                   Execute="commit" Impersonate="no" Return="ignore" />
-    <SetProperty Id="PutBackFilesRemoving" Value="[INSTALLFOLDER]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="SetAsideFilesRemoving" Value="[INSTALLFOLDER]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="StopProgramsRemoving" Value="[INSTALLFOLDER]" Before="InstallInitialize" Sequence="execute" />
-    <SetProperty Id="RemoveAllFiles" Value="[INSTALLFOLDER]|uninstall" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="PutBackFilesRemoving" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="SetAsideFilesRemoving" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="StopProgramsRemoving" Value="[InstallDir]" Before="InstallInitialize" Sequence="execute" />
+    <SetProperty Id="RemoveAllFiles" Value="[InstallDir]|uninstall" Before="InstallInitialize" Sequence="execute" />
     <!-- Also what regsvr32 /u left of the registration (as uninstall.ps1). -->
     <SetProperty Id="RemoveLeftoversRemoving" Value="uninstall" Before="InstallInitialize" Sequence="execute" />
 
@@ -186,7 +209,8 @@
 
       <!-- Uninstalling, and being removed by a newer version: before the
            files go. Only when the user uninstalls (no UPGRADINGPRODUCTCODE):
-           out of their keyboards, unregistered, the left-overs removed. -->
+           out of their keyboards, unregistered, the left-overs removed (the
+           installing user's own profiles, as that user). -->
       <Custom Action="DisableForUserRollback" Before="DisableForUser"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="DisableForUser" Before="Register64Rollback"
@@ -204,7 +228,9 @@
       <Custom Action="SetAsideFilesRemoving" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot;" />
       <Custom Action="RemoveLeftoversRemoving" After="RemoveFolders"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="RemoveAllFiles" After="RemoveLeftoversRemoving"
+      <Custom Action="RemoveOwnProfilesRemoving" After="RemoveLeftoversRemoving"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveAllFiles" After="RemoveOwnProfilesRemoving"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 
       <!-- Installing, upgrading, repairing: after the files are in place. -->
@@ -216,8 +242,10 @@
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND ENABLEFORUSER=&quot;1&quot;" />
       <Custom Action="EnableForUser" After="EnableForUserRollback"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND ENABLEFORUSER=&quot;1&quot;" />
-      <Custom Action="RemoveLeftovers" After="EnableForUser" Condition="NOT REMOVE=&quot;ALL&quot;" />
-      <Custom Action="RemoveOldFiles" After="RemoveLeftovers" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <!-- Left-overs: installing and upgrading, never repairing. -->
+      <Custom Action="RemoveLeftovers" After="EnableForUser" Condition="NOT Installed" />
+      <Custom Action="RemoveOwnProfiles" After="RemoveLeftovers" Condition="NOT Installed" />
+      <Custom Action="RemoveOldFiles" After="RemoveOwnProfiles" Condition="NOT REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

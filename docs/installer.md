@@ -14,8 +14,10 @@ Why MSI and not MSIX: [msix.md](msix.md).
 
 Double-click `tsubame.msi`. Windows asks for an administrator's consent
 (UAC); a progress window follows and closes by itself. The package has no
-dialogs of its own yet: no licence page, no choice of directory, no final
-message (see [Decisions](#decisions-for-the-owner)).
+dialogs of its own yet: no licence page, no final message (see
+[Decisions](#decisions-for-the-owner)). The installation directory is
+always `tsubame` in Program Files and cannot be changed, not even from the
+command line ([why](#what-runs-elevated)).
 
 Silently, from an elevated prompt or by management software:
 
@@ -28,8 +30,25 @@ msiexec /i tsubame.msi /qn /l*v install.log
 | `ENABLEFORUSER` | `1` | Add tsubame to the keyboards of the user who installs it (first installation only). `0` leaves every user's keyboards alone. |
 | `NOAUTOSTART` | empty | `1`: do not start the engine host at sign-in; the text service starts it when first used. |
 
+Both are *secure* properties: Windows Installer passes them on when it
+elevates an installation started by a user (CI checks the package for
+it).
+
 Installed as the local system account (pushed by management software),
 no user's keyboards are changed; each user adds tsubame in Settings.
+
+Installed under another account than the one of the person who will type,
+the steps done as "the installing user" (6, and the user's part of 7) are
+done for that other account. This is the case when a standard user
+starts the installation and an administrator approves it by typing their
+own name and password into Windows' prompt ("over the shoulder"): Windows
+Installer then works with the administrator's account, as designed
+([Microsoft's Windows Installer notes](https://learn.microsoft.com/en-us/archive/blogs/rflaming/uac-in-msi-notes-when-general-custom-action-mitigation-fails);
+read, not run: CI has one account). tsubame is added to the
+administrator's keyboards, not the user's. The user adds it by hand in
+that case: Settings > Time & language > Language & region > Japanese >
+Language options > Add a keyboard. The same holds for an installation
+from a prompt opened as another account.
 
 What it does, in order:
 
@@ -63,10 +82,14 @@ What it does, in order:
    that should be usable at once. Windows adds Japanese to the user's
    languages if it is not there (CI checks this: a user with English only
    gets Japanese with tsubame and, on the runner, the US keyboard layout).
-7. Removes what earlier versions can leave behind: AppContainer profiles
-   of inference processes whose engine host was killed at the wrong
-   moment, for every user of the machine, and the firewall rules that test
-   builds added before the inference process ran in an AppContainer.
+7. Removes what earlier versions can leave behind (installing and
+   upgrading; a repair removes nothing): the firewall rules that test
+   builds added before the inference process ran in an AppContainer; and,
+   as the installing user, that user's own AppContainer profiles of
+   inference processes whose engine host was killed at the wrong moment
+   (Windows' `DeleteAppContainerProfile`; a profile whose host still runs
+   is left alone). Other users' profiles are not the installer's to touch
+   ([What runs elevated](#what-runs-elevated)).
 8. When the installation has succeeded (a *commit* action, so that a
    failure can still put everything back): deletes the files set aside, or
    has Windows delete them when it next starts if a program still holds
@@ -128,7 +151,8 @@ the registration (`regsvr32 /u`, then, as `uninstall.ps1` does, the
 class's and the text service's keys if anything of them is left; CI found
 the latter left after `regsvr32 /u`), stops tsubame's programs, removes the files (those still
 loaded when Windows next starts), the Start menu folder, the sign-in entry,
-`HKLM\SOFTWARE\tsubame` and the left-overs of step 7. The user's own data
+`HKLM\SOFTWARE\tsubame` and the left-overs of step 7 (the uninstalling
+user's own profiles, as that user; not other users'). The user's own data
 (`%LOCALAPPDATA%\tsubame`: user dictionary, learning, settings) stays, as
 with `uninstall.ps1`. Other users' keyboard lists can keep an entry for
 the text service, as with `uninstall.ps1`; what Windows shows them for it
@@ -138,6 +162,85 @@ CI's bar is the uninstall checks of the `install.ps1` installation, the
 same checks, plus: no directory, no keyboard entry, no entry in Settings >
 Apps.
 
+## What runs elevated
+
+A per-machine installation runs most of its work as the local system
+account. The rule for tsubame's part of it:
+
+> An action that is not impersonated (that runs as the local system
+> account) touches only the installation directory, the machine's
+> registry (`HKLM`), and processes running from the installation
+> directory. Anything in a user's profile or registry is done
+> impersonated, as that user, or not at all.
+
+Why: a user's profile folder and registry hive are the user's to change.
+An elevated action that follows a path in them can be steered by that
+user, with a junction or a link planted where the action looks, or a
+folder swapped between the action's check and its use, into deleting or
+changing what the user may not. The installation directory gets the same
+care: it is fixed to Program Files, where only administrators can write.
+
+| Action | Runs as | Touches |
+|---|---|---|
+| `SetAsideFiles`, `PutBackFiles` | system | files in the installation directory (renamed) |
+| `StopPrograms` | system | tsubame's programs whose image is in the installation directory |
+| `regsvr32` (register, unregister) | system | the text service's DLL in the installation directory; its `DllRegisterServer` writes the class and the input profile under `HKLM` |
+| `RemoveLeftovers` | system | the firewall rules of early test builds (the machine's firewall policy); uninstalling, the text service's keys under `HKLM` that `regsvr32 /u` left |
+| `RemoveOldFiles` | system | files in the installation directory (deleted, or deleted when Windows next starts, which `HKLM` records) |
+| `EnableForUser`, `DisableForUser` | the installing user | that user's keyboards (`InstallLayoutOrTip`) |
+| `RemoveOwnProfiles` | the installing user | that user's AppContainer profiles named `tsubame.inference.*` whose engine host does not run, removed by Windows (`DeleteAppContainerProfile`) |
+
+Windows Installer's own tables add the files, the sign-in entry (`HKLM`),
+the Start menu shortcuts for all users and the entry in Settings > Apps.
+
+**The installation directory cannot be changed.** Its identifier in the
+package, `InstallDir`, has lower-case letters, which makes it a private
+property: Windows Installer takes no value for it from a command line, and
+the same holds for the directories under it and for Program Files itself
+(`ProgramFiles64Folder`). The build reads the package back and fails if a
+directory could be set from outside (only `TARGETDIR`, the root, is public
+by Windows Installer's design, and nothing is installed into it directly).
+Each elevated action of `tsubame_setup.dll` also checks the directory it is
+given against Program Files as the machine's registry records it
+(`ProgramFilesDir`), and does nothing, with a line in the log, if it is
+anything but `tsubame` directly in it. CI installs with `InstallDir=` and
+`INSTALLFOLDER=` pointing elsewhere and checks that nothing goes there.
+The choice of directory that this takes away is the one that the security
+of the elevated engine host also depends on
+([ipc-security.md](ipc-security.md#sandboxed-and-elevated-processes)).
+
+**Other users' left-overs are not the installer's.** An engine host that
+is killed between registering an inference process's AppContainer profile
+and deleting it leaves the profile behind: a folder in the user's
+`AppData\Local\Packages` and two keys in the user's registry, per kill,
+named `tsubame.inference.<process id>.<count>`. The installer removes the
+installing user's own, as that user, and no one else's. Another user's
+stay until that user's engine host deals with them; a host that later gets
+the same process id replaces it already. Proposed (not part of this
+change, which leaves the host alone): the engine host removes its own
+user's left-over profiles when it starts, as that user, those whose host
+process no longer runs. `uninstall.ps1`, the development script, still
+removes every user's as an administrator; it should follow the same rule.
+
+**Repairing cleans up nothing.** A repair (Settings > Apps, or
+`msiexec /f`) puts back what is missing and registers the text service
+again; neither left-over action runs.
+
+**CI's canary.** Before the installation, the upgrade, the repair and the
+uninstallation, CI plants junctions where a cleanup acting in other users'
+profiles would look, all pointing at a canary folder with files outside
+any profile: in another user's `Packages` folder (a user with a profile,
+made for the test) a junction named `tsubame.inference.9.0` and a real
+folder `tsubame.inference.9.1` with a junction inside; a third user's
+`Packages` folder that is itself a junction to a folder outside any
+profile holding a real `tsubame.inference.9.3`; and in the installing
+user's own `Packages` a junction `tsubame.inference.9.2` that no profile
+of the user has. After each step the canary's files and the junctions must
+be intact. Separately, profiles left behind for the installing user must
+go on installing, upgrading and uninstalling, stay on repairing, and stay
+while a program named like the engine host runs with the process id in
+their name.
+
 ## What CI checks
 
 In the Windows job, on the same simulated fresh Windows (no Visual C++
@@ -146,13 +249,14 @@ runtime, a search path of Windows' own directories) after the
 
 | Step | Checks |
 |---|---|
-| Build | the custom actions DLL passes clippy and the import allow-list; three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; a model is in a package exactly when one was given |
+| Build | the custom actions DLL passes clippy and the import allow-list (`msi.dll` allowed for it alone); three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; tsubame's actions that work in a user's profile run as the user; no directory can be set from a command line; `ENABLEFORUSER` and `NOAUTOSTART` are secure; a model is in a package exactly when one was given |
 | A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut or keyboard |
-| Install | for a user without Japanese among their languages: silent; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; no installed file is to be deleted when Windows next starts |
-| Upgrade | as above |
+| Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact |
+| Upgrade | as above, and the profile of a running host stays |
+| Repair | a missing file is back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the canary is intact |
 | What it installed | every installed file is the staged package's, byte for byte (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
 | Type through it | the probe in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |
-| Uninstall | as above |
+| Uninstall | as above, and every profile the steps before left for the installing user is gone; the canary is intact |
 
 The 64-bit elevated and 32-bit elevated typing runs are not repeated for
 the installer: they load the same files through the same registration as
@@ -162,8 +266,10 @@ the runs above, and take four minutes.
 
 **What runs elevated on a user's machine during installation:** Windows
 Installer (part of Windows), `regsvr32` (part of Windows), `netsh` (part of
-Windows, to delete the old firewall rules), and tsubame's own code: the
+Windows, to delete the old firewall rules; found through
+`GetSystemDirectoryW`, not the environment), and tsubame's own code: the
 text service's `DllRegisterServer` and `tsubame_setup.dll`. Nothing else.
+What each may touch: [What runs elevated](#what-runs-elevated).
 `tsubame_setup.dll` is Rust with one dependency, Microsoft's `windows-sys`
 bindings, the version the workspace already uses; it is stored in the
 package and not installed. Its actions never fail the installation: each
@@ -209,16 +315,25 @@ nuget.org.
 
 ## Signing
 
-Not done yet: there is no certificate. The release workflow (a separate
-change) is to sign the programs and DLLs before the package is built, so
-that what the package installs is signed, and the package after.
+Not done yet: there is no certificate. The owner decided (2026-12-12) that
+the organization's name may appear in the code-signing certificate, so
+the route is Azure Artifact Signing under the organization's identity. The
+release workflow (a separate change) is to sign the programs and DLLs
+before the package is built, so that what the package installs is signed,
+and the package after; it stays switched off until the signing account
+exists.
 
 ## Decisions for the owner
 
 1. **The publisher's name** (`Manufacturer`, shown in Settings > Apps; the
    build's default is `tsubame`). It should match the name in the
-   code-signing certificate, which is not decided. Recommendation: decide
-   it with the certificate; until then `tsubame`.
+   code-signing certificate. Decided (2026-12-12): the certificate is the
+   organization's, so the publisher is the organization's name as Azure
+   Artifact Signing validates it. It is not written in the repository: it
+   reaches the build as an argument (`build-installer.ps1 -Manufacturer`)
+   from a repository variable. Left to do: set that variable to the exact
+   name of the validated certificate profile once validation is done;
+   until then test builds say `tsubame`.
 2. **WiX 5.0.2 or a current WiX.** Recommendation: stay on 5.0.2 while it
    builds what is needed; if a fix of a later version is needed, either
    pay the maintenance fee (if it applies) or build WiX from its tagged
