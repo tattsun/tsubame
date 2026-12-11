@@ -18,9 +18,10 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Variant::{VARIANT, VT_UNKNOWN, VariantClear};
 use windows_sys::Win32::UI::TextServices::{
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_PROP_ATTRIBUTE,
-    GUID_PROP_INPUTSCOPE, IS_PASSWORD, IS_PRIVATE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
-    TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE, TS_SD_READONLY,
-    TS_SS_TRANSITORY, TS_STATUS,
+    GUID_PROP_INPUTSCOPE, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_NUMERIC_PASSWORD,
+    IS_NUMERIC_PIN, IS_PASSWORD, IS_PRIVATE, InputScope, TF_AE_NONE, TF_ANCHOR_END,
+    TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TS_SD_READONLY, TS_SS_TRANSITORY, TS_STATUS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
 
@@ -31,9 +32,27 @@ use crate::com::{
 };
 use crate::diff;
 
-/// Input scopes of fields that hold secrets. Not all of them are in the
-/// bindings: `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`, `IS_ALPHANUMERIC_PIN`.
-const SECRET_SCOPES: [i32; 4] = [IS_PASSWORD, 63, 64, 65];
+/// Input scopes of fields that hold secrets: passwords, PINs, and the field
+/// where a new PIN with letters is set (`IS_ALPHANUMERIC_PIN_SET`, missing
+/// here until the security review of 2026-12-12).
+const SECRET_SCOPES: [InputScope; 5] = [
+    IS_PASSWORD,
+    IS_NUMERIC_PASSWORD,
+    IS_NUMERIC_PIN,
+    IS_ALPHANUMERIC_PIN,
+    IS_ALPHANUMERIC_PIN_SET,
+];
+
+/// What the input scopes an application declares for a place mean.
+fn policy_of_scopes(scopes: &[InputScope]) -> Policy {
+    if scopes.iter().any(|scope| SECRET_SCOPES.contains(scope)) {
+        Policy::Disabled
+    } else if scopes.contains(&IS_PRIVATE) {
+        Policy::Private
+    } else {
+        Policy::Normal
+    }
+}
 
 /// The style bit of an edit control that hides what is typed.
 const ES_PASSWORD: i32 = 0x20;
@@ -754,15 +773,7 @@ pub fn policy(ec: u32, context: &ITfContext) -> Policy {
         };
         VariantClear(&mut value);
         match scopes {
-            Some(Ok(scopes)) => {
-                if scopes.iter().any(|scope| SECRET_SCOPES.contains(scope)) {
-                    Policy::Disabled
-                } else if scopes.contains(&IS_PRIVATE) {
-                    Policy::Private
-                } else {
-                    Policy::Normal
-                }
-            }
+            Some(Ok(scopes)) => policy_of_scopes(&scopes),
             // The application has scopes and we could not read them.
             _ => Policy::Disabled,
         }
@@ -811,5 +822,47 @@ fn input_scopes(scope: &ITfInputScope) -> Result<Vec<i32>, HRESULT> {
         let scopes = core::slice::from_raw_parts(array, count.min(64) as usize).to_vec();
         CoTaskMemFree(array.cast());
         Ok(scopes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::TextServices::{IS_DEFAULT, IS_EMAIL_USERNAME, IS_NUMBER};
+
+    #[test]
+    fn every_password_and_pin_scope_disables_composing() {
+        for scope in [
+            IS_PASSWORD,
+            IS_NUMERIC_PASSWORD,
+            IS_NUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN_SET,
+        ] {
+            assert_eq!(
+                policy_of_scopes(&[scope]),
+                Policy::Disabled,
+                "scope {scope}"
+            );
+            // Declared among others, and with the private scope too.
+            assert_eq!(
+                policy_of_scopes(&[IS_DEFAULT, IS_PRIVATE, scope]),
+                Policy::Disabled,
+                "scope {scope} among others"
+            );
+        }
+    }
+
+    #[test]
+    fn other_scopes_compose_and_private_keeps_nothing() {
+        assert_eq!(policy_of_scopes(&[]), Policy::Normal);
+        assert_eq!(
+            policy_of_scopes(&[IS_DEFAULT, IS_NUMBER, IS_EMAIL_USERNAME]),
+            Policy::Normal
+        );
+        assert_eq!(
+            policy_of_scopes(&[IS_EMAIL_USERNAME, IS_PRIVATE]),
+            Policy::Private
+        );
     }
 }

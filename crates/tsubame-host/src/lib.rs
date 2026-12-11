@@ -231,6 +231,8 @@ pub(crate) struct Shared {
     pub(crate) engine: Mutex<Engine>,
     engine_changed: Condvar,
     connections: Mutex<HashMap<u64, Arc<Conn>>>,
+    /// What closed sandboxed connections left of their time budgets.
+    budgets: Mutex<sandbox::Budgets>,
     pub(crate) late: Option<LateLane>,
     pub(crate) neural: Option<NeuralLane>,
     /// Live conversion: settings, timer, tuner.
@@ -280,20 +282,51 @@ impl Shared {
     }
 
     /// Lets a sandboxed connection of `application` in, unless that
-    /// application has [`sandbox::MAX_PER_APPLICATION`] open already.
-    /// Checked and recorded under one lock, so that connections arriving
-    /// together cannot all pass.
-    pub(crate) fn admit_sandboxed(&self, conn: &Conn, application: sandbox::Application) -> bool {
+    /// application has [`sandbox::MAX_PER_APPLICATION`] open already, or
+    /// the applications together [`sandbox::MAX_CONNECTIONS`]; the error
+    /// names the limit. Checked and recorded under one lock, so that
+    /// connections arriving together cannot all pass.
+    pub(crate) fn admit_sandboxed(
+        &self,
+        conn: &Conn,
+        application: sandbox::Application,
+    ) -> Result<(), &'static str> {
         let connections = lock(&self.connections);
-        let open = connections
-            .values()
-            .filter(|other| other.id != conn.id && other.application() == Some(application))
-            .count();
-        if open >= sandbox::MAX_PER_APPLICATION {
-            return false;
+        let mut known = 0;
+        let mut of_application = 0;
+        for other in connections.values().filter(|other| other.id != conn.id) {
+            match other.application() {
+                Some(theirs) if theirs == application => {
+                    known += 1;
+                    of_application += 1;
+                }
+                Some(_) => known += 1,
+                None => {}
+            }
+        }
+        if of_application >= sandbox::MAX_PER_APPLICATION {
+            return Err("connections of one sandboxed application");
+        }
+        if known >= sandbox::MAX_CONNECTIONS {
+            return Err("sandboxed connections open at once");
         }
         conn.set_application(application);
-        true
+        Ok(())
+    }
+
+    /// The time budget for a sandboxed connection of `application`: what
+    /// its closed connections left, if they left less than a full one.
+    pub(crate) fn take_budget(&self, application: sandbox::Application) -> sandbox::Budget {
+        lock(&self.budgets).take(application, Instant::now())
+    }
+
+    /// Keeps what a closing sandboxed connection had left of its budget.
+    pub(crate) fn give_back_budget(
+        &self,
+        application: sandbox::Application,
+        budget: sandbox::Budget,
+    ) {
+        lock(&self.budgets).give_back(application, budget, Instant::now());
     }
 
     /// Waits for `duration`, or less if the host stops meanwhile.
@@ -425,6 +458,7 @@ impl Host {
             engine: Mutex::new(Engine::Warming),
             engine_changed: Condvar::new(),
             connections: Mutex::new(HashMap::new()),
+            budgets: Mutex::new(sandbox::Budgets::default()),
             late: options.late_source.map(LateLane::new),
             neural: options.neural.map(NeuralLane::new),
             live: LiveHub::new(),
@@ -869,13 +903,16 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener, sandboxed: bool) {
                 return;
             }
             // Ordinary and sandboxed connections are counted apart, so that
-            // neither can use up the other's room.
+            // neither can use up the other's room. Sandboxed ones are
+            // counted against their room once they say which application
+            // they are (`Shared::admit_sandboxed`); here only against a
+            // backstop.
             let open = connections
                 .values()
                 .filter(|conn| conn.sandboxed == sandboxed)
                 .count();
             let limit = if sandboxed {
-                sandbox::MAX_CONNECTIONS
+                sandbox::MAX_OPEN
             } else {
                 shared.max_connections
             };
