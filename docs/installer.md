@@ -219,15 +219,19 @@ stay until that user's engine host deals with them; a host that later gets
 the same process id replaces it already. Proposed (not part of this
 change, which leaves the host alone): the engine host removes its own
 user's left-over profiles when it starts, as that user, those whose host
-process no longer runs. `uninstall.ps1`, the development script, still
-removes every user's as an administrator; it should follow the same rule.
+process no longer runs. `uninstall.ps1`, the development script, follows
+the same rule since the security review of 2026-12-12
+([security-review-2026-12-12.md](security-review-2026-12-12.md)): before
+it, it deleted the matching folders in every user's profile as an
+administrator, following any junction a user had planted there.
 
 **Repairing cleans up nothing.** A repair (Settings > Apps, or
 `msiexec /f`) puts back what is missing and registers the text service
 again; neither left-over action runs.
 
 **CI's canary.** Before the installation, the upgrade, the repair and the
-uninstallation, CI plants junctions where a cleanup acting in other users'
+uninstallation, and before `uninstall.ps1` removes the installation of
+`install.ps1`, CI plants junctions where a cleanup acting in other users'
 profiles would look, all pointing at a canary folder with files outside
 any profile: in another user's `Packages` folder (a user with a profile,
 made for the test) a junction named `tsubame.inference.9.0` and a real
