@@ -11,9 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::SystemServices::{
-    SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_PATHELLIPSIS,
-};
+use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, IDCANCEL, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
@@ -26,7 +24,7 @@ use tsubame_settings::table::{self, InUse, Preview, Table};
 use tsubame_settings::text::{self, T, of};
 
 use super::dialog::{self, BUTTON, EDIT, Handler, STATIC, Template};
-use super::{Ui, ask, checked, enable, focus, open_file, save_file, set_text};
+use super::{Ui, ask, checked, enable, focus, open_file, save_file, set_path, set_text};
 
 const MARGIN: i16 = 7;
 const WIDTH: i16 = 300;
@@ -56,6 +54,8 @@ struct Window {
     /// another is chosen.
     applied: bool,
     first: Option<PathBuf>,
+    /// The file chosen last, shown in full or shortened to its label.
+    file: Option<PathBuf>,
 }
 
 /// Shows the window of `table`; `file` is read at once if given.
@@ -66,6 +66,7 @@ pub fn show(ui: &Ui, owner: HWND, table: Table, file: Option<&Path>) {
         in_use: None,
         applied: false,
         first: file.map(Path::to_path_buf),
+        file: None,
     };
     let template = window.template(ui, owner.is_null());
     dialog::run(ui, &template, owner, &mut window);
@@ -135,9 +136,9 @@ impl Window {
             STATIC,
             "",
             ID_FILE,
-            // One line that never wraps: with SS_LEFT's word breaking the
-            // path ellipsis was left out and the end of a path cut off.
-            WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_PATHELLIPSIS,
+            // One line, shortened by `set_path`: Windows' own path
+            // ellipsis left a path a little too long whole, its end cut off.
+            WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX,
             MARGIN + choose_width + 6,
             y + 3,
             WIDTH - choose_width - 6,
@@ -330,7 +331,8 @@ impl Window {
     }
 
     fn open(&mut self, ui: &Ui, dialog: HWND, path: &Path) {
-        set_text(dialog, ID_FILE, &path.display().to_string());
+        set_path(dialog, ID_FILE, path);
+        self.file = Some(path.to_path_buf());
         set_text(dialog, ID_RESULT, "");
         self.applied = false;
         match table::read(path, self.table) {
@@ -466,6 +468,13 @@ impl Handler for Window {
         }
         focus(dialog, ID_CHOOSE);
         false
+    }
+
+    fn resized(&mut self, _ui: &Ui, dialog: HWND) {
+        // Rescaled for another display: the label and its font changed.
+        if let Some(path) = &self.file {
+            set_path(dialog, ID_FILE, path);
+        }
     }
 
     fn command(&mut self, ui: &Ui, dialog: HWND, id: u16, _code: u16) -> bool {

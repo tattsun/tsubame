@@ -393,6 +393,63 @@ impl T {
     }
 }
 
+/// A file's path for a line too narrow for it: the start of the path, "…",
+/// and the file's name, as much of the start as fits; if not even the name
+/// fits, the name's start and "…". `fits` says whether a text fits the
+/// line; a longer text never fits where a shorter one does not. The path
+/// is returned whole if it fits.
+///
+/// The windows do this themselves: Windows' own path ellipsis
+/// (`SS_PATHELLIPSIS`) left a path only a little too long for its label
+/// whole, and the label cut off its end.
+pub fn shorten_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_string();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    // The name, with the separator before it: "\keymap.txt".
+    let name_at = chars
+        .iter()
+        .rposition(|&c| c == '\\' || c == '/')
+        .unwrap_or(0);
+    let (start, name) = chars.split_at(name_at);
+    let joined = |head: &[char], tail: &[char]| -> String {
+        head.iter()
+            .chain(std::iter::once(&'…'))
+            .chain(tail)
+            .collect()
+    };
+    // The longest start that fits; at most log2(length) measurements.
+    let longest = |len: usize, text: &dyn Fn(usize) -> String| -> Option<usize> {
+        let (mut lo, mut hi) = (0, len);
+        if !fits(&text(0)) {
+            return None;
+        }
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(&text(mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Some(lo)
+    };
+    if !start.is_empty()
+        && let Some(keep) = longest(start.len(), &|keep| joined(&start[..keep], name))
+    {
+        return joined(&start[..keep], name);
+    }
+    // The name without its separator, cut short: never all of it and "…".
+    let name = if start.is_empty() { name } else { &name[1..] };
+    match longest(name.len().saturating_sub(1), &|keep| {
+        joined(&name[..keep], &[])
+    }) {
+        Some(keep) => joined(&name[..keep], &[]),
+        None => "…".to_string(),
+    }
+}
+
 /// Numbers as Japanese text writes them: digits in groups of three.
 pub fn number(n: usize) -> String {
     let digits = n.to_string();
@@ -1052,6 +1109,36 @@ pub fn table_host_error(lang: Lang, error: HostError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_too_long_for_its_line_keeps_its_start_and_its_name() {
+        let path = r"C:\Users\someone\AppData\Local\Temp\tsubame-check-keymap.txt";
+        let within = |n: usize| move |text: &str| text.chars().count() <= n;
+        assert_eq!(shorten_path(path, within(200)), path);
+        assert_eq!(shorten_path(path, within(path.chars().count())), path);
+        let short = shorten_path(path, within(40));
+        assert_eq!(short, r"C:\Users\someo…\tsubame-check-keymap.txt");
+        assert_eq!(short.chars().count(), 40);
+        // Only the name fits, then only part of it.
+        assert_eq!(
+            shorten_path(path, within(26)),
+            r"…\tsubame-check-keymap.txt"
+        );
+        assert_eq!(shorten_path(path, within(25)), "tsubame-check-keymap.tx…");
+        assert_eq!(shorten_path(path, within(1)), "…");
+        assert_eq!(shorten_path(path, within(0)), "…");
+        // A name without a folder, and forward slashes.
+        assert_eq!(shorten_path("keymap.txt", within(5)), "keym…");
+        assert_eq!(
+            shorten_path("/tmp/a/keymap.txt", within(14)),
+            "/t…/keymap.txt"
+        );
+        // Whatever fits, the result fits (or is the ellipsis alone).
+        for n in 0..70 {
+            let short = shorten_path(path, within(n));
+            assert!(short.chars().count() <= n.max(1), "{n}: {short}");
+        }
+    }
 
     #[test]
     fn the_lane_is_described_without_downloading_anything() {

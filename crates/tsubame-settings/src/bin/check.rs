@@ -124,6 +124,7 @@ mod check {
     /// the order of the pages (`tsubame_settings::settings::items`).
     const SETTINGS_FIRST_ITEM: i32 = 100;
     const TABLE_IN_USE: i32 = 101;
+    const TABLE_FILE: i32 = 103;
     const TABLE_REPORT: i32 = 104;
     const TABLE_ALONE: i32 = 105;
     const TABLE_APPLY: i32 = 107;
@@ -400,6 +401,25 @@ mod check {
 
     fn is_checked(control: HWND) -> bool {
         send(control, BM_GETCHECK, 0, 0) == Some(BST_CHECKED as usize)
+    }
+
+    /// Whether a path label shows `path` whole, or its start, "…" and the
+    /// file's name (`text::shorten_path`), as a label too narrow for it
+    /// should.
+    fn shows_path(shown: &str, path: &Path) -> bool {
+        let full = path.display().to_string();
+        if shown == full {
+            return true;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        match (shown.split_once('…'), name) {
+            (Some((start, rest)), Some(name)) => {
+                full.starts_with(start) && rest.ends_with(&name) && full.ends_with(rest)
+            }
+            _ => false,
+        }
     }
 
     fn is_enabled(control: HWND) -> bool {
@@ -936,6 +956,17 @@ mod check {
     }
 
     impl Check {
+        /// Checks that the table window's label shows `file` whole or
+        /// shortened in the middle, never cut at its end.
+        fn path_label(&mut self, name: &str, window: HWND, file: &Path) {
+            let shown = text_of(item(window, TABLE_FILE));
+            self.check(
+                &format!("{name}/path"),
+                shows_path(&shown, file),
+                format!("the file's label shows {shown:?}"),
+            );
+        }
+
         fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
             if ok {
                 println!("check: ok      {name}: {}", detail.as_ref());
@@ -1471,6 +1502,7 @@ mod check {
                         );
                         self.shoot(&opened, "romaji");
                         self.names(&opened, "romaji");
+                        self.path_label("romaji", window, &file);
                         click(window, TABLE_APPLY);
                         let used = host.setting(ROMAJI_TABLE).ok();
                         let in_use = text_of(item(window, TABLE_IN_USE));
@@ -1513,6 +1545,7 @@ mod check {
                                 report.replace(['\r', '\n'], " ")
                             ),
                         );
+                        self.path_label("romaji-refused", opened.window, &file);
                         self.shoot(&opened, "romaji-refused");
                         self.close(opened, "romaji");
                     }
@@ -1551,6 +1584,7 @@ mod check {
                         );
                         self.shoot(&opened, "keys");
                         self.names(&opened, "keys");
+                        self.path_label("keys", window, &file);
                         toggle(window, item(window, TABLE_ALONE));
                         let alone = text_of(item(window, TABLE_REPORT));
                         click(window, TABLE_APPLY);

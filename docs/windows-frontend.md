@@ -1976,7 +1976,11 @@ look at it, both written by the same AI model as the windows.
   with a capital; using it changes the host's table and the line of what
   is in use; a table with a line the reader refuses says why and cannot be
   used); the key table window with a made-up table (the lines used and the
-  one left out; used alone, the host's preset becomes none). For each window it asks UI
+  one left out; used alone, the host's preset becomes none); in both, the
+  file's path shown whole or, too long for its line, shortened in the
+  middle with its name kept (`romaji/path`, `keys/path`; the program does
+  that itself, since Windows' path ellipsis cut off the end of a path only
+  a little too long). For each window it asks UI
   Automation what the controls are and what they are called, through the
   COM interface that screen readers use (`IUIAutomation`; the .NET client
   has proxies of its own for Win32 controls, which called every control a
