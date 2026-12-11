@@ -231,7 +231,7 @@ The settings belong to the user, not to a program. They are settings of
 the user's like the key table, kept by the engine host in `settings.tsv`
 in the user-data directory ([user-data.md](user-data.md#settings)), and
 apply to every connection from its next keystroke. They are changed in the
-settings window's サジェスト tab, or from the command line
+settings window's サジェスト page, or from the command line
 (`tsubame settings set <NAME> <VALUE>`):
 
 | Name | Values | Default | What it does |

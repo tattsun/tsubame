@@ -9,11 +9,13 @@
 //! user dictionary (adds made-up words and removes them again), the user's
 //! settings and romaji and key tables (and puts them back), the mark that
 //! the welcome was shown, and with `--scale` the display scale, which it
-//! puts back at the end.
+//! puts back at the end; with `--high-contrast on`, high contrast, which it
+//! switches off again. Every window is photographed in the light and the
+//! dark look, at `--scale` too, and in high contrast if asked.
 //!
 //! ```text
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
-//!                        [--scale <percent>]
+//!                        [--scale <percent>] [--high-contrast on]
 //!                        [--integrity medium]
 //! ```
 //!
@@ -95,9 +97,8 @@ mod check {
         OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
         WaitForSingleObject,
     };
-    use windows_sys::Win32::UI::Controls::{
-        BST_CHECKED, BST_UNCHECKED, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_SETCURFOCUS,
-    };
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
@@ -108,9 +109,11 @@ mod check {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
         EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, PW_RENDERFULLCONTENT,
-        PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_CLOSE,
-        WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+        GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL,
+        LB_SETCURSEL, LBN_SELCHANGE, PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG,
+        SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW,
+        SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT,
+        WM_GETTEXTLENGTH, WM_SETTEXT,
     };
 
     const LANG: Lang = Lang::Ja;
@@ -192,7 +195,12 @@ mod check {
     }
 
     /// Polls `condition` until it holds or `timeout` has passed.
-    fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    fn wait_for(timeout: Duration, condition: impl FnMut() -> bool) -> bool {
+        wait_every(Duration::from_millis(100), timeout, condition)
+    }
+
+    /// `wait_for`, polling every `step`.
+    fn wait_every(step: Duration, timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
         let until = Instant::now() + timeout;
         loop {
             if condition() {
@@ -201,7 +209,7 @@ mod check {
             if Instant::now() >= until {
                 return false;
             }
-            sleep(Duration::from_millis(100));
+            sleep(step);
         }
     }
 
@@ -399,6 +407,54 @@ mod check {
         unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), text.as_ptr()) }
     }
 
+    /// Switches high contrast on or off for the user, as the Settings app
+    /// does, with the scheme Windows has as the default one. On a thread of
+    /// its own, given a minute: Windows tells every window and waits.
+    fn set_high_contrast(on: bool) -> bool {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut info = HIGHCONTRASTW {
+                cbSize: size_of::<HIGHCONTRASTW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: the structure is valid for reading and writing and its
+            // size is given; the scheme name it gets points into memory
+            // Windows keeps, and is handed back to Windows unchanged.
+            let ok = unsafe {
+                SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, (&raw mut info).cast(), 0);
+                if on {
+                    info.dwFlags |= HCF_HIGHCONTRASTON;
+                } else {
+                    info.dwFlags &= !HCF_HIGHCONTRASTON;
+                }
+                SystemParametersInfoW(
+                    SPI_SETHIGHCONTRAST,
+                    info.cbSize,
+                    (&raw mut info).cast(),
+                    SPIF_SENDCHANGE,
+                ) != 0
+            };
+            let _ = send.send(ok);
+        });
+        receive
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or(false)
+    }
+
+    /// What a click on a page's name in the list of pages does: the name
+    /// is chosen, and the list tells its window.
+    fn choose_page(window: HWND, list: HWND, index: usize) {
+        send(list, LB_SETCURSEL, index, 0);
+        // SAFETY: a query on a window handle.
+        let id = unsafe { GetDlgCtrlID(list) } as u16 as usize;
+        send(
+            window,
+            WM_COMMAND,
+            id | ((LBN_SELCHANGE as usize) << 16),
+            list as LPARAM,
+        );
+    }
+
     fn is_checked(control: HWND) -> bool {
         send(control, BM_GETCHECK, 0, 0) == Some(BST_CHECKED as usize)
     }
@@ -433,6 +489,11 @@ mod check {
             Some(index) => item(window, SETTINGS_FIRST_ITEM + index as i32),
             None => null_mut(),
         }
+    }
+
+    /// Where the program writes how it died, if it does.
+    fn crash_note() -> PathBuf {
+        std::env::temp_dir().join("tsubame-settings-crash.txt")
     }
 
     /// Writes a made-up file for a window to read; its path.
@@ -981,9 +1042,11 @@ mod check {
         }
 
         fn start(&self, args: &[&str], stdin: Option<&str>) -> std::io::Result<Child> {
+            let _ = std::fs::remove_file(crash_note());
             let mut command = Command::new(&self.program);
             command
                 .args(args)
+                .env("TSUBAME_SETTINGS_CRASH_NOTE", crash_note())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             command.stdin(if stdin.is_some() {
@@ -1020,7 +1083,8 @@ mod check {
             };
             let pid = child.id();
             let mut window = None;
-            let shown = wait_for(Duration::from_secs(30), || {
+            // Every 10 ms, so that the time it took is told to about that.
+            let shown = wait_every(Duration::from_millis(10), Duration::from_secs(30), || {
                 window = window_of(pid, title);
                 window.is_some()
             });
@@ -1078,7 +1142,7 @@ mod check {
         /// field is named only by what is in it (a field takes its name
         /// from the label in front of it).
         fn names(&mut self, opened: &Opened, name: &str) {
-            let check = format!("{name}/accessible-names");
+            let check = format!("{name}{}/accessible-names", self.suffix);
             let controls = match crate::uia::controls(opened.window) {
                 Ok(controls) => controls,
                 Err(error) => {
@@ -1163,6 +1227,19 @@ mod check {
             );
             if !ended {
                 let _ = opened.child.kill();
+            }
+            self.crash_note(name);
+        }
+
+        /// What the program wrote about an exception or a panic, if it
+        /// did (see `src/win/crash.rs`).
+        fn crash_note(&self, name: &str) {
+            let note = crash_note();
+            if let Ok(text) = std::fs::read_to_string(&note) {
+                for line in text.lines().take(200) {
+                    self.note(&format!("{name}/crash"), line);
+                }
+                let _ = std::fs::remove_file(&note);
             }
         }
 
@@ -1614,33 +1691,34 @@ mod check {
         }
 
         /// Chooses each page of the settings window in turn, as a click on
-        /// its tab would; checks that its groups, and only those, are
-        /// shown; photographs it and, with `names`, asks UI Automation
-        /// about its controls.
+        /// its name in the list of pages would; checks that its groups, and
+        /// only those, are shown; photographs it and, with `names`, asks UI
+        /// Automation about its controls.
         fn pages(&mut self, opened: &Opened, name: &str, names: bool) {
-            let class = wide("SysTabControl32");
+            let class = wide("ListBox");
             // SAFETY: a lookup among the window's children.
-            let tabs = unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
-            let count = if tabs.is_null() {
+            let list = unsafe { FindWindowExW(opened.window, null_mut(), class.as_ptr(), null()) };
+            let count = if list.is_null() {
                 None
             } else {
-                send(tabs, TCM_GETITEMCOUNT, 0, 0)
+                send(list, LB_GETCOUNT, 0, 0)
             };
             self.check(
-                &format!("{name}/tabs"),
+                &format!("{name}{}/pages", self.suffix),
                 count == Some(PAGES.len()),
-                format!("{count:?} tabs for {} pages", PAGES.len()),
+                format!(
+                    "{count:?} names in the list of pages for {} pages",
+                    PAGES.len()
+                ),
             );
             for (index, page) in PAGES.iter().enumerate() {
-                if !tabs.is_null() {
-                    // Moving the focus to a tab chooses it, and the tab
-                    // control tells the window, as when it is clicked.
-                    send(tabs, TCM_SETCURFOCUS, index, 0);
+                if !list.is_null() {
+                    choose_page(opened.window, list, index);
                     sleep(Duration::from_millis(300));
                 }
                 let right = PAGES.iter().enumerate().all(|(other, page)| {
                     page.groups.iter().all(|group| {
-                        let control = control_by_text(opened.window, "Button", t(group.title));
+                        let control = control_by_text(opened.window, "Static", t(group.title));
                         // SAFETY: a query on a window handle.
                         !control.is_null()
                             && (unsafe { IsWindowVisible(control) } != 0) == (other == index)
@@ -1648,10 +1726,10 @@ mod check {
                 });
                 let picture = format!("{name}-{}", index + 1);
                 self.check(
-                    &format!("{name}/page-{}", index + 1),
+                    &format!("{name}{}/page-{}", self.suffix, index + 1),
                     right,
                     format!(
-                        "the tab {} shows its groups and hides the others': {right}",
+                        "the page {} shows its groups and hides the others': {right}",
                         t(page.title)
                     ),
                 );
@@ -1660,16 +1738,16 @@ mod check {
                     self.names(opened, &picture);
                 }
             }
-            if names && !tabs.is_null() {
-                self.next_tab_key(opened, tabs, name);
+            if names && !list.is_null() {
+                self.next_page_key(opened, list, name);
             }
         }
 
-        /// Ctrl+Tab, pressed as a person would, chooses the next tab. Keys
+        /// Ctrl+Tab, pressed as a person would, chooses the next page. Keys
         /// go to the window in the foreground, so this is tried only if
         /// the settings window is there (or can be brought there).
-        fn next_tab_key(&mut self, opened: &Opened, tabs: HWND, name: &str) {
-            let check = format!("{name}/ctrl-tab");
+        fn next_page_key(&mut self, opened: &Opened, list: HWND, name: &str) {
+            let check = format!("{name}{}/ctrl-tab", self.suffix);
             // SAFETY: plain window calls; Windows may refuse the first.
             let front = unsafe {
                 SetForegroundWindow(opened.window);
@@ -1684,7 +1762,7 @@ mod check {
                 );
                 return;
             }
-            let before = send(tabs, TCM_GETCURSEL, 0, 0);
+            let before = send(list, LB_GETCURSEL, 0, 0);
             press_keys(&[
                 (VK_CONTROL, true),
                 (VK_TAB, true),
@@ -1692,13 +1770,13 @@ mod check {
                 (VK_CONTROL, false),
             ]);
             sleep(Duration::from_millis(300));
-            let after = send(tabs, TCM_GETCURSEL, 0, 0);
+            let after = send(list, LB_GETCURSEL, 0, 0);
             let expected = before.map(|index| (index + 1) % PAGES.len());
             let shown = after
                 .and_then(|index| PAGES.get(index))
                 .is_some_and(|page| {
                     page.groups.iter().all(|group| {
-                        let control = control_by_text(opened.window, "Button", t(group.title));
+                        let control = control_by_text(opened.window, "Static", t(group.title));
                         // SAFETY: a query on a window handle.
                         !control.is_null() && unsafe { IsWindowVisible(control) } != 0
                     })
@@ -1707,7 +1785,7 @@ mod check {
                 &check,
                 after.is_some() && after == expected && shown,
                 format!(
-                    "Ctrl+Tab went from tab {before:?} to {after:?} (expected {expected:?}); \
+                    "Ctrl+Tab went from page {before:?} to {after:?} (expected {expected:?}); \
                      its groups are shown: {shown}"
                 ),
             );
@@ -1936,27 +2014,62 @@ mod check {
                 return;
             }
             self.suffix = format!("-{percent}");
-            if let Some(opened) = self.open("settings", &[], None, t(T::SettingsTitle)) {
-                // SAFETY: a query on a window handle.
-                let dpi = unsafe { GetDpiForWindow(opened.window) };
-                self.check(
-                    &format!("scale-{percent}/dpi"),
-                    dpi * 100 / 96 == percent,
-                    format!(
-                        "the settings window was made for {dpi} dpi ({}%)",
-                        dpi * 100 / 96
-                    ),
-                );
+            self.pictures(None, Some(percent));
+            self.suffix = format!("-{percent}-dark");
+            self.pictures(Some("dark"), None);
+            self.suffix.clear();
+            drop(restore);
+        }
+
+        /// Pictures of every window (the welcome aside), each page of the
+        /// settings with what UI Automation sees of it: in `theme` if
+        /// given, and named with the suffix set. With `percent`, checks
+        /// that the settings window was made for that scale.
+        fn pictures(&mut self, theme: Option<&str>, percent: Option<u32>) {
+            let with_theme = |args: &[&'static str]| {
+                let mut args = args.to_vec();
+                if let Some(theme) = theme {
+                    args.extend(["--theme", if theme == "dark" { "dark" } else { "light" }]);
+                }
+                args
+            };
+            if let Some(opened) = self.open("settings", &with_theme(&[]), None, t(T::SettingsTitle))
+            {
+                if let Some(percent) = percent {
+                    // SAFETY: a query on a window handle.
+                    let dpi = unsafe { GetDpiForWindow(opened.window) };
+                    self.check(
+                        &format!("scale-{percent}/dpi"),
+                        dpi * 100 / 96 == percent,
+                        format!(
+                            "the settings window was made for {dpi} dpi ({}%)",
+                            dpi * 100 / 96
+                        ),
+                    );
+                }
                 self.pages(&opened, "settings", true);
                 self.close(opened, "settings");
             }
-            if let Some(opened) = self.open("word", &["word"], None, t(T::WordTitle)) {
+            if let Some(opened) = self.open("word", &with_theme(&["word"]), None, t(T::WordTitle)) {
                 self.shoot(&opened, "word");
+                self.names(&opened, "word");
                 self.close(opened, "word");
             }
-            self.dictionary(None);
-            if let Some(opened) = self.open("import", &["import"], None, t(T::ImportTitle)) {
+            if let Some(opened) = self.open(
+                "dictionary",
+                &with_theme(&["dictionary"]),
+                None,
+                t(T::DictionaryTitle),
+            ) {
+                self.shoot(&opened, "dictionary");
+                self.names(&opened, "dictionary");
+                self.close(opened, "dictionary");
+            }
+            if let Some(opened) =
+                self.open("import", &with_theme(&["import"]), None, t(T::ImportTitle))
+            {
                 self.shoot(&opened, "import");
+                self.names(&opened, "import");
                 self.close(opened, "import");
             }
             for (name, file, text, title) in [
@@ -1977,14 +2090,32 @@ mod check {
                     continue;
                 };
                 let path = file.to_string_lossy().into_owned();
-                if let Some(opened) = self.open(name, &[name, &path], None, t(title)) {
+                let mut args = vec![name, path.as_str()];
+                args.extend(with_theme(&[]));
+                if let Some(opened) = self.open(name, &args, None, t(title)) {
                     self.shoot(&opened, name);
+                    self.names(&opened, name);
                     self.close(opened, name);
                 }
                 let _ = std::fs::remove_file(&file);
             }
+        }
+
+        /// The windows in high contrast: switched on for the user as the
+        /// Settings app does, photographed, and switched off again.
+        fn high_contrast(&mut self) {
+            let on = set_high_contrast(true);
+            self.note("high-contrast", format!("switched on: {on}"));
+            if !on {
+                return;
+            }
+            sleep(Duration::from_secs(5));
+            self.suffix = "-hc".to_string();
+            self.pictures(None, None);
             self.suffix.clear();
-            drop(restore);
+            let off = set_high_contrast(false);
+            self.note("high-contrast", format!("switched off again: {off}"));
+            sleep(Duration::from_secs(5));
         }
 
         /// Removes what the checks added, and leaves private mode off.
@@ -2030,6 +2161,7 @@ mod check {
         let mut scale = None;
         let mut medium = false;
         let mut expect_medium = false;
+        let mut high_contrast = false;
         let mut passed_on = Vec::new();
         for pair in arguments.chunks(2) {
             let [option, value] = pair else {
@@ -2042,6 +2174,7 @@ mod check {
                     Ok(percent) => scale = Some(percent),
                     Err(_) => return usage(),
                 },
+                "--high-contrast" => high_contrast = value == "on",
                 "--integrity" if value == "medium" => {
                     medium = true;
                     continue;
@@ -2101,8 +2234,15 @@ mod check {
         check.dictionary(Some("dark"));
         check.import();
         check.tables();
+        // Every window in the dark look too.
+        check.suffix = "-dark".to_string();
+        check.pictures(Some("dark"), None);
+        check.suffix.clear();
         if let Some(percent) = scale {
             check.at_scale(percent);
+        }
+        if high_contrast {
+            check.high_contrast();
         }
         check.clean_up();
 
@@ -2122,7 +2262,7 @@ mod check {
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
-             [--scale <percent>] [--integrity medium]"
+             [--scale <percent>] [--high-contrast on] [--integrity medium]"
         );
         2
     }

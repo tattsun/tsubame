@@ -1,67 +1,100 @@
-//! The settings window: the pages of `tsubame_settings::settings::PAGES`
-//! under a row of tabs, their groups, one control per item, taking effect
-//! as they are changed.
+//! The settings window, as Windows 11's Settings looks: the pages of
+//! `tsubame_settings::settings::PAGES` in a list on the left; on the right
+//! the page chosen, its title, its groups, and a card per item with the
+//! item's control at its right. Changes take effect as they are made.
 //!
 //! All pages' controls are in the one dialog, in the same place; those of
-//! the pages not chosen are hidden. The tab control is only the row of
-//! tabs, above the pages, so nothing overlaps it: the controls lie on the
-//! dialog's own background, in the light and the dark look alike.
+//! the pages not chosen are hidden. The page scrolls when the display is
+//! too small for it. The list of pages is a list box drawn here; a label
+//! before it, of no size, gives it its accessible name.
 //!
-//! Ctrl+Tab and Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) change
-//! the tab, as in Windows' property sheets. The dialog manager's own loop
-//! runs a modal dialog, so the keys are seen through a message filter hook
-//! of this thread (`WH_MSGFILTER`), which Windows calls for the messages
-//! of that loop before the dialog manager handles them.
+//! Ctrl+Tab and Ctrl+Shift+Tab (and Ctrl+PageDown and Ctrl+PageUp) choose
+//! the next or the previous page, as they change the tab of Windows'
+//! property sheets. The dialog manager's own loop runs a modal dialog, so
+//! the keys are seen through a message filter hook of this thread
+//! (`WH_MSGFILTER`), which Windows calls for the messages of that loop
+//! before the dialog manager handles them.
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Controls::{
-    NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_INSERTITEMW, TCM_SETCURFOCUS,
-    TCN_SELCHANGE,
-};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_GROUPBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CallNextHookEx, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL,
-    ES_READONLY, GA_ROOT, GetAncestor, GetClassNameW, GetDlgItem, IDCANCEL, IsWindowVisible,
-    KillTimer, MSG, MSGF_DIALOGBOX, SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowsHookExW,
-    ShowWindow, UnhookWindowsHookEx, WH_MSGFILTER, WM_KEYDOWN, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CallNextHookEx, DS_CENTER, DS_MODALFRAME, ES_AUTOHSCROLL, ES_READONLY,
+    GA_ROOT, GetAncestor, GetClassNameW, GetDlgItem, IDCANCEL, IsWindowVisible, KillTimer,
+    LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE, LBS_HASSTRINGS,
+    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MSG, MSGF_DIALOGBOX, SW_HIDE, SW_SHOW,
+    SendMessageW, SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_MSGFILTER,
+    WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
-use tsubame_settings::settings::{Action, Item, LaneSummary, PAGES, Settings};
+use tsubame_settings::settings::{
+    Action, Choice, Count, Item, LaneSummary, PAGES, Settings, Toggle,
+};
 use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
-use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, STATIC, TAB, Template};
+use super::dialog::{self, BUTTON, COMBOBOX, EDIT, Handler, LIST_BOX, Look, STATIC, Template};
+use super::look::{CARD_ICON, CARD_PAD, NAV_ITEM, SWITCH_WIDTH, TextKind};
 use super::{Single, Ui, ask, checked, enable, item, set_checked, set_text, tell, wide};
 
-/// Width of the content, in dialog units.
-const WIDTH: i16 = 300;
-const MARGIN: i16 = 7;
-/// Inside a group box: room for its title above, and the inner margin.
-const GROUP_TOP: i16 = 12;
-const GROUP_SIDE: i16 = 7;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 50;
-
-/// The row of tabs: the height of one line of text and room around it.
-const TABS_HEIGHT: i16 = 15;
+/// The client area's width, and the list of pages', in pixels at 96 DPI.
+const WIDTH: i32 = 880;
+const NAV_WIDTH: i32 = 280;
+const CONTENT_LEFT: i32 = NAV_WIDTH + 20;
+const CONTENT_RIGHT: i32 = WIDTH - 28;
+const TOP: i32 = 20;
+const CARD_GAP: i32 = 4;
+const BOTTOM: i32 = 24;
 
 const ID_ERROR: u16 = 90;
 const ID_NEURAL_STATE: u16 = 91;
 const ID_FETCH_COMMAND: u16 = 92;
-const ID_TABS: u16 = 93;
+const ID_NAV: u16 = 93;
+const ID_NAV_LABEL: u16 = 94;
 const FIRST_ITEM: u16 = 100;
-/// Labels and group boxes get identifiers from here, so that a page can
-/// show and hide them.
+/// Labels get identifiers from here, so that a page can show and hide
+/// them.
 const FIRST_LABEL: u16 = 300;
 const REFRESH_TIMER: usize = 1;
+
+/// One icon per page of `PAGES`, from Segoe Fluent Icons (Segoe MDL2
+/// Assets on Windows 10, which has the same code points).
+const PAGE_ICONS: &[char] = &[
+    '\u{E713}', // Setting
+    '\u{E765}', // KeyboardClassic
+    '\u{E8D2}', // Font
+    '\u{EA80}', // Lightbulb
+    '\u{E82D}', // Dictionary
+    '\u{E99A}', // Robot
+];
+
+fn item_icon(item: Item) -> char {
+    match item {
+        Item::Choice(Choice::InputMethod) => '\u{E8C1}', // Characters
+        Item::Action(Action::RomajiTable | Action::KeyTable) => '\u{E8A5}', // Document
+        Item::Toggle(Toggle::PrivateMode) => '\u{E727}', // InPrivate
+        Item::Choice(Choice::KeyPreset) => '\u{E765}',   // KeyboardClassic
+        Item::Toggle(Toggle::LiveConversion) => '\u{E945}', // LightningBolt
+        Item::Choice(Choice::LivePreset) => '\u{E823}',  // Recent
+        Item::Choice(Choice::LiveEnter) => '\u{E751}',   // ReturnKey
+        Item::Toggle(Toggle::Suggest) | Item::Choice(Choice::SuggestCount) => '\u{E8FD}', // BulletedList
+        Item::Choice(Choice::SuggestMinChars) => '\u{E8D2}',                              // Font
+        Item::Toggle(Toggle::SuggestHistory) | Item::Count(Count::History) => '\u{E81C}', // History
+        Item::Toggle(Toggle::SuggestDictionary) | Item::Count(Count::Entries) => '\u{E82D}', // Dictionary
+        Item::Action(Action::ClearHistory | Action::ClearLearning) => '\u{E74D}', // Delete
+        Item::Action(Action::AddWord) => '\u{E710}',                              // Add
+        Item::Action(Action::OpenDictionary) => '\u{E8F1}',                       // Library
+        Item::Action(Action::ImportDictionary) => '\u{E8B5}',                     // Import
+        Item::Toggle(Toggle::Learning) | Item::Count(Count::Lessons) => '\u{E7BE}', // Education
+        Item::NeuralLane => '\u{E99A}',                                           // Robot
+    }
+}
 
 /// A control that shows an item.
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +131,7 @@ pub fn show(ui: &Ui) {
     let hook = unsafe {
         SetWindowsHookExW(
             WH_MSGFILTER,
-            Some(next_tab_key),
+            Some(next_page_key),
             core::ptr::null_mut(),
             GetCurrentThreadId(),
         )
@@ -110,11 +143,11 @@ pub fn show(ui: &Ui) {
     }
 }
 
-/// The message filter hook: Ctrl+Tab and its companions change the tab of
-/// the settings window that has the keyboard. Any other message, and these
-/// keys in any other dialog of this thread (word registration, a message
-/// box), go on as usual.
-unsafe extern "system" fn next_tab_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// The message filter hook: Ctrl+Tab and its companions choose another
+/// page of the settings window that has the keyboard. Any other message,
+/// and these keys in any other dialog of this thread (word registration, a
+/// message box), go on as usual.
+unsafe extern "system" fn next_page_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == MSGF_DIALOGBOX as i32 && lparam != 0 {
         // SAFETY: for WH_MSGFILTER, lparam points to the message, valid
         // for the call.
@@ -130,24 +163,32 @@ unsafe extern "system" fn next_tab_key(code: i32, wparam: WPARAM, lparam: LPARAM
             };
             if let Some(back) = back {
                 let dialog = unsafe { GetAncestor(message.hwnd, GA_ROOT) };
-                let tabs = unsafe { GetDlgItem(dialog, i32::from(ID_TABS)) };
-                if is_tab_control(tabs) {
-                    let count = unsafe { SendMessageW(tabs, TCM_GETITEMCOUNT, 0, 0) };
-                    let current = unsafe { SendMessageW(tabs, TCM_GETCURSEL, 0, 0) };
+                let nav = unsafe { GetDlgItem(dialog, i32::from(ID_NAV)) };
+                if is_list_box(nav) {
+                    let count = unsafe { SendMessageW(nav, LB_GETCOUNT, 0, 0) };
+                    let current = unsafe { SendMessageW(nav, LB_GETCURSEL, 0, 0) };
                     if count > 0 && (0..count).contains(&current) {
                         let next = if back {
                             (current + count - 1) % count
                         } else {
                             (current + 1) % count
                         };
-                        // Moving the focus to a tab chooses it; the tab
-                        // control tells the dialog, which shows the page.
-                        unsafe { SendMessageW(tabs, TCM_SETCURFOCUS, next as usize, 0) };
+                        // As a click on the page's name: chosen, and the
+                        // dialog told.
+                        unsafe {
+                            SendMessageW(nav, LB_SETCURSEL, next as usize, 0);
+                            SendMessageW(
+                                dialog,
+                                WM_COMMAND,
+                                (usize::from(ID_NAV)) | ((LBN_SELCHANGE as usize) << 16),
+                                nav as LPARAM,
+                            );
+                        }
                         // The focus may have been on a control of the page
                         // that is hidden now.
                         let focus = unsafe { GetFocus() };
                         if focus.is_null() || unsafe { IsWindowVisible(focus) } == 0 {
-                            unsafe { SetFocus(tabs) };
+                            unsafe { SetFocus(nav) };
                         }
                         return 1;
                     }
@@ -159,16 +200,16 @@ unsafe extern "system" fn next_tab_key(code: i32, wparam: WPARAM, lparam: LPARAM
     unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Whether `control` is a tab control: the settings window's row of tabs,
+/// Whether `control` is a list box: the settings window's list of pages,
 /// not a control of another dialog that has the same identifier.
-fn is_tab_control(control: HWND) -> bool {
+fn is_list_box(control: HWND) -> bool {
     if control.is_null() {
         return false;
     }
     let mut class = [0u16; 32];
     // SAFETY: the buffer is valid for its length.
     let len = unsafe { GetClassNameW(control, class.as_mut_ptr(), class.len() as i32) };
-    let expected: Vec<u16> = "SysTabControl32".encode_utf16().collect();
+    let expected: Vec<u16> = "ListBox".encode_utf16().collect();
     usize::try_from(len).is_ok_and(|len| class[..len.min(class.len())] == expected[..])
 }
 
@@ -189,207 +230,97 @@ impl Window {
                 | DS_CENTER as u32,
             WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
         );
-        let inner_x = MARGIN + GROUP_SIDE;
-        let inner = WIDTH - 2 * GROUP_SIDE;
-        let mut y = MARGIN;
-        let tabs = PAGES.len() > 1;
-        if tabs {
-            // The tabs' names are added in `init`; the control's own text
-            // is its accessible name.
-            t.add(
-                TAB,
-                ui.t(T::Pages),
-                ID_TABS,
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS,
-                MARGIN,
-                y,
-                WIDTH,
-                TABS_HEIGHT,
-            );
-            y += TABS_HEIGHT + 4;
-        }
-        let pages_top = y;
-        let mut pages_bottom = y;
+        t.scrolls = true;
+
+        // The list of pages, named by a label before it, as fields are.
+        let label = t.add(
+            STATIC,
+            ui.t(T::Pages),
+            ID_NAV_LABEL,
+            label_style(),
+            0,
+            0,
+            0,
+            0,
+        );
+        t.controls[label].pinned = true;
+        let nav_height = PAGES.len() as i32 * NAV_ITEM + 4;
+        let nav = t.add(
+            LIST_BOX,
+            "",
+            ID_NAV,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+            4,
+            8,
+            NAV_WIDTH - 8,
+            nav_height,
+        );
+        t.controls[nav].look = Look::Nav(PAGE_ICONS);
+        t.controls[nav].pinned = true;
+        // Why the values are missing, when they are: under the list, room
+        // for the longest explanation there is.
+        let error_width = NAV_WIDTH - 32;
+        let error_height = [
+            tsubame_settings::host::HostError::NotRunning,
+            tsubame_settings::host::HostError::NoUserData,
+        ]
+        .iter()
+        .map(|e| m.height(TextKind::Body, text::host_error(ui.lang, *e), error_width))
+        .max()
+        .unwrap_or(40);
+        let error_top = 8 + nav_height + 16;
+        let error = t.add(
+            STATIC,
+            "",
+            ID_ERROR,
+            label_style(),
+            16,
+            error_top,
+            error_width,
+            error_height,
+        );
+        t.controls[error].pinned = true;
+
+        let left = CONTENT_LEFT;
+        let width = CONTENT_RIGHT - CONTENT_LEFT;
+        let mut tallest = error_top + error_height + BOTTOM;
         let mut next_id = FIRST_ITEM;
         let mut next_label = FIRST_LABEL;
         for (index, page) in PAGES.iter().enumerate() {
             let first_control = t.controls.len();
-            y = pages_top;
-            for group in page.groups {
-                let group_top = y;
-                let boxed = t.add(
-                    BUTTON,
+            let mut y = TOP;
+            let title = ui.t(page.title);
+            let h = m.line(TextKind::Title);
+            let at = t.add(STATIC, title, 0, label_style(), left, y, width, h);
+            t.controls[at].look = Look::Text(TextKind::Title);
+            y += h;
+            for (number, group) in page.groups.iter().enumerate() {
+                y += if number == 0 { 16 } else { 28 };
+                let h = m.height(TextKind::Section, ui.t(group.title), width);
+                let at = t.add(
+                    STATIC,
                     ui.t(group.title),
                     0,
-                    WS_CHILD | WS_VISIBLE | BS_GROUPBOX as u32,
-                    MARGIN,
+                    label_style(),
+                    left + 2,
                     y,
-                    WIDTH,
-                    0,
+                    width - 2,
+                    h,
                 );
-                y += GROUP_TOP;
-                let mut row: Vec<(u16, &str, i16)> = Vec::new();
-                let flush = |t: &mut Template, row: &mut Vec<(u16, &str, i16)>, y: &mut i16| {
-                    if row.is_empty() {
-                        return;
-                    }
-                    let mut x = inner_x;
-                    for (id, label, width) in row.drain(..) {
-                        if x > inner_x && x + width > inner_x + inner {
-                            x = inner_x;
-                            *y += BUTTON_HEIGHT + 4;
-                        }
-                        t.add(
-                            BUTTON,
-                            label,
-                            id,
-                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-                            x,
-                            *y,
-                            width,
-                            BUTTON_HEIGHT,
-                        );
-                        x += width + 4;
-                    }
-                    *y += BUTTON_HEIGHT + 6;
-                };
+                t.controls[at].look = Look::Text(TextKind::Section);
+                y += h + 8;
                 for &item in group.items {
                     let id = next_id;
                     next_id += 1;
                     self.shown.push(Shown { id, item });
-                    if !matches!(item, Item::Action(_)) {
-                        flush(&mut t, &mut row, &mut y);
-                    }
-                    match item {
-                        Item::Action(_) => {
-                            let label = text::item_label(ui.lang, item);
-                            row.push((id, label, m.width(label).max(MIN_BUTTON_WIDTH)));
-                        }
-                        Item::Count(_) => {
-                            t.add(STATIC, "", id, label_style(), inner_x, y, inner, 8);
-                            y += 8 + 5;
-                        }
-                        Item::Toggle(_) => {
-                            let label = text::item_label(ui.lang, item);
-                            t.add(
-                                BUTTON,
-                                label,
-                                id,
-                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                                inner_x,
-                                y,
-                                (m.width(label) + 14).min(inner),
-                                10,
-                            );
-                            y += 10 + 2;
-                            if let Some(help) = text::item_help(ui.lang, item) {
-                                let h = m.height(help, inner - 12);
-                                t.add(
-                                    STATIC,
-                                    help,
-                                    0,
-                                    label_style(),
-                                    inner_x + 12,
-                                    y,
-                                    inner - 12,
-                                    h,
-                                );
-                                y += h + 6;
-                            }
-                        }
-                        Item::Choice(_) => {
-                            // The label first: it is the list's accessible
-                            // name, and its access key moves to the list.
-                            let label = text::item_label(ui.lang, item);
-                            let label_width = m.width(label);
-                            t.add(
-                                STATIC,
-                                label,
-                                0,
-                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                inner_x,
-                                y + 3,
-                                label_width,
-                                8,
-                            );
-                            let x = inner_x + label_width + 4;
-                            t.add(
-                                COMBOBOX,
-                                "",
-                                id,
-                                WS_CHILD
-                                    | WS_VISIBLE
-                                    | WS_TABSTOP
-                                    | WS_VSCROLL
-                                    | CBS_DROPDOWNLIST as u32,
-                                x,
-                                y,
-                                (inner_x + inner - x).min(130),
-                                80,
-                            );
-                            y += 14 + 3;
-                            if let Some(help) = text::item_help(ui.lang, item) {
-                                let h = m.height(help, inner);
-                                t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
-                                y += h + 4;
-                            }
-                        }
-                        Item::NeuralLane => {
-                            let state = text::neural_state(ui.lang, self.settings.neural());
-                            // Two lines: the longest state there is.
-                            let h = m.height(&state, inner).max(16);
-                            t.add(
-                                STATIC,
-                                &state,
-                                ID_NEURAL_STATE,
-                                label_style(),
-                                inner_x,
-                                y,
-                                inner,
-                                h,
-                            );
-                            y += h + 4;
-                            if let Some(help) = text::item_help(ui.lang, item) {
-                                let h = m.height(help, inner);
-                                t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
-                                y += h + 4;
-                            }
-                            if how_to {
-                                let help = ui.t(T::NeuralHowToGet);
-                                let h = m.height(help, inner);
-                                t.add(STATIC, help, 0, label_style(), inner_x, y, inner, h);
-                                y += h + 3;
-                                let dir = ui
-                                    .install_dir
-                                    .as_ref()
-                                    .map(|d| d.display().to_string())
-                                    .unwrap_or_else(|| "C:\\Program Files\\tsubame".to_string());
-                                t.add(
-                                    EDIT,
-                                    &text::fetch_model_command(&dir),
-                                    ID_FETCH_COMMAND,
-                                    WS_CHILD
-                                        | WS_VISIBLE
-                                        | WS_TABSTOP
-                                        | WS_BORDER
-                                        | ES_READONLY as u32
-                                        | ES_AUTOHSCROLL as u32,
-                                    inner_x,
-                                    y,
-                                    inner,
-                                    14,
-                                );
-                                y += 14 + 6;
-                            }
-                        }
-                    }
+                    let height = self.card(ui, &mut t, item, id, how_to, y);
+                    y += height + CARD_GAP;
                 }
-                flush(&mut t, &mut row, &mut y);
-                y += 1;
-                t.controls[boxed].cy = y - group_top;
-                y += 6;
             }
-            pages_bottom = pages_bottom.max(y);
+            tallest = tallest.max(y - CARD_GAP + BOTTOM);
             let mut ids = Vec::new();
             for control in &mut t.controls[first_control..] {
                 if control.id == 0 {
@@ -403,44 +334,207 @@ impl Window {
             }
             self.pages.push(ids);
         }
-        y = pages_bottom;
-        // Why the values are missing, when they are: room for the longest
-        // explanation there is.
-        let longest = [
-            tsubame_settings::host::HostError::NotRunning,
-            tsubame_settings::host::HostError::NoUserData,
-        ]
-        .iter()
-        .map(|e| m.height(text::host_error(ui.lang, *e), WIDTH))
-        .max()
-        .unwrap_or(16);
-        t.add(
-            STATIC,
-            "",
-            ID_ERROR,
-            label_style(),
-            MARGIN,
-            y,
-            WIDTH,
-            longest,
-        );
-        y += longest + 4;
-        let close = ui.t(T::Close);
-        let width = m.width(close).max(MIN_BUTTON_WIDTH);
-        t.add(
-            BUTTON,
-            close,
-            IDCANCEL as u16,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            MARGIN + WIDTH - width,
-            y,
-            width,
-            BUTTON_HEIGHT,
-        );
-        y += BUTTON_HEIGHT + MARGIN;
-        t.cx = WIDTH + 2 * MARGIN;
-        t.cy = y;
+        t.cx = WIDTH;
+        t.cy = tallest;
         t
+    }
+
+    /// The card of one item, from `top`; returns its height.
+    fn card(&self, ui: &Ui, t: &mut Template, item: Item, id: u16, how_to: bool, top: i32) -> i32 {
+        let m = &ui.metrics;
+        let left = CONTENT_LEFT;
+        let width = CONTENT_RIGHT - CONTENT_LEFT;
+        let right = left + width;
+        let text_left = left + CARD_PAD + CARD_ICON + CARD_PAD;
+        let control_height = m.control_height();
+        let label = text::item_label(ui.lang, item);
+        let help = text::item_help(ui.lang, item);
+        let icon = item_icon(item);
+        if let Item::Action(action) = item {
+            // The whole card is the button.
+            let height = 48.max(m.line(TextKind::Body) + 26);
+            let at = t.add(
+                BUTTON,
+                label,
+                id,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                left,
+                top,
+                width,
+                height,
+            );
+            let chevron = !matches!(action, Action::ClearHistory | Action::ClearLearning);
+            t.controls[at].look = Look::CardButton { icon, chevron };
+            return height;
+        }
+        // The control at the right, and how wide it is.
+        let control_width = match item {
+            Item::Choice(choice) => {
+                let widest = choice
+                    .values()
+                    .iter()
+                    .map(|v| m.width(TextKind::Body, text::choice_value(ui.lang, choice, v)))
+                    .max()
+                    .unwrap_or(0);
+                (widest + 11 + 32 + 4).clamp(160, width / 2)
+            }
+            Item::Toggle(_) => {
+                [T::SwitchOn, T::SwitchOff]
+                    .iter()
+                    .map(|t| m.width(TextKind::Body, ui.t(*t)))
+                    .max()
+                    .unwrap_or(24)
+                    + 12
+                    + SWITCH_WIDTH
+            }
+            _ => 0,
+        };
+        let text_right = if control_width > 0 {
+            right - CARD_PAD - control_width - CARD_PAD
+        } else {
+            right - CARD_PAD
+        };
+        let text_width = (text_right - text_left).max(120);
+        let card = t.add_card([left, top, width, 0], Some(icon));
+        let first = t.controls.len();
+        // The texts, top to bottom, and the control.
+        let mut texts: Vec<(usize, i32)> = Vec::new();
+        let mut field = None;
+        let mut control = None;
+        match item {
+            Item::Choice(_) => {
+                // The label first: it is the list's accessible name, and
+                // its access key moves to the list.
+                let h = m.height(TextKind::Body, label, text_width);
+                let at = t.add(
+                    STATIC,
+                    label,
+                    0,
+                    WS_CHILD | WS_VISIBLE | SS_LEFT,
+                    0,
+                    0,
+                    text_width,
+                    h,
+                );
+                texts.push((at, h));
+                let at = t.add(
+                    COMBOBOX,
+                    "",
+                    id,
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    0,
+                    0,
+                    control_width,
+                    control_height,
+                );
+                control = Some(at);
+            }
+            Item::Toggle(_) => {
+                let shown = crate::draw::shown_label(label);
+                let h = m.height(TextKind::Body, &shown, text_width);
+                let at = t.add(STATIC, &shown, 0, label_style(), 0, 0, text_width, h);
+                texts.push((at, h));
+            }
+            Item::Count(_) => {
+                let h = m.line(TextKind::Body);
+                let at = t.add(STATIC, "", id, label_style(), 0, 0, text_width, h);
+                texts.push((at, h));
+            }
+            Item::NeuralLane => {
+                let state = text::neural_state(ui.lang, self.settings.neural());
+                // Two lines at least: the state changes, and some are long.
+                let h = m
+                    .height(TextKind::Body, &state, text_width)
+                    .max(2 * m.line(TextKind::Body));
+                let at = t.add(
+                    STATIC,
+                    &state,
+                    ID_NEURAL_STATE,
+                    label_style(),
+                    0,
+                    0,
+                    text_width,
+                    h,
+                );
+                texts.push((at, h));
+            }
+            Item::Action(_) => {}
+        }
+        if let Some(help) = help {
+            let h = m.height(TextKind::Help, help, text_width);
+            let at = t.add(STATIC, help, 0, label_style(), 0, 0, text_width, h);
+            t.controls[at].look = Look::Text(TextKind::Help);
+            texts.push((at, h));
+        }
+        if item == Item::NeuralLane && how_to {
+            let how = ui.t(T::NeuralHowToGet);
+            let h = m.height(TextKind::Help, how, text_width);
+            let at = t.add(STATIC, how, 0, label_style(), 0, 0, text_width, h);
+            t.controls[at].look = Look::Text(TextKind::Help);
+            texts.push((at, h));
+            let dir = ui
+                .install_dir
+                .as_ref()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "C:\\Program Files\\tsubame".to_string());
+            let at = t.add(
+                EDIT,
+                &text::fetch_model_command(&dir),
+                ID_FETCH_COMMAND,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_READONLY as u32 | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                text_width,
+                control_height,
+            );
+            field = Some(at);
+        }
+        if let Item::Toggle(_) = item {
+            // The switch: a check box, so that UI Automation, Space and
+            // the access key work as for any check box; its text is the
+            // item's label, with the access key.
+            let at = t.add(
+                BUTTON,
+                label,
+                id,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                0,
+                0,
+                control_width,
+                control_height,
+            );
+            t.controls[at].look = Look::Switch;
+            control = Some(at);
+            // The name above shows the switch's access key.
+            if let Some(&(name, _)) = texts.first() {
+                t.controls[name].cue_of = Some(id);
+            }
+        }
+        let gap = 2;
+        let field_height = field.map_or(0, |_| 8 + control_height);
+        let block: i32 = texts.iter().map(|(_, h)| h).sum::<i32>()
+            + gap * (texts.len() as i32 - 1).max(0)
+            + field_height;
+        let least = if help.is_some() { 62 } else { 48 };
+        let height = (block + 2 * 13).max(least).max(control_height + 2 * 8);
+        let mut y = top + (height - block) / 2;
+        for (at, h) in texts {
+            t.controls[at].rect = [text_left, y, text_width, h];
+            y += h + gap;
+        }
+        if let Some(at) = field {
+            t.controls[at].rect = [text_left, y - gap + 8, text_width, control_height];
+        }
+        if let Some(at) = control {
+            let x = right - CARD_PAD - control_width;
+            let y = top + (height - control_height) / 2;
+            t.controls[at].rect = [x, y, control_width, control_height];
+        }
+        for control in &mut t.controls[first..] {
+            control.card = Some(card);
+        }
+        t.cards[card].rect[3] = height;
+        height
     }
 
     fn refresh(&mut self, ui: &Ui) {
@@ -469,8 +563,14 @@ impl Window {
                 Item::Choice(choice) => {
                     // -1: nothing shown, while the value is not known.
                     let index = self.settings.choice(choice).unwrap_or(usize::MAX);
-                    // SAFETY: a combo box message.
-                    unsafe { SendMessageW(item(dialog, shown.id), CB_SETCURSEL, index, 0) };
+                    let combo = item(dialog, shown.id);
+                    // SAFETY: combo box messages; one that changes nothing
+                    // is not sent, so the list is not drawn again for it.
+                    unsafe {
+                        if SendMessageW(combo, CB_GETCURSEL, 0, 0) as usize != index {
+                            SendMessageW(combo, CB_SETCURSEL, index, 0);
+                        }
+                    }
                 }
                 Item::Count(count) => {
                     set_text(
@@ -510,25 +610,21 @@ impl Window {
                 unsafe { ShowWindow(item(dialog, id), how) };
             }
         }
+        dialog::content_changed(dialog);
     }
 }
 
 impl Handler for Window {
     fn init(&mut self, ui: &Ui, dialog: HWND) -> bool {
-        if self.pages.len() > 1 {
-            let tabs = item(dialog, ID_TABS);
-            for (index, page) in PAGES.iter().enumerate() {
-                let mut title = wide(ui.t(page.title));
-                let tab = TCITEMW {
-                    mask: TCIF_TEXT,
-                    pszText: title.as_mut_ptr(),
-                    ..Default::default()
-                };
-                // SAFETY: a tab control message with an item whose text
-                // the control copies.
-                unsafe { SendMessageW(tabs, TCM_INSERTITEMW, index, (&raw const tab) as isize) };
-            }
+        let nav = item(dialog, ID_NAV);
+        for page in PAGES {
+            let title = wide(ui.t(page.title));
+            // SAFETY: a list box message with a NUL-terminated string,
+            // which the control copies.
+            unsafe { SendMessageW(nav, LB_ADDSTRING, 0, title.as_ptr() as isize) };
         }
+        // SAFETY: a list box message.
+        unsafe { SendMessageW(nav, LB_SETCURSEL, 0, 0) };
         for shown in &self.shown {
             let Item::Choice(choice) = shown.item else {
                 continue;
@@ -552,6 +648,16 @@ impl Handler for Window {
             // SAFETY: the timer set in `init`.
             unsafe { KillTimer(dialog, REFRESH_TIMER) };
             return false;
+        }
+        if id == ID_NAV {
+            if u32::from(code) == LBN_SELCHANGE {
+                // SAFETY: a list box message.
+                let chosen = unsafe { SendMessageW(item(dialog, ID_NAV), LB_GETCURSEL, 0, 0) };
+                if let Ok(chosen) = usize::try_from(chosen) {
+                    self.show_page(dialog, chosen);
+                }
+            }
+            return true;
         }
         let Some(item) = self.item(id) else {
             return false;
@@ -645,18 +751,6 @@ impl Handler for Window {
         }
         self.update(ui, dialog);
         true
-    }
-
-    fn notify(&mut self, _ui: &Ui, dialog: HWND, header: &NMHDR, _lparam: isize) -> Option<isize> {
-        if header.idFrom != usize::from(ID_TABS) || header.code != TCN_SELCHANGE {
-            return None;
-        }
-        // SAFETY: a tab control message.
-        let chosen = unsafe { SendMessageW(header.hwndFrom, TCM_GETCURSEL, 0, 0) };
-        if let Ok(chosen) = usize::try_from(chosen) {
-            self.show_page(dialog, chosen);
-        }
-        Some(0)
     }
 
     fn timer(&mut self, ui: &Ui, dialog: HWND, id: usize) {

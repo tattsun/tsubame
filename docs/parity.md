@@ -141,7 +141,7 @@ On macOS there is nothing to switch to yet.
 | Correction of mistyped readings | ❌ sec.: a 2025 comparison found none | ◐ "もしかして" correction, with data that only the product has; a typing-correction switch exists in the source without a setting | ✅ "Correct spelling" | ❌ | P3 | m-mynavi-series; Z `rewriter/correction_rewriter.cc`, `docs/about_branding.md`; A-settings |
 
 <a id="row-kana-input"></a>**Kana input (JIS kana layout)**: Win: the
-`input.method` setting (the settings window's 全般 tab, or `tsubame
+`input.method` setting (the settings window's 全般 page, or `tsubame
 settings set`), or Alt+ImeOn (kept as the setting). The keyboard
 layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before
 them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys
@@ -327,7 +327,7 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 | ... from the system dictionary | ✅ | ✅ from the third character | ❓ | ✅ engine and Win, from the second kana | — | M-ime-support; Z `protocol/config.proto`, `prediction/dictionary_decoder.cc`; R-suggestions |
 | Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ✅ [note](#row-picking-a-suggestion) | — | M-ime-support; Z `data/keymap/ms-ime.tsv`, `atok.tsv`, `kotoeri.tsv`; R-suggestions |
 | Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ◐ Win: Ctrl+Delete on an entry from the history, never tried by a person; no × button | P3 | M-ime-support; Z `data/keymap/ms-ime.tsv`; G-help (166771); R-suggestions |
-| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ✅ all of them, on the settings window's サジェスト tab and with `tsubame settings` (`suggest.*`); the window opened by automation only | — | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
+| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ✅ all of them, on the settings window's サジェスト page and with `tsubame settings` (`suggest.*`); the window opened by automation only | — | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
 | Suggesting the next word after a commit | ❓ | ❌ on desktop | ❓ | ❌ | P3 | Z `protocol/commands.proto` |
 | English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A-feature-availability |
 | Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M-ime-support, M-policy-eaime, m-mynavi-series; Z `protocol/config.proto`; R-readme |
@@ -617,8 +617,10 @@ is not read directly). The offer from the text service is not exercised by
 CI
 
 <a id="row-settings-screen"></a>**A settings screen**: a window of its own
-(plain Win32; per-monitor DPI, dark mode as far as Win32 allows, accessible
-names), from the indicator's menu and the Start menu, with six tabs: romaji
+(Windows' own controls, drawn in the look of Windows 11's Settings: a list
+of pages, cards with switches and drop-down lists; per-monitor DPI, light,
+dark and high contrast, accessible names), from the indicator's menu and the
+Start menu, with six pages: romaji
 or kana input and the romaji table, private mode; the key preset and the
 user's own key table; live conversion (on and off, the preset, what Enter
 does); suggestions (on and off, how many, from which character, the
@@ -823,7 +825,7 @@ candidate window and has not been tried on a real machine.)
    how any dictionary or model update reaches users); notes beside
    candidates; the rows of §4 that are still ❌.
 
-1. <a id="next-settings-windows"></a>**Settings screen and dictionary windows.** Built, in plain Win32, and
+1. <a id="next-settings-windows"></a>**Settings screen and dictionary windows.** Built, with Windows' own controls drawn in the look of Windows 11's Settings, and
    so far opened only by automation: the settings (every setting tsubame
    has but a live conversion policy in full: romaji or kana input, the
    romaji table and the user's key table read from files, the key preset,
@@ -834,10 +836,10 @@ candidate window and has not been tried on a real machine.)
    modes and private mode in the indicator's menu and a key for private
    mode; editors for single rules of the tables
    ([kana input and the romaji table](#next-kana-romaji)); the settings
-   other work adds, as pages of the same window. *Depends on:*
-   which UI toolkit a project with four dependencies will accept
-   (*decision*; plain Win32 for now, with what a change would cost in
-   [windows-frontend.md](windows-frontend.md#what-another-toolkit-would-cost)).
+   other work adds, as pages of the same window. The toolkit was decided
+   (TSU-53: no new dependency, the controls drawn by the program; the
+   options and their figures in
+   [windows-frontend.md](windows-frontend.md#choosing-the-look-tsu-53)).
 
 1. <a id="next-installer-signing"></a>**Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
