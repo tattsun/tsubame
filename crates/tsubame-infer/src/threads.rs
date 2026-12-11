@@ -29,12 +29,22 @@
 //!   cores to spare going down for it cost more than it saved: on the
 //!   runners with two busy threads beside four cores, it cost 6 to 12 points
 //!   of keys verified in time.)
-//! * On fewer threads than configured, once a pass has run about as fast as
-//!   that count ever did on such a pass (so there is processor time to
-//!   spare) and some time has gone by, one pass tries the next count up. If
-//!   it beats the best the lower count ever did, the plan moves up; if not,
-//!   the next try waits twice as long, up to [`MAX_HOLD`]. While even one
-//!   thread runs slowly, nothing is tried: more threads cannot help then.
+//! * On fewer threads than configured, once some time has gone by, a pass
+//!   that took less than twice what that count ever took on such a pass
+//!   (its threads get a processor most of the time) is followed by one
+//!   that tries the next count up. If that try beats what the lower count
+//!   does now (the best of its last few passes of about that length), the
+//!   plan moves up; if not, the next try waits twice as long, up to
+//!   [`MAX_HOLD`]. While even one thread is starved (every core busy, and a
+//!   thread of lowered priority gets about a tenth of one), nothing is
+//!   tried: more threads cannot help then.
+//!
+//! "What the lower count does now", not the best it ever did: on the
+//! runners with four logical cores, busy threads beside the lane share
+//! physical cores with its threads, and every pass, on any count, is half
+//! again as slow as at start-up. Compared with their best, one thread never
+//! looked fast enough to try two, and two never looked better than one at
+//! its best, so the plan stayed on one thread although two were faster.
 //!
 //! Passes are only compared with passes of about the same length (the same
 //! power of two of tokens): a pass of one token costs nearly what a pass of
@@ -68,9 +78,11 @@ pub const FIRST_HOLD: Duration = Duration::from_secs(1);
 /// Longest such wait.
 pub const MAX_HOLD: Duration = Duration::from_secs(8);
 
-/// A pass counts as running "as fast as ever" within this factor of the
-/// best time of its thread count.
-const AT_FULL_SPEED: f64 = 1.25;
+/// A count's threads get a processor most of the time while its passes take
+/// less than this factor of its best.
+const NOT_STARVED: f64 = 2.0;
+/// Passes of the current count remembered per length class.
+const RECENT: usize = 4;
 /// More threads must beat the best of fewer by this factor to be taken.
 const CLEARLY_FASTER: f64 = 0.9;
 /// Fewer threads are taken when a pass is slower than their best by this
@@ -105,6 +117,9 @@ pub struct ThreadPlan {
     hold: Duration,
     /// The last pass on the current count was clearly too slow.
     slow_once: bool,
+    /// Per length class: the times per token-equivalent of the last few
+    /// finished passes on the current count, newest last.
+    recent: Vec<Vec<f64>>,
 }
 
 /// One pass's time per token-equivalent, in seconds.
@@ -132,6 +147,7 @@ impl ThreadPlan {
             probe_after: None,
             hold: FIRST_HOLD,
             slow_once: false,
+            recent: vec![Vec::new(); CLASSES],
         }
     }
 
@@ -202,6 +218,21 @@ impl ThreadPlan {
             .reduce(f64::min)
     }
 
+    /// The plan moves to `rung`.
+    fn move_to(&mut self, rung: usize) {
+        self.current = rung;
+        self.slow_once = false;
+        self.recent.iter_mut().for_each(Vec::clear);
+    }
+
+    /// What the current count does now on passes of class `class`: the
+    /// best of its last few, or its best ever if none was recorded since
+    /// the plan moved to it.
+    fn now_or_best(&self, class: usize) -> Option<f64> {
+        let recent = self.recent[class].iter().copied().reduce(f64::min);
+        recent.or_else(|| self.best_or_guess(self.current, class))
+    }
+
     /// A try failed: the next waits twice as long as the last.
     fn hold_longer(&mut self, now: Instant) {
         self.hold = (self.hold * 2).min(MAX_HOLD);
@@ -215,15 +246,12 @@ impl ThreadPlan {
         let class = class(tokens);
         if std::mem::take(&mut self.probing) {
             let up = self.current - 1;
-            let bar = self
-                .best_or_guess(self.current, class)
-                .map(|b| b * CLEARLY_FASTER);
+            let bar = self.now_or_best(class).map(|b| b * CLEARLY_FASTER);
             match outcome {
                 Outcome::Finished => {
                     self.note_best(up, tokens, took);
                     if bar.is_some_and(|bar| cost < bar) {
-                        self.current = up;
-                        self.slow_once = false;
+                        self.move_to(up);
                         self.hold = FIRST_HOLD;
                         self.probe_after = None;
                         return;
@@ -241,6 +269,11 @@ impl ThreadPlan {
         let rung = self.current;
         if outcome == Outcome::Finished {
             self.note_best(rung, tokens, took);
+            let recent = &mut self.recent[class];
+            if recent.len() == RECENT {
+                recent.remove(0);
+            }
+            recent.push(cost);
         }
         // Clearly slower than one count down at its best, twice in a row:
         // go down.
@@ -249,8 +282,7 @@ impl ThreadPlan {
                 .best_or_guess(rung + 1, class)
                 .is_some_and(|below| cost > below * CLEARLY_SLOWER);
         if slow && std::mem::replace(&mut self.slow_once, true) {
-            self.current = rung + 1;
-            self.slow_once = false;
+            self.move_to(rung + 1);
             self.probe_after = Some(now + self.hold);
             return;
         }
@@ -259,12 +291,12 @@ impl ThreadPlan {
         if !slow && outcome == Outcome::Finished {
             self.slow_once = false;
         }
-        // Below the configured count, and this count ran at full speed:
-        // there may be room for more threads.
+        // Below the configured count, and this count is not starved: there
+        // may be room for more threads.
         if rung > 0
             && outcome == Outcome::Finished
             && self.probe_after.is_none_or(|after| now >= after)
-            && self.best[rung][class].is_some_and(|best| cost <= best * AT_FULL_SPEED)
+            && self.best[rung][class].is_some_and(|best| cost <= best * NOT_STARVED)
         {
             self.probe_next = true;
         }
@@ -432,6 +464,35 @@ mod tests {
             assert_eq!(
                 pass(&mut plan, 360, Outcome::Finished, start + MS * 500 * i),
                 1
+            );
+        }
+    }
+
+    #[test]
+    fn two_threads_come_back_when_everything_is_slower_alike() {
+        let start = Instant::now();
+        let at = |ms: u32| start + MS * ms;
+        let mut plan = ThreadPlan::calibrated(2, &[(2, 16, MS * 20), (1, 16, MS * 36)]);
+        // Busy threads beside the lane: every pass half again as slow as at
+        // start-up (they share physical cores), two threads still faster.
+        for i in 0..10u32 {
+            assert_eq!(pass(&mut plan, 30, Outcome::Finished, at(i * 120)), 2);
+        }
+        // A moment when they could not both run moves the plan down.
+        pass(&mut plan, 150, Outcome::Finished, at(1200));
+        pass(&mut plan, 150, Outcome::Finished, at(1320));
+        assert_eq!(plan.threads(), 1);
+        // One thread at half again its best: not starved. After a second a
+        // try of two, which beats what one thread does now, if not its best.
+        assert_eq!(pass(&mut plan, 54, Outcome::Finished, at(1500)), 1);
+        assert_eq!(pass(&mut plan, 54, Outcome::Finished, at(2400)), 1);
+        assert_eq!(pass(&mut plan, 30, Outcome::Finished, at(2500)), 2);
+        assert_eq!(plan.threads(), 2);
+        // And two stay.
+        for i in 0..10u32 {
+            assert_eq!(
+                pass(&mut plan, 30, Outcome::Finished, at(2600 + i * 120)),
+                2
             );
         }
     }
