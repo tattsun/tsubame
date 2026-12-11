@@ -213,6 +213,7 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::settings::PRIVATE;
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -387,7 +388,11 @@ mod tests {
     /// Every setting there is, with whether a sandboxed connection may
     /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
     /// test below until it is listed here.
-    const SETTINGS: &[(&str, bool)] = &[(KEYS_PRESET, true), (KEYS_TABLE, true)];
+    ///
+    /// `private` is not readable: whether the user has private mode on is
+    /// nothing an application needs, and a sandboxed connection keeps
+    /// nothing either way.
+    const SETTINGS: &[(&str, bool)] = &[(KEYS_PRESET, true), (KEYS_TABLE, true), (PRIVATE, false)];
 
     #[test]
     fn every_setting_is_classified_and_none_can_be_changed() {

@@ -235,6 +235,11 @@ pub(crate) struct Shared {
     max_connections: usize,
     events: Option<EventSink>,
     stopping: AtomicBool,
+    /// Whether the user has private mode on (the setting `private`): while
+    /// it is, every connection is served as if it were in secure input. The
+    /// setting is the truth and writes this, under its own lock; it is
+    /// kept in memory only, so this is false whenever the host starts.
+    private_mode: Arc<AtomicBool>,
     accepted: AtomicU64,
     rejected: AtomicU64,
     /// The next connection number. Shared by both endpoints' listeners.
@@ -252,6 +257,16 @@ impl Shared {
 
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Whether the user has switched private mode on.
+    pub(crate) fn private_mode(&self) -> bool {
+        self.private_mode.load(Ordering::SeqCst)
+    }
+
+    /// What the settings keep up to date with private mode.
+    pub(crate) fn private_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.private_mode)
     }
 
     pub(crate) fn connection_count(&self) -> usize {
@@ -410,6 +425,7 @@ impl Host {
             max_connections: options.max_connections,
             events: options.events,
             stopping: AtomicBool::new(false),
+            private_mode: Arc::new(AtomicBool::new(false)),
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             next_id: AtomicU64::new(1),

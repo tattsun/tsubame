@@ -15,9 +15,61 @@ publish = false
 # platform, replaces only that layer. Everything it changes, it changes
 # through the engine host, as the command-line tool does.
 
+# Embeds the application manifest (Common Controls 6, per-monitor DPI
+# awareness) into the Windows program. Nothing to do elsewhere.
+build = "build.rs"
+
+[[bin]]
+# The windows themselves: `tsubame-settings.exe` (Windows only; elsewhere it
+# says so and exits). The library above stays free of unsafe code and of
+# operating-system calls; all of that is in `src/win`.
+name = "tsubame-settings"
+path = "src/main.rs"
+
+[[bin]]
+# Opens each window as a user gets to it, checks what it shows and does
+# through the engine host, and takes screenshots. For CI on the Windows
+# runner; not in the package (it adds and removes made-up words, and may
+# change the display scale for a while).
+name = "tsubame-settings-check"
+path = "src/bin/check.rs"
+
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+
+[target.'cfg(windows)'.dependencies]
+# Microsoft's raw bindings, already used by tsubame-ipc and the text
+# service: plain Win32, nothing else.
+windows-sys = { version = "0.101", features = [
+    # The display configuration: for tsubame-settings-check only, which sets
+    # the display scale for its screenshots.
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    # Starting itself at medium integrity: tsubame-settings-check only.
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    # PrintWindow, for the screenshots of tsubame-settings-check.
+    "Win32_Storage_Xps",
+    # UI Automation's COM client, and which process started a window: for
+    # tsubame-settings-check only.
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # The tests work through a real engine host running inside the test process.
