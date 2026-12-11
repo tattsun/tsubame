@@ -46,16 +46,18 @@ Sigstore and recorded in its public transparency log, permanently, with
 the repository, workflow and commit. That is the point for a release, and
 noise for a trial run.
 
-**Caches.** The release job restores none. `windows.yml`, its first job,
-restores four, which a tag's run can read only from `main` (GitHub scopes
-caches to the ref and the default branch, so a pull request cannot write
-one a release reads): the llama.cpp source archive (checked against its
-SHA-256 again after restoring), the llama.cpp build, the dictionary data
-(checked file by file again), and the model (used by tests only; the
-release fetches its own). The llama.cpp build is the one not checked again.
-Building a release without any cache needs a switch in `windows.yml` for
-those steps. Decided (2026-12-12): releases are built without caches; the
-switch is not built yet and is needed before the first release.
+**Caches.** A release restores none. `windows.yml` restores four on its
+own runs: the llama.cpp source archive (checked against its SHA-256 again
+after restoring), the llama.cpp build (not checked again: compiled
+objects), the dictionary data (checked file by file again), and the model
+(used by tests only). A tag's run could read those from `main`, where any
+step of any workflow run on `main` can write a cache entry (a pull request
+cannot: GitHub scopes caches to the ref and the default branch). Decided
+(2026-12-12): releases are built without caches. `release.yml` runs
+`windows.yml` with `without-caches: true`, and each of its cache steps is
+skipped then, so everything is fetched, checked and built in the run
+itself; `scripts/check-workflows.py` fails CI if a cache step of
+`windows.yml` does not have that condition.
 
 **Third-party actions** in the workflow, each pinned by commit:
 `actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
@@ -227,8 +229,9 @@ All decided by the owner on 2026-12-12.
    tenant made from Partner Center, a pay-as-you-go subscription, the
    provider registered; the signing account and the identity validation
    next): the steps above.
-2. **A release build without caches.** Yes. Not built yet: a switch of
-   `windows.yml` used only by this workflow, before the first release.
+2. **A release build without caches.** Yes. Built (security review of
+   2026-12-12): `windows.yml`'s `without-caches` input, set by this
+   workflow only.
 3. **Attestations on every tag.** Yes, as designed.
 4. **The `release` environment with required reviewers.** Yes. Set up
    together with signing (steps 11 and 14 above); `release.yml` gets

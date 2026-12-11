@@ -62,6 +62,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The workflows' own rules (actions pinned by hash, no credentials
+      # kept, no expressions in scripts, releases without caches), and the
+      # import check's scan for network names, each against examples of
+      # what it must catch first.
+      - name: Workflow rules and the import check's self-test
+        run: |
+          python3 -I scripts/check-workflows.py --self-test
+          python3 -I scripts/check-pe-imports.py --self-test
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
       - name: Format

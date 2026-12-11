@@ -15,10 +15,15 @@ lists the same MSI, and this updater updates it.
 
 `tsubame-update.exe`, a separate program in the installation directory.
 No other program of tsubame makes a network connection, and none of them
-starts the updater or links its code. This is checked, not promised: CI's
-import check ([`scripts/check-pe-imports.py`](../scripts/check-pe-imports.py))
-already fails any program in the package that imports a networking DLL;
-the updater gets an exception for `winhttp.dll` by file name, and only it.
+starts the updater or links its code. CI backs this up: its import check
+([`scripts/check-pe-imports.py`](../scripts/check-pe-imports.py)) fails any
+program in the package that imports a networking DLL or contains the name
+of one (or of Windows' HTTP objects, or the class id of WinHTTP's or BITS's)
+in its bytes, which catches loading one by name at run time too; the
+updater gets an exception for `winhttp` by file name, and only it. It is a
+tripwire, not a proof: a name put together at run time, a class that is
+not on its list, or a file path naming a share on another machine, would
+pass it (security review of 2026-12-12).
 
 It uses WinHTTP (part of Windows: TLS, certificate validation and the
 system's proxy settings are Windows', no TLS library of tsubame's) and
