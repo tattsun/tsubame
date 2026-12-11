@@ -15,6 +15,7 @@ mod dialog;
 mod dictionary;
 mod import;
 mod settings;
+mod table;
 mod theme;
 mod welcome;
 mod word;
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::transport::{Endpoint, spawn_host};
 use tsubame_settings::host::{HostError, connect};
+use tsubame_settings::table::Table;
 use tsubame_settings::text::{Lang, T};
 use tsubame_settings::word::WordForm;
 use windows_sys::Win32::Foundation::{
@@ -77,9 +79,14 @@ use self::theme::Theme;
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Settings,
-    Word { selection_on_stdin: bool },
+    Word {
+        selection_on_stdin: bool,
+    },
     Dictionary,
     Import(Option<PathBuf>),
+    /// The window of the romaji table or of the user's key table, with a
+    /// file to read at once.
+    Table(Table, Option<PathBuf>),
     Welcome,
 }
 
@@ -107,6 +114,8 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
         },
         Some("dictionary") => Command::Dictionary,
         Some("import") => Command::Import(words.get(1).map(PathBuf::from)),
+        Some("romaji") => Command::Table(Table::Romaji, words.get(1).map(PathBuf::from)),
+        Some("keys") => Command::Table(Table::Keys, words.get(1).map(PathBuf::from)),
         Some("first-run") => Command::Welcome,
         _ => Command::Settings,
     };
@@ -145,6 +154,7 @@ pub fn main() -> i32 {
         }
         Command::Dictionary => dictionary::show(&ui, null_mut()),
         Command::Import(file) => import::show(&ui, null_mut(), file.as_deref()),
+        Command::Table(which, file) => table::show(&ui, null_mut(), which, file.as_deref()),
         Command::Welcome => welcome::show(&ui),
     }
     0
@@ -707,5 +717,10 @@ mod tests {
             Command::Import(Some(PathBuf::from("C:\\x.txt")))
         );
         assert_eq!(parse(&args(&["first-run"])).0, Command::Welcome);
+        assert_eq!(
+            parse(&args(&["romaji", "C:\\romantable.txt"])).0,
+            Command::Table(Table::Romaji, Some(PathBuf::from("C:\\romantable.txt")))
+        );
+        assert_eq!(parse(&args(&["keys"])).0, Command::Table(Table::Keys, None));
     }
 }

@@ -16,7 +16,12 @@ use crate::host::HostError;
 use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
 use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle};
+use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
 use crate::word::FormError;
+use tsubame_core::romaji::{
+    MAX_REPORTED_PROBLEMS, MAX_USER_INPUT_CHARS, MAX_USER_OUTPUT_CHARS, MAX_USER_RULES,
+};
+use tsubame_frontend::keymap::{MAX_TABLE_BYTES, MAX_TABLE_LINES, Preset, Why};
 use tsubame_ipc::proto::NeuralState;
 
 /// The language of the interface.
@@ -36,7 +41,9 @@ pub enum T {
     ImportTitle,
     // The settings window.
     PageGeneral,
+    PageKeys,
     PageInput,
+    PageSuggest,
     PageDictionary,
     PageNeural,
     /// The accessible name of the row of tabs.
@@ -47,9 +54,24 @@ pub enum T {
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
+    GroupInputMethod,
+    InputMethodLabel,
+    InputMethodHelp,
+    RomajiTable,
     GroupKeys,
     KeyPresetLabel,
     KeyPresetHelp,
+    KeyTable,
+    GroupSuggest,
+    SuggestToggle,
+    SuggestHelp,
+    SuggestCountLabel,
+    SuggestMinCharsLabel,
+    SuggestHistoryToggle,
+    SuggestDictionaryToggle,
+    ClearHistory,
+    ClearHistoryConfirm,
+    ClearHistoryDone,
     GroupLive,
     LiveToggle,
     LiveHelp,
@@ -115,6 +137,33 @@ pub enum T {
     FirstRunTitle,
     FirstRunText,
     FirstRunLater,
+    // The windows of the user's tables.
+    RomajiTitle,
+    KeyTableTitle,
+    RomajiIntro,
+    RomajiHowGoogle,
+    KeyTableIntro,
+    KeyTableHowGoogle,
+    TableChooseFile,
+    TableFileTitle,
+    TableContents,
+    TableNoFile,
+    RomajiApply,
+    KeyTableApply,
+    KeyTableAlone,
+    TableExport,
+    TableReset,
+    RomajiResetConfirm,
+    KeyTableResetConfirm,
+    RomajiDefaultName,
+    KeyTableDefaultName,
+    RomajiApplied,
+    KeyTableApplied,
+    RomajiResetDone,
+    KeyTableResetDone,
+    TableFormatNote,
+    KeyTableNothingToExport,
+    TableNotChanged,
 }
 
 impl T {
@@ -132,7 +181,9 @@ impl T {
             T::ImportTitle => "辞書の取り込み - tsubame",
 
             T::PageGeneral => "全般",
+            T::PageKeys => "キー操作",
             T::PageInput => "入力",
+            T::PageSuggest => "サジェスト",
             T::PageDictionary => "辞書と学習",
             T::PageNeural => "言語モデル",
             T::Pages => "設定のページ",
@@ -146,13 +197,38 @@ impl T {
                  同じ扱いです)。これまでに学習した内容とユーザー辞書は使います。エンジンが起動し直すと\
                  オフに戻ります。"
             }
+            T::GroupInputMethod => "入力方式",
+            T::InputMethodLabel => "ローマ字入力・かな入力(&M):",
+            T::InputMethodHelp => {
+                "かな入力では、日本語キーボードのキーに書かれたかなを入力します。キー設定が \
+                 Microsoft IME か ATOK のときは、Alt+あ キーでも切り替えられます。開いているアプリでも、\
+                 1 秒ほどで切り替わります。"
+            }
+            T::RomajiTable => "ローマ字テーブル(&R)...",
             T::GroupKeys => "キー操作",
             T::KeyPresetLabel => "キー設定(&K):",
             T::KeyPresetHelp => {
-                "変換や確定などに使うキーを、どの IME に合わせるかを選びます。自分で決めたキー設定\
-                 (Google 日本語入力のキー設定の形式)は、コマンド tsubame keys import で、ここで選んだものの\
-                 上に重ねられます。開いているアプリには、次にそのアプリに切り替えたときから使われます。"
+                "変換や確定などに使うキーを、どの IME に合わせるかを選びます。自分のキー設定(Google \
+                 日本語入力のキー設定の形式)を読み込むと、ここで選んだものの上に重ねられます。開いている\
+                 アプリには、次にそのアプリに切り替えたときから使われます。"
             }
+            T::KeyTable => "自分のキー設定(&U)...",
+            T::GroupSuggest => "サジェスト",
+            T::SuggestToggle => "入力中にサジェストを表示する(&G)",
+            T::SuggestHelp => {
+                "入力している読みで始まる語句を、変換する前に一覧で表示します。Tab か ↓ で選び、\
+                 Enter で確定します。"
+            }
+            T::SuggestCountLabel => "表示する件数(&N):",
+            T::SuggestMinCharsLabel => "表示するまでの文字数(&F):",
+            T::SuggestHistoryToggle => "入力履歴とユーザー辞書から表示する(&Y)",
+            T::SuggestDictionaryToggle => "システム辞書から表示する(&A)",
+            T::ClearHistory => "入力履歴を消去(&H)...",
+            T::ClearHistoryConfirm => {
+                "入力履歴をすべて消去します。これまでに確定した語句は、サジェストに出なくなります。\
+                 元に戻すことはできません。よろしいですか?"
+            }
+            T::ClearHistoryDone => "入力履歴を消去しました。",
             T::GroupLive => "ライブ変換",
             T::LiveToggle => "入力しながら変換する(&V)",
             T::LiveHelp => {
@@ -258,6 +334,61 @@ impl T {
                  tsubame に取り込みますか?あとから、設定や辞書ツールの「取り込み」でもできます。"
             }
             T::FirstRunLater => "今はしない(&N)",
+
+            T::RomajiTitle => "ローマ字テーブル - tsubame",
+            T::KeyTableTitle => "自分のキー設定 - tsubame",
+            T::RomajiIntro => {
+                "ローマ字入力で、どのキーからどのかなを入力するかの表です。Google 日本語入力の形式\
+                 (タブ区切りのテキスト)のファイルを読み込むと、標準の表の代わりに使います。"
+            }
+            T::RomajiHowGoogle => {
+                "Google 日本語入力: プロパティの [一般] → [ローマ字テーブル] の [編集...] で、\
+                 [編集] → [エクスポート...] を選びます。"
+            }
+            T::KeyTableIntro => {
+                "[キー操作] で選んだキー設定の上に、自分で決めたキーの割り当てを重ねます。Google 日本語\
+                 入力の形式(タブ区切りのテキスト)のファイルを読み込みます。"
+            }
+            T::KeyTableHowGoogle => {
+                "Google 日本語入力: プロパティの [一般] → [キー設定の選択] の [編集...] で、\
+                 [編集] → [エクスポート...] を選びます。"
+            }
+            T::TableChooseFile => "読み込むファイルを選ぶ(&F)...",
+            T::TableFileTitle => "読み込むファイルを選ぶ",
+            T::TableContents => "ファイルの内容(&C):",
+            T::TableNoFile => {
+                "ファイルがまだ選ばれていません。選ぶと、使う前に、その内容をここに表示します。"
+            }
+            T::RomajiApply => "このテーブルを使う(&U)",
+            T::KeyTableApply => "このキー設定を使う(&U)",
+            T::KeyTableAlone => "キー設定に重ねず、このファイルだけを使う(&O)",
+            T::TableExport => "書き出し(&X)...",
+            T::TableReset => "標準に戻す(&B)...",
+            T::RomajiResetConfirm => {
+                "ローマ字テーブルを標準のものに戻します。読み込んだテーブルは消えます(先に書き出して\
+                 おくと、あとで読み込み直せます)。よろしいですか?"
+            }
+            T::KeyTableResetConfirm => {
+                "キー設定を標準の Microsoft IME のものに戻し、読み込んだ自分のキー設定を消します(先に\
+                 書き出しておくと、あとで読み込み直せます)。よろしいですか?"
+            }
+            T::RomajiDefaultName => "romantable.txt",
+            T::KeyTableDefaultName => "keymap.txt",
+            T::RomajiApplied => {
+                "ローマ字テーブルを読み込みました。開いているアプリでも、次に入力する語から使われます。"
+            }
+            T::KeyTableApplied => {
+                "自分のキー設定を読み込みました。開いているアプリには、次にそのアプリに切り替えたときから\
+                 使われます。"
+            }
+            T::RomajiResetDone => "標準のローマ字テーブルに戻しました。",
+            T::KeyTableResetDone => "キー設定を標準に戻しました。",
+            T::TableFormatNote => {
+                "Google 日本語入力と同じ形式(タブ区切り、UTF-8)です。tsubame と Google 日本語入力で\
+                 読み込めます。"
+            }
+            T::KeyTableNothingToExport => "自分のキー設定がないため、書き出すものがありません。",
+            T::TableNotChanged => "何も変わっていません。",
         }
     }
 }
@@ -281,14 +412,23 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Toggle(Toggle::Learning) => T::LearningToggle,
         Item::Toggle(Toggle::PrivateMode) => T::PrivateModeToggle,
         Item::Toggle(Toggle::LiveConversion) => T::LiveToggle,
+        Item::Toggle(Toggle::Suggest) => T::SuggestToggle,
+        Item::Toggle(Toggle::SuggestHistory) => T::SuggestHistoryToggle,
+        Item::Toggle(Toggle::SuggestDictionary) => T::SuggestDictionaryToggle,
         Item::Action(Action::ClearLearning) => T::ClearLearning,
         Item::Action(Action::AddWord) => T::AddWord,
         Item::Action(Action::OpenDictionary) => T::OpenDictionary,
         Item::Action(Action::ImportDictionary) => T::ImportDictionary,
+        Item::Action(Action::RomajiTable) => T::RomajiTable,
+        Item::Action(Action::KeyTable) => T::KeyTable,
+        Item::Action(Action::ClearHistory) => T::ClearHistory,
         Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
         Item::Choice(Choice::LivePreset) => T::LivePresetLabel,
         Item::Choice(Choice::LiveEnter) => T::LiveEnterLabel,
-        Item::Count(Count::Entries) | Item::Count(Count::Lessons) | Item::NeuralLane => return "",
+        Item::Choice(Choice::InputMethod) => T::InputMethodLabel,
+        Item::Choice(Choice::SuggestCount) => T::SuggestCountLabel,
+        Item::Choice(Choice::SuggestMinChars) => T::SuggestMinCharsLabel,
+        Item::Count(_) | Item::NeuralLane => return "",
     };
     t.get(lang)
 }
@@ -309,8 +449,31 @@ pub fn choice_value(lang: Lang, choice: Choice, value: &'static str) -> &'static
         (Lang::Ja, Choice::LiveEnter, "shown") => "表示どおりに確定",
         (Lang::Ja, Choice::LiveEnter, "convert") => "残りも変換して確定",
         (Lang::Ja, Choice::LiveEnter, "twice") => "残りを変換、もう一度で確定",
+        (Lang::Ja, Choice::InputMethod, "romaji") => "ローマ字入力",
+        (Lang::Ja, Choice::InputMethod, "kana") => "かな入力",
+        (Lang::Ja, Choice::SuggestCount, _) => nth(&COUNTS, value),
+        (Lang::Ja, Choice::SuggestMinChars, _) => nth(&CHARS, value),
         _ => value,
     }
+}
+
+const COUNTS: [&str; 9] = [
+    "1 件", "2 件", "3 件", "4 件", "5 件", "6 件", "7 件", "8 件", "9 件",
+];
+const CHARS: [&str; 9] = [
+    "1 文字", "2 文字", "3 文字", "4 文字", "5 文字", "6 文字", "7 文字", "8 文字", "9 文字",
+];
+
+/// The name of `value`, a number from 1 to 9, in `names`; the value itself
+/// if it is not one.
+fn nth(names: &[&'static str; 9], value: &'static str) -> &'static str {
+    value
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|i| names.get(i))
+        .copied()
+        .unwrap_or(value)
 }
 
 /// The explanation under a settings item, if it has one.
@@ -322,6 +485,8 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::LiveConversion) => Some(T::LiveHelp.get(lang)),
         Item::Choice(Choice::LivePreset) => Some(T::LivePresetHelp.get(lang)),
         Item::Choice(Choice::LiveEnter) => Some(T::LiveEnterHelp.get(lang)),
+        Item::Choice(Choice::InputMethod) => Some(T::InputMethodHelp.get(lang)),
+        Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         _ => None,
     }
@@ -333,6 +498,7 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
     match (lang, count) {
         (Lang::Ja, Count::Entries) => format!("登録されている単語: {value} 語"),
         (Lang::Ja, Count::Lessons) => format!("学習した読みと表記の組: {value} 組"),
+        (Lang::Ja, Count::History) => format!("入力履歴: {value} 件"),
     }
 }
 
@@ -613,6 +779,276 @@ pub fn export_failed(lang: Lang) -> &'static str {
     "書き出せませんでした。保存する場所を変えてお試しください。"
 }
 
+/// A text of the window of `table`: `romaji` for the romaji table, `keys`
+/// for the key table.
+pub fn of(table: Table, romaji: T, keys: T) -> T {
+    match table {
+        Table::Romaji => romaji,
+        Table::Keys => keys,
+    }
+}
+
+/// How a preset is named in the windows.
+fn preset_name(lang: Lang, preset: Preset) -> &'static str {
+    choice_value(lang, Choice::KeyPreset, preset.name())
+}
+
+/// What is in use, in a line.
+pub fn table_in_use(lang: Lang, in_use: &InUse) -> String {
+    let Lang::Ja = lang;
+    match in_use {
+        InUse::BuiltInRomaji { rules } => {
+            format!(
+                "使用中: 標準のローマ字テーブル({} 個の規則)",
+                number(*rules)
+            )
+        }
+        InUse::OwnRomaji { rules } => {
+            format!(
+                "使用中: 読み込んだローマ字テーブル({} 個の規則)",
+                number(*rules)
+            )
+        }
+        InUse::UnusableRomaji => {
+            "使用中: 標準のローマ字テーブル。読み込んだテーブルは使えない規則を\
+                                  含むため、使っていません。読み込み直すか、標準に戻してください。"
+                .to_string()
+        }
+        InUse::Keys {
+            preset: Preset::None,
+            lines,
+        } => format!("使用中: 自分のキー設定だけ({} 行)", number(*lines)),
+        InUse::Keys { preset, lines: 0 } => format!(
+            "使用中: {} のキー設定(自分のキー設定はありません)",
+            preset_name(lang, *preset)
+        ),
+        InUse::Keys { preset, lines } => format!(
+            "使用中: {} のキー設定に、自分のキー設定 {} 行を重ねたもの",
+            preset_name(lang, *preset),
+            number(*lines)
+        ),
+    }
+}
+
+pub fn table_read_error(lang: Lang, table: Table, error: table::ReadError) -> String {
+    let Lang::Ja = lang;
+    match error {
+        table::ReadError::Io(_) => "ファイルを開けませんでした。".to_string(),
+        table::ReadError::TooLong => format!(
+            "ファイルが大きすぎます({} は {} バイトまでです)。",
+            match table {
+                Table::Romaji => "ローマ字テーブル",
+                Table::Keys => "キー設定",
+            },
+            number(table.max_bytes())
+        ),
+        table::ReadError::NotText => {
+            "テキスト ファイルとして読めません(UTF-8 か、BOM 付きの UTF-16 にしてください)。"
+                .to_string()
+        }
+        table::ReadError::ControlCharacter => {
+            "タブと改行のほかに、制御文字が含まれています。".to_string()
+        }
+    }
+}
+
+/// A text of the user's file, as a reason quotes it: at most 24
+/// characters, nothing that is not printable.
+fn quoted(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .take(24)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    if text.chars().count() > 24 {
+        out.push('…');
+    }
+    format!("「{out}」")
+}
+
+fn romaji_why(lang: Lang, why: &RomajiWhy) -> String {
+    let Lang::Ja = lang;
+    match why {
+        RomajiWhy::NoRules => "規則が 1 つもありません。".to_string(),
+        RomajiWhy::TooManyRules => format!(
+            "規則が {} 個を超えています(Google 日本語入力と同じ上限です)。",
+            number(MAX_USER_RULES)
+        ),
+        RomajiWhy::InputTooLong => {
+            format!("入力が {MAX_USER_INPUT_CHARS} 文字を超えています。")
+        }
+        RomajiWhy::OutputTooLong => {
+            format!("出力が {MAX_USER_OUTPUT_CHARS} 文字を超えています。")
+        }
+        RomajiWhy::NextInputTooLong => {
+            "次の入力(3 つ目の欄)が入力より短くないため、入力が終わらなくなります。".to_string()
+        }
+        RomajiWhy::Other(message) => message.clone(),
+    }
+}
+
+fn key_why(lang: Lang, why: &Why) -> String {
+    let Lang::Ja = lang;
+    match why {
+        Why::TooLong => format!(
+            "{} バイトを超える部分は読みません。",
+            number(MAX_TABLE_BYTES)
+        ),
+        Why::TooManyLines => format!("{} 行を超える部分は読みません。", number(MAX_TABLE_LINES)),
+        Why::NotThreeFields => {
+            "タブで区切った 3 つの欄(状態、キー、コマンド)になっていません。".to_string()
+        }
+        Why::UnknownStage(stage) => format!("状態{}は tsubame にありません。", quoted(stage)),
+        Why::NoZeroQuery(stage) => format!(
+            "状態{}は tsubame にありません(何も入力していないときは、サジェストを出しません)。",
+            quoted(stage)
+        ),
+        Why::TypingKey => "文字を入力するキーは、いつもその文字を入力します。".to_string(),
+        Why::NoKey => "キーが書かれていません。".to_string(),
+        Why::UnknownKey(key) => format!("キー{}は tsubame にありません。", quoted(key)),
+        Why::UnknownModifier(modifier) => {
+            format!("修飾キー{}は tsubame にありません。", quoted(modifier))
+        }
+        Why::CharacterWithoutCtrl => {
+            "文字を入力するキーには、Ctrl なしでは割り当てられません。".to_string()
+        }
+        Why::WithAlt => "Alt を使うキーは、アプリのもの(メニューなど)です。".to_string(),
+        Why::NotHere(command) => format!(
+            "コマンド{}は tsubame にありません(Google 日本語入力のものです)。",
+            quoted(command)
+        ),
+        Why::UnknownCommand(command) => format!("コマンド{}はありません。", quoted(command)),
+        Why::NothingAt { command, stage } => format!(
+            "コマンド{}は、状態{}では何もしません。",
+            quoted(command),
+            quoted(stage.name())
+        ),
+    }
+}
+
+/// What a file holds and what using it would do, line by line: what
+/// `tsubame romaji import --dry-run` and `tsubame keys import --dry-run`
+/// say, before anything is changed.
+pub fn table_report(lang: Lang, report: &Report) -> Vec<String> {
+    let Lang::Ja = lang;
+    let mut lines = Vec::new();
+    let at = |line: usize| {
+        if line == 0 {
+            String::new()
+        } else {
+            format!("{} 行目: ", number(line))
+        }
+    };
+    match report {
+        Report::Romaji(report) if !report.refused.is_empty() => {
+            lines.push(
+                "このテーブルは使えません。次の行があると、入力が終わらなくなったり、上限を超えたりする\
+                 ためです:"
+                    .to_string(),
+            );
+            for refusal in &report.refused {
+                lines.push(format!(
+                    "  {}{}",
+                    at(refusal.line),
+                    romaji_why(lang, &refusal.why)
+                ));
+            }
+            if report.refused.len() >= MAX_REPORTED_PROBLEMS {
+                lines.push(format!(
+                    "  (最初の {MAX_REPORTED_PROBLEMS} 件だけを表示しています)"
+                ));
+            }
+        }
+        Report::Romaji(report) => {
+            lines.push(format!("規則: {} 個", number(report.rules)));
+            if report.skipped > 0 {
+                lines.push(format!(
+                    "{} 行は読み飛ばします(タブがない、入力が空、または何も入力しない行です。Google \
+                     日本語入力も読み飛ばします)。",
+                    number(report.skipped)
+                ));
+            }
+            if report.capitals > 0 {
+                lines.push(format!(
+                    "注意: {} 個の規則は、入力に大文字を含みます。tsubame では大文字はラテン文字の語の\
+                     始まりになるため、これらの規則は使われません。",
+                    number(report.capitals)
+                ));
+            }
+        }
+        Report::Keys(report) => {
+            lines.push(format!(
+                "このファイルのキーの割り当て: {} 個",
+                number(report.own)
+            ));
+            if report.alone {
+                lines.push(format!(
+                    "キー設定に重ねず、このファイルだけを使います(全部で {} 個)。[キー操作] のキー設定は\
+                     「なし」になります。",
+                    number(report.all)
+                ));
+            } else {
+                lines.push(format!(
+                    "{} のキー設定に重ねて、全部で {} 個になります。",
+                    preset_name(lang, report.over),
+                    number(report.all)
+                ));
+            }
+            if !report.left_out.is_empty() {
+                lines.push(format!("使わない行: {} 行", number(report.left_out.len())));
+                for problem in &report.left_out {
+                    lines.push(format!(
+                        "  {}{}",
+                        at(problem.line),
+                        key_why(lang, &problem.why)
+                    ));
+                }
+            }
+            if report.no_ime_on {
+                lines.push(
+                    "注意: 日本語入力をオンにするキーがありません。タスクバーの入力モードのボタンでだけ\
+                     オンにできます。"
+                        .to_string(),
+                );
+            }
+            if report.no_commit {
+                lines.push("注意: 入力中の文字を確定するキーがありません。".to_string());
+            }
+            if report.no_commit_conversion {
+                lines.push("注意: 変換を確定するキーがありません。".to_string());
+            }
+        }
+    }
+    lines
+}
+
+pub fn table_exported(lang: Lang, lines: usize) -> String {
+    let Lang::Ja = lang;
+    format!(
+        "{} 行を書き出しました。{}",
+        number(lines),
+        T::TableFormatNote.get(lang)
+    )
+}
+
+pub fn table_export_error(lang: Lang, error: ExportError) -> String {
+    match error {
+        ExportError::Host(error) => host_error(lang, error).to_string(),
+        ExportError::Io(_) => export_failed(lang).to_string(),
+        ExportError::Nothing => T::KeyTableNothingToExport.get(lang).to_string(),
+    }
+}
+
+/// Why the host did not take a table, or did not change it back.
+pub fn table_host_error(lang: Lang, error: HostError) -> String {
+    let Lang::Ja = lang;
+    let why = match error {
+        HostError::Refused => "エンジンがこのファイルを受け付けませんでした。",
+        error => host_error(lang, error),
+    };
+    format!("{why}{}", T::TableNotChanged.get(lang))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,11 +1079,25 @@ mod tests {
         assert!(values.contains(&"ms-ime") && values.len() >= 4);
         assert_eq!(Choice::LivePreset.values().len(), 5);
         assert_eq!(Choice::LiveEnter.values().len(), 3);
-        for choice in [Choice::KeyPreset, Choice::LivePreset, Choice::LiveEnter] {
+        for choice in [
+            Choice::KeyPreset,
+            Choice::LivePreset,
+            Choice::LiveEnter,
+            Choice::InputMethod,
+            Choice::SuggestCount,
+            Choice::SuggestMinChars,
+        ] {
             for value in choice.values() {
                 assert_ne!(choice_value(Lang::Ja, choice, value), *value);
             }
         }
+        assert_eq!(Choice::SuggestCount.values().len(), 9);
+        assert_eq!(choice_value(Lang::Ja, Choice::SuggestCount, "5"), "5 件");
+        assert_eq!(
+            choice_value(Lang::Ja, Choice::SuggestMinChars, "9"),
+            "9 文字"
+        );
+        assert_eq!(choice_value(Lang::Ja, Choice::SuggestMinChars, "10"), "10");
     }
 
     #[test]
@@ -672,6 +1122,22 @@ mod tests {
             T::AddWord,
             T::OpenDictionary,
             T::ImportDictionary,
+            T::InputMethodLabel,
+            T::RomajiTable,
+            T::KeyTable,
+            T::SuggestToggle,
+            T::SuggestCountLabel,
+            T::SuggestMinCharsLabel,
+            T::SuggestHistoryToggle,
+            T::SuggestDictionaryToggle,
+            T::ClearHistory,
+            T::TableChooseFile,
+            T::TableContents,
+            T::RomajiApply,
+            T::KeyTableApply,
+            T::KeyTableAlone,
+            T::TableExport,
+            T::TableReset,
             T::WordLabel,
             T::ReadingLabel,
             T::PosLabel,
@@ -701,7 +1167,7 @@ mod tests {
             keys.push((t, key));
         }
         // Within one window no two controls share a key.
-        let windows: [&[T]; 6] = [
+        let windows: [&[T]; 8] = [
             &[
                 T::LearningToggle,
                 T::PrivateModeToggle,
@@ -713,6 +1179,30 @@ mod tests {
                 T::AddWord,
                 T::OpenDictionary,
                 T::ImportDictionary,
+                T::InputMethodLabel,
+                T::RomajiTable,
+                T::KeyTable,
+                T::SuggestToggle,
+                T::SuggestCountLabel,
+                T::SuggestMinCharsLabel,
+                T::SuggestHistoryToggle,
+                T::SuggestDictionaryToggle,
+                T::ClearHistory,
+            ],
+            &[
+                T::TableChooseFile,
+                T::TableContents,
+                T::RomajiApply,
+                T::TableExport,
+                T::TableReset,
+            ],
+            &[
+                T::TableChooseFile,
+                T::TableContents,
+                T::KeyTableApply,
+                T::KeyTableAlone,
+                T::TableExport,
+                T::TableReset,
             ],
             &[
                 T::WordLabel,
