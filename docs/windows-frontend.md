@@ -2114,7 +2114,12 @@ look at it, both written by the same AI model as the windows.
   writes there the exception, where it happened and the stack (with
   function names, from the PDB the build left on the runner), and the
   checker prints it after the window's `close` check. Without the
-  variable the program sets nothing up (`src/win/crash.rs`).
+  variable the program sets nothing up (`src/win/crash.rs`), and an
+  elevated program ignores it: the user's environment can be set by any
+  program of the user that is not elevated, and it would make an elevated
+  one write to a file of its choosing (second security review). The
+  checker runs the program at medium integrity in CI, where the note
+  works.
 
 What this cannot show: what the windows look like to a person (only the
 screenshots, of one display, show that); the mouse; moving through a window

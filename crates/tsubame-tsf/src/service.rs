@@ -1578,13 +1578,14 @@ impl Core {
     /// Makes sure the service is looking at the document the key is for,
     /// and knows what may be done there.
     fn follow(self: &Rc<Self>, context: *mut c_void) {
-        let (matches, known, focus) = match self.active() {
+        let (matches, known, disabled, focus) = match self.active() {
             Some(state) => (
                 match &state.focus {
                     Some(focus) => focus.is(context),
                     None => context.is_null(),
                 },
                 state.policy_known,
+                state.machine.policy() == Policy::Disabled,
                 state.focus.clone(),
             ),
             None => return,
@@ -1603,7 +1604,22 @@ impl Core {
             }
         } else if !known && let Some(focus) = focus {
             self.inspect(&focus, true);
+        } else if !disabled
+            && let Some(focus) = focus
+            && edit::is_closed_to_input(&focus)
+        {
+            // The place closed without the focus moving (an application
+            // that disables the keyboard there, or turns a field into a
+            // password field in place): what was decided when the focus
+            // arrived no longer holds. Cheap to ask, so asked at every key.
+            self.settle(Some(&focus), Policy::Disabled);
         }
+    }
+
+    /// Whether secure mode is on; also when the service is not active,
+    /// where nothing should be read.
+    fn secure(&self) -> bool {
+        self.active().is_none_or(|state| state.secure)
     }
 
     /// Whether the policy of the focused place is still unknown.
@@ -2186,7 +2202,7 @@ impl Core {
             Purpose::Sync => self.sync(ec, context),
             Purpose::Reconvert(reach) => self.reconvert_now(ec, context, reach, range),
             Purpose::Inspect => {
-                let policy = edit::policy(ec, context);
+                let policy = edit::decide(ec, context, self.secure());
                 self.settle(Some(context), policy);
             }
             Purpose::Place => {
@@ -2205,7 +2221,7 @@ impl Core {
             Purpose::AddWord => {
                 // Never the contents of a password field, whatever was
                 // known when the session was asked for.
-                let selection = match edit::policy(ec, context) {
+                let selection = match edit::decide(ec, context, self.secure()) {
                     Policy::Disabled => None,
                     Policy::Normal | Policy::Private => {
                         edit::selected_text(ec, context, tools::MAX_SELECTION_UNITS)
@@ -2313,7 +2329,7 @@ impl Core {
         }
         if !known {
             // An application that asks before anything was typed there.
-            self.settle(Some(context), edit::policy(ec, context));
+            self.settle(Some(context), edit::decide(ec, context, self.secure()));
         }
         let around = match range {
             Some(range) => Ok(range.clone()),

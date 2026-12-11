@@ -170,6 +170,9 @@ struct State {
     late: Want,
     /// The frontend is in a place whose text must not be kept.
     secure: bool,
+    /// The connection came through the sandboxed endpoint (as
+    /// [`Conn::sandboxed`]).
+    sandboxed: bool,
     /// How many suggestions the frontend can show; none by default.
     suggest: u8,
     /// The user's suggestion settings as last read, with the generation of
@@ -303,6 +306,7 @@ impl Conn {
                 revision: 0,
                 late: Want::NONE,
                 secure: false,
+                sandboxed,
                 suggest: 0,
                 suggest_settings: None,
                 offered: Vec::new(),
@@ -805,10 +809,13 @@ impl State {
         self.touch(conn);
     }
 
-    /// Whether nothing of this connection may be kept: it is in secure
-    /// input, or the user has private mode on.
+    /// Whether nothing of what is typed may be kept: in secure input, and
+    /// while the user has private mode on. Not private mode for a sandboxed
+    /// connection, which keeps and teaches nothing in any case: otherwise
+    /// it could tell from how its own conversions come out whether the
+    /// user has private mode on (second security review).
     fn keeps_nothing(&self, shared: &Shared) -> bool {
-        self.secure || shared.private_mode()
+        self.secure || (!self.sandboxed && shared.private_mode())
     }
 
     /// What the neural lane should look at in the connection's current
@@ -2006,7 +2013,7 @@ impl State {
             Request::Converting { on } => self.take_in_hand(shared, conn, None, Some(on)),
             Request::GetSetting { name } => {
                 let (value, user_set, generation) = match store(shared) {
-                    Ok(store) => match store.settings.get(&name) {
+                    Ok(store) => match store.settings.get_as(&name, conn.sandboxed) {
                         Some(found) => found,
                         None => return Outcome::error(ErrorCode::Unsupported),
                     },

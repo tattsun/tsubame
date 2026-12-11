@@ -433,7 +433,15 @@ dictionary or the learning. A change of a setting, by contrast, holds
 for every application, so `SET_SETTING` is refused whatever its name and
 value (the command-line tool changes settings, outside any sandbox). A
 name that is not readable is refused the same way whether or not such a
-setting exists.
+setting exists. The count of changes that comes with a readable setting
+(`generation`) counts only changes of the readable settings, for a
+sandboxed connection: it used to count every change, and so told a
+sandbox when the user switched private mode on or off. Nor does private
+mode change how a sandboxed connection converts: it would have shown in
+the costs after a commit (private mode drops what a commit leaves for
+the next conversion), and a sandboxed connection keeps and teaches
+nothing anyway. Both were found in the second security review and are
+tested (`a_sandboxed_client_cannot_tell_private_mode`).
 
 **Paging through a list is allowed.** `PHRASE_PAGE` gives the pages of a
 phrase's candidate list after the first, which `PHRASE_CANDIDATES` gives
