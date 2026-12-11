@@ -221,14 +221,33 @@ Please try, and note:
   ends the line of the inference process with `taken away: no files, no
   sockets, no child processes, low priority`. If you have Process Explorer
   (Sysinternals), its *Integrity* column says `AppContainer` for
-  `tsubame-infer.exe`. If the status says `the inference process could not
-  be confined` instead, Windows refused to make the sandbox; please report
-  that with the output of `diagnose.ps1`. The host registers a sandbox
+  `tsubame-infer.exe`. If the line `neural lane` says `the inference
+  process could not be confined` instead, Windows refused to make the
+  sandbox; the host then does not start the program without it, the
+  language model stays off (typing and conversion go on with the
+  dictionary alone) until the host restarts or the model file changes, and
+  `diagnose.ps1` shows the same line. Please report that with the output of
+  `diagnose.ps1`. If it says `restarting the inference process` for more
+  than a minute, with `processes` counting failed starts, or `the inference
+  process cannot be started`, the program failed to start for another
+  reason; that is worth reporting too. The host registers a sandbox
   profile each time it starts the program and deletes it before the program
   runs, so `%LOCALAPPDATA%\Packages` should never hold a
   `tsubame.inference.*` folder for long; one that stays (other than after
   you ended the host in Task Manager) is worth reporting. The uninstaller
   removes them.
+* **On Windows 10**, if you have such a machine (version 1709 or later,
+  which the sandbox needs). The automated tests run on Windows Server only,
+  and nobody has started the language model on Windows 10: does the status
+  show the line above, and do conversions get checked?
+* **With antivirus or other security software that is not Microsoft's.**
+  Many such products put DLLs of their own into every program. The sandbox
+  lets only DLLs signed by Microsoft load into `tsubame-infer.exe`, so such
+  a DLL is refused there. What happens then has not been seen by anyone:
+  the program may start without it (the status shows the line above), or
+  fail to start (the status says one of the failures above). Either way,
+  please report it with the product's name, and whether the product
+  reported anything about `tsubame-infer.exe`.
 * **Without the model again**: end `tsubame-host.exe` in Task Manager
   (the inference program ends with it), delete
   `C:\Program Files\tsubame\models` (elevated), and type something: the

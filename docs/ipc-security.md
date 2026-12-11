@@ -936,8 +936,11 @@ closes the file system independently of that list.
 * Linux: an allow-list filter.
 * All: the model computes on the CPU only. A GPU backend would need device
   access that the pure-computation profile and the AppContainer do not
-  give (nor `win32k`, which the mitigation policy takes away), and was
-  switched off for that reason.
+  give, and was switched off for that reason. On Windows two of the
+  mitigation policies rule it out as well: no `win32k` calls, and only
+  DLLs that Microsoft signed (a GPU's user-mode driver is signed by its
+  vendor). Taking GPUs up means deciding about those two policies
+  (`MITIGATIONS` in `crates/tsubame-ipc/src/worker/windows.rs`).
 
 **When it fails.** The host talks to the process with a deadline on every
 message. No answer in time: the process is killed and another started,
