@@ -36,6 +36,8 @@
 //!                       [--integrity medium]
 //! tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>]
 //!                       [--integrity medium]
+//! tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>]
+//!                       [--rounds <n>] [--pause-ms <ms>] [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -44,6 +46,11 @@
 //! an ordinary program runs, and report that run's result. CI needs it: the
 //! runner's account is elevated, and an elevated program uses a different
 //! host and pipe than the programs people type in.
+//!
+//! `timing` measures how long keys take, from outside the DLL, so that two
+//! builds of it can be compared on one machine (CI does that on demand:
+//! `docs/ci.md`). It prints one line per key and changes nothing but what
+//! `run` changes too (learning is off while it types).
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -102,12 +109,12 @@ mod probe {
     };
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
-        ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
+        BOOL, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
-        ITfFnReconversion, ITfFunctionProvider, ITfInputProcessorProfileMgr, ITfLangBarItemButton,
-        ITfLangBarItemMgr, ITfRange, ITfThreadMgr, IUnknown, IUnknownVtbl, Interface, LPARAM, RECT,
-        WPARAM, create_instance, new_object, object_add_ref, object_data, object_query_interface,
-        object_release, same_guid, variant_as_i32, variant_i32, wide,
+        ITfFnReconversion, ITfFunctionProvider, ITfInputProcessorProfileMgr, ITfKeystrokeMgr,
+        ITfLangBarItemButton, ITfLangBarItemMgr, ITfRange, ITfThreadMgr, IUnknown, IUnknownVtbl,
+        Interface, LPARAM, RECT, WPARAM, create_instance, new_object, object_add_ref, object_data,
+        object_query_interface, object_release, same_guid, variant_as_i32, variant_i32, wide,
     };
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
@@ -117,6 +124,7 @@ mod probe {
     use tsubame_tsf::tools::Unavailable;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_WINDOW,
         ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -175,8 +183,10 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetDlgItem, GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, KillTimer,
-        MF_BYPOSITION, MF_GRAYED, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer, WM_GETTEXT,
-        WM_GETTEXTLENGTH,
+        MF_BYPOSITION, MF_GRAYED, MsgWaitForMultipleObjects, PM_QS_INPUT, PM_QS_SENDMESSAGE,
+        QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, WM_GETTEXT,
+        WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP,
     };
 
     // Virtual-key codes the tests press.
@@ -189,6 +199,9 @@ mod probe {
     const VK_KANJI: u16 = 0x19;
     const VK_ESCAPE: u16 = 0x1B;
     const VK_CONVERT: u16 = 0x1C;
+    /// What a key press the input method consumed arrives as, through
+    /// IMM32.
+    const VK_PROCESSKEY: WPARAM = 0xE5;
     const VK_SPACE: u16 = 0x20;
     const VK_END: u16 = 0x23;
     const VK_HOME: u16 = 0x24;
@@ -232,6 +245,10 @@ mod probe {
     const WORD_TITLE: &str = "単語の登録 - tsubame";
     const SETTINGS_TITLE: &str = "tsubame の設定";
     const EM_SETREADONLY: u32 = 0x00CF;
+    /// Sets an edit control's margins; with `EC_LEFTMARGIN`, the left one
+    /// (the low word of the `lParam`), in pixels.
+    const EM_SETMARGINS: u32 = 0x00D3;
+    const EC_LEFTMARGIN: WPARAM = 0x0001;
 
     // Edit control styles and messages that are not in the bindings used.
     const ES_MULTILINE: u32 = 0x0004;
@@ -340,6 +357,222 @@ mod probe {
         }
     }
 
+    /// Handles the messages that come for `duration`, as [`pump`] does, and
+    /// says how much of that time the thread spent on them rather than
+    /// waiting for them: what the application could not do meanwhile.
+    fn pump_busy(duration: Duration) -> Duration {
+        let started = Instant::now();
+        let until = started + duration;
+        let mut waited = Duration::ZERO;
+        loop {
+            let mut message = MSG::default();
+            // SAFETY: `message` is valid for writes; the messages are this
+            // thread's own.
+            unsafe {
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            let now = Instant::now();
+            if now >= until {
+                break;
+            }
+            let left = (until - now).as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+            // SAFETY: no handles; it returns when a message comes or the
+            // time is up.
+            unsafe {
+                MsgWaitForMultipleObjects(0, null(), 0, left, QS_ALLINPUT);
+            }
+            waited += now.elapsed();
+        }
+        started.elapsed().saturating_sub(waited)
+    }
+
+    /// The `lParam` of a key message for `vk`: one press with the key's
+    /// scan code, and for a release the bits that say it was down and goes
+    /// up.
+    fn key_lparam(vk: u16, up: bool) -> LPARAM {
+        // SAFETY: a plain query of the keyboard layout.
+        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } & 0xFF;
+        let flags = 1 | scan << 16 | if up { 0xC000_0000 } else { 0 };
+        flags as usize as LPARAM
+    }
+
+    /// Hands a key to the framework the way an application's own message
+    /// loop does (`ITfKeystrokeMgr`: asked first, then handed over if it is
+    /// to be consumed), down and then up, without a key message. Unlike
+    /// [`press`] this handles no message: a run of calls is a burst of keys
+    /// with nothing in between. Returns whether the key went down into the
+    /// text service, and how long the framework took over the press and
+    /// over the release: what an application waits for.
+    fn hand_key(keys: &ITfKeystrokeMgr, vk: u16) -> (bool, Duration, Duration) {
+        let wparam = vk as WPARAM;
+        let lparam = key_lparam(vk, false);
+        let mut eaten: BOOL = 0;
+        let started = Instant::now();
+        // SAFETY: calls on this thread's own framework; the out-pointer is
+        // valid.
+        let consumed = unsafe {
+            keys.TestKeyDown(wparam, lparam, &mut eaten) >= 0
+                && eaten != 0
+                && keys.KeyDown(wparam, lparam, &mut eaten) >= 0
+                && eaten != 0
+        };
+        let down = started.elapsed();
+        let lparam = key_lparam(vk, true);
+        let mut eaten: BOOL = 0;
+        let started = Instant::now();
+        // SAFETY: as above.
+        unsafe {
+            if keys.TestKeyUp(wparam, lparam, &mut eaten) >= 0 && eaten != 0 {
+                keys.KeyUp(wparam, lparam, &mut eaten);
+            }
+        }
+        (consumed, down, started.elapsed())
+    }
+
+    /// Puts `vks` into this thread's input queue, each pressed and
+    /// released, all in one go, and then handles the thread's input, posted
+    /// and sent messages until the releases have been handled and nothing
+    /// of that kind is waiting. Timers and painting wait: as with
+    /// [`hand_key`], nothing comes between the keys. This is the way to
+    /// hand keys to a control that takes them through IMM32, such as the
+    /// plain edit control; the framework does not take keys handed to its
+    /// keystroke manager directly there. Returns how many presses the
+    /// input method consumed (IMM32 hands those on as `VK_PROCESSKEY`), and
+    /// whether every release arrived within half a second.
+    fn queue_keys(vks: &[u16]) -> (usize, bool) {
+        let inputs: Vec<INPUT> = vks
+            .iter()
+            .flat_map(|&vk| [key_input(vk, false), key_input(vk, true)])
+            .collect();
+        // SAFETY: the structures are fully initialized; their number and
+        // size are passed.
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32,
+            );
+        }
+        // Not PM_QS_POSTMESSAGE: that one includes the timers.
+        let wanted = PM_REMOVE | PM_QS_INPUT | PM_QS_SENDMESSAGE | (QS_POSTMESSAGE << 16);
+        let until = Instant::now() + Duration::from_millis(500);
+        let (mut consumed, mut released) = (0, 0);
+        loop {
+            let mut message = MSG::default();
+            // SAFETY: `message` is valid for writes; the messages are this
+            // thread's own.
+            unsafe {
+                while PeekMessageW(&mut message, null_mut(), 0, 0, wanted) != 0 {
+                    match message.message {
+                        WM_KEYDOWN | WM_SYSKEYDOWN if message.wParam == VK_PROCESSKEY => {
+                            consumed += 1;
+                        }
+                        WM_KEYUP | WM_SYSKEYUP => released += 1,
+                        _ => {}
+                    }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if released >= vks.len() || left.is_zero() {
+                return (consumed, released >= vks.len());
+            }
+            // SAFETY: no handles; wakes on the same kinds of message.
+            unsafe {
+                MsgWaitForMultipleObjects(
+                    0,
+                    null(),
+                    0,
+                    left.as_millis() as u32 + 1,
+                    QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE,
+                );
+            }
+        }
+    }
+
+    /// How the probe hands keys over when nothing else is to be handled
+    /// between them: no timer, no painting.
+    enum Hand {
+        /// To the framework's keystroke manager, as the message loop of an
+        /// application that speaks the framework does ([`hand_key`]). The
+        /// rich edit control.
+        Direct(ITfKeystrokeMgr),
+        /// Through the input queue ([`queue_keys`]). The plain edit
+        /// control, which takes its keys through IMM32.
+        Queued,
+    }
+
+    impl Hand {
+        /// The way for the control of `kind` (`richedit` or `edit`).
+        fn for_kind(kind: &str, keys: Option<ITfKeystrokeMgr>) -> Option<Hand> {
+            if kind == "edit" {
+                Some(Hand::Queued)
+            } else {
+                keys.map(Hand::Direct)
+            }
+        }
+
+        /// Hands one key over, pressed and released. Returns whether the
+        /// text service consumed it, and how long the press and the release
+        /// took. Queued, the first is the time from putting the key in the
+        /// queue until both had been handled, and the second zero.
+        fn key(&self, vk: u16) -> (bool, Duration, Duration) {
+            match self {
+                Hand::Direct(keys) => hand_key(keys, vk),
+                Hand::Queued => {
+                    let started = Instant::now();
+                    let (consumed, arrived) = queue_keys(&[vk]);
+                    (consumed == 1 && arrived, started.elapsed(), Duration::ZERO)
+                }
+            }
+        }
+
+        /// Hands `vks` over, one after the other with nothing in between;
+        /// whether the text service consumed every one. Every key is
+        /// handed over, even after one that was not consumed.
+        fn keys(&self, vks: &[u16]) -> bool {
+            match self {
+                Hand::Direct(keys) => {
+                    vks.iter()
+                        .map(|&vk| hand_key(keys, vk).0)
+                        .filter(|eaten| !eaten)
+                        .count()
+                        == 0
+                }
+                Hand::Queued => queue_keys(vks) == (vks.len(), true),
+            }
+        }
+
+        /// The keys of a lower-case word.
+        fn word(&self, word: &str) -> bool {
+            let vks: Vec<u16> = word
+                .chars()
+                .map(|c| c.to_ascii_uppercase() as u16)
+                .collect();
+            self.keys(&vks)
+        }
+    }
+
+    /// Where the candidate window, which also lists the suggestions, is on
+    /// screen; an empty rectangle if there is none.
+    fn list_rect() -> RECT {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        let mut rectangle = RECT::default();
+        // SAFETY: the class name is NUL-terminated; the rectangle is valid
+        // for writes.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if !window.is_null() {
+                GetWindowRect(window, &mut rectangle);
+            }
+        }
+        rectangle
+    }
+
     /// Pumps messages until `condition` holds or `timeout` has passed.
     fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
         let until = Instant::now() + timeout;
@@ -355,6 +588,15 @@ mod probe {
     }
 
     fn key_event(vk: u16, up: bool) {
+        let input = key_input(vk, up);
+        // SAFETY: the structure is fully initialized and its size passed.
+        unsafe {
+            SendInput(1, &input, size_of::<INPUT>() as i32);
+        }
+    }
+
+    /// A key pressed or released, as `SendInput` takes it.
+    fn key_input(vk: u16, up: bool) -> INPUT {
         // The arrow keys and their neighbours are "extended" keys on a
         // real keyboard; without the flag they are the number pad's, which
         // Shift treats differently.
@@ -363,21 +605,18 @@ mod probe {
         } else {
             0
         };
-        // SAFETY: the structure is fully initialized and its size passed.
-        unsafe {
-            let input = INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16,
-                        dwFlags: extended | if up { KEYEVENTF_KEYUP } else { 0 },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    // SAFETY: no pointers involved.
+                    wScan: unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: extended | if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
                 },
-            };
-            SendInput(1, &input, size_of::<INPUT>() as i32);
+            },
         }
     }
 
@@ -2010,6 +2249,286 @@ mod probe {
                     self.clear(control);
                 }
             }
+        }
+
+        /// The framework's keystroke manager of this thread, through which
+        /// an application hands keys over itself.
+        fn keystrokes(&self) -> Option<ITfKeystrokeMgr> {
+            self.framework.as_ref()?.manager.cast().ok()
+        }
+
+        /// Whether suggestions are shown for this user; notes why a check
+        /// of them is skipped if not.
+        fn suggesting(&mut self, name: &str) -> bool {
+            match suggestion_settings() {
+                Some(settings) if settings.show => true,
+                Some(_) => {
+                    self.note(
+                        name,
+                        "skipped: suggestions are switched off for this user".into(),
+                    );
+                    false
+                }
+                None => {
+                    self.check(
+                        name,
+                        false,
+                        "the host did not say how suggestions are set".into(),
+                    );
+                    false
+                }
+            }
+        }
+
+        /// The list of suggestions is drawn after the keys, not while they
+        /// are handled (TSU-43). Keys handed over one after the other, with
+        /// no timer or painting in between ([`Hand`]: to the keystroke
+        /// manager in the rich edit control, through the input queue in the
+        /// plain one), are a burst: none of them draws the list, and it is
+        /// drawn once afterwards. Tab and Enter
+        /// work on the suggestions the state machine holds, before anything
+        /// was drawn. A composition that is gone before the timer goes off
+        /// (Escape, or the focus moving to `other`) gets no list. And where
+        /// the timer is not delivered, a later key draws the list itself.
+        fn deferred_list(&mut self, kind: &str, control: HWND, other: HWND) {
+            let name = |what: &str| format!("{kind}/{what}");
+            if !self.suggesting(&name("suggestions-later")) {
+                return;
+            }
+            let Some(hand) = Hand::for_kind(kind, self.keystrokes()) else {
+                self.check(
+                    &name("suggestions-later"),
+                    false,
+                    "the framework's keystroke manager is not available".into(),
+                );
+                return;
+            };
+            let hand_word = |word: &str| hand.word(word);
+
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let deferred_before = counter("lists_deferred");
+            let eaten = hand_word("arigatou");
+            let drawn_in_keys = counter("suggestions_shown") - drawn_before;
+            let up_in_keys = list_visible();
+            let deferred = counter("lists_deferred") - deferred_before;
+            let listed = wait_for(Duration::from_secs(2), list_visible);
+            // Long enough for a second drawing, if anything asked for one.
+            pump(Duration::from_millis(300));
+            let drawn = counter("suggestions_shown") - drawn_before;
+            self.check(
+                &name("suggestions-after-keys"),
+                eaten && drawn_in_keys == 0 && !up_in_keys && listed && drawn == 1,
+                format!(
+                    "`arigatou` handed over as a burst (all consumed: {eaten}); while the keys \
+                     were handled the list was drawn {drawn_in_keys} time(s) and was on screen: \
+                     {up_in_keys}; keys that left it to the timer: {deferred}; on screen \
+                     afterwards: {listed}; drawn {drawn} time(s) in all"
+                ),
+            );
+
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let taken_before = counter("suggestions_committed");
+            let word_tab_enter: Vec<u16> = "ARIGATOU".bytes().map(u16::from).collect();
+            let eaten = hand.keys(&[word_tab_enter, vec![VK_TAB, VK_RETURN]].concat());
+            let committed = wait_for(TEXT_TIMEOUT, || {
+                !text_of(control).is_empty() && self.phase() == "idle"
+            });
+            pump(Duration::from_millis(200));
+            let got = text_of(control);
+            let drawn = counter("suggestions_shown") - drawn_before;
+            let taken = counter("suggestions_committed") - taken_before;
+            let up = list_visible();
+            self.check(
+                &name("suggestion-before-drawn"),
+                eaten && committed && taken == 1 && drawn == 0 && !up && got != "ありがとう",
+                format!(
+                    "`arigatou`, Tab and Enter handed over as a burst (all consumed: {eaten}); \
+                     {taken} suggestion(s) committed; the list was drawn {drawn} time(s), on \
+                     screen afterwards: {up}; the control has {}",
+                    code_points(&got)
+                ),
+            );
+
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let word_escape: Vec<u16> = "ARIGATOU".bytes().map(u16::from).collect();
+            let eaten = hand.keys(&[word_escape, vec![VK_ESCAPE]].concat());
+            pump(Duration::from_millis(300));
+            let escaped = (
+                counter("suggestions_shown") - drawn_before,
+                list_visible(),
+                text_of(control),
+            );
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let eaten = eaten && hand_word("arigatou");
+            self.focus_now(other);
+            pump(Duration::from_millis(300));
+            let left = (
+                counter("suggestions_shown") - drawn_before,
+                list_visible(),
+                text_of(control),
+            );
+            self.focus(control);
+            self.check(
+                &name("suggestions-gone"),
+                eaten && escaped.0 == 0 && !escaped.1 && left.0 == 0 && !left.1,
+                format!(
+                    "compositions ended before the timer went off (keys consumed: {eaten}): by \
+                     Escape, drawn {} time(s), on screen: {}, the control has {}; by the focus \
+                     moving to the other control, drawn {} time(s), on screen: {}, the control \
+                     has {}",
+                    escaped.0,
+                    escaped.1,
+                    code_points(&escaped.2),
+                    left.0,
+                    left.1,
+                    code_points(&left.2)
+                ),
+            );
+
+            // A message loop that never delivers the timer (one that only
+            // fetches its own window's messages): nothing is handled
+            // between the keys, and the last one comes after the list has
+            // waited longer than the text service lets it. That key draws
+            // the list itself.
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let late_before = counter("lists_late");
+            let eaten = hand_word("arig");
+            std::thread::sleep(Duration::from_millis(150));
+            let drawn_early = counter("suggestions_shown") - drawn_before;
+            let eaten = eaten && hand.key(b'A'.into()).0;
+            let drawn = counter("suggestions_shown") - drawn_before;
+            let late = counter("lists_late") - late_before;
+            let up = list_visible();
+            self.check(
+                &name("suggestions-late-timer"),
+                eaten && drawn_early == 0 && drawn == 1 && late == 1 && up,
+                format!(
+                    "`arig`, 150 ms without a message, `a` (all consumed: {eaten}): drawn \
+                     {drawn_early} time(s) before the last key and {drawn} in all; keys that \
+                     drew it because the timer was late: {late}; on screen: {up}"
+                ),
+            );
+            self.clear(control);
+        }
+
+        /// The list of suggestions follows the composition when the
+        /// application lays its text out anew without a key. Three ways of
+        /// moving the text are tried: a wider left margin, the control moved
+        /// down in its window, and text the application puts in front of
+        /// the composition. Each is reported; the check needs one that the
+        /// list followed.
+        fn list_follows_layout(&mut self, kind: &str, control: HWND) {
+            let name = format!("{kind}/suggestions-follow-layout");
+            if !self.suggesting(&name) {
+                return;
+            }
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("arigatou");
+            if !wait_for(Duration::from_secs(3), list_visible) {
+                self.check(&name, false, "the list did not come up".into());
+                self.clear(control);
+                return;
+            }
+            const SHIFT: i32 = 60;
+            let timers_before = counter("list_timers");
+            let mut said = Vec::new();
+            let mut followed = false;
+            // A wider left margin: the text moves right.
+            let before = list_rect();
+            // SAFETY: a message to our own control.
+            unsafe {
+                SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN, SHIFT as LPARAM);
+            }
+            let moved = wait_for(Duration::from_secs(2), || {
+                list_rect().left - before.left >= SHIFT - 8
+            });
+            said.push(format!(
+                "margin +{SHIFT} px: the list moved {} px right",
+                list_rect().left - before.left
+            ));
+            followed |= moved;
+            // The control moved down in its window: the text moves down.
+            let before = list_rect();
+            let mut place = RECT::default();
+            // SAFETY: our own windows; the rectangle and the point are
+            // valid for writes.
+            let corner = unsafe {
+                GetWindowRect(control, &mut place);
+                let mut corner = POINT {
+                    x: place.left,
+                    y: place.top,
+                };
+                ScreenToClient(self.frame, &mut corner);
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    corner.x,
+                    corner.y + SHIFT,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                corner
+            };
+            let moved = wait_for(Duration::from_secs(2), || {
+                list_rect().top - before.top >= SHIFT - 8
+            });
+            said.push(format!(
+                "control {SHIFT} px lower: the list moved {} px down",
+                list_rect().top - before.top
+            ));
+            followed |= moved;
+            // Text put in front of the composition by the application.
+            let before = list_rect();
+            // SAFETY: messages to our own control; the text is
+            // NUL-terminated and outlives the call.
+            unsafe {
+                SendMessageW(control, EM_SETSEL, 0, 0);
+                let text = wide("XXXXXXXXXX");
+                SendMessageW(control, EM_REPLACESEL, 0, text.as_ptr() as LPARAM);
+            }
+            let moved = wait_for(Duration::from_secs(2), || {
+                list_rect().left - before.left >= 20
+            });
+            said.push(format!(
+                "text in front: the list moved {} px right; the text service is `{}`",
+                list_rect().left - before.left,
+                self.phase()
+            ));
+            followed |= moved;
+            let timers = counter("list_timers") - timers_before;
+            // Back as it was.
+            // SAFETY: as above.
+            unsafe {
+                SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN, 0);
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    corner.x,
+                    corner.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            self.check(
+                &name,
+                followed,
+                format!(
+                    "{}; the timer that draws the list went off {timers} time(s)",
+                    said.join("; ")
+                ),
+            );
+            self.clear(control);
         }
 
         /// What the mode is when tsubame has just been selected, and
@@ -5687,6 +6206,8 @@ mod probe {
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
         probe.suggestions("richedit", rich);
+        probe.deferred_list("richedit", rich, plain);
+        probe.list_follows_layout("richedit", rich);
         probe.modes("richedit", rich);
         probe.mode_keys("richedit", rich);
         probe.input_modes("richedit", rich);
@@ -5697,6 +6218,7 @@ mod probe {
         probe.typing("edit", plain);
         probe.candidates("edit", plain);
         probe.suggestions("edit", plain);
+        probe.deferred_list("edit", plain, rich);
         probe.modes("edit", plain);
         probe.keys("edit", plain);
         probe.editing("edit", plain);
@@ -5723,6 +6245,270 @@ mod probe {
             // Once is enough, and as an ordinary program.
             probe.browser();
         }
+        finish(probe)
+    }
+
+    /// What `timing` types: everyday words the system dictionary goes on
+    /// from, so that most keys after the first kana show the list (the
+    /// input history is off while the probe types, so it suggests nothing).
+    const TIMING_WORDS: [&str; 12] = [
+        "arigatou",
+        "yoroshiku",
+        "onegaishimasu",
+        "konnichiha",
+        "sumimasen",
+        "ohayougozaimasu",
+        "kakunin",
+        "renraku",
+        "shiryou",
+        "mondai",
+        "kentou",
+        "taiou",
+    ];
+
+    /// One key of `timing`.
+    struct Timed {
+        /// The control's kind, and whether the key was part of a burst.
+        kind: &'static str,
+        burst: bool,
+        /// Enter, which commits the word.
+        enter: bool,
+        consumed: bool,
+        down: Duration,
+        up: Duration,
+        /// How long the thread was busy with messages after the key, until
+        /// the next one: painting, and with this change drawing the list.
+        after: Duration,
+        /// Whether the list was on screen when the key had been handled,
+        /// and before the next key.
+        listed_at_once: bool,
+        listed: bool,
+    }
+
+    /// The value at `per_mille` of sorted microseconds (nearest rank).
+    fn percentile(sorted: &[u64], per_mille: usize) -> u64 {
+        if sorted.is_empty() {
+            return 0;
+        }
+        let rank = (sorted.len() * per_mille).div_ceil(1000).max(1);
+        sorted[rank - 1]
+    }
+
+    /// `timing`: how long a key takes, measured from outside the text
+    /// service, for comparing two builds of the DLL on one machine.
+    ///
+    /// The probe types [`TIMING_WORDS`] into a rich edit and a plain edit
+    /// control, `rounds` times each. In the rich edit control it hands
+    /// every key to the framework as an application's message loop does
+    /// ([`hand_key`]): the time of that call is what the application waits
+    /// for before it can do anything else, whatever the DLL does inside
+    /// it, and it is measured the same way for any build. The plain edit
+    /// control takes its keys through IMM32, which does not take them that
+    /// way; there each key goes through the input queue and the time is
+    /// until its press and release have been handled, timers and painting
+    /// left waiting ([`queue_keys`]). After each key it handles messages for
+    /// `pause` (a fast typist's pace) and measures how long it was busy
+    /// with them ([`pump_busy`]), which is where work moved out of the key
+    /// shows up. Each word ends with Enter, which commits what was typed.
+    /// Then each word is typed again as a burst, with no message between
+    /// its keys.
+    ///
+    /// Every key is printed as a `timing: key` line (tab-separated) for
+    /// `scripts/key-timing.py`, followed by a short summary and the DLL's
+    /// own diagnostics. The first word in each control and round is typed
+    /// once before, unrecorded, so that nothing is measured cold. Learning
+    /// is switched off as in `run`, so that no round's history differs from
+    /// another's.
+    fn timing(host: Option<PathBuf>, label: &str, rounds: u32, pause: Duration) -> i32 {
+        let mut probe = new_probe(host, None);
+        let frame = probe.frame;
+        let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
+        // SAFETY: a message to our own control.
+        unsafe {
+            SendMessageW(rich, EM_SETEDITSTYLE, SES_USECTF as WPARAM, SES_USECTF);
+        }
+        let plain = probe.control("EDIT", 0, 1);
+        pump(Duration::from_millis(200));
+        let foreground = take_foreground(frame);
+        probe.focus(rich);
+        let selected = select_tsubame();
+        probe.focus(plain);
+        probe.focus(rich);
+        let loaded = wait_for(Duration::from_secs(10), || counter("activations") > 0);
+        let ready = loaded && probe.wait_for_engine(Duration::from_secs(90));
+        if !foreground || selected.is_err() || !ready {
+            probe.check(
+                "timing/setup",
+                false,
+                format!(
+                    "foreground: {foreground}; tsubame selected: {selected:?}; loaded: \
+                     {loaded}; engine ready: {ready}"
+                ),
+            );
+            return finish(probe);
+        }
+        match Framework::open() {
+            Ok(framework) => probe.framework = Some(framework),
+            Err(reason) => {
+                probe.check("timing/setup", false, reason);
+                return finish(probe);
+            }
+        }
+        if let Some(status) = user_data().filter(|status| status.available) {
+            let off = set_learning(false);
+            probe.learning_was = Some(status.learning);
+            probe.check(
+                "timing/learning-off",
+                off,
+                format!("learning switched off while the probe types: {off}"),
+            );
+        }
+        let Some(direct) = Hand::for_kind("richedit", probe.keystrokes()) else {
+            probe.check(
+                "timing/setup",
+                false,
+                "the framework's keystroke manager is not available".into(),
+            );
+            return finish(probe);
+        };
+        let suggestions = suggestion_settings().map(|settings| settings.show);
+        let live = live_settings().and_then(|settings| {
+            settings
+                .into_iter()
+                .find(|(name, _)| *name == LIVE)
+                .map(|(_, value)| value)
+        });
+        println!(
+            "timing: setup label={label} rounds={rounds} pause_ms={} suggestions={suggestions:?} \
+             live={live:?} arch={}",
+            pause.as_millis(),
+            std::env::consts::ARCH
+        );
+
+        let mut keys_timed = Vec::new();
+        let us = |took: Duration| took.as_micros() as u64;
+        for round in 0..rounds {
+            for (kind, control, hand) in
+                [("richedit", rich, &direct), ("edit", plain, &Hand::Queued)]
+            {
+                probe.focus(control);
+                probe.japanese();
+                probe.clear(control);
+                // Unrecorded: the first composition in a control pays for
+                // what is done once.
+                for c in TIMING_WORDS[0].chars() {
+                    hand.key(c.to_ascii_uppercase() as u16);
+                    pump(pause);
+                }
+                hand.key(VK_RETURN);
+                pump(pause);
+                for burst in [false, true] {
+                    for (index, word) in TIMING_WORDS.iter().enumerate() {
+                        if index % 4 == 0 {
+                            // SAFETY: an empty NUL-terminated string to our
+                            // own control; nothing is being composed.
+                            unsafe {
+                                SetWindowTextW(control, wide("").as_ptr());
+                            }
+                            pump(pause);
+                        }
+                        let vks = word
+                            .chars()
+                            .map(|c| c.to_ascii_uppercase() as u16)
+                            .chain([VK_RETURN]);
+                        let count = word.len() + 1;
+                        for (n, vk) in vks.enumerate() {
+                            let enter = n + 1 == count;
+                            let (consumed, down, up) = hand.key(vk);
+                            let listed_at_once = list_visible();
+                            // In a burst the letters follow each other at
+                            // once; Enter comes after a pause.
+                            let after = if burst && n + 2 < count {
+                                Duration::ZERO
+                            } else {
+                                pump_busy(pause)
+                            };
+                            let listed = list_visible();
+                            println!(
+                                "timing: key\t{label}\t{kind}\t{}\t{round}\t{index}\t{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                if burst { "burst" } else { "paced" },
+                                if enter { "enter" } else { "letter" },
+                                u8::from(consumed),
+                                us(down),
+                                us(up),
+                                us(after),
+                                u8::from(listed_at_once),
+                                u8::from(listed)
+                            );
+                            keys_timed.push(Timed {
+                                kind,
+                                burst,
+                                enter,
+                                consumed,
+                                down,
+                                up,
+                                after,
+                                listed_at_once,
+                                listed,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        probe.clear(rich);
+        probe.clear(plain);
+
+        // A summary of this run; the comparison is made by the script from
+        // the lines above.
+        for kind in ["richedit", "edit"] {
+            for (what, burst, listed) in [
+                ("paced, list on screen after the key", false, true),
+                ("paced, no list", false, false),
+            ] {
+                let picked: Vec<&Timed> = keys_timed
+                    .iter()
+                    .filter(|key| {
+                        key.kind == kind && key.burst == burst && !key.enter && key.listed == listed
+                    })
+                    .collect();
+                let mut down: Vec<u64> = picked.iter().map(|key| us(key.down)).collect();
+                let mut after: Vec<u64> = picked.iter().map(|key| us(key.after)).collect();
+                let mut up: Vec<u64> = picked.iter().map(|key| us(key.up)).collect();
+                down.sort_unstable();
+                after.sort_unstable();
+                up.sort_unstable();
+                let at_once = picked.iter().filter(|key| key.listed_at_once).count();
+                println!(
+                    "timing: summary {label} {kind}, {what}: {} keys; key down p50 {} us, p95 {} \
+                     us; key up p50 {} us; busy after the key p50 {} us, p95 {} us; list on \
+                     screen as soon as the key was handled: {at_once}",
+                    picked.len(),
+                    percentile(&down, 500),
+                    percentile(&down, 950),
+                    percentile(&up, 500),
+                    percentile(&after, 500),
+                    percentile(&after, 950)
+                );
+            }
+        }
+        let letters = keys_timed.iter().filter(|key| !key.enter).count();
+        let consumed = keys_timed
+            .iter()
+            .filter(|key| !key.enter && key.consumed)
+            .count();
+        let listed = keys_timed
+            .iter()
+            .filter(|key| !key.enter && !key.burst && key.listed)
+            .count();
+        probe.check(
+            "timing/keys",
+            letters > 0 && consumed * 100 >= letters * 99 && listed > 0,
+            format!(
+                "{consumed} of {letters} letters consumed by the text service; {listed} paced \
+                 letters left the list on screen"
+            ),
+        );
         finish(probe)
     }
 
@@ -6696,6 +7482,44 @@ mod probe {
                 }
                 sandboxed(&kind, host, expect_medium)
             }
+            Some("timing") => {
+                let mut host = None;
+                let mut label = "this".to_string();
+                let mut rounds = 2;
+                let mut pause = Duration::from_millis(40);
+                let mut medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--label" if !value.is_empty() && !value.contains(char::is_whitespace) => {
+                            label = value.clone();
+                        }
+                        "--rounds" => match value.parse() {
+                            Ok(n) if n > 0 => rounds = n,
+                            _ => return usage(),
+                        },
+                        "--pause-ms" => match value.parse() {
+                            Ok(ms) => pause = Duration::from_millis(ms),
+                            Err(_) => return usage(),
+                        },
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => continue,
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                if medium {
+                    return run_at_medium_integrity("timing", &passed_on);
+                }
+                timing(host, &label, rounds, pause)
+            }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
@@ -6710,6 +7534,8 @@ mod probe {
              [--integrity medium]\n       \
              tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
+             tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>] \
+             [--rounds <n>] [--pause-ms <ms>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

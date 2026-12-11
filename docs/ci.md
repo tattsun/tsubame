@@ -10,7 +10,7 @@ from, and what they cannot see.
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both` |
-| `Windows frontend` (`windows.yml`) | everything | everything | | |
+| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
@@ -185,6 +185,60 @@ by a few sentences between processors; in the 32 runs above they did not
 vary at all. A loss of less than the margin, 95 sentences on KNB dev, is not
 seen; to judge a change to conversion quality, compare it with the version
 before item by item (`--dump` and `--baseline`, [evaluation.md](evaluation.md)).
+
+### Key handling in the Windows text service
+
+Started by hand: `gh workflow run windows.yml --ref <branch> -f
+compare=main`. The job does everything it does on a pull request. In
+addition it builds the text service (`tsubame_tsf.dll`, 64-bit) of the
+version given, from that version's own source and lock file, and, after
+the host's start-up has been timed and before a model is installed, times
+keys through both builds on the same runner, with the same installed host:
+`tsubame-tsf-probe timing` runs twelve times, in the order
+`base, this, this, base` three times over, each run a process of its own at
+medium integrity. The installed DLL is swapped between runs by renaming.
+The step then stops the engine host its runs started.
+`scripts/key-timing.py` prints the comparison in the job's summary.
+
+A run types twelve everyday words into a rich edit and a plain edit control,
+twice each, at one key every 40 ms and again as bursts, with learning off.
+In the rich edit control every key is handed to the framework the way an
+application's message loop does (`ITfKeystrokeMgr::TestKeyDown` and
+`KeyDown`), and the probe times that call: what the application waits for,
+whatever the DLL does inside it, measured the same way for any build, so
+an old DLL without the newer diagnostics can be compared too. The plain
+edit control takes its keys through IMM32, where the framework does not
+take keys handed to it that way; there each key goes into the input queue
+(`SendInput`) and the probe times until its press and release have been
+handled, holding timers and painting back. After each key the probe
+measures how long the thread was busy with messages before the next one;
+work that moved out of the key (drawing the list of suggestions) shows up
+there. The keys are grouped by whether the list was on screen after them,
+and the summary gives the 50th and 95th percentile of each group per build,
+pooled over the six runs of each, then each run's own percentiles, and the
+difference between the builds within each block of four neighbouring runs.
+
+What it cannot show:
+
+* **A difference smaller than the runs differ by.** The tables of each
+  run's percentiles are there to judge that: compare the difference between
+  the builds with the spread among the runs of one build. Both builds drift
+  together over a job (in the first runs of this kind, the median key grew
+  by a third to a half from the first runs to the last); the blocks of four
+  neighbouring runs cancel a steady drift, not a jump. Alternating the
+  builds keeps a slow stretch of the shared runner from landing on one
+  build only; it does not make the runner quiet.
+* **Other machines.** One runner, one processor, one display at 100%.
+* **Keys through the keyboard hook.** A key a user types reaches the text
+  service through the framework's hook on the application's message loop;
+  in the rich edit control the probe calls the same keystroke manager
+  directly. What the text service does is the same; the framework's own
+  path to it is not measured there. In the plain edit control it is, along
+  with the input queue and the control's own handling of the key.
+* **Other applications**, and how a person perceives the difference.
+
+It has no limit and does not run on `main` or at night: it compares two
+versions, which only a change to the text service needs.
 
 ### Without limits
 

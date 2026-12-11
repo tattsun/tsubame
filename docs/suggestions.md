@@ -420,27 +420,31 @@ is still running: the start waits for it only if that lane finishes after
 the checksum. The host's log gives both times (`prediction index` and
 `checksum`).
 
-**Inside the Windows text service.** The list is drawn at most keys,
-where main draws a window only for the candidate list. The probe measures
-inside the DLL while it types. Each run types three times. Two pairs of
-runs were compared, each pair on the same kind of runner (AMD family 25
-model 1): an earlier one (CI runs 48628281496 for main and 48632655046
-for this change, before the key tables) and the latest one (48658468303
-for main at 3c16024 and 48659558464 for this change at 1eb2378):
+**Inside the Windows text service, as first built.** The list is drawn
+at most keys, where the text service before suggestions drew a window only
+for the candidate list. When the list was added (PR #23) it was drawn
+inside the key's own handling; it is now drawn after the key
+([below](#drawn-after-the-key)). The rest of this paragraph and the next
+are about that first version. The probe measures inside the DLL while it
+types. Each run types three times. Two pairs of runs were compared, each
+pair on the same kind of runner (AMD family 25 model 1): an earlier one (CI
+runs 48628281496 for main and 48632655046 for the suggestions, before the
+key tables) and the latest one (48658468303 for main at 3c16024 and
+48659558464 for the suggestions at 1eb2378):
 
 | Per consumed key, mean | first | second | third |
 |---|---|---|---|
 | main, earlier | 1,446 µs | 1,053 µs | 1,297 µs |
-| this change, earlier | 1,544 µs | 837 µs | 1,195 µs |
+| with suggestions, earlier | 1,544 µs | 837 µs | 1,195 µs |
 | main, latest | 1,532 µs | 1,009 µs | 1,339 µs |
-| this change, latest | 2,012 µs | 1,205 µs | 1,566 µs |
+| with suggestions, latest | 2,012 µs | 1,205 µs | 1,566 µs |
 
 In the earlier pair the difference was within what the three repetitions
-vary by. In the latest pair this change was slower in every repetition,
-by 0.2 to 0.5 ms per key (15% to 30%). The median key was in the same
+vary by. In the latest pair the suggestions were slower in every
+repetition, by 0.2 to 0.5 ms per key (15% to 30%). The median key was in the same
 bucket of the probe's histogram in both pairs (at most 1.6 ms in the first
 two repetitions, at most 3.2 ms in the third), so the difference is in
-the slower keys. What this change adds per repetition:
+the slower keys. What the suggestions added per repetition:
 
 * about 270 drawings of the list window (about 300 windows drawn where
   main drew about 30). A drawing whose contents and position have not
@@ -453,9 +457,9 @@ An earlier version, which drew the list again at every key, was 0.5 to
 0.8 ms slower per key on the same runner. No person has typed with it to
 say whether any of this can be felt.
 
-**Where the time goes.** The probe's timers split the second repetition
+**Where the time went.** The probe's timers split the second repetition
 of the latest pair: 582 keys, 273 of them showing the list. Each row is
-that repetition's total, this change minus main:
+that repetition's total, the list inside the key minus no list at all:
 
 | Part | Extra per repetition | Per key, on average |
 |---|---|---|
@@ -471,24 +475,99 @@ a key that does not show it pays only the state machine's part. The edit session
 counted wherever they ran. The rows add up to nearly all of `key_down`'s
 difference, so most of them ran inside the key's handling.
 
-Most of it could move off the key's path, without a thread:
+#### Drawn after the key
 
-* **The window** (the first two rows): the key's edit session would only
-  note what to show. A timer message on the list's own window would then
-  measure and move it. Windows delivers timer messages after pending keys
-  and after the application has painted, so the composition appears first
-  and a burst of keys is drawn once. The list would appear a moment after
-  the composition, and under fast typing after the burst.
-* **The rectangle** (the third row): it can only be read inside an edit
-  session. The key's session could skip it while only suggestions are
-  shown, and the timer could ask for an asynchronous read-only session that
-  also replaces the one after each layout change. The candidate window of a
-  conversion would stay as it is.
-* **Smaller steps:** no `SetWindowPos` when the window is already visible,
-  at the same place and size (only a repaint), and a window that does not
-  narrow while the same composition grows.
+Since TSU-43 the list is drawn after the key, without a thread of the
+text service's own
+([windows-frontend.md](windows-frontend.md#candidate-window)):
 
-None of this is built or measured. See [Not built](#not-built).
+* **The window and its size** (the first two rows above). The key's edit
+  session updates the composition and starts a timer on the text service's
+  hidden window; it measures nothing and moves nothing. Windows delivers a
+  timer message only once the application's thread has no key, no posted
+  message and nothing to paint left. So the composition is on screen
+  first, and a burst of keys is drawn once, when it is over.
+* **The rectangle** (the third row). The key's session no longer asks
+  where the composition is. The timer asks the application for a read-only
+  edit session, reads the rectangle there, and measures, places and shows
+  the list. A layout change while the list is shown re-arms the same timer
+  rather than asking for a session of its own: one session for however
+  many changes come before it goes off.
+* **Smaller steps.** The window is only moved when its place or size
+  changes; otherwise it is repainted. While the composition grows from the
+  same place, the window keeps its width instead of narrowing.
+* **What stays as it was.** The candidate window of a conversion is drawn
+  inside the key. A key that leaves nothing to list hides the window at
+  once, and so does a key that starts another composition while the old
+  one's list is up, or that ends a conversion: no list stays on screen for
+  text that is gone, and a timer that finds the composition gone draws
+  nothing.
+* **Keys before the list is drawn.** Tab, ↓, Enter and the digits work on
+  the suggestions the state machine holds, whether or not they have been
+  drawn yet.
+* **An application that never delivers the timer** (its message loop
+  fetches only its own window's messages): the first key after the list
+  has waited 100 ms draws it itself, as before.
+
+The price is that the list appears a moment after the composition: one
+tick of Windows' timer, which is 10 ms at least and about 16 ms at Windows'
+default timer resolution. Under typing faster than the application handles
+keys, it appears when the keys stop. The DLL measures the delay
+(`list_wait`): 16.6 ms on average in the runs below.
+
+**Measured.** The probe timed keys from outside the DLL through main's text
+service (`base`, at 9f493f8) and this one (`this`), alternately on one
+runner (AMD family 25 model 1, CI run 48724425633): twelve runs in the
+order base, this, this, base, three times over, each typing twelve words
+into a rich edit and a plain edit control twice, at one key every 40 ms and
+as bursts ([ci.md](ci.md#key-handling-in-the-windows-text-service) says
+how). In the rich edit control the time is the framework handing the key
+down (`ITfKeystrokeMgr`); in the plain edit control, which takes its keys
+through IMM32, it is from putting the key into the input queue until it has
+been handled. Microseconds, single keys pooled over the six runs of each
+build; "blocks" is `this` minus `base` within each group of four
+neighbouring runs:
+
+| Keys | `base` p50 | p95 | `this` p50 | p95 | blocks, p50 |
+|---|---:|---:|---:|---:|---|
+| rich edit, letters with the list on screen | 2,344 | 4,023 | 1,706 | 2,820 | −527, −516, −780 |
+| rich edit, letters without a list | 1,610 | 2,710 | 1,612 | 2,652 | +22, +14, +9 |
+| rich edit, Enter | 2,318 | 4,023 | 2,339 | 3,832 | +42, −10, −53 |
+| rich edit, letters in a burst | 1,844 | 3,276 | 1,478 | 2,441 | −188, −214, −342 |
+| plain edit, letters with the list on screen | 1,107 | 1,860 | 619 | 980 | −501, −454, −558 |
+| plain edit, letters without a list | 712 | 3,412 | 692 | 3,433 | −12, −12, −6 |
+| plain edit, Enter | 4,859 | 8,315 | 4,945 | 8,584 | −16, +52, −56 |
+| plain edit, letters in a burst | 2,837 | 6,617 | 374 | 2,640 | −2,284, −2,460, −3,404 |
+
+What the numbers show, on that runner:
+
+* A key that shows the list is handled 0.5 to 0.6 ms sooner at the median
+  and about 1 ms sooner at the 95th percentile, in both controls. Every
+  block agrees, and in the plain edit control even the slowest run of
+  `this` is faster than the fastest of `base`. Keys that show the list now
+  take about what keys without one take.
+* Keys without a list and Enter: no difference. The blocks differ by tens
+  of microseconds either way, where the runs of one build spread over 166
+  to 1,941 µs at the median.
+* Bursts gain most in the plain edit control (2.8 ms → 0.4 ms at the
+  median), where `base` moved and repainted the window at every key with
+  nothing painted in between.
+* The work moved; it did not go away. Counting the time the thread was
+  busy until the next key (painting, and now the list's timer), a letter
+  with the list costs 2,984 µs (`base`) against 3,063 µs (`this`) in the
+  rich edit control and 3,262 against 2,760 µs in the plain one, at the
+  median. The timer's own work took 657 µs on average, its edit session
+  included. The list was drawn 6,996 times in `base` and 1,691 times in
+  `this` (773 of them a repaint in place), with 9,954 against 7,518 edit
+  sessions. No key had to draw the list because the timer was late
+  (`lists_late` 0).
+
+What they cannot show: a difference smaller than the spread between runs
+(both builds drifted by about a third from the first runs to the last);
+other processors, displays and applications; the framework's path from a
+real key press to the keystroke manager (in the rich edit control the probe
+calls it directly); and whether anyone can see the list come about 16 ms
+after the text, or feel any of this. No person has typed with it.
 
 ### Quality: is what the user wants in the list?
 
@@ -577,10 +656,6 @@ What this measure cannot tell:
 * **Presentation mode**, which hides suggestions for a while without
   changing the setting.
 * **An × button** on an entry. Only Ctrl+Delete removes one.
-* **Drawing the list after the key.** The list window is measured and
-  moved inside the key's handling, which costs a key that shows the list
-  about 0.4 ms on the Windows CI runner. How to move it off the key's
-  path is under [Where the time goes](#speed-does-it-slow-a-key-press).
 * **The settings window.** It is planned separately. Until then the
   settings are changed from the command line.
 
@@ -635,7 +710,15 @@ Verified:
   * with private mode switched on through the host, as the settings
     window does, typing shows no list. Where the host keeps no user data
     (the elevated runs) private mode cannot be switched, and the check is
-    noted as skipped.
+    noted as skipped;
+  * the list is drawn after the keys: a burst of keys with no timer or
+    painting in between draws nothing, and the list is drawn once after
+    it; Tab and Enter in the same burst commit a suggestion that was never
+    drawn; a composition ended by Escape or by a focus change before the
+    timer goes off gets no list; and where no message comes for 150 ms,
+    the next key draws the list itself;
+  * in the rich edit control, the list follows the text when the
+    control's margin grows and when the control moves in its window.
 
   It also takes a screenshot of the list. In an AppContainer and at low
   integrity, it checks that the suggestion requests are refused, that
@@ -650,4 +733,9 @@ Not verified:
   learning off while it types, which also switches the history off, so it
   sees dictionary suggestions only.
 * Screen readers, high contrast, and several monitors.
+* Whether the list coming a moment after the text can be seen or felt,
+  and how it behaves in real programs: scrolling and resizing while it is
+  up (the probe moves a control and changes a margin, in one rich edit
+  control), and programs whose message loop does not deliver the timer
+  (the probe stands in for one by handling no message).
 * Anything on macOS. There is no macOS frontend.

@@ -324,7 +324,11 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 <a id="row-suggestions"></a>**Suggestions while typing, before Space**:
 engine and Win: from the first kana, five by default (1–9), in a list under
 the composition; an imported `サジェストのみ` entry is offered here only. The list
-stays at five when entered. None in sandboxed applications (Store
+stays at five when entered. Win draws it just after the key rather than
+with it (about 16 ms later; after a burst of fast keys, at its end), so
+that measuring and placing the list are not part of the key's handling
+([suggestions.md](suggestions.md#drawn-after-the-key)); Tab and Enter work
+before it is drawn. None in sandboxed applications (Store
 applications, the Start menu's search box), where the list would show a
 sandbox what the user typed elsewhere; whether the other two show it there
 is not checked. Seen by automation only

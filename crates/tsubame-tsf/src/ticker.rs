@@ -15,6 +15,13 @@
 //! The timer runs only while there is something to look for (see
 //! `Core::apply`), and it stops by itself after a bounded time: an
 //! application that is idle is not woken up by tsubame.
+//!
+//! The same window has a second timer, [`Alarm::List`], which draws the
+//! list of suggestions after a key instead of during it (`Core::draw_list`).
+//! It is started by a key and stopped by the first tick: Windows delivers a
+//! timer message only when the thread has no input, no posted message and
+//! nothing to paint left, so the application has shown the composition by
+//! then, and a burst of keys is drawn once.
 
 use std::rc::Rc;
 use std::sync::Once;
@@ -29,15 +36,33 @@ use crate::com::{HWND, LPARAM, WPARAM, wide};
 use crate::guids::TICKER_WINDOW_CLASS;
 use crate::{dll, guard};
 
-/// The identifier of the one timer a ticker has.
-const TIMER: usize = 1;
+/// The timers of a ticker. The number is the timer's identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Alarm {
+    /// Looks for pushed updates, or for a host on its way; prepares the
+    /// candidate window once.
+    Poll = 1,
+    /// Draws the list of suggestions.
+    List = 2,
+}
+
+impl Alarm {
+    fn from_id(id: usize) -> Option<Alarm> {
+        match id {
+            1 => Some(Alarm::Poll),
+            2 => Some(Alarm::List),
+            _ => None,
+        }
+    }
+}
 
 /// What the window keeps: the function to call for a tick.
 struct Tick {
-    callback: Rc<dyn Fn()>,
+    callback: Rc<dyn Fn(Alarm)>,
 }
 
-/// A stopped timer that calls a function on this thread when it runs.
+/// Stopped timers that call a function on this thread when they run.
 #[derive(Debug)]
 pub struct Ticker {
     window: HWND,
@@ -71,8 +96,9 @@ fn register_class() {
 }
 
 impl Ticker {
-    /// A ticker that calls `callback` for every tick once it is started.
-    pub fn create(callback: Rc<dyn Fn()>) -> Option<Ticker> {
+    /// A ticker that calls `callback` for every tick of a timer once it is
+    /// started, with the timer that ticked.
+    pub fn create(callback: Rc<dyn Fn(Alarm)>) -> Option<Ticker> {
         register_class();
         let name = wide(TICKER_WINDOW_CLASS);
         // SAFETY: the class is registered; all pointers are valid or null
@@ -106,22 +132,22 @@ impl Ticker {
         Some(Ticker { window })
     }
 
-    /// Starts ticking every `interval_ms` milliseconds, or changes the
-    /// interval of a ticker that runs.
-    pub fn start(&self, interval_ms: u32) {
+    /// Starts `alarm` ticking every `interval_ms` milliseconds, or starts
+    /// the interval again from now if it runs.
+    pub fn start(&self, alarm: Alarm, interval_ms: u32) {
         // SAFETY: the handle is ours. A timer without a procedure is
         // delivered as WM_TIMER to the window.
         unsafe {
-            SetTimer(self.window, TIMER, interval_ms, None);
+            SetTimer(self.window, alarm as usize, interval_ms, None);
         }
     }
 
-    /// Stops ticking.
-    pub fn stop(&self) {
+    /// Stops `alarm`.
+    pub fn stop(&self, alarm: Alarm) {
         // SAFETY: the handle is ours; stopping a timer that does not run
         // fails harmlessly.
         unsafe {
-            KillTimer(self.window, TIMER);
+            KillTimer(self.window, alarm as usize);
         }
     }
 }
@@ -149,11 +175,12 @@ unsafe extern "system" fn window_procedure(
         unsafe {
             let data = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Tick;
             match message {
-                WM_TIMER if wparam == TIMER => {
+                WM_TIMER => {
+                    let alarm = Alarm::from_id(wparam)?;
                     // A reference of our own: the callback may end with
                     // this window destroyed, and the box with it.
                     let callback = Rc::clone(&data.as_ref()?.callback);
-                    callback();
+                    callback(alarm);
                     Some(0)
                 }
                 WM_NCDESTROY => {
