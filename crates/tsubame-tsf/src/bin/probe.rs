@@ -5311,24 +5311,30 @@ mod probe {
         }
 
         /// Types `nihongo` into `control` at the probe's pace (about 50 ms a
-        /// key) and waits as a typist who stops would: whether the
-        /// composition showed `日本語` before Space or Enter (a live one), and
-        /// what it showed. Enter then commits it, converted or not.
-        fn typed_live(&mut self, control: HWND) -> (bool, String) {
+        /// key), waits as a typist who stops would, and presses Enter
+        /// without Space: what the control showed just before Enter, and
+        /// what Enter committed. With live conversion that is `日本語`,
+        /// without it `にほんご`. (A plain edit control takes the
+        /// composition through IMM32 and shows it outside its text, so
+        /// only what was committed tells there.)
+        fn typed_live(&mut self, control: HWND) -> (String, String) {
             self.focus(control);
             self.japanese();
             self.clear(control);
             type_text("nihongo");
             // Long enough for a pause to convert the word at the caret,
             // and for the text service's timer to take the display.
-            let live = wait_for(Duration::from_secs(3), || {
+            wait_for(Duration::from_secs(3), || {
                 text_of(control) == "日本語" && self.phase() == "composing"
             });
             let shown = text_of(control);
             press(VK_RETURN);
-            wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            wait_for(TEXT_TIMEOUT, || {
+                self.phase() == "idle" && !text_of(control).is_empty()
+            });
+            let committed = text_of(control);
             self.clear(control);
-            (live, shown)
+            (shown, committed)
         }
 
         /// Live conversion's default (TSU-51), before anything else is
@@ -5358,12 +5364,14 @@ mod probe {
                     ),
                 );
                 for (kind, control) in [("richedit", rich), ("edit", plain)] {
-                    let (live, shown) = self.typed_live(control);
+                    let (shown, committed) = self.typed_live(control);
                     self.check(
                         &format!("{kind}/live-default-off"),
-                        !live && shown == "にほんご",
+                        committed == "にほんご",
                         format!(
-                            "no live conversion where no user data is kept: the composition                              showed {} before Enter",
+                            "no live conversion where no user data is kept: Enter without \
+                             Space committed {} (the control showed {} before it)",
+                            code_points(&committed),
                             code_points(&shown)
                         ),
                     );
@@ -5378,13 +5386,14 @@ mod probe {
                         format!("for a user who never chose, live conversion is `{value}`"),
                     );
                     for (kind, control) in [("richedit", rich), ("edit", plain)] {
-                        let (live, shown) = self.typed_live(control);
+                        let (shown, committed) = self.typed_live(control);
                         self.check(
                             &format!("{kind}/live-default"),
-                            live,
+                            committed == "日本語",
                             format!(
-                                "a user who never chose types live: the composition showed {} \
-                                 before Enter",
+                                "a user who never chose types live: Enter without Space \
+                                 committed {} (the control showed {} before it)",
+                                code_points(&committed),
                                 code_points(&shown)
                             ),
                         );
@@ -5478,13 +5487,14 @@ mod probe {
                 return;
             }
             let switch = live_switch();
-            let (live, shown) = self.typed_live(control);
+            let (shown, committed) = self.typed_live(control);
             self.check(
                 "live-off-kept",
-                switch == Some(("off".to_string(), true)) && !live && shown == "にほんご",
+                switch == Some(("off".to_string(), true)) && committed == "にほんご",
                 format!(
                     "the host started again has live conversion {switch:?} (value, set by the \
-                     user); the composition showed {} before Enter",
+                     user); Enter without Space committed {} (the control showed {} before it)",
+                    code_points(&committed),
                     code_points(&shown)
                 ),
             );

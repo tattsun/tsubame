@@ -1863,18 +1863,20 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 * *Live conversion's default*, before anything else is typed: where the
   host keeps the user's data (the medium-integrity run, a new user on the
   runner) the setting `live` is `on` and not set by the user, and
-  `nihongo` typed at the probe's pace shows as `日本語` before Enter in
-  both controls (`live-default`); then the probe types
+  `nihongo` typed at the probe's pace, a pause, and Enter without Space
+  commit `日本語` in both controls (`live-default`; the plain edit
+  control shows the composition outside its text, so what Enter commits
+  is what tells); then the probe types
   `kyouhaiitenkidesune` at 120 ms a key and prints what was on screen and
   what Enter committed, with Enter at once and after a second's pause
   (`live-default/first-sentence-*`, notes). Then it switches live
   conversion off as the user would, for the checks below, which were
   written for it off (`setup/live-off`), and puts it back at the end
   (`cleanup/live`). After `host-held` and `host-death` have replaced the
-  host, the new host still has it off and `nihongo` stays kana
-  (`live-off-kept`): an explicit off survives the host. In the two
-  elevated runs the host keeps no user data: it says off, and `nihongo`
-  stays `にほんご` in both controls (`live-default-off`).
+  host, the new host still has it off and Enter commits `nihongo` as
+  `にほんご` (`live-off-kept`): an explicit off survives the host. In the
+  two elevated runs the host keeps no user data: it says off, and Enter
+  commits `にほんご` in both controls (`live-default-off`).
 * *Live conversion*, in the rich edit control: the probe switches it on
   through the protocol, moves the focus away and back, and checks that
   `nihongo` shows as `日本語` before Enter (preset `eager`) and is committed
