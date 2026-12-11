@@ -312,11 +312,16 @@ reviewer's.
 - **Who and how**: a dependency or a change that loads `ws2_32.dll` by name
   at run time, or creates Windows' HTTP COM objects through ole32 (which
   is allowed), passes the check.
-- **Fix**: the check also fails a file that contains the name of a
-  networking DLL or of Windows' HTTP objects in its bytes, in ASCII or
-  UTF-16 and in any case. The docs now call it a tripwire and say what
-  it cannot see: a name put together at run time, a class id, a path to
-  a share on another machine.
+- **Fix**: the check also fails a file that contains in its bytes:
+  - the name of a networking DLL, of Windows' HTTP objects or of the
+    Windows Runtime's network namespaces, in ASCII or UTF-16 and in any
+    case;
+  - the class id of WinHTTP's or BITS's COM object, which
+    `CoCreateInstance` takes instead of a name.
+
+  The docs now call it a tripwire and say what it cannot see: a name put
+  together at run time, a class not on its list, a path to a share on
+  another machine.
 - **Check**: `check-pe-imports.py --self-test`, run by the Linux job; the
   scan itself runs on the package in the Windows job.
 
