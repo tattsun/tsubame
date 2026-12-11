@@ -655,8 +655,8 @@ Nothing is composed and nothing is sent to the host in a place that is
 
 * when the application declares one of the password or PIN input scopes
   (`IS_PASSWORD`, `IS_NUMERIC_PASSWORD`, `IS_NUMERIC_PIN`,
-  `IS_ALPHANUMERIC_PIN`), which is how browsers and modern frameworks mark
-  such fields;
+  `IS_ALPHANUMERIC_PIN`, `IS_ALPHANUMERIC_PIN_SET`), which is how browsers
+  and modern frameworks mark such fields;
 * when the document is read-only, or the framework's "keyboard disabled" or
   "empty context" flags are set;
 * when the window is a standard edit control with the password style (Windows
@@ -1485,7 +1485,10 @@ package, so on the files a tester gets):
   not on an explicit list of DLLs of Windows itself. The list is exact
   names, ten of them today, and has nothing for networking on it: a
   program in the package that starts importing `ws2_32.dll` fails the
-  same check. The neural job of the *CI* workflow runs the same script on
+  same check. Since the security review of 2026-12-12 it also fails a
+  file that contains the name of a networking DLL or of Windows' HTTP
+  objects, or the class id of WinHTTP's or BITS's, anywhere in its bytes
+  (loading one by name at run time needs no import). The neural job of the *CI* workflow runs the same script on
   the Windows program that contains llama.cpp, for the runtime DLLs only.
 * *The check can fail.* A control DLL built the way the first package was
   (dynamic runtime) is rejected by the script in every run.

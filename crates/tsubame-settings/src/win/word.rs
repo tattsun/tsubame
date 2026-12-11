@@ -122,19 +122,13 @@ impl Window {
             *y += line + 8;
         };
         header(&mut t, &mut y, T::WordLabel);
-        t.add(EDIT, &self.form.word, ID_WORD, field, x, y, FIELD, height);
+        // The fields are filled in `init`, not here: what they hold may
+        // come from another program or a file, and a template is no place
+        // for text from outside (dialog.rs, `Template::build`).
+        t.add(EDIT, "", ID_WORD, field, x, y, FIELD, height);
         y += height + 16;
         header(&mut t, &mut y, T::ReadingLabel);
-        t.add(
-            EDIT,
-            &self.form.reading,
-            ID_READING,
-            field,
-            x,
-            y,
-            FIELD,
-            height,
-        );
+        t.add(EDIT, "", ID_READING, field, x, y, FIELD, height);
         y += height + 4;
         let hint = ui.t(T::ReadingHint);
         let h = m.height(TextKind::Help, hint, FIELD);
@@ -161,16 +155,7 @@ impl Window {
         );
         y += height + 16;
         header(&mut t, &mut y, T::CommentLabel);
-        t.add(
-            EDIT,
-            &self.form.comment,
-            ID_COMMENT,
-            field,
-            x,
-            y,
-            FIELD,
-            height,
-        );
+        t.add(EDIT, "", ID_COMMENT, field, x, y, FIELD, height);
         y += height + 12;
         // Room for the longest message the window gives.
         let messages = [
@@ -242,6 +227,9 @@ impl Window {
 
 impl Handler for Window {
     fn init(&mut self, _ui: &Ui, dialog: HWND) -> bool {
+        set_text(dialog, ID_WORD, &self.form.word);
+        set_text(dialog, ID_READING, &self.form.reading);
+        set_text(dialog, ID_COMMENT, &self.form.comment);
         let combo = item(dialog, ID_POS);
         for choice in &self.choices {
             let text = wide(choice);

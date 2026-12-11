@@ -477,3 +477,46 @@ fn damaged_files_of_any_shape_are_refused_or_read_and_never_panic() {
         "{accepted} damaged learning files were accepted"
     );
 }
+
+/// A file with as many entries as the dictionary holds, all under one
+/// reading and each with a part of speech of its own, is imported, loaded,
+/// added to and converted with in time: each step searched through the
+/// entries of the reading (or the names seen) once per entry, and took
+/// minutes under the lock every conversion waits for (security review of
+/// 2026-12-12).
+#[test]
+fn many_entries_under_one_reading_stay_linear() {
+    use super::dictionary::MAX_ENTRIES;
+    use std::time::{Duration, Instant};
+
+    let mut file = String::new();
+    for i in 0..MAX_ENTRIES - 1 {
+        writeln!(file, "あ\tw{i}\tp{i}\t").unwrap();
+    }
+    let dict = mini_dict();
+    let user = Arc::new(UserData::new(Arc::clone(&dict)));
+    let started = Instant::now();
+    let report = user.import_entries(&file);
+    assert_eq!(report.added, MAX_ENTRIES - 1);
+    assert_eq!(report.unknown_pos.len(), MAX_ENTRIES - 1);
+    assert_eq!(user.import_entries(&file).duplicates, MAX_ENTRIES - 1);
+    // Duplicates that differ in their comment replace it, all of them.
+    let commented = file.replace("\t\n", "\t新しい\n");
+    assert_eq!(user.import_entries(&commented).duplicates, MAX_ENTRIES - 1);
+    let exported = user.dictionary_file();
+    assert_eq!(exported.matches("\t新しい").count(), MAX_ENTRIES - 1);
+    let again = UserData::new(Arc::clone(&dict));
+    assert_eq!(again.load_entries(&file).added, MAX_ENTRIES - 1);
+    assert_eq!(
+        user.add_entry(UserEntry::new("あ", "最後", "名詞").unwrap()),
+        Ok(true)
+    );
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    session.set_reading("あい");
+    assert!(!session.candidates(10).is_empty());
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(20),
+        "importing, loading, adding and converting took {took:?}"
+    );
+}

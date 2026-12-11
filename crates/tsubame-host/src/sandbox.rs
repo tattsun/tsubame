@@ -31,6 +31,7 @@
 //! The reasoning, and what an attacker in a sandbox still gets, are in
 //! `docs/ipc-security.md` ("Sandboxed processes").
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::proto::{Request, Setting};
@@ -120,8 +121,16 @@ pub(crate) fn may(request: &Request) -> bool {
 pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE, INPUT_METHOD];
 
 /// Most sandboxed connections open at once, in addition to the ordinary
-/// ones (which they cannot take the place of).
+/// ones (which they cannot take the place of). Counted once a connection is
+/// known to belong to an application (its first read): connections that
+/// have said nothing yet must not keep others out, or one application
+/// could fill the room with silent ones (security review of 2026-12-12).
 pub(crate) const MAX_CONNECTIONS: usize = 32;
+
+/// Most sandboxed connections open at once, said something or not: a
+/// backstop. The accept pace ([`ACCEPTS_PER_SECOND`]) and the handshake
+/// time limit already keep the silent ones to a few dozen.
+pub(crate) const MAX_OPEN: usize = 4 * MAX_CONNECTIONS;
 
 /// Most sandboxed connections of one application open at once: of one
 /// AppContainer package, or else of one process. A text service opens one
@@ -188,6 +197,65 @@ impl Budget {
     pub(crate) fn charge(&mut self, now: Instant, cost: Duration) {
         self.refill(now);
         self.balance -= cost.as_secs_f64().max(Self::MIN_CHARGE);
+    }
+
+    /// Whether the bucket has filled up again.
+    fn is_full(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.balance >= Self::BURST
+    }
+}
+
+/// What closed connections of sandboxed applications had left of their
+/// [`Budget`], kept until it has filled up again. A new connection of the
+/// same application starts with the emptiest of them: closing a connection
+/// and opening another must not give an application a full bucket, or
+/// [`MAX_PER_APPLICATION`] connections that reconnect would keep as many
+/// processors busy instead of one (security review of 2026-12-12).
+#[derive(Debug, Default)]
+pub(crate) struct Budgets {
+    kept: HashMap<Application, Vec<Budget>>,
+}
+
+impl Budgets {
+    /// The budget for a new connection of `application`.
+    pub(crate) fn take(&mut self, application: Application, now: Instant) -> Budget {
+        self.forget_full(now);
+        let Some(kept) = self.kept.get_mut(&application) else {
+            return Budget::new(now);
+        };
+        let emptiest = (0..kept.len())
+            .min_by(|&a, &b| kept[a].balance.total_cmp(&kept[b].balance))
+            .expect("only budgets that are kept are listed");
+        let budget = kept.swap_remove(emptiest);
+        if kept.is_empty() {
+            self.kept.remove(&application);
+        }
+        budget
+    }
+
+    /// Keeps what a closing connection of `application` had left.
+    pub(crate) fn give_back(&mut self, application: Application, mut budget: Budget, now: Instant) {
+        if !budget.is_full(now) {
+            let kept = self.kept.entry(application).or_default();
+            kept.push(budget);
+            // An application has at most this many connections at once;
+            // the fullest of more can go.
+            if kept.len() > MAX_PER_APPLICATION {
+                let fullest = (0..kept.len())
+                    .max_by(|&a, &b| kept[a].balance.total_cmp(&kept[b].balance))
+                    .expect("budgets are kept");
+                kept.swap_remove(fullest);
+            }
+        }
+        self.forget_full(now);
+    }
+
+    fn forget_full(&mut self, now: Instant) {
+        self.kept.retain(|_, kept| {
+            kept.retain_mut(|budget| !budget.is_full(now));
+            !kept.is_empty()
+        });
     }
 }
 
@@ -552,6 +620,47 @@ mod tests {
             budget.charge(start, Duration::ZERO);
         }
         assert!(budget.wait(start) > Duration::ZERO);
+    }
+
+    /// A connection that spent its budget and closed does not hand the
+    /// next connection of the same application a full one: reconnecting
+    /// was a way round the budget (security review of 2026-12-12).
+    #[test]
+    fn a_new_connection_of_an_application_inherits_what_the_last_left() {
+        let start = Instant::now();
+        let mut budgets = Budgets::default();
+        let app = Application::Package(1);
+        let other = Application::Package(2);
+        let mut budget = budgets.take(app, start);
+        budget.charge(start, Duration::from_millis(1500));
+        budgets.give_back(app, budget, start);
+        // The same application, at once: still half a second in debt.
+        let mut again = budgets.take(app, start);
+        assert!(again.wait(start) > Duration::from_millis(1900));
+        // Another application gets a full bucket.
+        let mut theirs = budgets.take(other, start);
+        assert_eq!(theirs.wait(start), Duration::ZERO);
+        // Of several closed connections, the emptiest is handed on first.
+        let mut light = Budget::new(start);
+        light.charge(start, Duration::from_millis(1100));
+        budgets.give_back(app, light, start);
+        budgets.give_back(app, again, start);
+        let mut next = budgets.take(app, start);
+        assert!(next.wait(start) > Duration::from_millis(1900));
+        // Once a kept budget has filled up again, it is forgotten.
+        let later = start + Duration::from_secs(60);
+        budgets.give_back(app, next, start);
+        assert!(budgets.kept.contains_key(&app));
+        let mut fresh = budgets.take(app, later);
+        assert_eq!(fresh.wait(later), Duration::ZERO);
+        assert!(budgets.kept.is_empty());
+        // No more are kept than one application can have open.
+        for _ in 0..(2 * MAX_PER_APPLICATION) {
+            let mut spent = Budget::new(later);
+            spent.charge(later, Duration::from_secs(2));
+            budgets.give_back(app, spent, later);
+        }
+        assert_eq!(budgets.kept[&app].len(), MAX_PER_APPLICATION);
     }
 
     #[test]

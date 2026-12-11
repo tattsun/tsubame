@@ -8,8 +8,9 @@ name: Release (Windows)
 #
 # What is released is what was tested: the first job is windows.yml itself,
 # on the same commit, and the installer is built from the package that job
-# built and tested. The release job restores no cache; windows.yml's caches,
-# which a tag's run can read only from main, are listed in docs/release.md.
+# built and tested. No job of a release restores a cache: windows.yml runs
+# here with `without-caches`, so llama.cpp, the dictionary data and the
+# model are fetched, checked and built afresh (docs/release.md).
 #
 # Nothing is published by a run started by hand: its files stay a workflow
 # artifact. A tag's run makes a draft release, which a person publishes.
@@ -50,6 +51,8 @@ jobs:
   test:
     name: build and test (windows.yml)
     uses: ./.github/workflows/windows.yml
+    with:
+      without-caches: true
     permissions:
       contents: read
 

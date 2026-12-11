@@ -375,6 +375,50 @@ fn silent_and_stalling_sandboxed_clients_are_dropped_and_give_their_room_back() 
     assert_host_is_healthy(&fixture, &host);
 }
 
+/// Silent connections take no room from applications that speak: the
+/// room is counted per application, and a connection belongs to one only
+/// once it has said something. Before the security review of 2026-12-12 a
+/// single application could open as many silent connections as the room
+/// holds and keep every other sandboxed application out.
+#[test]
+fn silent_sandboxed_connections_do_not_keep_others_out() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options.sandboxed_endpoint = true;
+    // Long enough for the silent connections to be open all at once.
+    options.timeouts.handshake = Duration::from_secs(10);
+    let host = fixture.host_with(options);
+    assert!(wait_for(WAIT, || fixture
+        .events()
+        .contains(&Event::SandboxedListening)));
+
+    let silent: Vec<Raw> = (0..32).map(|_| Raw::connect(&fixture)).collect();
+    assert!(
+        wait_for(WAIT, || host.stats().open >= 32),
+        "the silent connections were not all accepted: {:?}",
+        host.stats()
+    );
+    let mut raw = Raw::greeted(&fixture);
+    raw.request(
+        2,
+        &Request::Input {
+            keys: "neko".to_string(),
+            want: Want::BEST,
+        },
+    );
+    assert!(matches!(raw.answer(2), Some(Reply::Composition(c)) if c.reading == "ねこ"));
+    assert!(
+        !fixture
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::SandboxedLimit { .. })),
+        "a limit was reached"
+    );
+    drop(raw);
+    drop(silent);
+    settle(&host);
+}
+
 #[test]
 fn a_sandboxed_client_that_does_not_read_is_dropped() {
     let fixture = Fixture::new();

@@ -10,8 +10,16 @@ on:
     branches: [main]
   pull_request:
   # The release workflow (release.yml) runs this whole workflow first and
-  # builds the installer from the package it tested.
+  # builds the installer from the package it tested, with `without-caches`:
+  # then no step restores or saves a cache, and everything the package is
+  # made of is fetched, checked and built in the run itself
+  # (docs/release.md, "Caches").
   workflow_call:
+    inputs:
+      without-caches:
+        description: "Restore and save no cache (release builds)"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       compare:
@@ -157,6 +165,7 @@ jobs:
       # Visual C++ redistributable on the machine it is copied to. The
       # import check on the staged package is where a mistake would show.
       - name: Cache the llama.cpp source archive
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: third_party/llama.cpp.tar
@@ -167,6 +176,7 @@ jobs:
         id: image
         run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Cache the llama.cpp build
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/x86_64-pc-windows-msvc/tsubame-llama
@@ -185,6 +195,7 @@ jobs:
       # script's hash identifies it. A restored cache is still re-verified
       # file by file by the script itself.
       - name: Cache dictionary data
+        if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -818,7 +829,7 @@ jobs:
       # empty; the script checks the file's SHA-256 either way. Nothing of
       # it goes into the package or any artifact.
       - name: Cache the model
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/models-windows

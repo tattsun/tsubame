@@ -23,6 +23,7 @@
 //! in Mozc's source; **nobody working on tsubame has seen a real export**.
 //! The tests use files written to match that description.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use super::cp932;
@@ -264,6 +265,9 @@ fn source_of(text: &str) -> Result<Source, ReadError> {
 fn parse(text: &str) -> ImportFile {
     let mut file = ImportFile::default();
     let mut reader = LineReader::default();
+    // Where each unknown name is in `file.unmapped`: a file can carry as
+    // many names as entries, and a search per entry was quadratic.
+    let mut unmapped_at: HashMap<String, usize> = HashMap::new();
     for (number, line) in text.lines().enumerate() {
         let mut entry = match reader.read(line) {
             Line::Skip => continue,
@@ -293,20 +297,19 @@ fn parse(text: &str) -> ImportFile {
                 file.unconjugated += 1;
             }
             PosKind::Class(_) => {}
-            PosKind::Unknown => count(&mut file.unmapped, &entry.pos),
+            PosKind::Unknown => match unmapped_at.get(&entry.pos) {
+                Some(&at) => file.unmapped[at].1 += 1,
+                None => {
+                    unmapped_at.insert(entry.pos.clone(), file.unmapped.len());
+                    file.unmapped.push((entry.pos.clone(), 1));
+                }
+            },
         }
         file.entries.push(entry);
     }
     file.unmapped
         .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     file
-}
-
-fn count(counts: &mut Vec<(String, usize)>, name: &str) {
-    match counts.iter_mut().find(|(n, _)| n == name) {
-        Some((_, count)) => *count += 1,
-        None => counts.push((name.to_string(), 1)),
-    }
 }
 
 fn count_renamed(renamed: &mut Vec<(String, &'static str, usize)>, from: &str, to: &'static str) {
