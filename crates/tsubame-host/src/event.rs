@@ -38,6 +38,9 @@ pub enum CloseReason {
     Shutdown,
     /// Reading from the connection failed.
     ReadFailed,
+    /// A sandboxed connection was turned away: its application has as many
+    /// connections open as it may.
+    TooMany,
 }
 
 impl fmt::Display for CloseReason {
@@ -53,6 +56,7 @@ impl fmt::Display for CloseReason {
             CloseReason::Panicked => f.write_str("internal error while handling a request"),
             CloseReason::Shutdown => f.write_str("host shutting down"),
             CloseReason::ReadFailed => f.write_str("read error"),
+            CloseReason::TooMany => f.write_str("its application has too many connections"),
         }
     }
 }
@@ -109,6 +113,30 @@ pub enum Event {
     /// A client was disconnected because the host is at its connection
     /// limit.
     ConnectionLimit,
+    /// The sandboxed endpoint is open: sandboxed processes can use the host
+    /// from now on.
+    SandboxedListening,
+    /// The sandboxed endpoint could not be opened, or was lost. The host
+    /// serves everybody else as before and tries again from time to time,
+    /// unless it may not serve sandboxed processes at all.
+    SandboxedUnavailable {
+        /// Why.
+        reason: &'static str,
+    },
+    /// A sandboxed process connected through the sandboxed endpoint and
+    /// passed the identity check. Its connection is untrusted.
+    SandboxedConnectionOpened {
+        /// Connection number, counted from 1 (shared with ordinary ones).
+        id: u64,
+        /// The process id, where known.
+        pid: Option<u32>,
+    },
+    /// A sandboxed client was disconnected because of one of the limits
+    /// on sandboxed connections.
+    SandboxedLimit {
+        /// Which limit.
+        limit: &'static str,
+    },
     /// Accepting a connection failed.
     AcceptFailed {
         /// The kind of I/O error.
@@ -245,6 +273,21 @@ impl fmt::Display for Event {
             Event::ConnectionClosed { id, reason } => write!(f, "connection {id} closed: {reason}"),
             Event::PeerRejected { reason } => write!(f, "client rejected: {reason}"),
             Event::ConnectionLimit => f.write_str("client disconnected: connection limit reached"),
+            Event::SandboxedListening => {
+                f.write_str("serving sandboxed applications through the sandboxed endpoint")
+            }
+            Event::SandboxedUnavailable { reason } => {
+                write!(f, "not serving sandboxed applications for now: {reason}")
+            }
+            Event::SandboxedConnectionOpened { id, pid: Some(pid) } => {
+                write!(f, "connection {id} (sandboxed) opened by process {pid}")
+            }
+            Event::SandboxedConnectionOpened { id, pid: None } => {
+                write!(f, "connection {id} (sandboxed) opened")
+            }
+            Event::SandboxedLimit { limit } => {
+                write!(f, "sandboxed client disconnected: limit on {limit}")
+            }
             Event::AcceptFailed { kind } => write!(f, "accepting a connection failed: {kind}"),
             Event::EndpointLost => {
                 f.write_str("the endpoint no longer leads to this host; stopping")

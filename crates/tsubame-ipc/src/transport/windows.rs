@@ -1,7 +1,8 @@
 //! Named pipe transport (Windows).
 //!
-//! The pipe is `\\.\pipe\tsubame-host-<user SID>-<session id>-<m|h>`, with an
-//! optional `-<instance>` suffix. The name alone gives no protection (any
+//! The pipe is `\\.\pipe\tsubame-host-<user SID>-<session id>-<m|h|s>`, with
+//! an optional `-<instance>` suffix (`m` ordinary, `h` elevated, `s` the
+//! sandboxed endpoint). The name alone gives no protection (any
 //! process can ask for any pipe name), so both ends check who they are
 //! talking to:
 //!
@@ -27,6 +28,22 @@
 //! Which processes may talk to a host is decided by [`integrity_class`]; the
 //! reasoning is in `docs/ipc-security.md`.
 //!
+//! **The sandboxed endpoint** is a second pipe of the ordinary (medium)
+//! host, `...-<session id>-s[-<instance>]`, for sandboxed processes of the
+//! same user and session. Its descriptor differs from the ordinary one in
+//! two places: an entry that lets every AppContainer (`ALL APPLICATION
+//! PACKAGES`) read and write, but not add instances, and a low integrity
+//! label instead of a medium one. The host admits AppContainers and
+//! low-integrity processes there, never restricted tokens, and treats
+//! every connection as untrusted (the host's rules, not this file's). A
+//! client checks the pipe as it would the ordinary one, except that it
+//! expects the low label and a server that is an ordinary process: a
+//! low-integrity process can create an instance of this pipe too (it has
+//! the user's entry and the label lets it write), and the server process
+//! check is what keeps a client from talking to it. So that an AppContainer
+//! client can make that check, the host lets AppContainers query its
+//! process and its token.
+//!
 //! All I/O is overlapped so that every read and write can have a deadline
 //! and can be interrupted by [`Connection::shutdown`].
 //!
@@ -50,19 +67,23 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID,
+    TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACE_HEADER, ACL, GetAce, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, IsTokenRestricted, IsValidSid, LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, SECURITY_ATTRIBUTES,
-    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId, TokenUser,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted, IsValidSid,
+    LABEL_SECURITY_INFORMATION, NO_INHERITANCE, OWNER_SECURITY_INFORMATION, PSID, RevertToSelf,
+    SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_APPCONTAINER_INFORMATION,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenAppContainerSid,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+    FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile,
+    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WRITE_DAC, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -94,6 +115,21 @@ const ACE_TYPE_MANDATORY_LABEL: u8 = 0x11;
 /// kept from it by the mandatory label, since it is a write access.
 const PIPE_ACCESS_FOR_USER: &str = "0x12019f";
 
+/// What the sandboxed endpoint's DACL grants every AppContainer (`ALL
+/// APPLICATION PACKAGES`): `FILE_GENERIC_READ | FILE_WRITE_DATA`, which is
+/// enough to connect, read, write and look at the pipe's security
+/// descriptor. Not `FILE_CREATE_PIPE_INSTANCE`: an AppContainer cannot add
+/// an instance of its own to the pipe. Less privileged sandboxes
+/// (`ALL RESTRICTED APPLICATION PACKAGES`) are not named, so they stay out.
+const PIPE_ACCESS_FOR_APP_CONTAINERS: &str = "0x12008b";
+
+/// What a frontend asks for when it opens a host's pipe: what reading and
+/// writing need, which is also no more than an AppContainer is granted.
+const CLIENT_ACCESS: u32 = FILE_GENERIC_READ | FILE_WRITE_DATA;
+
+/// `ALL APPLICATION PACKAGES`: every AppContainer has this SID.
+const ALL_APP_PACKAGES: &str = "S-1-15-2-1";
+
 /// Buffer sizes requested for the pipe; a frame is at most 64 KiB.
 const PIPE_BUFFER: u32 = 65_536;
 
@@ -102,7 +138,8 @@ const PIPE_BUFFER: u32 = 65_536;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegrityClass {
     /// Low or untrusted integrity, an AppContainer, or a restricted token.
-    /// May not use a host.
+    /// Uses the ordinary host's sandboxed endpoint, where it may only type;
+    /// a process with a restricted token may not use a host at all.
     Sandboxed,
     /// Medium integrity: ordinary applications. Uses the user's ordinary
     /// host.
@@ -290,6 +327,22 @@ impl Token {
         unsafe { IsTokenRestricted(self.0.as_raw_handle()) != 0 }
     }
 
+    /// The SID of the token's AppContainer, in binary form, if it belongs
+    /// to one.
+    fn app_container_sid(&self) -> io::Result<Option<Vec<u8>>> {
+        let buffer = self.information(TokenAppContainerSid)?;
+        // SAFETY: on success the buffer starts with a
+        // TOKEN_APPCONTAINER_INFORMATION whose SID pointer is null or points
+        // into the same buffer.
+        let sid = unsafe {
+            (*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        };
+        if sid.is_null() {
+            return Ok(None);
+        }
+        copy_sid(sid).map(Some)
+    }
+
     /// The integrity level, as the RID of the token's integrity SID.
     fn integrity_rid(&self) -> io::Result<u32> {
         let buffer = self.information(TokenIntegrityLevel)?;
@@ -303,7 +356,9 @@ impl Token {
         let sid = self.user_sid()?;
         let sid_string = sid_to_string(&sid)?;
         let rid = self.integrity_rid()?;
-        let class = if self.is_app_container()? || self.is_restricted() || rid < RID_MEDIUM {
+        let app_container = self.is_app_container()?;
+        let restricted = self.is_restricted();
+        let class = if app_container || restricted || rid < RID_MEDIUM {
             IntegrityClass::Sandboxed
         } else if is_service_account(&sid_string) || rid >= RID_SYSTEM {
             IntegrityClass::System
@@ -317,6 +372,8 @@ impl Token {
             sid_string,
             session: self.session_id()?,
             class,
+            app_container,
+            restricted,
         })
     }
 }
@@ -387,6 +444,10 @@ struct Identity {
     /// Terminal Services session id.
     session: u32,
     class: IntegrityClass,
+    /// Whether the process runs in an AppContainer.
+    app_container: bool,
+    /// Whether its token carries restricting SIDs.
+    restricted: bool,
 }
 
 fn own_identity() -> io::Result<Identity> {
@@ -404,22 +465,42 @@ pub(crate) fn own_sid() -> io::Result<(Vec<u8>, String)> {
     Ok((own.sid, own.sid_string))
 }
 
-/// Refuses processes that must not use a host at all.
-fn usable_identity() -> Result<Identity, TransportError> {
-    let own = own_identity()?;
+/// Refuses processes that must not use `endpoint`, as a client or as its
+/// host.
+fn usable_identity(endpoint: &Endpoint) -> Result<Identity, TransportError> {
+    usable_identity_of(endpoint, own_identity()?)
+}
+
+fn usable_identity_of(endpoint: &Endpoint, own: Identity) -> Result<Identity, TransportError> {
     match own.class {
-        IntegrityClass::Normal | IntegrityClass::Elevated => Ok(own),
-        IntegrityClass::Sandboxed => Err(TransportError::Forbidden(
-            "sandboxed and low-integrity processes cannot reach the engine host",
-        )),
         IntegrityClass::System => Err(TransportError::Forbidden(
             "system processes and service accounts do not use the engine host",
         )),
+        // Restricted tokens are how some programs build sandboxes that are
+        // stricter than low integrity (a browser's renderer, for one). The
+        // sandboxed endpoint's descriptor keeps most of them out anyway; they
+        // are not let in where it would not.
+        IntegrityClass::Sandboxed if own.restricted => Err(TransportError::Forbidden(
+            "processes with a restricted token cannot reach the engine host",
+        )),
+        IntegrityClass::Elevated if endpoint.is_sandboxed() => Err(TransportError::Forbidden(
+            "an elevated process does not use the endpoint for sandboxed processes",
+        )),
+        _ => Ok(own),
     }
 }
 
-fn class_suffix(class: IntegrityClass) -> &'static str {
-    match class {
+/// Whether `own` reaches hosts at `endpoint` through the sandboxed endpoint:
+/// when it asked for it, and always when it is sandboxed itself.
+fn uses_sandboxed_endpoint(endpoint: &Endpoint, own: &Identity) -> bool {
+    endpoint.is_sandboxed() || own.class == IntegrityClass::Sandboxed
+}
+
+fn pipe_suffix(endpoint: &Endpoint, own: &Identity) -> &'static str {
+    if uses_sandboxed_endpoint(endpoint, own) {
+        return "s";
+    }
+    match own.class {
         IntegrityClass::Elevated => "h",
         _ => "m",
     }
@@ -442,7 +523,7 @@ fn pipe_name(endpoint: &Endpoint, own: &Identity) -> String {
         r"\\.\pipe\tsubame-host-{}-{}-{}",
         own.sid_string,
         own.session,
-        class_suffix(own.class)
+        pipe_suffix(endpoint, own)
     );
     if let Some(instance) = endpoint.instance() {
         name.push('-');
@@ -452,7 +533,7 @@ fn pipe_name(endpoint: &Endpoint, own: &Identity) -> String {
 }
 
 pub(super) fn pipe_name_for_current_process(endpoint: &Endpoint) -> Result<String, TransportError> {
-    Ok(pipe_name(endpoint, &usable_identity()?))
+    Ok(pipe_name(endpoint, &usable_identity(endpoint)?))
 }
 
 /// The security descriptor of the pipe, in SDDL.
@@ -475,6 +556,139 @@ fn pipe_sddl(own: &Identity) -> String {
         "O:{sid}D:P(A;;{PIPE_ACCESS_FOR_USER};;;{sid})S:(ML;;NWNR;;;{label})",
         sid = own.sid_string
     )
+}
+
+/// The security descriptor of the sandboxed endpoint's pipe, in SDDL.
+///
+/// * `O:<user>`, and the user's entry, as for the ordinary pipe.
+/// * `(A;;0x12008b;;;AC)`: AppContainers may read and write, but not add
+///   instances (see [`PIPE_ACCESS_FOR_APP_CONTAINERS`]). An AppContainer
+///   process is checked twice, as the user and as an AppContainer, and gets
+///   what both checks allow.
+/// * `S:(ML;;NWNR;;;LW)`: labelled low, so low-integrity processes of the
+///   user get in; processes below low (untrusted integrity) do not.
+fn sandboxed_pipe_sddl(own: &Identity) -> String {
+    format!(
+        "O:{sid}D:P(A;;{PIPE_ACCESS_FOR_USER};;;{sid})\
+         (A;;{PIPE_ACCESS_FOR_APP_CONTAINERS};;;AC)S:(ML;;NWNR;;;LW)",
+        sid = own.sid_string
+    )
+}
+
+/// A small, stable number for an AppContainer SID (64-bit FNV-1a). It only
+/// groups connections for limits, so collisions would merely make two
+/// packages share one.
+fn package_number(sid: &[u8]) -> u64 {
+    sid.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Adds an entry for `ALL APPLICATION PACKAGES` with `access` to the DACL
+/// of the kernel object `handle`, which must have been opened with
+/// `READ_CONTROL` and `WRITE_DAC`.
+fn grant_to_app_containers(handle: HANDLE, access: u32) -> io::Result<()> {
+    let text = wide(ALL_APP_PACKAGES);
+    let mut sid: PSID = ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated; `sid` is valid for writes.
+    if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut sid) } == 0 {
+        return Err(last_error());
+    }
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut descriptor: *mut c_void = ptr::null_mut();
+    let mut merged: *mut ACL = ptr::null_mut();
+    // SAFETY: `handle` is a live handle with READ_CONTROL and WRITE_DAC (the
+    // caller's promise). `dacl` points into `descriptor`, which is freed
+    // only after SetEntriesInAclW has made its own copy in `merged`. `sid`
+    // was allocated above and outlives every use of `entry`. Each
+    // allocation (`sid`, `descriptor`, `merged`) is freed exactly once.
+    let status = unsafe {
+        let mut status = GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        );
+        if status == ERROR_SUCCESS {
+            let entry = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: access,
+                grfAccessMode: GRANT_ACCESS,
+                grfInheritance: NO_INHERITANCE,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                    ptstrName: sid.cast(),
+                },
+            };
+            status = SetEntriesInAclW(1, &raw const entry, dacl, &raw mut merged);
+            LocalFree(descriptor);
+        }
+        if status == ERROR_SUCCESS {
+            status = SetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                merged,
+                ptr::null(),
+            );
+        }
+        if !merged.is_null() {
+            LocalFree(merged.cast());
+        }
+        LocalFree(sid);
+        status
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(())
+}
+
+/// Lets AppContainer processes open this process for
+/// `PROCESS_QUERY_LIMITED_INFORMATION` and its token for `TOKEN_QUERY`, so
+/// that a sandboxed client can check who serves the sandboxed endpoint (see
+/// [`verify_server`]). They learn what any process of the user can already
+/// learn about the host: its user, session, integrity level, groups and
+/// privileges, its image name and times. Neither right lets them change
+/// anything, act as the host or read its memory. Done once per process.
+fn let_app_containers_identify_this_process() -> io::Result<()> {
+    static DONE: Mutex<bool> = Mutex::new(false);
+    let mut done = DONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *done {
+        return Ok(());
+    }
+    // GetCurrentProcess returns a pseudo handle with every access right to
+    // this process, WRITE_DAC included.
+    // SAFETY: GetCurrentProcess has no preconditions.
+    grant_to_app_containers(
+        unsafe { GetCurrentProcess() },
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    )?;
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the pseudo handle is always valid; `token` is a valid place
+    // for the result. The user owns its token, which gives WRITE_DAC.
+    let ok = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            READ_CONTROL | WRITE_DAC,
+            &raw mut token,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error());
+    }
+    let token = owned(token);
+    grant_to_app_containers(token.as_raw_handle(), TOKEN_QUERY)?;
+    *done = true;
+    Ok(())
 }
 
 /// A self-relative security descriptor copied into memory this crate owns.
@@ -537,6 +751,8 @@ pub(super) struct Listener {
     name: Vec<u16>,
     descriptor: SecurityDescriptor,
     own: Identity,
+    /// Whether this is the sandboxed endpoint, which admits other clients.
+    sandboxed: bool,
     /// The instance waiting for the next client. There is always one, so the
     /// pipe name never becomes free while the host lives.
     pending: Mutex<Option<OwnedHandle>>,
@@ -577,9 +793,28 @@ fn create_instance(
 
 impl Listener {
     pub(super) fn bind(endpoint: &Endpoint) -> Result<Self, TransportError> {
-        let own = usable_identity()?;
+        let own = usable_identity(endpoint)?;
+        let sandboxed = endpoint.is_sandboxed();
+        match own.class {
+            IntegrityClass::Normal => {}
+            IntegrityClass::Elevated if !sandboxed => {}
+            _ => {
+                return Err(TransportError::Forbidden(if sandboxed {
+                    "only an ordinary (medium-integrity) host serves sandboxed processes"
+                } else {
+                    "a sandboxed process cannot be the engine host"
+                }));
+            }
+        }
         let name = wide(&pipe_name(endpoint, &own));
-        let descriptor = SecurityDescriptor::from_sddl(&pipe_sddl(&own))?;
+        let descriptor = SecurityDescriptor::from_sddl(&if sandboxed {
+            sandboxed_pipe_sddl(&own)
+        } else {
+            pipe_sddl(&own)
+        })?;
+        if sandboxed {
+            let_app_containers_identify_this_process()?;
+        }
 
         let mut attempts = 0;
         let first = loop {
@@ -608,6 +843,7 @@ impl Listener {
             name,
             descriptor,
             own,
+            sandboxed,
             pending: Mutex::new(Some(first)),
             connect_event: new_event()?,
             close_event: Arc::new(new_event()?),
@@ -641,7 +877,11 @@ impl Listener {
                 Ok(next) => {
                     *pending = Some(next);
                     if connected {
-                        return Ok(Connection::new(instance, Some(self.own.clone()))?);
+                        let rule = ClientRule {
+                            host: self.own.clone(),
+                            sandboxed: self.sandboxed,
+                        };
+                        return Ok(Connection::new(instance, Some(rule))?);
                     }
                     // The client connected and left before we looked: this
                     // instance is spent.
@@ -827,6 +1067,17 @@ pub(crate) fn private_pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
 // Connection
 // ---------------------------------------------------------------------------
 
+/// Whom the host's end of a connection admits.
+#[derive(Debug)]
+struct ClientRule {
+    /// The host: a client must be its user, in its session.
+    host: Identity,
+    /// `false`: the client must also be of the host's integrity class.
+    /// `true` (the sandboxed endpoint): it must be sandboxed without a
+    /// restricted token, or ordinary.
+    sandboxed: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct Connection {
     handle: OwnedHandle,
@@ -836,12 +1087,14 @@ pub(super) struct Connection {
     read_lock: Mutex<()>,
     write_lock: Mutex<()>,
     closed: AtomicBool,
-    /// `Some` on the host's side: the identity a client must match.
-    expected_client: Option<Identity>,
+    /// `Some` on the host's side: whom the client must be.
+    expected_client: Option<ClientRule>,
     /// Whether the peer has passed the checks. Always true on a frontend's
     /// connection, which is checked before it is returned.
     verified: AtomicBool,
     peer_pid: AtomicU32,
+    /// The client's AppContainer package, once it has been identified.
+    peer_package: OnceLock<u64>,
 }
 
 enum Operation<'a> {
@@ -850,7 +1103,7 @@ enum Operation<'a> {
 }
 
 impl Connection {
-    fn new(handle: OwnedHandle, expected_client: Option<Identity>) -> io::Result<Self> {
+    fn new(handle: OwnedHandle, expected_client: Option<ClientRule>) -> io::Result<Self> {
         Ok(Connection {
             handle,
             read_event: new_event()?,
@@ -862,6 +1115,7 @@ impl Connection {
             verified: AtomicBool::new(expected_client.is_none()),
             expected_client,
             peer_pid: AtomicU32::new(0),
+            peer_package: OnceLock::new(),
         })
     }
 
@@ -871,7 +1125,8 @@ impl Connection {
     }
 
     pub(super) fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Self, TransportError> {
-        let own = usable_identity()?;
+        let own = usable_identity(endpoint)?;
+        let sandboxed = uses_sandboxed_endpoint(endpoint, &own);
         let name = wide(&pipe_name(endpoint, &own));
         let deadline = Instant::now() + timeout;
         let handle = loop {
@@ -881,7 +1136,7 @@ impl Connection {
             let handle = unsafe {
                 CreateFileW(
                     name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
+                    CLIENT_ACCESS,
                     0,
                     ptr::null(),
                     OPEN_EXISTING,
@@ -911,7 +1166,7 @@ impl Connection {
                 code => return Err(io::Error::from_raw_os_error(code as i32).into()),
             }
         };
-        verify_server(&handle, &own)?;
+        verify_server(&handle, &own, sandboxed)?;
         let connection = Connection::new(handle, None)?;
         let mut pid = 0u32;
         // SAFETY: the handle is a live pipe handle; `pid` is valid for
@@ -1030,9 +1285,16 @@ impl Connection {
         {
             // The client's token can be read now that it has sent something.
             // Nothing it sent is handed to the caller before it has passed.
-            if let Err(why) = verify_client(&self.handle, expected) {
-                self.shutdown();
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+            match verify_client(&self.handle, expected) {
+                Ok(package) => {
+                    if let Some(package) = package {
+                        let _ = self.peer_package.set(package);
+                    }
+                }
+                Err(why) => {
+                    self.shutdown();
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+                }
             }
             let mut pid = 0u32;
             // SAFETY: the handle is a live pipe handle; `pid` is valid for
@@ -1142,9 +1404,12 @@ impl Connection {
     }
 
     pub(super) fn peer(&self) -> PeerInfo {
-        match self.peer_pid.load(Ordering::Relaxed) {
-            0 => PeerInfo { pid: None },
-            pid => PeerInfo { pid: Some(pid) },
+        PeerInfo {
+            pid: match self.peer_pid.load(Ordering::Relaxed) {
+                0 => None,
+                pid => Some(pid),
+            },
+            package: self.peer_package.get().copied(),
         }
     }
 }
@@ -1162,9 +1427,11 @@ fn end_of_stream_or_error(code: u32, is_read: bool) -> io::Result<usize> {
     }
 }
 
-/// The host's check of a client: same user, same session, same integrity
-/// class, read from the client's own token.
-fn verify_client(pipe: &OwnedHandle, expected: &Identity) -> Result<(), &'static str> {
+/// The host's check of a client, read from the client's own token: same
+/// user, same session, and the same integrity class or, at the sandboxed
+/// endpoint, a sandboxed process without a restricted token (or an ordinary
+/// one). Returns the client's AppContainer package, if it has one.
+fn verify_client(pipe: &OwnedHandle, rule: &ClientRule) -> Result<Option<u64>, &'static str> {
     // SAFETY: `pipe` is a live server pipe instance with a connected client.
     if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return Err("the client could not be identified");
@@ -1176,24 +1443,54 @@ fn verify_client(pipe: &OwnedHandle, expected: &Identity) -> Result<(), &'static
         // no safe way to continue.
         std::process::abort();
     }
-    let Ok(client) = token.and_then(|token| token.identity()) else {
+    let Ok(token) = token else {
         return Err("the client's token could not be read");
     };
+    let Ok(client) = token.identity() else {
+        return Err("the client's token could not be read");
+    };
+    let expected = &rule.host;
     if client.sid != expected.sid {
         return Err("the client runs as a different user");
     }
     if client.session != expected.session {
         return Err("the client belongs to a different session");
     }
-    if client.class != expected.class {
-        return Err("the client has a different integrity class");
+    if !rule.sandboxed {
+        if client.class != expected.class {
+            return Err("the client has a different integrity class");
+        }
+        return Ok(None);
     }
-    Ok(())
+    match client.class {
+        IntegrityClass::Sandboxed if client.restricted => Err("the client has a restricted token"),
+        IntegrityClass::Sandboxed | IntegrityClass::Normal => {
+            if !client.app_container {
+                return Ok(None);
+            }
+            match token.app_container_sid() {
+                Ok(Some(sid)) => Ok(Some(package_number(&sid))),
+                _ => Err("the client's AppContainer could not be read"),
+            }
+        }
+        _ => Err("the client is neither sandboxed nor an ordinary process"),
+    }
 }
 
 /// A frontend's check of the pipe it has just opened, before it sends
-/// anything.
-fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportError> {
+/// anything. `sandboxed` says that it is the sandboxed endpoint, whose pipe
+/// is labelled low and served by an ordinary process; any other pipe is
+/// labelled and served in this process's own class.
+fn verify_server(
+    pipe: &OwnedHandle,
+    own: &Identity,
+    sandboxed: bool,
+) -> Result<(), TransportError> {
+    let (label_class, server_class) = if sandboxed {
+        (IntegrityClass::Sandboxed, IntegrityClass::Normal)
+    } else {
+        (own.class, own.class)
+    };
     let handle = pipe.as_raw_handle();
     let mut session = 0u32;
     // SAFETY: `handle` is a live pipe handle; `session` is valid for writes.
@@ -1212,8 +1509,8 @@ fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportErro
     let mut sacl: *mut ACL = ptr::null_mut();
     let mut descriptor: *mut c_void = ptr::null_mut();
     // SAFETY: `handle` is a live handle opened with READ_CONTROL (part of
-    // GENERIC_READ); the out-parameters are valid for writes; unused ones are
-    // null as documented.
+    // FILE_GENERIC_READ); the out-parameters are valid for writes; unused
+    // ones are null as documented.
     let status = unsafe {
         GetSecurityInfo(
             handle,
@@ -1263,10 +1560,12 @@ fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportErro
     // label in this process's class means the pipe's creator was at least as
     // trusted as this process. A label below it means a less trusted process
     // created the pipe (a squatter); a label above it means a host this
-    // process must not use.
-    if class_of_label(label) != own.class {
+    // process must not use. The sandboxed endpoint is labelled low on
+    // purpose, so its label proves little: there the check of the server
+    // process below is what counts.
+    if class_of_label(label) != label_class {
         return Err(TransportError::Untrusted(
-            "the pipe's integrity label is not this process's integrity class",
+            "the pipe's integrity label is not the one this endpoint has",
         ));
     }
 
@@ -1297,7 +1596,7 @@ fn verify_server(pipe: &OwnedHandle, own: &Identity) -> Result<(), TransportErro
             "the pipe is served by a process of a different session",
         ));
     }
-    if server.class != own.class {
+    if server.class != server_class {
         return Err(TransportError::Untrusted(
             "the pipe is served by a process of a different integrity class",
         ));
@@ -1475,6 +1774,8 @@ mod tests {
             sid_string: "S-1-5-21-1-2-3-1001".to_string(),
             session: 2,
             class,
+            app_container: false,
+            restricted: false,
         }
     }
 
@@ -1490,10 +1791,28 @@ mod tests {
             pipe_name(&endpoint, &identity(IntegrityClass::Elevated)),
             r"\\.\pipe\tsubame-host-S-1-5-21-1-2-3-1001-2-h"
         );
-        let dev = endpoint.with_instance("dev").unwrap();
+        let dev = endpoint.clone().with_instance("dev").unwrap();
         assert_eq!(
             pipe_name(&dev, &normal),
             r"\\.\pipe\tsubame-host-S-1-5-21-1-2-3-1001-2-m-dev"
+        );
+
+        // The sandboxed endpoint: asked for by an ordinary process (a host,
+        // a test), or the only one a sandboxed process ever uses.
+        let sandboxed = identity(IntegrityClass::Sandboxed);
+        for (endpoint, own) in [
+            (endpoint.clone().sandboxed(), &normal),
+            (endpoint.clone(), &sandboxed),
+            (endpoint.sandboxed(), &sandboxed),
+        ] {
+            assert_eq!(
+                pipe_name(&endpoint, own),
+                r"\\.\pipe\tsubame-host-S-1-5-21-1-2-3-1001-2-s"
+            );
+        }
+        assert_eq!(
+            pipe_name(&dev.sandboxed(), &normal),
+            r"\\.\pipe\tsubame-host-S-1-5-21-1-2-3-1001-2-s-dev"
         );
     }
 
@@ -1504,6 +1823,45 @@ mod tests {
             "O:S-1-5-21-1-2-3-1001D:P(A;;0x12019f;;;S-1-5-21-1-2-3-1001)S:(ML;;NWNR;;;ME)"
         );
         assert!(pipe_sddl(&identity(IntegrityClass::Elevated)).ends_with("S:(ML;;NWNR;;;HI)"));
+        // The sandboxed endpoint adds AppContainers, without the right to
+        // add instances, and is labelled low.
+        assert_eq!(
+            sandboxed_pipe_sddl(&identity(IntegrityClass::Normal)),
+            "O:S-1-5-21-1-2-3-1001D:P(A;;0x12019f;;;S-1-5-21-1-2-3-1001)\
+             (A;;0x12008b;;;AC)S:(ML;;NWNR;;;LW)"
+        );
+        assert_eq!(
+            u32::from_str_radix(PIPE_ACCESS_FOR_APP_CONTAINERS.trim_start_matches("0x"), 16)
+                .unwrap(),
+            CLIENT_ACCESS
+        );
+        assert_eq!(CLIENT_ACCESS & 0x4, 0, "FILE_CREATE_PIPE_INSTANCE");
+    }
+
+    #[test]
+    fn who_may_use_which_endpoint() {
+        let forbidden =
+            |endpoint: &Endpoint, own: Identity| usable_identity_of(endpoint, own).is_err();
+        let ordinary = Endpoint::new();
+        let sandboxed = Endpoint::new().sandboxed();
+        assert!(!forbidden(&ordinary, identity(IntegrityClass::Normal)));
+        assert!(!forbidden(&sandboxed, identity(IntegrityClass::Normal)));
+        assert!(!forbidden(&ordinary, identity(IntegrityClass::Elevated)));
+        assert!(forbidden(&sandboxed, identity(IntegrityClass::Elevated)));
+        assert!(!forbidden(&ordinary, identity(IntegrityClass::Sandboxed)));
+        assert!(forbidden(&ordinary, identity(IntegrityClass::System)));
+        let restricted = Identity {
+            restricted: true,
+            ..identity(IntegrityClass::Sandboxed)
+        };
+        assert!(forbidden(&ordinary, restricted));
+    }
+
+    #[test]
+    fn package_numbers_are_stable_and_distinct() {
+        assert_eq!(package_number(&[]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(package_number(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(package_number(&[1, 2, 3]), package_number(&[1, 2, 4]));
     }
 
     #[test]
