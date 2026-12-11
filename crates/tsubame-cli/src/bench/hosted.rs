@@ -568,13 +568,13 @@ pub struct TypingOptions {
 
 /// Threads that do nothing useful as fast as they can: the other programs
 /// of a busy machine.
-struct Load {
+pub(super) struct Load {
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Load {
-    fn start(threads: usize) -> Load {
+    pub(super) fn start(threads: usize) -> Load {
         let stop = Arc::new(AtomicBool::new(false));
         let threads = (0..threads)
             .map(|_| {
