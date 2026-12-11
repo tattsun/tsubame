@@ -1042,6 +1042,13 @@ jobs:
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step upgrade -Msi "$PWD\dist\tsubame.msi"
           exit $LASTEXITCODE
+      - name: "Installer: repair"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step repair -Msi "$PWD\dist\tsubame.msi"
+          exit $LASTEXITCODE
       - name: "Installer: what it installed"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
         shell: powershell

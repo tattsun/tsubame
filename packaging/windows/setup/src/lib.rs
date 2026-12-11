@@ -18,9 +18,19 @@
 //!   as Microsoft's requirements for input methods recommend), and taking it
 //!   out of that user's keyboards when uninstalling;
 //! * **what an engine host can leave behind**: the AppContainer profiles of
-//!   inference processes whose host was killed at the wrong moment, for
-//!   every user of the machine; and the firewall rules that test builds
-//!   before the inference process ran in an AppContainer added.
+//!   inference processes whose host was killed at the wrong moment, for the
+//!   user who installs or uninstalls, as that user; and the firewall rules
+//!   that test builds before the inference process ran in an AppContainer
+//!   added.
+//!
+//! What runs with the installation's privileges (as the local system
+//! account) touches only the installation directory, which the package
+//! fixes to `tsubame` in Program Files and each action checks, the
+//! machine's registry, and processes running from the installation
+//! directory. Anything in a user's profile or registry is done as that
+//! user, or not at all: an elevated action that followed paths a user
+//! controls could be steered by that user into deleting or changing what
+//! they may not (docs/installer.md, "What runs elevated").
 //!
 //! Every action logs what it did into the installation's log (`msiexec /l*v`)
 //! and none of them fails the installation: each one's failure leaves a
@@ -50,6 +60,18 @@ pub fn tip() -> String {
 /// of an inference process (`tsubame-ipc`, `worker/windows.rs`).
 pub const PROFILE_PREFIX: &str = "tsubame.inference.";
 
+/// The engine host's process id in the name of one of its profiles
+/// (`tsubame.inference.<process id>.<count>`), if the name has one.
+pub fn host_of(moniker: &str) -> Option<u32> {
+    let prefix = moniker.get(..PROFILE_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PROFILE_PREFIX) {
+        return None;
+    }
+    let (pid, count) = moniker[PROFILE_PREFIX.len()..].split_once('.')?;
+    count.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
 /// The programs of an installation that run on their own and are stopped
 /// before files are replaced or removed.
 pub const PROGRAMS: [&str; 3] = [
@@ -74,6 +96,18 @@ mod tests {
         assert!(guids.contains(&format!("\"{CLSID}\"")), "class");
         let profile = PROFILE.trim_matches(|c| c == '{' || c == '}');
         assert!(guids.contains(&format!("`{{{profile}}}`")), "profile");
+    }
+
+    #[test]
+    fn host_of_profiles() {
+        assert_eq!(host_of("tsubame.inference.4321.0"), Some(4321));
+        assert_eq!(host_of("TSUBAME.Inference.12.3"), Some(12));
+        assert_eq!(host_of("tsubame.inference.12"), None);
+        assert_eq!(host_of("tsubame.inference.x.1"), None);
+        assert_eq!(host_of("tsubame.inference.1.x"), None);
+        assert_eq!(host_of("other.inference.1.1"), None);
+        assert_eq!(host_of("tsubame.infer"), None);
+        assert_eq!(host_of("tsubame.inférence.1.1"), None);
     }
 
     /// The prefix must be the one the engine host uses.

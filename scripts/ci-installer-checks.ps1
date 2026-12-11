@@ -11,13 +11,16 @@
 #   -Step install   -Msi <package>  the first installation, silent: the text
 #                                   service registered, added to the
 #                                   installing user's keyboards, started at
-#                                   sign-in, in the Start menu
+#                                   sign-in, in the Start menu; in Program
+#                                   Files whatever the command line says
 #   -Step upgrade   -Msi <package>  a newer build over it while a 64-bit and
 #                                   a 32-bit program have the text service
 #                                   loaded and the engine host runs: no
 #                                   program but tsubame's own is stopped, no
 #                                   restart is asked for, the held files are
 #                                   deleted when Windows next starts
+#   -Step repair    -Msi <package>  a repair puts back a missing file and
+#                                   cleans up nothing
 #   -Step installed -Package <dir>  what is installed is the staged package,
 #                                   file for file; sandboxed applications
 #                                   may read the text service; the
@@ -32,6 +35,13 @@
 #                                   leave (the same checks), and no
 #                                   directory, no keyboard, no entry
 #
+# Around install, upgrade, repair and uninstall: the AppContainer profiles
+# that the installing user's engine hosts left behind go (installing,
+# upgrading, uninstalling) or stay (repairing, or while their host runs),
+# and a canary planted in other users' profiles, where only an installer
+# that acted there as the system account would find it, stays intact
+# (Set-Canary below).
+#
 # Writes to evidence\installer: for each run of Windows Installer, what
 # tsubame's custom actions logged and Windows Installer's result (not the
 # whole log, which describes the machine), and the probe's output.
@@ -41,7 +51,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('rollback', 'install', 'upgrade', 'installed', 'type', 'uninstall')]
+    [ValidateSet('rollback', 'install', 'upgrade', 'repair', 'installed', 'type', 'uninstall')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Package = ''
@@ -239,6 +249,135 @@ function Get-Sha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+Add-Type -Namespace TsubameInstaller -Name Native -MemberDefinition @'
+[DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+public static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, int count, out IntPtr sid);
+[DllImport("advapi32.dll")]
+public static extern IntPtr FreeSid(IntPtr sid);
+[DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+public static extern int CreateProfile(string sid, string user, System.Text.StringBuilder path, uint size);
+'@
+# HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
+$AlreadyExists = -2147024713
+$Mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+
+# Leaves an AppContainer profile behind for the user running this, as an
+# engine host killed between registering and deleting it does. The names
+# are the host's (tsubame.inference.<process id>.<count>); process ids not
+# divisible by four are never a real process's.
+function New-LeftProfile([string]$Name) {
+    $sid = [IntPtr]::Zero
+    $hr = [TsubameInstaller.Native]::CreateAppContainerProfile($Name, 'left behind', 'left behind', [IntPtr]::Zero, 0, [ref]$sid)
+    if ($hr -ge 0) { [void][TsubameInstaller.Native]::FreeSid($sid) }
+    Check ($hr -ge 0 -or $hr -eq $AlreadyExists) ('a profile {0} is left behind (0x{1:x8})' -f $Name, $hr)
+}
+
+# Whether anything of such a profile is there: its folder or its
+# registration.
+function Test-LeftProfile([string]$Name) {
+    $folder = Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Packages\$Name")
+    $registered = @(Get-ChildItem -LiteralPath $Mappings -ErrorAction SilentlyContinue |
+        Where-Object { "$($_.GetValue('Moniker'))" -eq $Name }).Count -gt 0
+    return ($folder -or $registered)
+}
+
+# An entry of a directory as it is, without following a junction.
+function Test-Junction([string]$Path) {
+    try {
+        return (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+    } catch {
+        return $false
+    }
+}
+
+$CanaryRoot = Join-Path $env:SystemDrive 'tsubame-canary'
+$CanaryFiles = @('theirs\a.txt', 'theirs\deep\b.txt', 'inside\c.txt', 'own\d.txt',
+    'packages\tsubame.inference.9.3\e.txt')
+
+# A user of the machine with a profile (created here, never signed in);
+# returns the profile's directory.
+function Get-CanaryHome([string]$Name) {
+    $user = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
+    if (-not $user) {
+        # A password that nobody needs or sees.
+        $bytes = New-Object byte[] 24
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $password = ConvertTo-SecureString ([Convert]::ToBase64String($bytes) + 'a1!A') -AsPlainText -Force
+        $user = New-LocalUser -Name $Name -Password $password -Description 'CI canary of the installer'
+    }
+    $sid = $user.SID.Value
+    $created = New-Object System.Text.StringBuilder 260
+    $hr = [TsubameInstaller.Native]::CreateProfile($sid, $Name, $created, 260)
+    if ($hr -ne 0 -and $hr -ne $AlreadyExists) { throw ('a canary user''s profile could not be created (0x{0:x8})' -f $hr) }
+    return "$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath)"
+}
+
+# The canary: files that nothing may delete, and junctions to them planted
+# where a cleanup of profiles left behind would look. In another user's
+# Packages folder: a junction named like an inference process's profile,
+# and a real folder of such a name with a junction inside. A third user's
+# Packages folder is itself a junction, to a folder outside any profile
+# with a real folder of such a name in it. An installer that cleaned up
+# other users' profiles as the system account would follow these, and
+# would let any user point it at what only the system may delete. In the
+# installing user's own Packages folder: a junction of such a name that no
+# profile of the user has. Planted again where missing; returns the
+# junctions.
+function Set-Canary {
+    foreach ($file in $CanaryFiles) {
+        $path = Join-Path $CanaryRoot $file
+        if (-not (Test-Path -LiteralPath $path)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+            [IO.File]::WriteAllText($path, "canary $file")
+        }
+    }
+    $theirs = Join-Path (Get-CanaryHome 'tsubame-canary') 'AppData\Local\Packages'
+    $moved = Join-Path (Get-CanaryHome 'tsubame-canary2') 'AppData\Local\Packages'
+    $own = Join-Path $env:LOCALAPPDATA 'Packages'
+    if ((Test-Path -LiteralPath $moved) -and -not (Test-Junction $moved)) {
+        # Moved out of the way, not deleted.
+        Rename-Item -LiteralPath $moved -NewName 'Packages-before-canary'
+    }
+    $links = @(
+        , @((Join-Path $theirs 'tsubame.inference.9.0'), (Join-Path $CanaryRoot 'theirs'))
+        , @((Join-Path $theirs 'tsubame.inference.9.1\AC'), (Join-Path $CanaryRoot 'inside'))
+        , @($moved, (Join-Path $CanaryRoot 'packages'))
+        , @((Join-Path $own 'tsubame.inference.9.2'), (Join-Path $CanaryRoot 'own'))
+    )
+    foreach ($link in $links) {
+        if (-not (Test-Junction $link[0])) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $link[0]) | Out-Null
+            New-Item -ItemType Junction -Path $link[0] -Value $link[1] | Out-Null
+        }
+    }
+    $planted = @($links | Where-Object { Test-Junction $_[0] })
+    Check ($planted.Count -eq $links.Count) "the canary is planted: $($planted.Count) junction(s), three in other users' profiles"
+    return , $links
+}
+
+function Test-Canary([string]$When, $Links) {
+    $intact = @($CanaryFiles | Where-Object {
+            $path = Join-Path $CanaryRoot $_
+            (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path) -eq "canary $_")
+        })
+    Check ($intact.Count -eq $CanaryFiles.Count) "$When, the canary's files are intact ($($intact.Count) of $($CanaryFiles.Count))"
+    $standing = @($Links | Where-Object { Test-Junction $_[0] })
+    Check ($standing.Count -eq $Links.Count) "$When, the junctions planted in Packages folders are there ($($standing.Count) of $($Links.Count))"
+}
+
+# A program named as the engine host that runs from elsewhere: a profile
+# with its process id must stay, as the profile of a host that runs does.
+function Start-OtherHost {
+    $dir = Join-Path $env:RUNNER_TEMP 'other-host'
+    $exe = Join-Path $dir 'tsubame-host.exe'
+    if (-not (Test-Path -LiteralPath $exe)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Add-Type -OutputType ConsoleApplication -OutputAssembly $exe `
+            -TypeDefinition 'public static class Program { public static void Main() { System.Threading.Thread.Sleep(900000); } }'
+    }
+    return Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+}
+
 switch ($Step) {
     'rollback' {
         $before = @()
@@ -277,10 +416,18 @@ switch ($Step) {
         }
         $before = @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
         Write-Host "the user's languages before: $($before -join ', ')"
-        $code = Invoke-Msiexec 'install' @('/i', ('"' + $Msi + '"'))
+        $links = Set-Canary
+        New-LeftProfile 'tsubame.inference.10.0'
+        # The installation directory cannot be changed: neither its own
+        # (private) name nor the usual public one moves it.
+        $elsewhere = Join-Path $env:SystemDrive 'tsubame-elsewhere'
+        $code = Invoke-Msiexec 'install' @('/i', ('"' + $Msi + '"'), "InstallDir=$elsewhere", "INSTALLFOLDER=$elsewhere")
         Check ($code -eq 0) "installed silently (exit code $code)"
         Check (@(Get-Products).Count -eq 1) 'one product named tsubame is installed'
+        Check (-not (Test-Path -LiteralPath $elsewhere)) 'a directory given on the command line was not taken'
         Test-Registered 'installed'
+        Check (-not (Test-LeftProfile 'tsubame.inference.10.0')) "the installing user's profile left behind by an engine host is gone"
+        Test-Canary 'installed' $links
         $after = @(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" })
         Write-Host "the user's languages after: $($after -join ', ')"
         Write-Evidence 'languages.txt' (@('before: ' + ($before -join ', ')) + @($after | ForEach-Object { "after: $_" }))
@@ -296,7 +443,13 @@ switch ($Step) {
         Remove-Item -LiteralPath $marker64, $marker32 -Force -ErrorAction SilentlyContinue
         $holders = @()
         $engine = $null
+        $other = $null
         try {
+            $links = Set-Canary
+            New-LeftProfile 'tsubame.inference.14.0'
+            $other = Start-OtherHost
+            $running = "tsubame.inference.$($other.Id).0"
+            New-LeftProfile $running
             $holders += Start-Holder (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
                 (Join-Path $Dir 'x64\tsubame_tsf.dll') $marker64
             $holders += Start-Holder (Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') `
@@ -338,10 +491,39 @@ switch ($Step) {
                 Where-Object { $_.Name -like '*.old-*' -and $_.Name -notlike 'tsubame_tsf.dll.old-*' })
             Check ($others.Count -eq 0) "no other file set aside is left ($(($others | ForEach-Object { $_.Name }) -join ', '))"
             Test-KeptAtRestart 'upgraded'
+            Check (-not (Test-LeftProfile 'tsubame.inference.14.0')) "the installing user's profile left behind by an engine host is gone"
+            $other.Refresh()
+            Check (-not $other.HasExited) 'a program named as the engine host that runs from elsewhere was left alone'
+            Check (Test-LeftProfile $running) 'the profile of an engine host that runs is still there'
+            Test-Canary 'upgraded' $links
         } finally {
             foreach ($holder in $holders) { try { Stop-Process -Id $holder.Id -Force } catch { } }
             if ($engine) { try { Stop-Process -Id $engine.Id -Force -ErrorAction SilentlyContinue } catch { } }
+            if ($other) { try { Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue } catch { } }
         }
+    }
+
+    'repair' {
+        # As Settings > Apps' "Repair" (the default reinstall mode, omus):
+        # a missing file comes back; nothing is cleaned up, not even the
+        # installing user's own profile left behind.
+        $links = Set-Canary
+        New-LeftProfile 'tsubame.inference.6.0'
+        $products = @(Get-Products)
+        Check ($products.Count -eq 1) "one product to repair ($($products.Count))"
+        $missing = Join-Path $Dir 'diagnose.ps1'
+        Remove-Item -LiteralPath $missing -Force
+        $code = Invoke-Msiexec 'repair' @('/fomus', ('"' + $Msi + '"'))
+        Check ($code -eq 0) "repaired silently (exit code $code)"
+        Check (Test-Path -LiteralPath $missing) 'the missing file is back'
+        $log = "$(Get-Content -LiteralPath (Join-Path $Evidence 'repair.txt') -Raw)"
+        Check ($log -notmatch 'tsubame setup: (RemoveLeftovers|RemoveOwnProfiles)') 'no left-overs are cleaned up on a repair'
+        Check (Test-LeftProfile 'tsubame.inference.6.0') "the installing user's profile left behind is still there"
+        Test-Registered 'repaired'
+        Check (Test-Enabled) "tsubame is still among the user's keyboards"
+        Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
+        Test-KeptAtRestart 'repaired'
+        Test-Canary 'repaired' $links
     }
 
     'installed' {
@@ -441,19 +623,11 @@ switch ($Step) {
 
     'uninstall' {
         # As the uninstall step of install.ps1's installation: a profile of
-        # the inference process that a killed host left behind must go too.
-        Add-Type -Namespace TsubameInstaller -Name Profiles -MemberDefinition @'
-[DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-public static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, int count, out IntPtr sid);
-[DllImport("advapi32.dll")]
-public static extern IntPtr FreeSid(IntPtr sid);
-'@
-        $sid = [IntPtr]::Zero
-        $hr = [TsubameInstaller.Profiles]::CreateAppContainerProfile('tsubame.inference.2.0', 'left behind', 'left behind', [IntPtr]::Zero, 0, [ref]$sid)
-        Check ($hr -ge 0) ('a profile is left behind to be removed (0x{0:x8})' -f $hr)
-        if ($hr -ge 0) { [void][TsubameInstaller.Profiles]::FreeSid($sid) }
-        $folder = Join-Path $env:LOCALAPPDATA 'Packages\tsubame.inference.2.0'
-        $mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+        # the inference process that a killed host left behind must go too,
+        # with those the steps before left (the repair's, the one of the
+        # host that ran then).
+        $links = Set-Canary
+        New-LeftProfile 'tsubame.inference.2.0'
 
         $products = @(Get-Products)
         Check ($products.Count -eq 1) "one product to uninstall ($($products.Count))"
@@ -462,10 +636,10 @@ public static extern IntPtr FreeSid(IntPtr sid);
             Check ($code -eq 0) "uninstalled silently (exit code $code)"
         }
         Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is in Settings > Apps'
-        Check (-not (Test-Path -LiteralPath $folder)) 'the folder of the profile left behind is gone'
-        $registered = @(Get-ChildItem -LiteralPath $mappings -ErrorAction SilentlyContinue |
+        Check (-not (Test-LeftProfile 'tsubame.inference.2.0')) 'the profile left behind is gone'
+        $registered = @(Get-ChildItem -LiteralPath $Mappings -ErrorAction SilentlyContinue |
             Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' })
-        Check ($registered.Count -eq 0) 'no profile of the inference process is registered'
+        Check ($registered.Count -eq 0) "no profile of the inference process is registered for the user ($($registered.Count))"
         Test-Unregistered 'uninstalled'
         Check (-not (Test-Enabled)) "tsubame is no longer among the user's keyboards"
         Check (-not (Get-RunEntry)) 'the sign-in entry is gone'
@@ -483,6 +657,7 @@ public static extern IntPtr FreeSid(IntPtr sid);
         $kept = @($left | Where-Object { $pending -notcontains $_ })
         Check ($kept.Count -eq 0) "no file is left in the installation directory but for deletion when Windows next starts ($($left.Count) left, $($kept.Count) not to be deleted)"
         Check (-not (Test-Path -LiteralPath $Dir) -or $left.Count -gt 0) 'the installation directory is gone unless files in use are'
+        Test-Canary 'uninstalled' $links
     }
 }
 

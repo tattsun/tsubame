@@ -21,14 +21,18 @@ crate-type = ["cdylib", "rlib"]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
+    # DeleteAppContainerProfile: the profiles that the installing user's
+    # engine hosts left behind, removed as that user.
+    "Win32_Security_Isolation",
     # MsiGetPropertyW, MsiProcessMessage and the record functions: the
     # custom actions read their data from, and write their log to, the
     # installation that runs them.
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Environment",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    # GetSystemDirectoryW: where netsh.exe is.
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
 ] }
