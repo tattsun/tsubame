@@ -850,8 +850,11 @@ in the same process just before: one pass of FNV-1a over 64 MiB in memory.
 That work is the kind the start waits for, but its size does not grow with
 the dictionary, so a larger dictionary, or more work in front of the first
 conversion, raises the ratio on a slow runner as on a fast one. The limits
-are about a quarter above what the runners measured; the host before the
-change would have been at about 1.7 (Linux) and 2.1 (Windows).
+are a fifth to a quarter above the highest the runners measured; the host
+before the change would have been at about 1.7 (Linux) and 2.1 (Windows). Both checks
+run on every pull request, in a few seconds each;
+[docs/ci.md](docs/ci.md#the-hosts-start-up) has the runs they were set from
+and what they cannot see.
 
 The user's data is loaded before the first conversion too. CI starts the
 host with none, so how long a large user dictionary or a full learning file

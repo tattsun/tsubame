@@ -501,8 +501,9 @@ jobs:
       # --help`); fails if the fastest of five starts is over the limit. On
       # an endpoint of its own, beside the host the text service uses. Higher
       # than on Linux: starting a process and reading a mapped file cost
-      # more here. When the limit was set the runner measured 1.19 to 1.25;
-      # a host that checked the parts one after the other, about 2.1.
+      # more here. When the limit was set the runners measured 1.19 to 1.24
+      # (docs/ci.md, "The host's start-up"); a host that checked the parts
+      # one after the other, about 2.1.
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell

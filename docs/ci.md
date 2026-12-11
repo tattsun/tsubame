@@ -60,13 +60,15 @@ Only the latency figures vary.
 | KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run (README) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
+| Host start-up: the fastest of five starts until the host converts, divided by a reference pass timed on the runner | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
 
-These are deterministic: a change either moves them or it does not. Floors
-just under the current figure are meant to be raised when the figure
-improves. The held-out floor was set from the figure recorded in the README
-when the set was introduced, not from a later run: its later figures were
-not looked at (see [evaluation.md](evaluation.md)). Latency of the
-dictionary lane has no limit.
+The first five are deterministic: a change either moves them or it does
+not. Floors just under the current figure are meant to be raised when the
+figure improves. The held-out floor was set from the figure recorded in the
+README when the set was introduced, not from a later run: its later figures
+were not looked at (see [evaluation.md](evaluation.md)). The start-up limit
+is a ratio of two times taken on the same runner; it is explained below.
+Latency of the dictionary lane has no limit.
 
 ### Neural lane in one process (`neural lane (ubuntu-latest)`)
 
@@ -125,6 +127,48 @@ the lane have no limits: they show how the lane gives way, which varies far
 more between runners (87.5 to 100% of keys verified in time with two busy
 threads).
 
+### The host's start-up
+
+The engine host converts nothing until it has verified the whole dictionary
+(README, "Host start-up"), so its start is the time a user waits after
+logging in, or after the host was restarted, before the first conversion.
+Two steps fail when it grows: "Host start-up" in `accuracy + latency
+benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in
+`Windows frontend`, limit 1.5. Both run on every pull request: each is five
+starts of the host with the full dictionary, which the job has built anyway,
+and takes a few seconds.
+
+Each step first times one pass of FNV-1a over 64 MiB in memory, the fastest
+of five, in its own process (`tsubame bench ipc`), then starts the host five
+times, one after the other, and divides the fastest time from launch until
+the host converts by that reference. The reference is the kind of work the
+start waits for (the dictionary's checksum is the longest of the parts the
+host verifies at the same time) and its size is fixed, so the ratio stays
+about the same from a fast runner to a slow one, while a larger dictionary
+or more work before the first conversion raises it on every runner. The
+fastest of five is taken because a start can only be slowed by the shared
+machine, not sped up.
+
+The figures were recorded in three runs of each job in the pull request
+that set the limits (December 2026), each the fastest of five starts: on
+Linux 1.00 to 1.02, on an Intel Xeon 6975P-C, an Intel Xeon Platinum 8573C
+and an AMD EPYC 7763; on Windows, the installed host, 1.19 to 1.24, on
+processors that reported themselves as `AMD64 Family 25 Model 1` and
+`AMD64 Family 26 Model 2`. The limits are 27% (Linux) and 21% (Windows)
+above the highest. Three runs a side is few: a processor not seen yet may
+sit closer to the limit. The host before that pull request verified the
+parts one after the other and would have been at about 1.7 (Linux) and 2.1
+(Windows).
+
+What it cannot see: a start that grows by less than about a quarter; the
+time to load the user's own data (CI starts the host with none, so a large
+user dictionary or learning file is not measured); and a runner with fewer
+logical cores than the verification has threads (three), on which they
+would share cores and the ratio would be higher without anything having
+changed (every runner seen had four). On Windows the limit is checked by the step itself, not by
+`scripts/ci-thresholds.py`: the step fails with a sentence that gives the
+ratio and the limit.
+
 ### What the accuracy limits cannot see
 
 The floors on accuracy with verification are several points under the
@@ -139,7 +183,8 @@ before item by item (`--dump` and `--baseline`, [evaluation.md](evaluation.md)).
 * The live conversion study (`live-study.yml`) prints tables that compare
   settings with each other. It fails only if converted text goes back to
   kana under any policy, which `tsubame bench typing` checks every time.
-* The IPC round trip on Windows, the dictionary lane's latency, the host's
-  start-up and memory, the context benchmark, and the Windows package's
-  typing through the installed host print figures without limits.
+* The IPC round trip on Windows, the dictionary lane's latency, the start-up
+  and memory of the host with the neural lane, the context benchmark, and
+  the Windows package's typing through the installed host print figures
+  without limits.
 * Fuzzing fails on a crash, a timeout or memory beyond its limit.

@@ -174,9 +174,10 @@ jobs:
       # the fastest of five starts is over the limit. The host verifies the
       # whole dictionary before it converts: a larger dictionary, or more
       # work before the first conversion, shows here. When the limit was
-      # set the runners measured 1.01 to 1.04 (README, "Host start-up");
-      # the host of the release before, which checked the parts one after
-      # the other, would be at about 1.7.
+      # set the runners measured 1.00 to 1.02 (docs/ci.md, "The host's
+      # start-up"); the host of the release before, which checked the parts
+      # one after the other, would be at about 1.7. Checked again by
+      # "Thresholds" below.
       - name: Host start-up
         run: |
           target/release/tsubame bench ipc --rounds 2 --starts 5 --start-limit 1.3 \
