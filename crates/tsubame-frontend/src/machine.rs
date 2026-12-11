@@ -138,6 +138,7 @@
 //! nothing the user sees is replaced. While typing (before Space) updates
 //! are not looked at: live conversion is not built here.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -152,6 +153,7 @@ use crate::engine::{Engine, EngineError};
 use crate::kana::{
     full_width_symbol, letter_cases, to_full_width_ascii, to_half_width, to_katakana, widen_digits,
 };
+use crate::kana_input::{is_sound_mark, with_sound_mark};
 use crate::key::{Key, KeyEvent};
 use crate::keymap::{Action, Keymap, Preset, Stage};
 use crate::mode::InputMode;
@@ -459,6 +461,11 @@ struct Typing {
     latin: Option<Latin>,
     /// The composition was made from text of the document.
     source: Option<Source>,
+    /// Enter was pressed while the engine was on its way and this
+    /// composition had keys it had not made kana of: it is committed when
+    /// the engine has, or as it stands once none is expected any more
+    /// ([`Machine::poll`]). Any other key that acts on it takes this back.
+    commit_waiting: bool,
 }
 
 /// Where a composition made by reconversion came from.
@@ -495,6 +502,31 @@ fn resolved(pending: &str) -> &str {
     }
 }
 
+/// Pending keys as they are shown and, if no host takes them, made kana:
+/// a sound mark joins the kana before it (か ゛ → が), as the host's
+/// composer joins them. Only kana input types sound marks. (One typed
+/// right after the kana is joined to it at once: [`Typing::type_locally`].)
+fn joined(pending: &str) -> Cow<'_, str> {
+    if !pending.chars().any(is_sound_mark) {
+        return Cow::Borrowed(pending);
+    }
+    let mut out = String::with_capacity(pending.len());
+    for c in pending.chars() {
+        match out
+            .chars()
+            .next_back()
+            .and_then(|before| with_sound_mark(before, c))
+        {
+            Some(joined) => {
+                out.pop();
+                out.push(joined);
+            }
+            None => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
 impl Typing {
     fn is_empty(&self) -> bool {
         self.kana.is_empty() && self.pending.is_empty() && self.after.is_empty()
@@ -510,14 +542,14 @@ impl Typing {
         let text = widen_digits(&format!("{}{}", self.kana, self.after));
         let at = count(&self.kana);
         let mut out: String = text.chars().take(at).collect();
-        out.push_str(&self.pending);
+        out.push_str(&joined(&self.pending));
         out.extend(text.chars().skip(at));
         out
     }
 
     /// Where the cursor is in [`Typing::display`], in characters.
     fn caret(&self) -> usize {
-        count(&self.kana) + count(&self.pending)
+        count(&self.kana) + count(&joined(&self.pending))
     }
 
     /// What Enter makes of it.
@@ -545,8 +577,9 @@ impl Typing {
             // A key that changed the kana in front of the cursor without
             // adding one: a sound mark joined it (か ゛ → が). Its keys
             // belong to that kana. (A key that is still pending changed
-            // nothing yet.)
-            if let Change::Typed(_) = change
+            // nothing yet.) So do those of a mark typed while the host was
+            // away, which it has just been given.
+            if matches!(change, Change::Typed(_) | Change::CaughtUp)
                 && before > 0
                 && count(&self.loose) > pending
                 && composition.kana != self.kana
@@ -670,29 +703,60 @@ impl Typing {
     /// Appends a key the host has not seen: `sent` is what the host would
     /// have been given for it.
     fn type_locally(&mut self, key: char, sent: char) {
+        if self.pending.is_empty()
+            && let Some(last) = self.kana.chars().next_back()
+            && let Some(joined) = with_sound_mark(last, sent)
+        {
+            // A sound mark joins the kana in front of it, as the host's
+            // composer would have joined it; the host is given the joined
+            // kana with the reading when it is back (it joins no mark to a
+            // reading it is given).
+            self.extend(count(&self.kana) - 1, key.encode_utf8(&mut [0; 4]));
+            self.kana.pop();
+            self.kana.push(joined);
+            self.changed_locally();
+            return;
+        }
         self.pending.push(sent);
         self.loose.push(key);
         self.changed_locally();
     }
 
     /// What the host does for a backspace: the last pending key goes, or
-    /// else the last kana.
+    /// else the last kana. A sound mark goes with the kana it is shown
+    /// joined to, as the host deletes が whole.
     fn erase_locally(&mut self) {
-        if self.pending.pop().is_some() {
+        if let Some(last) = self.pending.pop() {
             self.loose.pop();
+            // (A mark right after the kana was joined to it when typed.)
+            if is_sound_mark(last)
+                && self
+                    .pending
+                    .chars()
+                    .next_back()
+                    .is_some_and(|before| with_sound_mark(before, last).is_some())
+            {
+                self.pending.pop();
+                self.loose.pop();
+            }
         } else if !self.kana.is_empty() {
-            self.repair();
-            self.forget(count(&self.kana) - 1);
-            self.kana.pop();
+            self.erase_kana();
         }
         self.changed_locally();
+    }
+
+    /// Deletes the last kana in front of the cursor.
+    fn erase_kana(&mut self) {
+        self.repair();
+        self.forget(count(&self.kana) - 1);
+        self.kana.pop();
     }
 
     /// Brings `reading` up to date after a change the host did not make.
     fn changed_locally(&mut self) {
         self.revision = None;
         self.reading.clone_from(&self.kana);
-        self.reading.push_str(resolved(&self.pending));
+        self.reading.push_str(&joined(resolved(&self.pending)));
         self.reading.push_str(&self.after);
     }
 
@@ -703,10 +767,10 @@ impl Typing {
             return false;
         }
         let pending = std::mem::take(&mut self.pending);
-        let text = resolved(&pending);
+        let text = joined(resolved(&pending));
         let keys = std::mem::take(&mut self.loose);
-        self.record(count(&self.kana), keys, count(text));
-        self.kana.push_str(text);
+        self.record(count(&self.kana), keys, count(&text));
+        self.kana.push_str(&text);
         self.changed_locally();
         true
     }
@@ -992,6 +1056,10 @@ pub struct Machine {
     /// key that would start a composition is eaten; only changed where that
     /// cannot split the two questions asked about one key.
     engine_ok: bool,
+    /// Whether, with no engine that can convert, one is on its way
+    /// ([`Engine::coming`]): typed keys are then composed rather than let
+    /// through. Changed where `engine_ok` is.
+    engine_coming: bool,
     state: State,
     /// The connection on which the host's composition equals ours.
     synced: Option<u64>,
@@ -1033,6 +1101,7 @@ impl fmt::Debug for Machine {
             .field("open", &self.open)
             .field("policy", &self.policy)
             .field("engine_ok", &self.engine_ok)
+            .field("engine_coming", &self.engine_coming)
             .field("state", &state)
             .finish_non_exhaustive()
     }
@@ -1059,6 +1128,7 @@ impl Machine {
             mode: InputMode::default(),
             policy: Policy::Normal,
             engine_ok: false,
+            engine_coming: false,
             state: State::Idle,
             synced: None,
             stale_context: false,
@@ -1129,7 +1199,7 @@ impl Machine {
                 Action::Undo if self.last.is_none() => Input::Pass,
                 // Without an engine the user is typing direct input,
                 // spaces included.
-                Action::InsertSpace if !self.engine_ok => Input::Pass,
+                Action::InsertSpace if !self.composes() => Input::Pass,
                 // Nor is there anything to reconvert with.
                 Action::Reconvert if stage == Stage::Idle && !self.engine_ok => Input::Pass,
                 action => Input::Act(action),
@@ -1141,8 +1211,9 @@ impl Machine {
         match (stage, event.key) {
             (Stage::Direct, _) => Input::Pass,
             (_, Key::Char(c)) if !event.ctrl => match stage {
-                // Only if there is an engine to compose with.
-                Stage::Idle if !self.engine_ok => Input::Pass,
+                // Only if there is an engine to compose with, or one on
+                // its way.
+                Stage::Idle if !self.composes() => Input::Pass,
                 _ => Input::Type(c, event.kana.filter(|_| self.wants_kana())),
             },
             // Keys that a table leaves unbound stay the application's (and
@@ -1162,6 +1233,11 @@ impl Machine {
             (Stage::Composing | Stage::Converting, _) => Input::Swallow,
             (Stage::Idle, _) => Input::Pass,
         }
+    }
+
+    /// Whether typing composes: there is an engine, or one is on its way.
+    fn composes(&self) -> bool {
+        self.engine_ok || self.engine_coming
     }
 
     /// Whether Japanese input is on. In half-width alphanumeric mode it
@@ -1338,8 +1414,15 @@ impl Machine {
     /// middle of asking about a key.
     pub fn key_up(&mut self, engine: &mut dyn Engine) {
         if self.policy != Policy::Disabled && self.open && !self.engine_ok {
-            self.engine_ok = engine.ready();
+            self.ask_engine(engine);
         }
+    }
+
+    /// Asks whether the engine can convert, and if not whether one is on
+    /// its way.
+    fn ask_engine(&mut self, engine: &mut dyn Engine) {
+        self.engine_ok = engine.ready();
+        self.engine_coming = !self.engine_ok && engine.coming();
     }
 
     /// A key press that was not consumed has gone to the application.
@@ -1390,22 +1473,81 @@ impl Machine {
 
     /// Whether [`Machine::poll`] has something to wait for: a conversion on
     /// screen that the user has not worked on, for which the host may still
-    /// push a better answer.
+    /// push a better answer; or a composition that waits for an engine on
+    /// its way ([`Machine::waits_for_engine`]).
     pub fn wants_poll(&self) -> bool {
-        matches!(&self.state, State::Converting(conversion)
-            if conversion.awaiting && !conversion.touched)
+        match &self.state {
+            State::Converting(conversion) => conversion.awaiting && !conversion.touched,
+            State::Composing(_) => self.waits_for_engine(),
+            State::Idle => false,
+        }
     }
 
-    /// Looks for a pushed update, without waiting, and applies it to the
-    /// conversion on screen if the user has not worked on that conversion.
-    /// Call it from a timer while [`Machine::wants_poll`] holds. Outside a
-    /// conversion it does nothing, and takes nothing from the engine.
+    /// Whether a composition waits for an engine to make kana of keys that
+    /// were typed while there was none, or for a commit that was asked for
+    /// meanwhile to be made: until the engine is caught up, as long as it
+    /// can convert or one is on its way ([`Engine::coming`]: a host is
+    /// starting, or loading its dictionary).
+    pub fn waits_for_engine(&self) -> bool {
+        match &self.state {
+            State::Composing(typing) => {
+                typing.commit_waiting
+                    || (self.synced.is_none()
+                        && !typing.pending.is_empty()
+                        && (self.engine_ok || self.engine_coming))
+            }
+            _ => false,
+        }
+    }
+
+    /// Looks for what a timer is for, without waiting: in a conversion the
+    /// user has not worked on, a pushed update, which replaces it; in a
+    /// composition that waits for an engine, whether the engine is there
+    /// now, which is then given what it missed (the composition shows its
+    /// kana) and makes the commit that was asked for. Call it from a timer
+    /// while [`Machine::wants_poll`] holds. Otherwise it does nothing, and
+    /// takes nothing from the engine.
     pub fn poll(&mut self, engine: &mut dyn Engine) -> Outcome {
         let mut out = Outcome::default();
-        if let State::Converting(conversion) = &mut self.state {
+        if self.waits_for_engine() {
+            self.catch_up(engine, &mut out);
+        } else if let State::Converting(conversion) = &mut self.state {
             Self::take_update(&mut self.stats, self.synced, conversion, engine, &mut out);
         }
         out
+    }
+
+    /// The composition was typed while the engine was away. If it can
+    /// convert now, it is given what it missed; a commit that was asked for
+    /// meanwhile is made then, or as the composition stands once no engine
+    /// is expected any more.
+    fn catch_up(&mut self, engine: &mut dyn Engine, out: &mut Outcome) {
+        let State::Composing(mut typing) = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
+        if !self.engine_ok {
+            self.ask_engine(engine);
+        }
+        if self.engine_ok {
+            let before = self.shown(&typing);
+            match self.synchronise(&mut typing, engine) {
+                Ok(()) => out.changed |= self.shown(&typing) != before,
+                Err(EngineError::Unavailable) => {
+                    // Gone again since it was asked.
+                    self.engine_ok = false;
+                    self.engine_coming = engine.coming();
+                }
+                Err(_) => {}
+            }
+        }
+        if typing.commit_waiting && (self.engine_ok || !self.engine_coming) {
+            typing.commit_waiting = false;
+            let before = State::Composing(typing.clone());
+            self.commit_typing(typing, engine, out);
+            self.remember(before, out);
+            return;
+        }
+        self.state = State::Composing(typing);
     }
 
     /// The focus has moved to another place to type, with this policy. Any
@@ -1424,7 +1566,7 @@ impl Machine {
         self.undo = None;
         self.last = None;
         if policy != Policy::Disabled {
-            self.engine_ok = engine.ready();
+            self.ask_engine(engine);
         }
         out
     }
@@ -1612,7 +1754,7 @@ impl Machine {
             out.mode_changed = true;
         }
         if open && self.policy != Policy::Disabled {
-            self.engine_ok = engine.ready();
+            self.ask_engine(engine);
         }
     }
 
@@ -1769,6 +1911,10 @@ impl Machine {
         engine: &mut dyn Engine,
         out: &mut Outcome,
     ) -> State {
+        if input != Input::Act(Action::Commit) {
+            // The user goes on with the composition that is on screen.
+            typing.commit_waiting = false;
+        }
         let action = match input {
             Input::Type(c, kana) => return self.type_char(typing, c, kana, engine, out),
             Input::Act(action) => action,
@@ -1832,6 +1978,13 @@ impl Machine {
                 State::Composing(typing)
             }
             Action::Commit => {
+                if self.waits_for_kana(&mut typing, engine) {
+                    // Keys the host has not made kana of are not committed
+                    // as typed while it is on its way: the commit is made
+                    // when it is back (see `poll`).
+                    typing.commit_waiting = true;
+                    return State::Composing(typing);
+                }
                 let before = State::Composing(typing.clone());
                 self.commit_typing(typing, engine, out);
                 self.remember(before, out);
@@ -1898,6 +2051,18 @@ impl Machine {
             text,
             state: before,
         });
+    }
+
+    /// Whether a commit of `typing` should wait: it has keys the host has
+    /// not made kana of, the host cannot take them now, and one is on its
+    /// way.
+    fn waits_for_kana(&mut self, typing: &mut Typing, engine: &mut dyn Engine) -> bool {
+        if typing.pending.is_empty() || self.synchronise(typing, engine).is_ok() {
+            return false;
+        }
+        self.engine_ok = false;
+        self.engine_coming = engine.coming();
+        self.engine_coming
     }
 
     /// Commits what was typed as it is displayed, as Enter does.
@@ -1992,9 +2157,12 @@ impl Machine {
             Err(EngineError::Refused | EngineError::Unsupported) => {}
             Err(EngineError::Unavailable) => {
                 self.engine_ok = false;
-                if typing.is_empty() {
+                self.engine_coming = engine.coming();
+                if typing.is_empty() && !self.engine_coming {
                     // Nothing is composed and nothing can be: the key does
-                    // what it would in direct input.
+                    // what it would in direct input. (With a host on its
+                    // way it starts a composition, which the host is given
+                    // when it is there.)
                     out.add_commit(keys);
                     return State::Idle;
                 }

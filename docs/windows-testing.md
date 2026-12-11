@@ -492,35 +492,35 @@ milestone; nobody has seen any of it on a real machine.
 **Settings, word registration, the dictionary tool** (new; only automation
 has opened these windows)
 
-38. **The welcome.** The first time you type in a program after installing,
+40. **The welcome.** The first time you type in a program after installing,
     a window 「tsubame へようこそ」 should appear without taking the
     keyboard from you (it flashes in the taskbar), and only if your user
     dictionary is empty. It should never appear again, whatever you choose.
-39. **The menu.** Right-click the あ / A next to the clock: 単語の登録,
+41. **The menu.** Right-click the あ / A next to the clock: 単語の登録,
     辞書ツール, 設定. Does the menu appear at all, next to the icon? In an
     elevated program (an administrator PowerShell) the three should be
     greyed with a line saying why.
-40. **Ctrl+F7.** Select a word in Notepad or a browser, Japanese input on,
+42. **Ctrl+F7.** Select a word in Notepad or a browser, Japanese input on,
     Ctrl+F7: word registration should open with the word filled in (and the
     reading, if what you selected was kana). Does the window come to the
     front, or only flash in the taskbar? In direct input Ctrl+F7 should do
     what the program does with it.
-41. **Registering a word.** Fill in a reading, register, close, and type the
+43. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-42. **The settings window.** Its three tabs (with the mouse, with Ctrl+Tab
+44. **The settings window.** Its three tabs (with the mouse, with Ctrl+Tab
     and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
     and convert while it is on: nothing should be learned; restart the host
     and it is off again); the key preset (choose ATOK, then try ATOK's keys
     in a program you switch to); the language model's line, and the command
     shown when there is no model. Change something with `tools\tsubame.exe` while
     the window is open: the window should follow within two seconds.
-43. **The dictionary tool.** Search, sort by clicking a column, change a word
+45. **The dictionary tool.** Search, sort by clicking a column, change a word
     (double-click or Enter), delete several, export, import the exported file
     again ("already registered").
-44. **Importing your Microsoft IME or Google Japanese Input dictionary**
+46. **Importing your Microsoft IME or Google Japanese Input dictionary**
     with the import window (see [Your own words](#your-own-words) for how to
     export it). What does the window say about the file before you start?
-45. **How they look and work**: at 150% and 200% scaling, on a second monitor
+47. **How they look and work**: at 150% and 200% scaling, on a second monitor
     with a different scaling (drag a window across), in dark mode (Settings →
     Personalization → Colors → Choose your mode: Dark) and with a contrast
     theme. Is any text cut off or overlapping? With the keyboard only: Tab

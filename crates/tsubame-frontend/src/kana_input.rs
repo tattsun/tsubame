@@ -27,7 +27,37 @@
 //! ー.
 //!
 //! The sound marks (`゛` `゜`) are typed as they are; the engine joins
-//! them to the kana before them (`か` `゛` → `が`).
+//! them to the kana before them (`か` `゛` → `が`). While keys wait for an
+//! engine that is not there, the state machine joins them the same way
+//! for what it shows ([`with_sound_mark`]).
+
+/// Kana that take the voiced sound mark (`゛`), and what they become with
+/// it, in the same order; then the same for the semi-voiced mark (`゜`).
+/// The engine's composer has the same lists (`tsubame-core`'s `romaji.rs`;
+/// a test compares the two).
+const UNVOICED: &str = "かきくけこさしすせそたちつてとはひふへほうゝ\
+                        カキクケコサシスセソタチツテトハヒフヘホウヽ";
+const VOICED: &str = "がぎぐげござじずぜぞだぢづでどばびぶべぼゔゞ\
+                      ガギグゲゴザジズゼゾダヂヅデドバビブベボヴヾ";
+const UNSEMI_VOICED: &str = "はひふへほハヒフヘホ";
+const SEMI_VOICED: &str = "ぱぴぷぺぽパピプペポ";
+
+/// Whether `c` is a sound mark (`゛` or `゜`, or their half-width forms).
+pub fn is_sound_mark(c: char) -> bool {
+    matches!(c, '゛' | '゜' | 'ﾞ' | 'ﾟ')
+}
+
+/// `kana` with the sound mark `mark` joined to it, as the engine joins
+/// them (`か` `゛` → `が`), if it takes it.
+pub fn with_sound_mark(kana: char, mark: char) -> Option<char> {
+    let (from, to) = match mark {
+        '゛' | 'ﾞ' => (UNVOICED, VOICED),
+        '゜' | 'ﾟ' => (UNSEMI_VOICED, SEMI_VOICED),
+        _ => return None,
+    };
+    let index = from.chars().position(|c| c == kana)?;
+    to.chars().nth(index)
+}
 
 /// The kana a key types in kana input. `layout` is what the keyboard
 /// layout produced for it with the kana lock on (and Ctrl and Alt up),
@@ -229,6 +259,35 @@ pub fn at_position(scan: u32, shift: bool) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The state machine shows marks joined the way the engine's composer
+    /// joins them: for every kana and mark, what one makes the other does.
+    #[test]
+    fn sound_marks_join_as_the_engine_joins_them() {
+        let kana = (0x3041..=0x30ff).filter_map(char::from_u32);
+        for base in kana {
+            for mark in ['゛', '゜', 'ﾞ', 'ﾟ'] {
+                let mut composer = tsubame_core::Composer::new();
+                composer.push(base);
+                composer.push(mark);
+                let engine = composer.kana().to_string();
+                let here = match with_sound_mark(base, mark) {
+                    Some(joined) => joined.to_string(),
+                    None => engine.clone(),
+                };
+                assert_eq!(here, engine, "{base} {mark}");
+                assert_eq!(
+                    with_sound_mark(base, mark).is_some(),
+                    count_chars(&engine) == 1 && is_sound_mark(mark),
+                    "{base} {mark}"
+                );
+            }
+        }
+    }
+
+    fn count_chars(text: &str) -> usize {
+        text.chars().count()
+    }
 
     /// The half-width katakana block, in order.
     const HALF: &str = "｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝﾞﾟ";
