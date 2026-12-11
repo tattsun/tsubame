@@ -16,6 +16,9 @@
 //! * [`dictionary`]: the dictionary tool's list and its operations.
 //! * [`import`]: bringing over a dictionary exported by another input
 //!   method (Microsoft IME, Google Japanese Input).
+//! * [`table`]: the user's romaji table and key table: reading one from a
+//!   file and saying what it holds before it is used, writing one, and
+//!   going back to the built-in one.
 //! * [`text`]: every text shown, in one place.
 //!
 //! The user dictionary is the user's typing: no type here prints its
@@ -26,5 +29,6 @@ pub mod dictionary;
 pub mod host;
 pub mod import;
 pub mod settings;
+pub mod table;
 pub mod text;
 pub mod word;

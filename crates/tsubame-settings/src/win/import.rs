@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS};
+use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::{PBM_SETPOS, PBM_SETRANGE32};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL, ES_MULTILINE,
@@ -24,7 +24,7 @@ use tsubame_settings::import::Import;
 use tsubame_settings::text::{self, T};
 
 use super::dialog::{self, BUTTON, EDIT, Handler, PROGRESS, STATIC, Template};
-use super::{Ui, enable, focus, item, open_file, set_text};
+use super::{Ui, enable, focus, item, open_file, set_path, set_text};
 
 const MARGIN: i16 = 7;
 const WIDTH: i16 = 300;
@@ -47,6 +47,8 @@ struct Window {
     import: Option<Import>,
     running: bool,
     first: Option<std::path::PathBuf>,
+    /// The file chosen last, shown in full or shortened to its label.
+    file: Option<std::path::PathBuf>,
 }
 
 /// Shows the import window; `file` is opened at once if given.
@@ -55,6 +57,7 @@ pub fn show(ui: &Ui, owner: HWND, file: Option<&Path>) {
         import: None,
         running: false,
         first: file.map(Path::to_path_buf),
+        file: None,
     };
     let template = window.template(ui, owner.is_null());
     dialog::run(ui, &template, owner, &mut window);
@@ -137,7 +140,9 @@ impl Window {
             STATIC,
             "",
             ID_FILE,
-            paragraph | SS_PATHELLIPSIS,
+            // One line, shortened by `set_path`: Windows' own path
+            // ellipsis left a path a little too long whole, its end cut off.
+            WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX,
             MARGIN + choose_width + 6,
             y + 3,
             WIDTH - choose_width - 6,
@@ -244,7 +249,8 @@ impl Window {
     }
 
     fn open(&mut self, ui: &Ui, dialog: HWND, path: &Path) {
-        set_text(dialog, ID_FILE, &path.display().to_string());
+        set_path(dialog, ID_FILE, path);
+        self.file = Some(path.to_path_buf());
         set_text(dialog, ID_STATUS, "");
         set_progress(dialog, 0, 1);
         match Import::open(path) {
@@ -332,6 +338,13 @@ impl Handler for Window {
         }
         focus(dialog, ID_CHOOSE);
         false
+    }
+
+    fn resized(&mut self, _ui: &Ui, dialog: HWND) {
+        // Rescaled for another display: the label and its font changed.
+        if let Some(path) = &self.file {
+            set_path(dialog, ID_FILE, path);
+        }
     }
 
     fn command(&mut self, ui: &Ui, dialog: HWND, id: u16, _code: u16) -> bool {

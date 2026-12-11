@@ -36,6 +36,11 @@ path = "src/bin/check.rs"
 
 [dependencies]
 tsubame-core = { path = "../tsubame-core" }
+# The key table's reader, which the text service uses: a key table the
+# user chooses is described before it is used exactly as the text service
+# will read it (`tsubame keys import --dry-run` does the same). A crate of
+# this workspace with no dependency but tsubame-ipc, and no unsafe code.
+tsubame-frontend = { path = "../tsubame-frontend" }
 tsubame-ipc = { path = "../tsubame-ipc" }
 
 [target.'cfg(windows)'.dependencies]

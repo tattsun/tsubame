@@ -6,9 +6,10 @@
 //!
 //! For CI on the Windows runner, after installation
 //! (`docs/windows-testing.md`). It is not in the package: it changes the
-//! user dictionary (adds made-up words and removes them again), the mark
-//! that the welcome was shown, and with `--scale` the display scale, which
-//! it puts back at the end.
+//! user dictionary (adds made-up words and removes them again), the user's
+//! settings and romaji and key tables (and puts them back), the mark that
+//! the welcome was shown, and with `--scale` the display scale, which it
+//! puts back at the end.
 //!
 //! ```text
 //! tsubame-settings-check --program <tsubame-settings.exe> --out <dir>
@@ -51,12 +52,14 @@ mod check {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use tsubame_frontend::keymap::Preset;
     use tsubame_ipc::client::Client;
-    use tsubame_ipc::settings::{KEYS_PRESET, LIVE, PRIVATE};
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, LIVE, PRIVATE, ROMAJI_TABLE};
     use tsubame_ipc::transport::Endpoint;
     use tsubame_settings::host::{UserDataHost, connect};
-    use tsubame_settings::settings::{Choice, PAGES};
-    use tsubame_settings::text::{Lang, T};
+    use tsubame_settings::settings::{Choice, Count, Item, PAGES, Toggle, items};
+    use tsubame_settings::table::{self, InUse, Preview, Table};
+    use tsubame_settings::text::{self, Lang, T};
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
         DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
@@ -99,8 +102,8 @@ mod check {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-        VK_CONTROL, VK_TAB,
+        INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY, VK_CONTROL, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
@@ -117,6 +120,14 @@ mod check {
 
     // Control identifiers of the windows (crates/tsubame-settings/src/win).
     const SETTINGS_NEURAL_STATE: i32 = 91;
+    /// The settings window numbers the controls of its items from here, in
+    /// the order of the pages (`tsubame_settings::settings::items`).
+    const SETTINGS_FIRST_ITEM: i32 = 100;
+    const TABLE_IN_USE: i32 = 101;
+    const TABLE_FILE: i32 = 103;
+    const TABLE_REPORT: i32 = 104;
+    const TABLE_ALONE: i32 = 105;
+    const TABLE_APPLY: i32 = 107;
     const WORD_WORD: i32 = 101;
     const WORD_READING: i32 = 102;
     const WORD_STATUS: i32 = 105;
@@ -153,6 +164,19 @@ mod check {
     ];
 
     /// The display scales Windows offers, in its order.
+    /// A made-up romaji table, as a user's editor would save it (UTF-8,
+    /// CRLF): three rules, one with a capital letter, and a line without a
+    /// tab that is left out.
+    const ROMAJI_FILE: &str = "zq\tねこ\r\nka\tカ\r\nKy\tキ\r\nタブのない行\r\n";
+    /// A made-up romaji table that could hang a key: refused.
+    const ROMAJI_HANGING: &str = "ka\tか\nn\tん\tnn\n";
+    /// A made-up key table in Google Japanese Input's format: two bindings
+    /// and a line with a command nobody has.
+    const KEYMAP_FILE: &str = "status\tkey\tcommand\n\
+        Composition\tCtrl k\tCommit\n\
+        Conversion\tCtrl k\tCommit\n\
+        Composition\tCtrl j\tFlyAway\n";
+
     const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
     fn t(text: T) -> &'static str {
@@ -377,6 +401,45 @@ mod check {
 
     fn is_checked(control: HWND) -> bool {
         send(control, BM_GETCHECK, 0, 0) == Some(BST_CHECKED as usize)
+    }
+
+    /// Whether a path label shows `path` whole, or its start, "…" and the
+    /// file's name (`text::shorten_path`), as a label too narrow for it
+    /// should.
+    fn shows_path(shown: &str, path: &Path) -> bool {
+        let full = path.display().to_string();
+        if shown == full {
+            return true;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        match (shown.split_once('…'), name) {
+            (Some((start, rest)), Some(name)) => {
+                full.starts_with(start) && rest.ends_with(&name) && full.ends_with(rest)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_enabled(control: HWND) -> bool {
+        // SAFETY: a query on a window handle.
+        !control.is_null() && unsafe { IsWindowEnabled(control) } != 0
+    }
+
+    /// The settings window's control for `wanted`.
+    fn settings_item(window: HWND, wanted: Item) -> HWND {
+        match items().position(|item| item == wanted) {
+            Some(index) => item(window, SETTINGS_FIRST_ITEM + index as i32),
+            None => null_mut(),
+        }
+    }
+
+    /// Writes a made-up file for a window to read; its path.
+    fn made_up_file(name: &str, text: &str) -> std::io::Result<PathBuf> {
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, text)?;
+        Ok(path)
     }
 
     /// Whether the host has private mode on (`None`: it did not say).
@@ -893,6 +956,17 @@ mod check {
     }
 
     impl Check {
+        /// Checks that the table window's label shows `file` whole or
+        /// shortened in the middle, never cut at its end.
+        fn path_label(&mut self, name: &str, window: HWND, file: &Path) {
+            let shown = text_of(item(window, TABLE_FILE));
+            self.check(
+                &format!("{name}/path"),
+                shows_path(&shown, file),
+                format!("the file's label shows {shown:?}"),
+            );
+        }
+
         fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
             if ok {
                 println!("check: ok      {name}: {}", detail.as_ref());
@@ -1276,50 +1350,17 @@ mod check {
                 }
                 _ => self.check("settings/live", false, "no live conversion box, or no host"),
             }
-            let class = wide("ComboBox");
-            // SAFETY: a lookup among the window's children.
-            let combo = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
-            match &host {
-                Some(host) if !combo.is_null() => {
-                    let values = Choice::KeyPreset.values();
-                    let count = send(combo, CB_GETCOUNT, 0, 0);
-                    let before = host.setting(KEYS_PRESET).ok();
-                    let shown = send(combo, CB_GETCURSEL, 0, 0)
-                        .and_then(|index| values.get(index))
-                        .copied();
-                    let other = values
-                        .iter()
-                        .position(|value| Some(*value) != before.as_deref())
-                        .unwrap_or(0);
-                    select(window, combo, other);
-                    let chosen = host.setting(KEYS_PRESET).ok();
-                    if let Some(index) = before
-                        .as_deref()
-                        .and_then(|before| values.iter().position(|value| *value == before))
-                    {
-                        select(window, combo, index);
-                    }
-                    let restored = host.setting(KEYS_PRESET).ok();
-                    self.check(
-                        "settings/key-preset",
-                        count == Some(values.len())
-                            && shown.is_some()
-                            && shown == before.as_deref()
-                            && chosen.as_deref() == Some(values[other])
-                            && restored == before,
-                        format!(
-                            "the list has {count:?} presets and shows the host's ({shown:?} / \
-                             {before:?}); choosing {:?} set the host's to {chosen:?}, and \
-                             choosing the first again to {restored:?}",
-                            values[other]
-                        ),
-                    );
-                }
-                _ => self.check(
-                    "settings/key-preset",
-                    false,
-                    "no key preset list, or no host",
-                ),
+            if let Some(host) = &host {
+                self.choice(window, &**host, Choice::KeyPreset, "settings/key-preset");
+                self.choice(
+                    window,
+                    &**host,
+                    Choice::InputMethod,
+                    "settings/input-method",
+                );
+                self.suggestions(window, &**host);
+            } else {
+                self.check("settings/choices", false, "no host");
             }
             self.pages(&opened, "settings", true);
             self.close(opened, "settings");
@@ -1333,6 +1374,243 @@ mod check {
                 self.pages(&opened, "settings-dark", false);
                 self.close(opened, "settings-dark");
             }
+        }
+
+        /// A list of the settings window: it shows the host's value; choosing
+        /// another sets the host's, and choosing the first again puts it
+        /// back.
+        fn choice(&mut self, window: HWND, host: &dyn UserDataHost, choice: Choice, name: &str) {
+            let combo = settings_item(window, Item::Choice(choice));
+            if combo.is_null() {
+                self.check(name, false, "no list");
+                return;
+            }
+            let values = choice.values();
+            let count = send(combo, CB_GETCOUNT, 0, 0);
+            let before = host.setting(choice.name()).ok();
+            let shown = send(combo, CB_GETCURSEL, 0, 0)
+                .and_then(|index| values.get(index))
+                .copied();
+            let other = values
+                .iter()
+                .position(|value| Some(*value) != before.as_deref())
+                .unwrap_or(0);
+            select(window, combo, other);
+            let chosen = host.setting(choice.name()).ok();
+            if let Some(index) = before
+                .as_deref()
+                .and_then(|before| values.iter().position(|value| *value == before))
+            {
+                select(window, combo, index);
+            }
+            let restored = host.setting(choice.name()).ok();
+            self.check(
+                name,
+                count == Some(values.len())
+                    && shown.is_some()
+                    && shown == before.as_deref()
+                    && chosen.as_deref() == Some(values[other])
+                    && restored == before,
+                format!(
+                    "the list has {count:?} values and shows the host's ({shown:?} / {before:?}); \
+                     choosing {:?} set the host's to {chosen:?}, and choosing the first again \
+                     to {restored:?}",
+                    values[other]
+                ),
+            );
+        }
+
+        /// The suggestion page: its switch switches the host's, and the
+        /// choices of what is suggested are offered only while it is on;
+        /// the size of the input history is the host's.
+        fn suggestions(&mut self, window: HWND, host: &dyn UserDataHost) {
+            self.choice(window, host, Choice::SuggestCount, "settings/suggest-count");
+            let switch = settings_item(window, Item::Toggle(Toggle::Suggest));
+            let count = settings_item(window, Item::Choice(Choice::SuggestCount));
+            let sources = settings_item(window, Item::Toggle(Toggle::SuggestHistory));
+            let on = || host.setting(tsubame_ipc::settings::SUGGEST_SHOW).ok();
+            let offered = || (is_enabled(count), is_enabled(sources));
+            let before = on();
+            let was_on = before.as_deref() == Some("on");
+            let shown = is_checked(switch);
+            toggle(window, switch);
+            let switched = on();
+            let first = offered();
+            toggle(window, switch);
+            let back = on();
+            let second = offered();
+            // What is offered while the switch is on, and while it is off.
+            let (when_on, when_off) = if was_on {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            self.check(
+                "settings/suggest",
+                !switch.is_null()
+                    && shown == was_on
+                    && switched.as_deref() == Some(if was_on { "off" } else { "on" })
+                    && back == before
+                    && when_on == (true, true)
+                    && when_off == (false, false),
+                format!(
+                    "the box shows the host's ({shown} / {before:?}) and switches it: \
+                     {switched:?} after one click, {back:?} after two; the number and the \
+                     sources are offered (number, sources) while it is on: {when_on:?}, off: \
+                     {when_off:?}"
+                ),
+            );
+            let history = host.history().ok();
+            let label = text_of(settings_item(window, Item::Count(Count::History)));
+            self.check(
+                "settings/history",
+                history.is_some() && label == text::count(LANG, Count::History, history),
+                format!("the line says {label:?}; the host counts {history:?} entries"),
+            );
+        }
+
+        /// The window of the romaji table and of the user's key table, each
+        /// with a made-up file read at once: what it says of the file is
+        /// what the model says, and using the file gives the host its text.
+        /// What the host had before is put back.
+        fn tables(&mut self) {
+            let Some(host) = self.host() else {
+                self.check("tables", false, "no host");
+                return;
+            };
+
+            let before = host.setting(ROMAJI_TABLE).unwrap_or_default();
+            match made_up_file("tsubame-check-romantable.txt", ROMAJI_FILE) {
+                Ok(file) => {
+                    let path = file.to_string_lossy().into_owned();
+                    if let Some(opened) =
+                        self.open("romaji", &["romaji", &path], None, t(T::RomajiTitle))
+                    {
+                        let window = opened.window;
+                        let text = table::read(&file, Table::Romaji).unwrap_or_default();
+                        let expected =
+                            text::table_report(LANG, Preview::romaji(text.clone()).report())
+                                .join("\r\n");
+                        let report = text_of(item(window, TABLE_REPORT));
+                        self.check(
+                            "romaji/report",
+                            !text.is_empty() && report == expected,
+                            format!(
+                                "the window describes the file as the model does: {}",
+                                report.replace(['\r', '\n'], " ")
+                            ),
+                        );
+                        self.shoot(&opened, "romaji");
+                        self.names(&opened, "romaji");
+                        self.path_label("romaji", window, &file);
+                        click(window, TABLE_APPLY);
+                        let used = host.setting(ROMAJI_TABLE).ok();
+                        let in_use = text_of(item(window, TABLE_IN_USE));
+                        let expected_in_use =
+                            text::table_in_use(LANG, &InUse::OwnRomaji { rules: 3 });
+                        self.check(
+                            "romaji/use",
+                            used.as_deref() == Some(text.as_str())
+                                && in_use == expected_in_use
+                                && !is_enabled(item(window, TABLE_APPLY)),
+                            format!(
+                                "the host has the file's table: {}; the window says {in_use:?}",
+                                used.as_deref() == Some(text.as_str())
+                            ),
+                        );
+                        self.shoot(&opened, "romaji-used");
+                        self.close(opened, "romaji");
+                    }
+                    let _ = std::fs::remove_file(&file);
+                }
+                Err(error) => self.check("romaji/file", false, error.to_string()),
+            }
+            match made_up_file("tsubame-check-hanging.txt", ROMAJI_HANGING) {
+                Ok(file) => {
+                    let path = file.to_string_lossy().into_owned();
+                    if let Some(opened) =
+                        self.open("romaji", &["romaji", &path], None, t(T::RomajiTitle))
+                    {
+                        let report = text_of(item(opened.window, TABLE_REPORT));
+                        let expected = text::table_report(
+                            LANG,
+                            Preview::romaji(ROMAJI_HANGING.to_string()).report(),
+                        )
+                        .join("\r\n");
+                        self.check(
+                            "romaji/refused",
+                            report == expected && !is_enabled(item(opened.window, TABLE_APPLY)),
+                            format!(
+                                "a table that could hang a key is not offered for use: {}",
+                                report.replace(['\r', '\n'], " ")
+                            ),
+                        );
+                        self.path_label("romaji-refused", opened.window, &file);
+                        self.shoot(&opened, "romaji-refused");
+                        self.close(opened, "romaji");
+                    }
+                    let _ = std::fs::remove_file(&file);
+                }
+                Err(error) => self.check("romaji/file", false, error.to_string()),
+            }
+            let _ = host.set_setting(ROMAJI_TABLE, &before);
+
+            let preset = host.setting(KEYS_PRESET).unwrap_or_default();
+            let before = host.setting(KEYS_TABLE).unwrap_or_default();
+            match made_up_file("tsubame-check-keymap.txt", KEYMAP_FILE) {
+                Ok(file) => {
+                    let path = file.to_string_lossy().into_owned();
+                    if let Some(opened) =
+                        self.open("keys", &["keys", &path], None, t(T::KeyTableTitle))
+                    {
+                        let window = opened.window;
+                        let over = Preset::parse(&preset).unwrap_or_default();
+                        let describe = |alone| {
+                            text::table_report(
+                                LANG,
+                                Preview::keys(KEYMAP_FILE.to_string(), over, alone).report(),
+                            )
+                            .join("\r\n")
+                        };
+                        let report = text_of(item(window, TABLE_REPORT));
+                        self.check(
+                            "keys/report",
+                            report == describe(false),
+                            format!(
+                                "the window describes the file over the preset {preset:?} as the \
+                                 model does: {}",
+                                report.replace(['\r', '\n'], " ")
+                            ),
+                        );
+                        self.shoot(&opened, "keys");
+                        self.names(&opened, "keys");
+                        self.path_label("keys", window, &file);
+                        toggle(window, item(window, TABLE_ALONE));
+                        let alone = text_of(item(window, TABLE_REPORT));
+                        click(window, TABLE_APPLY);
+                        let used = host.setting(KEYS_TABLE).ok();
+                        let preset_now = host.setting(KEYS_PRESET).ok();
+                        self.check(
+                            "keys/use",
+                            alone == describe(true)
+                                && used.as_deref() == Some(KEYMAP_FILE)
+                                && preset_now.as_deref() == Some("none"),
+                            format!(
+                                "used alone, the file is described again ({}) and given to the \
+                                 host: {}; the preset is now {preset_now:?}",
+                                alone == describe(true),
+                                used.as_deref() == Some(KEYMAP_FILE)
+                            ),
+                        );
+                        self.shoot(&opened, "keys-used");
+                        self.close(opened, "keys");
+                    }
+                    let _ = std::fs::remove_file(&file);
+                }
+                Err(error) => self.check("keys/file", false, error.to_string()),
+            }
+            let _ = host.set_setting(KEYS_TABLE, &before);
+            let _ = host.set_setting(KEYS_PRESET, &preset);
         }
 
         /// Chooses each page of the settings window in turn, as a click on
@@ -1681,6 +1959,30 @@ mod check {
                 self.shoot(&opened, "import");
                 self.close(opened, "import");
             }
+            for (name, file, text, title) in [
+                (
+                    "romaji",
+                    "tsubame-check-romantable.txt",
+                    ROMAJI_FILE,
+                    T::RomajiTitle,
+                ),
+                (
+                    "keys",
+                    "tsubame-check-keymap.txt",
+                    KEYMAP_FILE,
+                    T::KeyTableTitle,
+                ),
+            ] {
+                let Ok(file) = made_up_file(file, text) else {
+                    continue;
+                };
+                let path = file.to_string_lossy().into_owned();
+                if let Some(opened) = self.open(name, &[name, &path], None, t(title)) {
+                    self.shoot(&opened, name);
+                    self.close(opened, name);
+                }
+                let _ = std::fs::remove_file(&file);
+            }
             self.suffix.clear();
             drop(restore);
         }
@@ -1798,6 +2100,7 @@ mod check {
         check.dictionary(None);
         check.dictionary(Some("dark"));
         check.import();
+        check.tables();
         if let Some(percent) = scale {
             check.at_scale(percent);
         }

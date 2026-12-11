@@ -95,9 +95,11 @@ in the tables):
    touched.
 
 1. Settings, word registration and the dictionary tool are plain Windows
-   dialogs that only automation has opened, and there is little to set:
-   learning, private mode, the key preset, the user dictionary (the user's
-   own key table is changed with the command-line tool).
+   dialogs that only automation has opened. Nearly every setting tsubame
+   has is in the window (romaji or kana input, the key preset, live
+   conversion, suggestions, learning, private mode, the user dictionary),
+   but there is less to set than in the others, and the romaji table and
+   the user's own key table are files read in, not edited there.
 
 1. tsubame is absent from the Start menu's search box and from Store
    applications.
@@ -140,7 +142,8 @@ On macOS there is nothing to switch to yet.
 | Correction of mistyped readings | ❌ sec.: a 2025 comparison found none | ◐ "もしかして" correction, with data that only the product has; a typing-correction switch exists in the source without a setting | ✅ "Correct spelling" | ❌ | P3 | m-mynavi-series; Z `rewriter/correction_rewriter.cc`, `docs/about_branding.md`; A-settings |
 
 <a id="row-kana-input"></a>**Kana input (JIS kana layout)**: Win: the
-`input.method` setting, or Alt+ImeOn (kept as the setting). The keyboard
+`input.method` setting (the settings window's 全般 tab, or `tsubame
+settings set`), or Alt+ImeOn (kept as the setting). The keyboard
 layout's kana, so the ろ and ¥ keys type ろ and ー; ゛ ゜ join the kana before
 them (か゛ → が); Shift for the small kana and 「」、。・; F9/F10 write the keys
 pressed. On a 101/102-key keyboard, Windows' arrangement for it (ろ left of
@@ -194,18 +197,23 @@ and listed in each table
 
 <a id="row-custom-keys"></a>**Customising individual keys**: Win: the user's
 own key table, in the format Google Japanese Input exports, laid over the
-preset; imported, checked and exported with the command-line tool (`tsubame
-keys`), taken by an application within a second while it is typed in, or
-when it next gets the focus. No editor window
+preset or used alone; read from a file (with the lines it leaves out and
+why, before it is used), written to one and reset in the settings window
+(キー操作 → 自分のキー設定) or with the command-line tool (`tsubame keys`),
+taken by an application within a second while it is typed in, or when it
+next gets the focus. No editor for single bindings, as Google's keymap
+editor has; the window has been opened by automation only
 
 <a id="row-romaji-table"></a>**Customising the romaji table**: host, every
 frontend: the `romaji.table` setting, a whole table in Google Japanese
-Input's export format, imported, checked and exported with `tsubame romaji`
-(refused with the line and reason if a rule could hang a key; at most 48 KB
-and 10,000 rules); symbol keys in it work as pressed (`;`, `t'i`); taken at
-the next word. No editor window (the settings window does not show it yet);
-a rule with a capital letter is never used (a capital starts a Latin word).
-Tried by automation only
+Input's export format, read from a file, described before it is used (rules,
+lines left out, and refused with the line and reason if a rule could hang a
+key; at most 48 KB and 10,000 rules), written to a file and reset, in the
+settings window (全般 → ローマ字テーブル) or with `tsubame romaji`; symbol
+keys in it work as pressed (`;`, `t'i`); taken at the next word. No editor
+for single rules, as Google's romaji table editor has; a rule with a capital
+letter is never used (a capital starts a Latin word). Tried by automation
+only
 
 <a id="row-mode-indicator"></a>**A mode indicator: an icon in the taskbar or
 menu bar that shows あ or A, with a menu**: Win: the mode's glyph (あ カ ｶ Ａ, A
@@ -316,7 +324,7 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 | ... from the system dictionary | ✅ | ✅ from the third character | ❓ | ✅ engine and Win, from the second kana | — | M-ime-support; Z `protocol/config.proto`, `prediction/dictionary_decoder.cc`; R-suggestions |
 | Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ✅ [note](#row-picking-a-suggestion) | — | M-ime-support; Z `data/keymap/ms-ime.tsv`, `atok.tsv`, `kotoeri.tsv`; R-suggestions |
 | Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ◐ Win: Ctrl+Delete on an entry from the history, never tried by a person; no × button | P3 | M-ime-support; Z `data/keymap/ms-ime.tsv`; G-help (166771); R-suggestions |
-| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ◐ all of them, settings of the user's like the key table (`suggest.*`, `tsubame settings`); no screen | P3 | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
+| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ✅ all of them, on the settings window's サジェスト tab and with `tsubame settings` (`suggest.*`); the window opened by automation only | — | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
 | Suggesting the next word after a commit | ❓ | ❌ on desktop | ❓ | ❌ | P3 | Z `protocol/commands.proto` |
 | English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A-feature-availability |
 | Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M-ime-support, M-policy-eaime, m-mynavi-series; Z `protocol/config.proto`; R-readme |
@@ -485,12 +493,12 @@ dictionary has to come along in one step.
 |---|---|---|---|---|---|---|
 | Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
-| Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M-policy-eaime; G-help (166765); A-settings; R-user-data |
+| Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine, command line and the settings window: what was learned (辞書と学習) and the input history (サジェスト), each with its button | — | M-policy-eaime; G-help (166765); A-settings; R-user-data |
 | Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ [note](#row-removing-learned-item) | P3 | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions |
 | A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ [note](#row-private-mode) | P2 | M-ime-support; Z `protocol/config.proto`; G-product-page; A-private-mode; R-windows-frontend, R-user-data, R-ipc-protocol, R-suggestions |
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
-| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (`tsubame suggest off`) | P3 | Z `protocol/config.proto`; R-suggestions |
+| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (the settings window, or `tsubame suggest off`) | P3 | Z `protocol/config.proto`; R-suggestions |
 | What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme |
 
 <a id="row-removing-learned-item"></a>**Removing one learned item**:
@@ -605,13 +613,16 @@ CI
 
 <a id="row-settings-screen"></a>**A settings screen**: a window of its own
 (plain Win32; per-monitor DPI, dark mode as far as Win32 allows, accessible
-names), from the indicator's menu and the Start menu: learning, private
-mode, the key preset, live conversion (on and off, the preset, what Enter
-does), the user dictionary, the language model's state and how to get the
-model. The user's own key table and the input method (romaji or kana) are on
-the command line (`tsubame keys import`, `tsubame settings set input.method
-kana`) and Alt+ImeOn switches the input method; so is the romaji table
-(`tsubame romaji import`)
+names), from the indicator's menu and the Start menu, with six tabs: romaji
+or kana input and the romaji table, private mode; the key preset and the
+user's own key table; live conversion (on and off, the preset, what Enter
+does); suggestions (on and off, how many, from which character, the
+sources, clearing the input history); learning and the user dictionary; the
+language model's state and how to get the model. The tables are read from
+and written to files, with a description of a file before it is used; there
+is no editor for single rules or keys. A live conversion policy in full
+(`live.policy`) stays on the command line. Fewer settings than Google's six
+tabs (no punctuation style, no per-mode switches)
 
 <a id="row-japanese-interface"></a>**Help and settings in Japanese**: the
 settings program and the indicator's menu are in Japanese (all their text in
@@ -781,7 +792,6 @@ candidate window and has not been tried on a real machine.)
    * an × button on an entry;
    * dates and times as suggestions, from the rewriting stage of
      [candidate rewriting](#next-candidate-rewriting);
-   * the settings on [the settings screen](#next-settings-windows);
    * continuations from the neural model.
 
    *Depends on:* [a person using the build](#next-person-tries-windows) for the first;
@@ -809,13 +819,17 @@ candidate window and has not been tried on a real machine.)
    candidates; the rows of §4 that are still ❌.
 
 1. <a id="next-settings-windows"></a>**Settings screen and dictionary windows.** Built, in plain Win32, and
-   so far opened only by automation: the settings (learning, private mode,
-   the user dictionary, the language model's state), word registration
-   (the indicator's menu, Ctrl+F7), the dictionary tool, the import window,
+   so far opened only by automation: the settings (every setting tsubame
+   has but a live conversion policy in full: romaji or kana input, the
+   romaji table and the user's key table read from files, the key preset,
+   live conversion, suggestions, learning, private mode, the user
+   dictionary, the language model's state), word registration (the
+   indicator's menu, Ctrl+F7), the dictionary tool, the import window,
    offered once after installation. What is left: a person using them; the
    modes and private mode in the indicator's menu and a key for private
-   mode; the settings that other work adds (input modes, kana input, key
-   presets, the romaji table) as pages of the same window. *Depends on:*
+   mode; editors for single rules of the tables
+   ([kana input and the romaji table](#next-kana-romaji)); the settings
+   other work adds, as pages of the same window. *Depends on:*
    which UI toolkit a project with four dependencies will accept
    (*decision*; plain Win32 for now, with what a change would cost in
    [windows-frontend.md](windows-frontend.md#what-another-toolkit-would-cost)).
@@ -856,9 +870,11 @@ candidate window and has not been tried on a real machine.)
 
 1. <a id="next-kana-romaji"></a>**Kana input and the romaji table.** The five input modes, the
     key-binding presets (Microsoft IME, ATOK, Kotoeri), kana-layout input
-    and the user's own key table and romaji table (through the command-line
-    tool) are in the Windows build; left are editors for the tables in the
-    settings window. *Depends on:* [the settings screen](#next-settings-windows) for the
+    and the user's own key table and romaji table (read from files, with a
+    description before they are used, in the settings window or with the
+    command-line tool) are in the Windows build; left are editors for single
+    rules and keys in the settings window, as Google Japanese Input has.
+    *Depends on:* [the settings screen](#next-settings-windows) for the
     editors.
 
 1. <a id="next-arm64"></a>**ARM64 Windows:** the forwarder DLL, an install branch, CI on an ARM

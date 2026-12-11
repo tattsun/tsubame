@@ -7,18 +7,22 @@
 //! (there is no OK button), as in Windows' own settings.
 //!
 //! Everything is the engine host's: learning on and off and clearing it
-//! (protocol version 2), the state of the neural lane (3), and the user's
+//! (protocol version 2), the state of the neural lane (3), the user's
 //! settings of `tsubame_ipc::settings` (`GET_SETTING` and `SET_SETTING`,
-//! 5), which the command line changes too (`tsubame settings`): private
-//! mode, the key preset and live conversion's switch, preset and Enter. A
-//! new setting of that list that is a choice is a [`Choice`] here and its
-//! texts; the user's own key table, a table of up to 32 KB, stays with
-//! `tsubame keys`, and a live conversion policy in full (`live.policy`)
-//! with `tsubame live policy`.
+//! 5), which the command line changes too (`tsubame settings`), and the
+//! size of the input history and clearing it (6). A new setting of that
+//! list that is a switch or a choice is a [`Toggle`] or a [`Choice`] here
+//! and its texts. The user's own tables (the romaji table, the key table)
+//! have a window of their own, opened from here ([`crate::table`]). A live
+//! conversion policy in full (`live.policy`) stays with `tsubame live
+//! policy`: it is a line of numbers that would need an editor of its own.
+
+use std::collections::BTreeMap;
 
 use tsubame_ipc::proto::NeuralState;
 use tsubame_ipc::settings::{
-    self as user_settings, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
+    self as user_settings, INPUT_METHOD, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
+    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
 };
 
 use crate::host::{HostError, Neural, Status, UserDataHost};
@@ -35,6 +39,28 @@ pub enum Toggle {
     /// Live conversion (the setting `live`): the text converts while it is
     /// typed.
     LiveConversion,
+    /// Suggestions while typing (`suggest.show`).
+    Suggest,
+    /// Suggestions from the input history and the user dictionary
+    /// (`suggest.history`).
+    SuggestHistory,
+    /// Suggestions from the system dictionary (`suggest.dictionary`).
+    SuggestDictionary,
+}
+
+impl Toggle {
+    /// The user's setting it switches; `None` for learning, which has a
+    /// request of its own.
+    pub fn setting(self) -> Option<&'static str> {
+        match self {
+            Toggle::Learning => None,
+            Toggle::PrivateMode => Some(PRIVATE),
+            Toggle::LiveConversion => Some(LIVE),
+            Toggle::Suggest => Some(SUGGEST_SHOW),
+            Toggle::SuggestHistory => Some(SUGGEST_HISTORY),
+            Toggle::SuggestDictionary => Some(SUGGEST_DICTIONARY),
+        }
+    }
 }
 
 /// One of several values: one of the user's settings that is a choice.
@@ -47,6 +73,13 @@ pub enum Choice {
     /// What Enter does while part of a live conversion is kana
     /// (`live.enter`).
     LiveEnter,
+    /// Romaji input or kana input (`input.method`).
+    InputMethod,
+    /// How many suggestions at most (`suggest.count`).
+    SuggestCount,
+    /// How many kana are typed before suggestions appear
+    /// (`suggest.min-chars`).
+    SuggestMinChars,
 }
 
 impl Choice {
@@ -56,6 +89,9 @@ impl Choice {
             Choice::KeyPreset => KEYS_PRESET,
             Choice::LivePreset => LIVE_PRESET,
             Choice::LiveEnter => LIVE_ENTER,
+            Choice::InputMethod => INPUT_METHOD,
+            Choice::SuggestCount => SUGGEST_COUNT,
+            Choice::SuggestMinChars => SUGGEST_MIN_CHARS,
         }
     }
 
@@ -76,6 +112,12 @@ pub enum Action {
     OpenDictionary,
     /// Open the import window.
     ImportDictionary,
+    /// Open the window of the romaji table.
+    RomajiTable,
+    /// Open the window of the user's own key table.
+    KeyTable,
+    /// Forget the whole input history (`CLEAR_HISTORY`), after asking.
+    ClearHistory,
 }
 
 /// A number shown for information.
@@ -83,6 +125,8 @@ pub enum Action {
 pub enum Count {
     Entries,
     Lessons,
+    /// Entries in the input history.
+    History,
 }
 
 /// One line of a group.
@@ -119,14 +163,27 @@ pub const PAGES: &[Page] = &[
         title: T::PageGeneral,
         groups: &[
             Group {
-                title: T::GroupKeys,
-                items: &[Item::Choice(Choice::KeyPreset)],
+                title: T::GroupInputMethod,
+                items: &[
+                    Item::Choice(Choice::InputMethod),
+                    Item::Action(Action::RomajiTable),
+                ],
             },
             Group {
                 title: T::GroupPrivateMode,
                 items: &[Item::Toggle(Toggle::PrivateMode)],
             },
         ],
+    },
+    Page {
+        title: T::PageKeys,
+        groups: &[Group {
+            title: T::GroupKeys,
+            items: &[
+                Item::Choice(Choice::KeyPreset),
+                Item::Action(Action::KeyTable),
+            ],
+        }],
     },
     Page {
         title: T::PageInput,
@@ -136,6 +193,21 @@ pub const PAGES: &[Page] = &[
                 Item::Toggle(Toggle::LiveConversion),
                 Item::Choice(Choice::LivePreset),
                 Item::Choice(Choice::LiveEnter),
+            ],
+        }],
+    },
+    Page {
+        title: T::PageSuggest,
+        groups: &[Group {
+            title: T::GroupSuggest,
+            items: &[
+                Item::Toggle(Toggle::Suggest),
+                Item::Choice(Choice::SuggestCount),
+                Item::Choice(Choice::SuggestMinChars),
+                Item::Toggle(Toggle::SuggestHistory),
+                Item::Toggle(Toggle::SuggestDictionary),
+                Item::Count(Count::History),
+                Item::Action(Action::ClearHistory),
             ],
         }],
     },
@@ -168,6 +240,32 @@ pub const PAGES: &[Page] = &[
             items: &[Item::NeuralLane],
         }],
     },
+];
+
+/// Every item, in the order of the pages. The window numbers its
+/// controls in this order.
+pub fn items() -> impl Iterator<Item = Item> {
+    PAGES
+        .iter()
+        .flat_map(|page| page.groups)
+        .flat_map(|group| group.items.iter().copied())
+}
+
+/// The user's settings the window shows, read at every refresh. The
+/// tables are not among them: their window reads them.
+const SHOWN: &[&str] = &[
+    PRIVATE,
+    INPUT_METHOD,
+    KEYS_PRESET,
+    LIVE,
+    LIVE_PRESET,
+    LIVE_ENTER,
+    LIVE_POLICY,
+    SUGGEST_SHOW,
+    SUGGEST_COUNT,
+    SUGGEST_MIN_CHARS,
+    SUGGEST_HISTORY,
+    SUGGEST_DICTIONARY,
 ];
 
 /// How the neural lane is doing, in the terms the settings page uses.
@@ -204,14 +302,12 @@ impl LaneSummary {
 #[derive(Debug, Default)]
 pub struct Settings {
     status: Option<Status>,
-    private_mode: Option<bool>,
-    key_preset: Option<String>,
-    live: Option<bool>,
-    live_preset: Option<String>,
-    live_enter: Option<String>,
-    /// `live.policy`: a policy in full, used instead of the preset while
-    /// it is not empty.
-    live_policy: Option<String>,
+    /// The user's settings of [`SHOWN`] the host answered; one it did not
+    /// (a host older than the setting) is missing, and stays disabled.
+    values: BTreeMap<&'static str, String>,
+    /// Entries in the input history; `None` from a host before protocol
+    /// version 6 or one that keeps no user data.
+    history: Option<u32>,
     neural: Option<Neural>,
     error: Option<HostError>,
 }
@@ -227,15 +323,16 @@ impl Settings {
         // host that keeps no user data.
         self.neural = host.neural().ok();
         // The user's settings: a host that keeps no user data answers with
-        // the defaults, and changes none (they are disabled below).
-        self.private_mode = host.setting(PRIVATE).ok().map(|value| value == "on");
-        self.key_preset = host.setting(KEYS_PRESET).ok();
-        // A host older than live conversion does not know its settings:
-        // they stay unknown, and disabled.
-        self.live = host.setting(LIVE).ok().map(|value| value == "on");
-        self.live_preset = host.setting(LIVE_PRESET).ok();
-        self.live_enter = host.setting(LIVE_ENTER).ok();
-        self.live_policy = host.setting(LIVE_POLICY).ok();
+        // the defaults, and changes none (they are disabled below). A host
+        // older than a setting does not know it: it stays unknown, and
+        // disabled.
+        self.values.clear();
+        for &name in SHOWN {
+            if let Ok(value) = host.setting(name) {
+                self.values.insert(name, value);
+            }
+        }
+        self.history = host.history().ok();
         match host.status() {
             Ok(status) if status.available => {
                 self.status = Some(status);
@@ -255,12 +352,8 @@ impl Settings {
     /// The host could not be reached at all: nothing is known.
     pub fn unreachable(&mut self, error: HostError) {
         self.status = None;
-        self.private_mode = None;
-        self.key_preset = None;
-        self.live = None;
-        self.live_preset = None;
-        self.live_enter = None;
-        self.live_policy = None;
+        self.values.clear();
+        self.history = None;
         self.neural = None;
         self.error = Some(error);
     }
@@ -271,16 +364,33 @@ impl Settings {
         self.error
     }
 
+    fn value(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
     /// Whether an item can be used now.
     pub fn enabled(&self, item: Item) -> bool {
+        let keeps = self.status.is_some();
+        // The choices of what is suggested mean nothing while nothing is.
+        let suggesting = || self.toggle(Toggle::Suggest) == Some(true);
         match item {
-            Item::Toggle(toggle @ (Toggle::PrivateMode | Toggle::LiveConversion)) => {
-                self.status.is_some() && self.toggle(toggle).is_some()
+            Item::Toggle(toggle @ (Toggle::SuggestHistory | Toggle::SuggestDictionary)) => {
+                keeps && self.toggle(toggle).is_some() && suggesting()
             }
-            Item::Choice(choice) => self.status.is_some() && self.choice(choice).is_some(),
-            Item::Count(_) | Item::Toggle(Toggle::Learning) | Item::Action(_) => {
-                self.status.is_some()
+            Item::Choice(choice @ (Choice::SuggestCount | Choice::SuggestMinChars)) => {
+                keeps && self.choice(choice).is_some() && suggesting()
             }
+            Item::Toggle(Toggle::Learning) => keeps,
+            Item::Toggle(toggle) => keeps && self.toggle(toggle).is_some(),
+            Item::Choice(choice) => keeps && self.choice(choice).is_some(),
+            Item::Count(Count::History) | Item::Action(Action::ClearHistory) => {
+                keeps && self.history.is_some()
+            }
+            // The tables are settings too: a host older than them has none.
+            Item::Action(Action::RomajiTable | Action::KeyTable) => {
+                keeps && self.value(KEYS_PRESET).is_some()
+            }
+            Item::Count(_) | Item::Action(_) => keeps,
             Item::NeuralLane => true,
         }
     }
@@ -296,21 +406,16 @@ impl Settings {
 
     /// The state of a switch; `None` while it is not known.
     pub fn toggle(&self, toggle: Toggle) -> Option<bool> {
-        match toggle {
-            Toggle::Learning => self.status.map(|status| status.learning),
-            Toggle::PrivateMode => self.private_mode,
-            Toggle::LiveConversion => self.live,
+        match toggle.setting() {
+            None => self.status.map(|status| status.learning),
+            Some(name) => self.value(name).map(|value| value == "on"),
         }
     }
 
     /// Which of [`Choice::values`] is chosen; `None` while it is not known,
     /// or if the host has a value this program does not list.
     pub fn choice(&self, choice: Choice) -> Option<usize> {
-        let value = match choice {
-            Choice::KeyPreset => self.key_preset.as_deref()?,
-            Choice::LivePreset => self.live_preset.as_deref()?,
-            Choice::LiveEnter => self.live_enter.as_deref()?,
-        };
+        let value = self.value(choice.name())?;
         choice.values().iter().position(|v| *v == value)
     }
 
@@ -326,7 +431,7 @@ impl Settings {
             Some(value) => host.set_setting(choice.name(), value).and_then(|()| {
                 // A policy in full would hide the preset chosen: it goes,
                 // as with `tsubame live preset`.
-                let policy_set = self.live_policy.as_deref().is_some_and(|p| !p.is_empty());
+                let policy_set = self.value(LIVE_POLICY).is_some_and(|p| !p.is_empty());
                 if choice == Choice::LivePreset && policy_set {
                     host.set_setting(LIVE_POLICY, "")
                 } else {
@@ -340,11 +445,11 @@ impl Settings {
     }
 
     pub fn count(&self, count: Count) -> Option<u32> {
-        let status = self.status?;
-        Some(match count {
-            Count::Entries => status.entries,
-            Count::Lessons => status.lessons,
-        })
+        match count {
+            Count::Entries => self.status.map(|status| status.entries),
+            Count::Lessons => self.status.map(|status| status.lessons),
+            Count::History => self.status.and(self.history),
+        }
     }
 
     /// Changes a switch, then reads the values back from the host, so that
@@ -355,10 +460,9 @@ impl Settings {
         toggle: Toggle,
         on: bool,
     ) -> Result<(), HostError> {
-        let result = match toggle {
-            Toggle::Learning => host.set_learning(on),
-            Toggle::PrivateMode => host.set_setting(PRIVATE, if on { "on" } else { "off" }),
-            Toggle::LiveConversion => host.set_setting(LIVE, if on { "on" } else { "off" }),
+        let result = match toggle.setting() {
+            None => host.set_learning(on),
+            Some(name) => host.set_setting(name, if on { "on" } else { "off" }),
         };
         self.refresh(host);
         result
@@ -368,7 +472,21 @@ impl Settings {
     pub fn confirmation(action: Action) -> Option<T> {
         match action {
             Action::ClearLearning => Some(T::ClearLearningConfirm),
-            Action::AddWord | Action::OpenDictionary | Action::ImportDictionary => None,
+            Action::ClearHistory => Some(T::ClearHistoryConfirm),
+            Action::AddWord
+            | Action::OpenDictionary
+            | Action::ImportDictionary
+            | Action::RomajiTable
+            | Action::KeyTable => None,
+        }
+    }
+
+    /// What the window says when an action that asked has been done.
+    pub fn done(action: Action) -> Option<T> {
+        match action {
+            Action::ClearLearning => Some(T::ClearLearningDone),
+            Action::ClearHistory => Some(T::ClearHistoryDone),
+            _ => None,
         }
     }
 
@@ -377,7 +495,12 @@ impl Settings {
     pub fn run(&mut self, host: &dyn UserDataHost, action: Action) -> Result<(), HostError> {
         let result = match action {
             Action::ClearLearning => host.clear_learning(),
-            Action::AddWord | Action::OpenDictionary | Action::ImportDictionary => Ok(()),
+            Action::ClearHistory => host.clear_history(),
+            Action::AddWord
+            | Action::OpenDictionary
+            | Action::ImportDictionary
+            | Action::RomajiTable
+            | Action::KeyTable => Ok(()),
         };
         self.refresh(host);
         result
@@ -390,11 +513,7 @@ mod tests {
 
     #[test]
     fn every_item_is_on_exactly_one_page() {
-        let items: Vec<Item> = PAGES
-            .iter()
-            .flat_map(|page| page.groups)
-            .flat_map(|group| group.items.iter().copied())
-            .collect();
+        let items: Vec<Item> = items().collect();
         for (index, item) in items.iter().enumerate() {
             assert!(!items[..index].contains(item), "{item:?} twice");
         }
@@ -402,21 +521,60 @@ mod tests {
             Item::Toggle(Toggle::Learning),
             Item::Toggle(Toggle::PrivateMode),
             Item::Toggle(Toggle::LiveConversion),
+            Item::Toggle(Toggle::Suggest),
+            Item::Toggle(Toggle::SuggestHistory),
+            Item::Toggle(Toggle::SuggestDictionary),
             Item::Choice(Choice::KeyPreset),
             Item::Choice(Choice::LivePreset),
             Item::Choice(Choice::LiveEnter),
+            Item::Choice(Choice::InputMethod),
+            Item::Choice(Choice::SuggestCount),
+            Item::Choice(Choice::SuggestMinChars),
             Item::Action(Action::AddWord),
             Item::Action(Action::OpenDictionary),
             Item::Action(Action::ImportDictionary),
             Item::Action(Action::ClearLearning),
+            Item::Action(Action::RomajiTable),
+            Item::Action(Action::KeyTable),
+            Item::Action(Action::ClearHistory),
             Item::Count(Count::Entries),
             Item::Count(Count::Lessons),
+            Item::Count(Count::History),
             Item::NeuralLane,
         ] {
             assert!(items.contains(&item), "{item:?} on no page");
         }
         for page in PAGES {
             assert!(!page.groups.is_empty(), "{:?} is empty", page.title);
+        }
+    }
+
+    #[test]
+    fn every_users_setting_is_in_the_window_or_said_not_to_be() {
+        // What `tsubame settings list` lists: each is a switch or a choice
+        // here, a table with a window of its own, or named as left out.
+        let tables = [user_settings::KEYS_TABLE, user_settings::ROMAJI_TABLE];
+        let left_out = [LIVE_POLICY];
+        for spec in user_settings::ALL {
+            let shown = items().any(|item| match item {
+                Item::Toggle(toggle) => toggle.setting() == Some(spec.name),
+                Item::Choice(choice) => choice.name() == spec.name,
+                _ => false,
+            });
+            assert!(
+                shown || tables.contains(&spec.name) || left_out.contains(&spec.name),
+                "{} is in neither the window nor the lists here",
+                spec.name
+            );
+            if shown {
+                assert!(SHOWN.contains(&spec.name), "{} is not read", spec.name);
+            }
+        }
+        // A choice offers exactly the values the setting takes.
+        for item in items() {
+            if let Item::Choice(choice) = item {
+                assert!(!choice.values().is_empty(), "{choice:?}");
+            }
         }
     }
 }

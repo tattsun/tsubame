@@ -230,8 +230,8 @@ checked.
 The settings belong to the user, not to a program. They are settings of
 the user's like the key table, kept by the engine host in `settings.tsv`
 in the user-data directory ([user-data.md](user-data.md#settings)), and
-apply to every connection from its next keystroke. Until the settings
-window is built, they are changed from the command line
+apply to every connection from its next keystroke. They are changed in the
+settings window's サジェスト tab, or from the command line
 (`tsubame settings set <NAME> <VALUE>`):
 
 | Name | Values | Default | What it does |
@@ -246,7 +246,9 @@ Other commands:
 
 * `tsubame suggest status` shows the settings and how many entries the
   history holds.
-* `tsubame suggest clear` forgets the history.
+* `tsubame suggest clear` forgets the history, as the settings window's
+  入力履歴を消去 does (after asking). The window shows how many entries
+  the history has, never what they are.
 * `tsubame suggest forget <READING> <TEXT>` removes one entry, as
   Ctrl+Delete does.
 
@@ -660,8 +662,6 @@ What this measure cannot tell:
 * **Presentation mode**, which hides suggestions for a while without
   changing the setting.
 * **An × button** on an entry. Only Ctrl+Delete removes one.
-* **The settings window.** It is planned separately. Until then the
-  settings are changed from the command line.
 
 ## What is verified, and what is not
 
