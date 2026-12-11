@@ -260,8 +260,12 @@ bench ipc: only the part of `bench latency` that goes through the engine host
         --starts <N>      Times to start the host; the fastest is judged [default: 3]
         --start-limit <X> Exit with an error if the fastest start, until the host
                           converts, took more than X times the reference: one
-                          pass of the dictionary's checksum over 64 MiB, timed in
-                          this process
+                          pass of the dictionary's checksum over 64 MiB on each
+                          of three threads at once, as many as the host verifies
+                          on, timed in this process just before each start (the
+                          fastest of those)
+        --start-load <N>  Keep N threads busy beside the references and the
+                          starts, as other programs would [default: 0]
 
 bench derive: build the dev and held-out evaluation sets from the KNB corpus
         --knbc <DIR>      The corpus1 directory of KNBC_v1.0_090925_utf8
@@ -1367,6 +1371,7 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
             value("host", None),
             value("starts", None),
             value("start-limit", None),
+            value("start-load", None),
         ],
     )?;
     let start_limit = match args.get("start-limit") {
@@ -1381,6 +1386,7 @@ fn bench_ipc(raw: &[String]) -> Result<(), String> {
     let start_up = bench::ipc::StartUp {
         starts: args.number("starts", 3)?,
         limit: start_limit,
+        load: args.number("start-load", 0)?,
     };
     let readings: Vec<String> = match args.get("data") {
         Some(data) => bench::load_items(data)?

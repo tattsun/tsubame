@@ -41,7 +41,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::accuracy::{Options, Outcome, Report, min_cer};
-use super::hosted::Scratch;
+use super::hosted::{self, Scratch};
 use super::latency::{
     Samples, TARGET, TARGET_MAX_KANA, bucket_of, format_ns, new_buckets, print_header, print_row,
     print_table,
@@ -149,8 +149,14 @@ pub struct StartUp {
     /// machine does not count against the host.
     pub starts: usize,
     /// Fail if the fastest start, from launch until the host converts, took
-    /// longer than this many times [`reference_pass`].
+    /// longer than this many times the fastest [`reference_pass`] on
+    /// [`REFERENCE_THREADS`] threads.
     pub limit: Option<f64>,
+    /// Threads kept busy beside the whole measurement, the references and
+    /// the starts alike, as the other programs of a busy machine would:
+    /// to see how the ratio holds when processors are taken away. None in
+    /// CI's checks.
+    pub load: usize,
 }
 
 impl Default for StartUp {
@@ -158,6 +164,7 @@ impl Default for StartUp {
         StartUp {
             starts: 1,
             limit: None,
+            load: 0,
         }
     }
 }
@@ -165,31 +172,70 @@ impl Default for StartUp {
 /// Size of the buffer [`reference_pass`] reads.
 const REFERENCE_BYTES: usize = 64 << 20;
 
+/// How many threads the reference runs on at once: as many as the host
+/// verifies the dictionary on (`VERIFY_LANES` in `tsubame-host`). Other
+/// programs that take processors away slow work on three threads far more
+/// than work on one: on the Windows runner, while another process used
+/// about two of its four logical processors, one pass on one thread took 2
+/// to 4% longer and the host's start 30 to 40% (docs/ci.md, "The host's
+/// start-up"). On as many threads as the start, the reference is slowed
+/// with it.
+pub const REFERENCE_THREADS: usize = 3;
+
+/// The 64 MiB in memory that [`reference_pass`] reads.
+fn reference_buffer() -> Vec<u8> {
+    (0..REFERENCE_BYTES)
+        .map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8)
+        .collect()
+}
+
 /// A fixed piece of work timed in this process, so that the host's start
 /// can be judged on the machine's own scale rather than in milliseconds that
-/// differ from runner to runner: one pass of FNV-1a 64 over 64 MiB in
-/// memory. That is the kind of work the host's start waits for (the
-/// dictionary's checksum is FNV-1a 64 over the whole file, a chain of
-/// multiplications that runs at the speed of one core), but of a size that
-/// does not grow with the dictionary, so a dictionary that grows shows. The
-/// fastest of five passes.
-pub fn reference_pass() -> Duration {
-    let buffer: Vec<u8> = (0..REFERENCE_BYTES)
-        .map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8)
-        .collect();
-    (0..5)
-        .map(|_| {
-            let started = Instant::now();
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for &b in std::hint::black_box(&buffer) {
-                hash ^= u64::from(b);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            std::hint::black_box(hash);
-            started.elapsed()
-        })
-        .min()
-        .unwrap_or_default()
+/// differ from runner to runner: one pass of FNV-1a 64 over `buffer` (64
+/// MiB in memory) on each of `threads` threads at the same time, from the
+/// moment the first began until the last was done. That is the kind of
+/// work the host's start waits for (the dictionary's checksum is FNV-1a 64
+/// over the whole file, a chain of multiplications that runs at the speed
+/// of one core, beside the other parts on threads of their own), but of a
+/// size that does not grow with the dictionary, so a dictionary that grows
+/// shows.
+fn reference_pass(buffer: &[u8], threads: usize) -> Result<Duration, String> {
+    std::thread::scope(|scope| {
+        let mut passes = Vec::new();
+        for _ in 0..threads.max(1) {
+            // No barrier: a thread starts its pass as soon as it runs, and
+            // the time goes from the first beginning to the last end, so a
+            // thread that started late only lengthens it by microseconds.
+            let pass = std::thread::Builder::new()
+                .name("tsubame-reference".to_string())
+                .spawn_scoped(scope, || fnv_pass(buffer))
+                .map_err(|e| format!("starting a thread for the reference: {e}"))?;
+            passes.push(pass);
+        }
+        let mut span: Option<(Instant, Instant)> = None;
+        for pass in passes {
+            let (began, ended) = pass
+                .join()
+                .map_err(|_| "the reference pass failed".to_string())?;
+            span = Some(span.map_or((began, ended), |(first, last)| {
+                (first.min(began), last.max(ended))
+            }));
+        }
+        Ok(span.map_or(Duration::ZERO, |(first, last)| last - first))
+    })
+}
+
+/// One pass of FNV-1a 64 over `buffer` on this thread: when it began and
+/// when it ended.
+fn fnv_pass(buffer: &[u8]) -> (Instant, Instant) {
+    let began = Instant::now();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in std::hint::black_box(buffer) {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    std::hint::black_box(hash);
+    (began, Instant::now())
 }
 
 /// A host that was started, connected to and found ready.
@@ -326,34 +372,57 @@ pub fn run(
         "Unix domain socket"
     };
     println!("\nengine host in its own process, reached over a {transport}");
-    let reference = reference_pass();
+    let busy = (start_up.load > 0).then(|| hosted::Load::start(start_up.load));
+    if busy.is_some() {
+        println!(
+            "  {} busy threads beside the references and the starts",
+            start_up.load
+        );
+    }
+    let buffer = reference_buffer();
+    // How the start was judged until December 2026: against one thread,
+    // the fastest of five passes, all before the starts. Printed for
+    // comparison; not judged.
+    let mut alone = Duration::MAX;
+    for _ in 0..5 {
+        alone = alone.min(reference_pass(&buffer, 1)?);
+    }
     println!(
-        "  reference: one pass of FNV-1a over 64 MiB in this process, fastest of 5  {}",
-        format_ns(reference.as_nanos() as u64)
+        "  reference: one pass of FNV-1a over 64 MiB in this process on each of \
+         {REFERENCE_THREADS} threads at once, as many as the host verifies on, just before each start"
     );
-    println!("  (ratio: the time until converting divided by the reference)");
-    println!(
-        "  {:<5} {:>16} {:>16} {:>12}",
-        "start", "until accepting", "until converting", "ratio"
-    );
-    let ratio = |took: Duration| took.as_secs_f64() / reference.as_secs_f64().max(1e-9);
-    let mut fastest: Option<Duration> = None;
+    let mut runs = Vec::new();
     let mut running = None;
-    for number in 1..=start_up.starts.max(1) {
+    for _ in 0..start_up.starts.max(1) {
         // One host at a time, so that the starts do not share the machine.
         drop(running.take());
+        // Just before the start, so that a moment when other programs take
+        // processors away slows both.
+        let reference = reference_pass(&buffer, REFERENCE_THREADS)?;
         let host = start(dict_path, host)?;
+        runs.push((reference, host.listening, host.ready, host.account.clone()));
+        running = Some(host);
+    }
+    let reference = runs.iter().map(|run| run.0).min().unwrap_or_default();
+    let fastest = runs.iter().map(|run| run.2).min().unwrap_or_default();
+    let ratio = |took: Duration, to: Duration| took.as_secs_f64() / to.as_secs_f64().max(1e-9);
+    println!("  (ratio: the time until converting divided by the fastest reference)");
+    println!(
+        "  {:<5} {:>12} {:>16} {:>16} {:>8}",
+        "start", "reference", "until accepting", "until converting", "ratio"
+    );
+    for (number, (own, listening, ready, account)) in runs.iter().enumerate() {
         println!(
-            "  {number:<5} {:>16} {:>16} {:>12.2}",
-            format_ns(host.listening.as_nanos() as u64),
-            format_ns(host.ready.as_nanos() as u64),
-            ratio(host.ready)
+            "  {:<5} {:>12} {:>16} {:>16} {:>8.2}",
+            number + 1,
+            format_ns(own.as_nanos() as u64),
+            format_ns(listening.as_nanos() as u64),
+            format_ns(ready.as_nanos() as u64),
+            ratio(*ready, reference)
         );
-        if let Some(account) = &host.account {
+        if let Some(account) = account {
             println!("        host: {account}");
         }
-        fastest = Some(fastest.map_or(host.ready, |best| best.min(host.ready)));
-        running = Some(host);
     }
     let Started {
         client,
@@ -362,12 +431,13 @@ pub fn run(
         endpoint,
         ..
     } = running.expect("started at least once");
-    let fastest = fastest.expect("started at least once");
-    let over_limit = start_up.limit.filter(|&limit| ratio(fastest) > limit);
+    let over_limit = start_up
+        .limit
+        .filter(|&limit| ratio(fastest, reference) > limit);
     if let Some(limit) = start_up.limit {
         println!(
             "  fastest start until converting: {:.2} times the reference, limit {limit:.2}: {}",
-            ratio(fastest),
+            ratio(fastest, reference),
             if over_limit.is_some() {
                 "OVER"
             } else {
@@ -375,6 +445,36 @@ pub fn run(
             }
         );
     }
+    println!(
+        "  one thread alone, fastest of 5 before the starts: {}; the fastest reference took {:.2} \
+         times that, the fastest start {:.2} times (how the start was judged until December 2026)",
+        format_ns(alone.as_nanos() as u64),
+        ratio(reference, alone),
+        ratio(fastest, alone)
+    );
+    // What a host that verified the parts one after the other, as before
+    // they ran at the same time, would wait for at least: the same parts
+    // and the index of the search by beginning of reading, here on one
+    // thread, on a mapping of the file of its own. Without starting a
+    // process, so a host would take longer.
+    let serial = Dictionary::open(dict_path).map_err(|e| format!("{dict_path}: {e}"))?;
+    let started = Instant::now();
+    serial.verify().map_err(|e| format!("{dict_path}: {e}"))?;
+    serial.prepare_predictions();
+    let serial = started.elapsed();
+    println!(
+        "  the parts one after the other and the prediction index, in this process: {}, {:.2} \
+         times the reference{}",
+        format_ns(serial.as_nanos() as u64),
+        ratio(serial, reference),
+        match start_up.limit {
+            Some(limit) if ratio(serial, reference) > limit =>
+                ": a host that verified them in turn would be over the limit",
+            Some(_) => ": NOT over the limit; a host that verified them in turn could pass",
+            None => "",
+        }
+    );
+    drop(busy);
 
     let mut connects = Samples::default();
     for _ in 0..50 {
@@ -540,7 +640,7 @@ pub fn run(
     match over_limit {
         Some(limit) => Err(format!(
             "the host's fastest start took {:.2} times the reference, over the limit of {limit:.2}",
-            ratio(fastest)
+            ratio(fastest, reference)
         )),
         None => Ok(()),
     }
