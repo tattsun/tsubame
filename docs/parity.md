@@ -843,10 +843,14 @@ candidate window and has not been tried on a real machine.)
 
 1. <a id="next-installer-signing"></a>**Installer and signing.** A signed installer that registers the text
     service through the documented calls and enables it for the user; then
-    an update mechanism as a separate program. *Depends on:* a signing
-    identity (*decision*: Microsoft's service takes organisations in Japan,
-    not individuals) and an update policy that fits "no network code"
-    (*decision*).
+    an update mechanism as a separate program. TSU-21: the MSI package
+    ([installer.md](installer.md)), the release workflow with signing
+    designed in and switched off ([release.md](release.md)), the updater as
+    a design ([updater.md](updater.md)). Decided by the owner (2026-12-11
+    and 12): signing with Microsoft's service under the organisation's
+    name; automatic updates by a program of their own, asked at first
+    start. *Depends on:* the owner's signing account
+    ([release.md](release.md#signing) lists the steps).
 
 1. <a id="next-store-applications"></a>**Store applications and the Start menu.** Done in TSU-15: *immersive
     support* claimed, a second, untrusted way into the user's host for
