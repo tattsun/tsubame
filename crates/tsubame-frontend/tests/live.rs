@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Call, Change, Rig, insert};
-use tsubame_frontend::{Engine, InputMode, Key, KeyEvent, Phase, Policy, Preset};
+use tsubame_frontend::{InputMode, Key, KeyEvent, Phase, Policy, Preset};
 use tsubame_ipc::proto::{Display, EnterMode};
 
 /// Converts everything at once, from the dictionary: what is shown after
@@ -439,8 +439,17 @@ fn a_host_without_live_conversion_is_asked_once() {
 /// conversion, whatever the user's setting says: the host would refuse it
 /// (`docs/ipc-security.md`), and the machine does not ask. It types as
 /// with live conversion off.
+///
+/// Through the sandboxed endpoint's Unix socket, as the host's tests of
+/// sandboxed clients run: on Windows the test process is elevated on the CI
+/// runners, and an elevated host does not serve sandboxed processes. There
+/// the probe checks the same from a real AppContainer and a real
+/// low-integrity process (`not-live`).
+#[cfg(unix)]
 #[test]
 fn a_sandboxed_process_types_without_live_conversion() {
+    use tsubame_frontend::Engine;
+
     let mut rig = Rig::sandboxed();
     assert!(rig.engine.sandboxed());
     rig.live_on(EAGER, EnterMode::Shown);

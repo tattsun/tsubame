@@ -346,7 +346,8 @@ impl Rig {
     /// The same for a sandboxed process (a Store application): the
     /// machine's connection is the host's sandboxed endpoint, while
     /// [`Rig::set_setting`] still changes the user's settings as the
-    /// command-line tool does.
+    /// command-line tool does. Not on Windows, where an elevated host (the
+    /// CI runners') does not serve sandboxed processes.
     #[allow(dead_code)]
     pub fn sandboxed() -> Rig {
         let mut rig = Rig::without_host();
