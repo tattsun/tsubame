@@ -1136,7 +1136,8 @@ pub struct NeuralStatus {
     /// itself reports it: the bits of `tsubame_ipc::worker::restriction`.
     /// 0 unless it is running.
     pub restrictions: u16,
-    /// Threads the model computes with.
+    /// Threads the model computes with at most; the inference process uses
+    /// fewer while they do not all get to run.
     pub threads: u16,
     /// Process id of the inference process, 0 if there is none.
     pub worker_pid: u32,
