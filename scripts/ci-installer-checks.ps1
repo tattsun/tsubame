@@ -243,10 +243,24 @@ switch ($Step) {
 
     'install' {
         Check ((Get-Products).Count -eq 0) 'nothing named tsubame was installed before'
+        # Japanese out of the user's languages first (install.ps1's test
+        # added it), to see what enabling tsubame does for a user who has
+        # none. The list must keep one language.
+        $list = Get-WinUserLanguageList
+        $japanese = @($list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' })
+        if ($japanese.Count -gt 0 -and $list.Count -gt $japanese.Count) {
+            foreach ($language in $japanese) { [void]$list.Remove($language) }
+            Set-WinUserLanguageList -LanguageList $list -Force
+        }
+        $before = @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
+        Write-Host "the user's languages before: $($before -join ', ')"
         $code = Invoke-Msiexec 'install' @('/i', ('"' + $Msi + '"'))
         Check ($code -eq 0) "installed silently (exit code $code)"
         Check ((Get-Products).Count -eq 1) 'one product named tsubame is installed'
         Test-Registered 'installed'
+        $after = @(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" })
+        Write-Host "the user's languages after: $($after -join ', ')"
+        Write-Evidence 'languages.txt' (@('before: ' + ($before -join ', ')) + @($after | ForEach-Object { "after: $_" }))
         Check (Test-Enabled) "tsubame is among the installing user's keyboards ($Tip)"
         Check ([bool](Get-RunEntry)) 'the engine host starts when a user signs in'
     }
