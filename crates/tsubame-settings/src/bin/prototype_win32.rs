@@ -315,14 +315,14 @@ mod fluent {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use windows_sys::Win32::System::SystemServices::{SS_NOPREFIX, SS_NOTIFY, SS_OWNERDRAW};
+    use windows_sys::Win32::System::SystemServices::{SS_NOPREFIX, SS_NOTIFY};
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::Controls::{
         CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDIS_SHOWKEYBOARDCUES,
         CDRF_DODEFAULT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_STANDARD_CLASSES,
         INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW,
         NMHDR, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
-        ODT_COMBOBOX, ODT_LISTBOX, ODT_STATIC,
+        ODT_COMBOBOX, ODT_LISTBOX,
     };
     use windows_sys::Win32::UI::HiDpi::{
         AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
@@ -341,10 +341,11 @@ mod fluent {
         SM_CXSCREEN, SM_CYSCREEN, SPI_GETHIGHCONTRAST, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
         SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
         TranslateMessage, UISF_HIDEFOCUS, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORLISTBOX,
-        WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KILLFOCUS,
-        WM_MEASUREITEM, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFOCUS,
-        WM_SETFONT, WM_SIZE, WM_UPDATEUISTATE, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-        WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ENABLE, WM_ERASEBKGND, WM_GETMINMAXINFO,
+        WM_KILLFOCUS, WM_MEASUREITEM, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE,
+        WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UPDATEUISTATE, WNDCLASSEXW, WNDPROC,
+        WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+        WS_VISIBLE, WS_VSCROLL,
     };
 
     use super::raster::{Canvas, Rect, Rgb};
@@ -1216,6 +1217,31 @@ mod fluent {
         }
     }
 
+    type Procedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+    /// Replaces a control's window procedure with one that calls it. The
+    /// original is kept in the control's user data (the application's to
+    /// use), where `original` finds it from the first message on.
+    fn subclass(control: HWND, procedure: Procedure) {
+        // SAFETY: our control; a window procedure of the right type.
+        // (Get/SetWindowLongW, of 32 bits, on 32-bit Windows.)
+        unsafe {
+            let original = GetWindowLongPtrW(control, GWLP_WNDPROC);
+            SetWindowLongPtrW(control, GWLP_USERDATA, original);
+            SetWindowLongPtrW(control, GWLP_WNDPROC, procedure as *const () as usize as _);
+        }
+    }
+
+    /// The window procedure `subclass` replaced (None before it did).
+    fn original(control: HWND) -> WNDPROC {
+        // SAFETY: the user data is 0 or a window procedure (`subclass`).
+        unsafe {
+            core::mem::transmute::<isize, WNDPROC>(
+                GetWindowLongPtrW(control, GWLP_USERDATA) as isize
+            )
+        }
+    }
+
     /// Creates the controls of the first page, in the order Tab visits
     /// them: the list of pages, then each group's items. A field's label
     /// comes just before it, which is how Windows names fields.
@@ -1231,14 +1257,17 @@ mod fluent {
                      kind: LabelKind,
                      card: Option<usize>,
                      id: u16| {
-            let style = SS_OWNERDRAW
-                | if kind == LabelKind::Header && text.contains('&') {
-                    SS_NOTIFY
-                } else {
-                    SS_NOPREFIX
-                };
+            // Plain static text, so that UI Automation calls it text (an
+            // owner-drawn static is an image to it); painted by
+            // `static_proc`.
+            let style = if kind == LabelKind::Header && text.contains('&') {
+                SS_NOTIFY
+            } else {
+                SS_NOPREFIX
+            };
             let shown = shown_label(text);
             let hwnd = create(window, "STATIC", text, style, id);
+            subclass(hwnd, static_proc);
             children.push(Child {
                 window: hwnd,
                 role: Role::Label {
@@ -1329,22 +1358,9 @@ mod fluent {
                             };
                         }
                         // Made-up: the first value is chosen.
-                        // SAFETY: messages to our combo box; its window
-                        // procedure is replaced by one that calls it.
-                        // The original procedure is kept in the control's
-                        // user data (the application's to use), where the
-                        // replacement finds it from its first message on.
-                        // (SetWindowLongW, of 32 bits, on 32-bit Windows.)
-                        unsafe {
-                            SendMessageW(combo, CB_SETCURSEL, 0, 0);
-                            let original = GetWindowLongPtrW(combo, GWLP_WNDPROC);
-                            SetWindowLongPtrW(combo, GWLP_USERDATA, original);
-                            SetWindowLongPtrW(
-                                combo,
-                                GWLP_WNDPROC,
-                                combo_proc as *const () as usize as _,
-                            );
-                        }
+                        // SAFETY: a message to our combo box.
+                        unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
+                        subclass(combo, combo_proc);
                         children.push(Child {
                             window: combo,
                             role: Role::Combo,
@@ -1357,13 +1373,9 @@ mod fluent {
                     }
                     Item::Toggle(_) => {
                         let text = text::item_label(LANG, item);
-                        let header = create(
-                            window,
-                            "STATIC",
-                            &shown_label(text),
-                            SS_OWNERDRAW | SS_NOPREFIX,
-                            next(),
-                        );
+                        let header =
+                            create(window, "STATIC", &shown_label(text), SS_NOPREFIX, next());
+                        subclass(header, static_proc);
                         children.push(Child {
                             window: header,
                             role: Role::Label {
@@ -1901,27 +1913,6 @@ mod fluent {
             bottom: height,
         };
         match item.CtlType {
-            ODT_STATIC => {
-                let children = app.children.borrow();
-                let Some(child) = children.iter().find(|c| c.window == item.hwndItem) else {
-                    return;
-                };
-                let Role::Label { kind, on_card } = child.role else {
-                    return;
-                };
-                surface.canvas().fill(if on_card {
-                    palette.card
-                } else {
-                    palette.background
-                });
-                let (font, color, flags) = match kind {
-                    LabelKind::Title => (fonts.title, palette.text, DT_SINGLELINE),
-                    LabelKind::Section => (fonts.strong, palette.text, DT_WORDBREAK),
-                    LabelKind::Header => (fonts.body, palette.text, DT_WORDBREAK),
-                    LabelKind::Help => (fonts.caption, palette.text_secondary, DT_WORDBREAK),
-                };
-                surface.text(&child.shown, font, color, local, flags | DT_LEFT);
-            }
             ODT_LISTBOX => {
                 let selected = item.itemState & ODS_SELECTED != 0;
                 let mut canvas = surface.canvas();
@@ -2097,6 +2088,89 @@ mod fluent {
         );
     }
 
+    /// Draws a label: its text on the card's or the page's background.
+    fn draw_label(app: &App, label: HWND, surface: &mut Surface) {
+        let palette = app.palette;
+        let fonts = app.fonts.borrow();
+        let Some(fonts) = fonts.as_ref() else {
+            return;
+        };
+        let children = app.children.borrow();
+        let Some(child) = children.iter().find(|c| c.window == label) else {
+            return;
+        };
+        let Role::Label { kind, on_card } = child.role else {
+            return;
+        };
+        surface.canvas().fill(if on_card {
+            palette.card
+        } else {
+            palette.background
+        });
+        let (font, color, flags) = match kind {
+            LabelKind::Title => (fonts.title, palette.text, DT_SINGLELINE),
+            LabelKind::Section => (fonts.strong, palette.text, DT_WORDBREAK),
+            LabelKind::Header => (fonts.body, palette.text, DT_WORDBREAK),
+            LabelKind::Help => (fonts.caption, palette.text_secondary, DT_WORDBREAK),
+        };
+        let local = RECT {
+            left: 0,
+            top: 0,
+            right: surface.width,
+            bottom: surface.height,
+        };
+        surface.text(&child.shown, font, color, local, flags | DT_LEFT);
+    }
+
+    /// A label's own window procedure: the static control, painted by us.
+    unsafe extern "system" fn static_proc(
+        label: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let procedure = original(label);
+        let (Some(app), Some(_)) = (app(), procedure) else {
+            // SAFETY: the default handling.
+            return unsafe { DefWindowProcW(label, message, wparam, lparam) };
+        };
+        let paint = |dc: HDC| {
+            let mut rect = RECT::default();
+            // SAFETY: our control.
+            unsafe { GetClientRect(label, &mut rect) };
+            if let Some(mut surface) = Surface::new(rect.right, rect.bottom) {
+                draw_label(&app, label, &mut surface);
+                surface.copy_to(dc, 0, 0);
+            }
+        };
+        match message {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: the control's own paint cycle.
+                let dc = unsafe { BeginPaint(label, &mut ps) };
+                paint(dc);
+                // SAFETY: as above.
+                unsafe { EndPaint(label, &ps) };
+                0
+            }
+            WM_PRINTCLIENT => {
+                paint(wparam as HDC);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            _ => {
+                // SAFETY: the control's original procedure.
+                let result = unsafe { CallWindowProcW(procedure, label, message, wparam, lparam) };
+                if matches!(message, WM_UPDATEUISTATE | WM_ENABLE | WM_SETTEXT) {
+                    // The control may draw on these by itself: draw over it.
+                    // SAFETY: our control.
+                    unsafe { InvalidateRect(label, null(), 0) };
+                }
+                result
+            }
+        }
+    }
+
     /// The combo box's own window procedure, with its painting replaced.
     unsafe extern "system" fn combo_proc(
         combo: HWND,
@@ -2108,11 +2182,7 @@ mod fluent {
             // SAFETY: the default handling.
             return unsafe { DefWindowProcW(combo, message, wparam, lparam) };
         };
-        // SAFETY: set in `build` before this procedure, to the original
-        // one (a window procedure, or null).
-        let procedure = unsafe {
-            core::mem::transmute::<isize, WNDPROC>(GetWindowLongPtrW(combo, GWLP_USERDATA) as isize)
-        };
+        let procedure = original(combo);
         if procedure.is_none() {
             // SAFETY: the default handling.
             return unsafe { DefWindowProcW(combo, message, wparam, lparam) };
