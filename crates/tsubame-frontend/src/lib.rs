@@ -14,7 +14,8 @@
 //!   and its tests type through a real engine host on any platform;
 //! * the platform layer (`tsubame-tsf` on Windows) only translates: key
 //!   messages into [`key::KeyEvent`]s, [`machine::Outcome`]s into edits of
-//!   the application's document, [`view::CandidatePage`]s into a window.
+//!   the application's document, [`view::CandidatePage`]s and
+//!   [`view::SuggestionList`]s into windows.
 //!
 //! Nothing here logs, and every type that holds typed or converted text
 //! prints its size, not its contents, under `Debug`.
@@ -36,4 +37,4 @@ pub use key::{Key, KeyEvent, RawKey, translate};
 pub use keymap::{Action, Keymap, Preset, Stage};
 pub use machine::{Machine, Outcome, Phase, Policy, Reach, Stats, Surrounding};
 pub use mode::InputMode;
-pub use view::{CandidatePage, Preedit, Span, SpanStyle};
+pub use view::{CandidatePage, Preedit, Span, SpanStyle, SuggestionList};

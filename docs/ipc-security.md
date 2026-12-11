@@ -399,9 +399,11 @@ Everything else is answered with error 12, `NotPermitted`, and the
 connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
 `REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`,
 `SET_SETTING`, `GET_SETTING` for any other name (`private`, whether the
-user has private mode on, among them), and `CONFIGURE` romaji
+user has private mode on, among them), `CONFIGURE` romaji
 table (a user's own table is meant to be applied by the host, for every
-application, not sent from inside a sandbox). **A request or a setting
+application, not sent from inside a sandbox), and everything of
+suggestions (protocol version 6): `CONFIGURE` suggestions,
+`SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`. **A request or a setting
 added later is refused** until someone adds it to the list, with a test:
 the list names what is allowed, not what is forbidden. The host's unit
 tests classify every request by a `match` without a catch-all, and every
@@ -441,7 +443,8 @@ the session than typing could. A reconversion reaches no other process.
 
 **Commits teach nothing.** What the user taught elsewhere decides the
 conversions, but a commit from a sandboxed connection changes nothing that
-is kept: no lesson, no learned word, no renewal of old lessons. Its left
+is kept: no lesson, no learned word, no renewal of old lessons, no entry
+in the input history. Its left
 context is kept for that connection's next conversion only. Taking a commit
 back is allowed and has nothing to take back. The alternatives were worse:
 
@@ -456,6 +459,24 @@ The price: corrections the user makes in the Start menu's search box or a
 Store application are not remembered. Microsoft's input method and Google
 Japanese Input do remember them. A learning layer that only sandboxed
 connections see and teach is the option to discuss if this is missed.
+
+**No suggestions.** A sandboxed application shows no list while the user
+types. Suggestions come from the input history and the user dictionary,
+and a connection that gets them can read the history one prefix at a time:
+what the user wrote in every other application
+([The user's data](#the-users-data)). A list of the system dictionary's
+words alone would tell a sandbox nothing about the user. It was left out
+anyway: it would be a different list from the one the user knows from
+every other application, with nothing they typed in it. So the host
+refuses `CONFIGURE` suggestions, and with it any suggestions on the
+connection. It also refuses the requests that reveal or change the
+history (`SUGGESTION_STATUS`, `FORGET_SUGGESTION`, `CLEAR_HISTORY`) and
+`GET_SETTING` for the `suggest.*` settings. Whether Microsoft's input
+method shows suggestions in Store applications was not checked. Google
+Japanese Input serves them through the same pipe and converter as every
+other application, so it probably does, but that was not checked either.
+If the list is missed there, the system dictionary's list is the option
+to discuss.
 
 **No other process.** Nothing of a sandboxed connection reaches the neural
 lane's inference process (it tokenizes text in C++, and on Windows its
@@ -523,7 +544,9 @@ would inherit the sandbox. If no host is running (the user has not signed
 in with it starting, or it was stopped) a sandboxed application gets direct
 input until an ordinary application has started one. A process with a
 restricted token, or one the IPC layer cannot classify, gets direct input,
-decided once.
+decided once. It does not ask the host for suggestions. A connection that
+asks anyway (a `Link` that applies a fixed list of settings) is refused
+that setting with `NotPermitted` and goes on without it.
 
 ### Signing
 
@@ -684,6 +707,35 @@ the same crate (`tsubame-ipc/src/store`):
   text must not be kept; the host then learns nothing from it and keeps
   nothing of its commits. This is a statement the frontend makes, and the
   host cannot check it: a frontend that does not say so is believed.
+
+**The input history** (protocol version 6, [suggestions.md](suggestions.md))
+is the first user data that holds what the user *wrote*: whole commits and
+their phrases. A connection that asks for suggestions gets, with each
+composition, the history's heaviest phrases that begin with what it typed.
+So a process that can connect can read much of the history, one prefix at
+a time. That includes phrases the user typed into other applications.
+
+This is no wider than the trust a connection already had: it sees what
+the user types into it, it can list the user dictionary, and the rule
+about who may connect has not changed. It is still more than before, and
+it sets these conditions:
+
+* **Sandboxed processes stay out.** Connections through the endpoint for
+  sandboxed applications get no suggestions at all, are refused every
+  request that reveals or changes the history, and record nothing in it
+  ([No suggestions](#the-contract-of-a-sandboxed-connection)). Host tests
+  and the sandboxed-session fuzz target check this on Linux, and the
+  probe checks it in an AppContainer and at low integrity on the Windows
+  runner.
+* **Secure input shows nothing.** A connection in secure input gets no
+  suggestions at all, not even the system dictionary's. Nothing it
+  commits is recorded.
+* **No message returns the history as a list.** `SUGGESTION_STATUS`
+  carries a count only. There is no request to page through the entries,
+  unlike the user dictionary, which is meant to be listed.
+* **The decoder is bounded like the rest.** At most 16 suggestions are
+  decoded, each text and reading at most 1,024 bytes. The new message
+  types are among the fuzzing seeds.
 
 ## The inference process
 

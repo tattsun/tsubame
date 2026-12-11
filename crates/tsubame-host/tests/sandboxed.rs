@@ -485,3 +485,93 @@ fn many_sandboxed_connections_at_once_are_accepted_at_a_pace() {
     let client = sandboxed(&fixture);
     assert_eq!(best(&client, "ねこ"), "猫");
 }
+
+/// The suggestions a client is sent after typing `keys` as romaji, one key
+/// at a time. The composition is then thrown away.
+fn suggested(client: &Client, keys: &str) -> Vec<String> {
+    let mut last = None;
+    for key in keys.chars() {
+        last = Some(client.input(&key.to_string(), Want::BEST).unwrap());
+    }
+    client.cancel().unwrap();
+    last.expect("at least one key")
+        .suggestions
+        .into_iter()
+        .map(|suggestion| suggestion.text)
+        .collect()
+}
+
+fn history(client: &Client) -> u32 {
+    client.suggestion_status().unwrap().history
+}
+
+/// Suggestions come from the input history: what the user wrote in other
+/// applications. A sandboxed client is shown none, can neither read the
+/// history's size nor change it, and its commits record nothing in it.
+#[test]
+fn a_sandboxed_client_is_shown_no_suggestions_and_records_nothing() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("猫").unwrap();
+    let before = history(&ordinary);
+    assert!(before > 0);
+    ordinary.set_suggestions(5).unwrap();
+    assert!(suggested(&ordinary, "ne").contains(&"猫".to_string()));
+
+    let sandboxed = sandboxed(&fixture);
+    assert!(refused(sandboxed.set_suggestions(5)));
+    assert!(suggested(&sandboxed, "ne").is_empty());
+    assert!(refused(sandboxed.suggestion_status()));
+    assert!(refused(sandboxed.forget_suggestion("ねこ", "猫")));
+    assert!(refused(sandboxed.clear_history()));
+    // A commit the history would keep from an ordinary application.
+    sandboxed.set_reading("さかな", Want::BEST).unwrap();
+    sandboxed.commit("肴").unwrap();
+    assert_eq!(
+        best(&sandboxed, "ねこ"),
+        "猫",
+        "the connection still converts"
+    );
+
+    assert_eq!(history(&ordinary), before);
+    assert!(suggested(&ordinary, "ne").contains(&"猫".to_string()));
+    assert!(!suggested(&ordinary, "sa").contains(&"肴".to_string()));
+    // The same commit from an ordinary application is recorded.
+    ordinary.set_reading("さかな", Want::BEST).unwrap();
+    ordinary.commit("肴").unwrap();
+    assert!(history(&ordinary) > before);
+    assert!(suggested(&ordinary, "sa").contains(&"肴".to_string()));
+}
+
+/// A frontend's link that asks every connection for suggestions still
+/// connects through the sandboxed endpoint: the host refuses the setting,
+/// and the link goes without it.
+#[test]
+fn a_link_that_asks_for_suggestions_connects_from_a_sandbox_without_them() {
+    use std::time::Instant;
+    use tsubame_ipc::client::LinkState;
+    use tsubame_ipc::inline::{Link, LinkOptions};
+
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let ordinary = fixture.client();
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("猫").unwrap();
+
+    let mut options = LinkOptions::new(sandboxed_endpoint(&fixture));
+    options.settings = vec![Setting::LateUpdates(Want::top(5)), Setting::Suggestions(5)];
+    let mut link = Link::new(options);
+    assert!(
+        wait_for(WAIT, || link.poll(Instant::now()) == LinkState::Connected),
+        "the link did not connect"
+    );
+    let typed = link
+        .with(Instant::now(), |client| {
+            client.input("n", Want::BEST)?;
+            client.input("e", Want::BEST)
+        })
+        .unwrap();
+    assert!(typed.suggestions.is_empty(), "{:?}", typed.suggestions);
+}

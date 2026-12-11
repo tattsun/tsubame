@@ -10,6 +10,7 @@
 //! * [`dictionary`]: the user dictionary and its text format (the one Google
 //!   Japanese Input and Mozc export).
 //! * [`learning`]: the learning model and its file.
+//! * [`history`]: what the user committed, for suggestions while typing.
 //! * [`import`]: reading a file another input method exported (Microsoft
 //!   IME's, Google Japanese Input's), in the encodings they write.
 //!
@@ -26,18 +27,20 @@
 
 pub mod cp932;
 pub mod dictionary;
+pub mod history;
 pub mod import;
 pub(crate) mod index;
 pub mod learning;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::convert::{SUPPRESS, UserWord};
 use crate::dict::Dictionary;
 use dictionary::{EntryError, ImportReport, Line, MAX_ENTRIES, PosKind, UserEntry};
+use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
     Change, LESSON_SLACK, LearningFileError, LearningParams, Lesson, MAX_LESSON_BYTES, MAX_LESSONS,
@@ -67,6 +70,9 @@ pub(crate) struct Inner {
     pub overlay: Overlay,
     /// The user dictionary, in the order of the file.
     entries: Vec<UserEntry>,
+    /// The readings that have user-dictionary entries, in order, for
+    /// prefix search.
+    entry_readings: BTreeSet<String>,
     /// Commits seen with learning on.
     clock: u32,
     lessons: usize,
@@ -81,11 +87,16 @@ pub struct UserData {
     /// Class ids of the parts of speech the dictionary lists.
     pos_classes: HashMap<&'static str, u16>,
     inner: RwLock<Inner>,
+    /// What the user committed (see [`history`]). Not part of `inner`:
+    /// conversions never read it, and a commit that records in it must not
+    /// hold up a conversion on another connection.
+    history: Mutex<History>,
     learning: AtomicBool,
     /// Changes whenever a conversion could come out differently.
     generation: AtomicU64,
     dictionary_revision: AtomicU64,
     learning_revision: AtomicU64,
+    history_revision: AtomicU64,
 }
 
 impl fmt::Debug for UserData {
@@ -93,6 +104,7 @@ impl fmt::Debug for UserData {
         f.debug_struct("UserData")
             .field("entries", &self.entry_count())
             .field("lessons", &self.lesson_count())
+            .field("history", &self.history_count())
             .field("learning", &self.learning_enabled())
             .finish_non_exhaustive()
     }
@@ -115,10 +127,12 @@ impl UserData {
             params,
             pos_classes,
             inner: RwLock::new(Inner::default()),
+            history: Mutex::new(History::default()),
             learning: AtomicBool::new(true),
             generation: AtomicU64::new(0),
             dictionary_revision: AtomicU64::new(0),
             learning_revision: AtomicU64::new(0),
+            history_revision: AtomicU64::new(0),
         })
     }
 
@@ -305,6 +319,7 @@ impl UserData {
             return Err(EntryError::Full);
         }
         node.entries.push(entry.clone());
+        inner.entry_readings.insert(entry.reading.clone());
         inner.entries.push(entry);
         Ok(Some(id))
     }
@@ -338,6 +353,9 @@ impl UserData {
         let before = node.entries.len();
         node.entries.retain(|e| e.word != word);
         let removed = before - node.entries.len();
+        if node.entries.is_empty() {
+            inner.entry_readings.remove(&reading);
+        }
         if removed > 0 {
             inner
                 .entries
@@ -377,6 +395,7 @@ impl UserData {
             }
         }
         inner.entries.clear();
+        inner.entry_readings.clear();
         let mut changed = false;
         for id in touched {
             changed |= self.refresh(&mut inner, id);
@@ -465,6 +484,9 @@ impl UserData {
         self.compact(&mut inner);
         self.changed(true);
         self.learning_revision.fetch_add(1, Ordering::AcqRel);
+        drop(inner);
+        // What was committed is what was learned from: it goes too.
+        self.clear_history();
     }
 
     /// Number of (reading, spelling) pairs remembered.
@@ -846,6 +868,149 @@ impl UserData {
         }
         self.changed(changed);
         self.tick(&mut inner);
+    }
+
+    // ----- the input history -----------------------------------------------
+
+    fn history(&self) -> MutexGuard<'_, History> {
+        // Every change leaves the history consistent.
+        self.history.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A number that changes whenever what [`UserData::history_file`]
+    /// would write changes.
+    pub fn history_revision(&self) -> u64 {
+        self.history_revision.load(Ordering::Acquire)
+    }
+
+    fn history_changed(&self) {
+        self.history_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Number of (reading, text) pairs in the input history.
+    pub fn history_count(&self) -> usize {
+        self.history().len()
+    }
+
+    /// What the user committed whose reading begins with `prefix` (and
+    /// continues with one of `next`, if given): see
+    /// [`History::predict`]. Nothing while learning is off.
+    pub fn suggest_history(&self, prefix: &str, next: Option<&[char]>, n: usize) -> Vec<Found> {
+        if !self.learning_enabled() {
+            return Vec::new();
+        }
+        self.history().predict(prefix, next, n)
+    }
+
+    /// Records one commit in the input history: `pairs` are (reading,
+    /// text). Returns what to give [`UserData::revert_history`] to take it
+    /// back. Nothing is recorded while learning is off.
+    pub(crate) fn record_history(&self, pairs: &[(String, String)]) -> Vec<Recorded> {
+        if !self.learning_enabled() || pairs.is_empty() {
+            return Vec::new();
+        }
+        let mut history = self.history();
+        history.tick();
+        let recorded: Vec<Recorded> = pairs
+            .iter()
+            .filter_map(|(reading, text)| history.record(reading, text))
+            .collect();
+        drop(history);
+        self.history_changed();
+        recorded
+    }
+
+    /// Takes a recording back.
+    pub(crate) fn revert_history(&self, recorded: &[Recorded]) {
+        if recorded.is_empty() {
+            return;
+        }
+        self.history().revert(recorded);
+        self.history_changed();
+    }
+
+    /// Forgets `text` for `reading` in the input history. Returns how many
+    /// pairs went (0 or 1).
+    pub fn forget_history(&self, reading: &str, text: &str) -> usize {
+        let removed = self.history().forget(reading, text);
+        if removed > 0 {
+            self.history_changed();
+        }
+        removed
+    }
+
+    /// Forgets the whole input history.
+    pub fn clear_history(&self) {
+        self.history().clear();
+        self.history_changed();
+    }
+
+    /// The input history as a file (see [`History::file`]).
+    pub fn history_file(&self) -> String {
+        self.history().file()
+    }
+
+    /// Replaces the input history by the contents of a history file. On
+    /// error nothing changes.
+    pub fn load_history(&self, text: &str) -> Result<usize, HistoryFileError> {
+        let parsed = History::parse(text)?;
+        let len = parsed.len();
+        *self.history() = parsed;
+        self.history_changed();
+        Ok(len)
+    }
+
+    /// User-dictionary entries whose reading begins with `prefix`, longer
+    /// than it unless the entry is one to suggest only (`サジェストのみ`,
+    /// whose reading is what triggers it), and continuing with one of
+    /// `next` if given: (reading, word, suggestion only), in reading order,
+    /// at most `n`. Words that only suppress (`抑制単語`) are not offered.
+    pub fn suggest_entries(
+        &self,
+        prefix: &str,
+        next: Option<&[char]>,
+        n: usize,
+    ) -> Vec<(String, String, bool)> {
+        if n == 0 || prefix.is_empty() {
+            return Vec::new();
+        }
+        let inner = self.read();
+        let mut found = Vec::new();
+        let range = inner.entry_readings.range::<str, _>((
+            std::ops::Bound::Included(prefix),
+            std::ops::Bound::Unbounded,
+        ));
+        for reading in range {
+            let Some(rest) = reading.strip_prefix(prefix) else {
+                break;
+            };
+            let first = rest.chars().next();
+            if let (Some(next), Some(first)) = (next, first)
+                && !next.contains(&first)
+            {
+                continue;
+            }
+            let Some(id) = inner.overlay.find(reading) else {
+                continue;
+            };
+            for entry in &inner.overlay.node(id).entries {
+                let only = entry.kind() == PosKind::SuggestionOnly;
+                let wanted = match entry.kind() {
+                    PosKind::Suppress => false,
+                    // Typed in full: a suggestion-only word is offered for
+                    // its own reading, and only then if nothing is pending.
+                    _ if first.is_none() => only && next.is_none(),
+                    _ => true,
+                };
+                if wanted {
+                    found.push((reading.clone(), entry.word.clone(), only));
+                    if found.len() == n {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Takes a commit's changes back.

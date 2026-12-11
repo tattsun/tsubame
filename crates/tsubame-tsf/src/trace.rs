@@ -113,9 +113,15 @@ pub enum Counter {
     /// The key table the user set was taken from the host (once per
     /// connection, and again when it changed).
     KeyTables,
+    /// The list of suggestions was shown or moved.
+    SuggestionsShown,
+    /// A suggestion was committed.
+    SuggestionsCommitted,
+    /// A suggestion was removed from the input history (Ctrl+Delete).
+    SuggestionsForgotten,
 }
 
-const COUNTERS: usize = Counter::KeyTables as usize + 1;
+const COUNTERS: usize = Counter::SuggestionsForgotten as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -154,6 +160,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "reconversions_empty",
     "reconversions_failed",
     "key_tables",
+    "suggestions_shown",
+    "suggestions_committed",
+    "suggestions_forgotten",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
