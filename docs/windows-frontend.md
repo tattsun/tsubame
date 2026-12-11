@@ -1334,6 +1334,14 @@ as they treat any dialog. Only how they look is the program's
   underlined, and the focus ring drawn, only once the keyboard is used, as
   in Windows' own dialogs (`WM_QUERYUISTATE`). The list's sort order is
   shown in its header, where a screen reader finds it.
+* **Layout.** Each template is laid out in pixels at 100 % from its texts
+  measured in the message font: wrapped at 100 %, with each line as tall as
+  the tallest it is at 125 % to 200 % (a line of text is not 1.75 times as
+  tall at 175 % as at 100 %: font heights are rounded per size, and a help
+  text laid out for 100 % lost its last line at 175 %), and wrapped a
+  little narrower than it will be shown.
+* **What it costs.** No new dependency; `tsubame-settings.exe` grew from
+  0.80 to about 0.88 MB.
 * **Text.** Japanese, with names such as IME, UTF-8, SHA-256 and PowerShell
   as they are. All of it is in `text.rs`, one function per language: English
   is a second `match` and a choice of language at start.

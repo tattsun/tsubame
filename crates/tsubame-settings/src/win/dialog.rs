@@ -355,8 +355,11 @@ pub fn add_footer(
 /// Windows. Its sizes are WinUI's, grown by the user's text size.
 pub struct Metrics {
     faces: Faces,
-    /// The fonts at each of [`MEASURED`]: text is measured at all of them.
-    fonts: Vec<(u32, Fonts)>,
+    /// The fonts at 96 DPI, which text is measured in.
+    fonts: Fonts,
+    /// A line of each kind of text ([`TEXT_KINDS`]' order) at 96 DPI, and
+    /// the tallest it is at any of [`MEASURED`], in pixels at 96 DPI.
+    lines: [(i32, i32); 4],
     /// The template's font: the message font's face, without its
     /// terminating zero, and its size in points.
     face: Vec<u16>,
@@ -451,13 +454,23 @@ impl Metrics {
             )
         };
         let faces = Faces::new(&face, pixels);
-        let fonts = MEASURED
-            .iter()
-            .map(|&dpi| (dpi, Fonts::new(dpi, &faces)))
-            .collect();
+        let fonts = Fonts::new(96, &faces);
+        let line = |fonts: &Fonts, kind| text_size(fonts.of(kind), "Ag", 10_000, DT_SINGLELINE).1;
+        let mut lines = TEXT_KINDS.map(|kind| {
+            let one = line(&fonts, kind);
+            (one, one)
+        });
+        for dpi in MEASURED {
+            let at = Fonts::new(dpi, &faces);
+            for (slot, kind) in lines.iter_mut().zip(TEXT_KINDS) {
+                let dpi = dpi as i32;
+                slot.1 = slot.1.max((line(&at, kind) * 96 + dpi - 1) / dpi);
+            }
+        }
         Metrics {
             faces,
             fonts,
+            lines,
             face,
             points,
             base_x,
@@ -469,46 +482,40 @@ impl Metrics {
         &self.faces
     }
 
-    /// The largest of a size measured at each of [`MEASURED`], in pixels
-    /// at 96 DPI (rounded up). Text does not grow in proportion to the
-    /// scale: at 175 % a line of the caption font is a few per cent taller
-    /// than 1.75 times its height at 100 %, and a text measured only at
-    /// 100 % lost its last line there.
-    fn largest(&self, measure: impl Fn(u32, &Fonts) -> i32) -> i32 {
-        self.fonts
-            .iter()
-            .map(|(dpi, fonts)| {
-                let dpi = *dpi as i32;
-                (measure(dpi as u32, fonts) * 96 + dpi - 1) / dpi
-            })
-            .max()
-            .unwrap_or(0)
-    }
-
     /// The width of a one-line text, in pixels at 96 DPI, with room to
     /// spare. `&` marks an access key and takes no room.
     pub fn width(&self, kind: TextKind, text: &str) -> i32 {
-        let width =
-            self.largest(|_, fonts| text_size(fonts.of(kind), text, 1_000_000, DT_SINGLELINE).0);
-        // About 8 % more, and two pixels.
+        let (width, _) = text_size(self.fonts.of(kind), text, 10_000, DT_SINGLELINE);
+        // About 8 % more, and two pixels: what grows faster than the font
+        // between 100 % and 200 % stays inside.
         width + width / 12 + 2
     }
 
-    /// The height of `text` wrapped to `width` pixels.
+    /// The height of `text` wrapped to `width` pixels: its lines at 96 DPI,
+    /// each as tall as the tallest it is at any scale. A line of text does
+    /// not grow in proportion to the scale (font heights are rounded per
+    /// size: at 175 % a line of the caption font is a few per cent taller
+    /// than 1.75 times its height at 100 %), and a text laid out for 100 %
+    /// lost its last line at 175 %. Wrapping the whole text again at every
+    /// scale did as well, and tripled the settings window's start.
     pub fn height(&self, kind: TextKind, text: &str, width: i32) -> i32 {
         // Wrapped a little narrower than it will be, so that it never needs
         // a line more than was counted here.
-        let height = self.largest(|dpi, fonts| {
-            let width = scale(width * 92 / 100, dpi);
-            text_size(fonts.of(kind), text, width, DT_WORDBREAK | DT_NOPREFIX).1
-        });
-        let height = height.max(self.line(kind));
+        let (_, height) = text_size(
+            self.fonts.of(kind),
+            text,
+            width * 92 / 100,
+            DT_WORDBREAK | DT_NOPREFIX,
+        );
+        let (one, tallest) = self.lines[text_kind_index(kind)];
+        let lines = ((height + one / 2) / one.max(1)).max(1);
+        let height = lines * tallest;
         height + height / 16
     }
 
-    /// The height of one line.
+    /// The height of one line, the tallest it is at any scale.
     pub fn line(&self, kind: TextKind) -> i32 {
-        self.largest(|_, fonts| text_size(fonts.of(kind), "Ag", 1_000_000, DT_SINGLELINE).1)
+        self.lines[text_kind_index(kind)].1
     }
 
     /// The height of a button, a field or a drop-down list.
@@ -517,9 +524,25 @@ impl Metrics {
     }
 }
 
-/// The DPIs text is measured at for a template: 100 % to 200 %. Above,
-/// text is laid out as at 200 %.
-const MEASURED: [u32; 5] = [96, 120, 144, 168, 192];
+/// The DPIs a line of text is measured at for a template, besides 96:
+/// 125 % to 200 %. Above, text is laid out as at 200 %.
+const MEASURED: [u32; 4] = [120, 144, 168, 192];
+
+const TEXT_KINDS: [TextKind; 4] = [
+    TextKind::Title,
+    TextKind::Section,
+    TextKind::Body,
+    TextKind::Help,
+];
+
+fn text_kind_index(kind: TextKind) -> usize {
+    match kind {
+        TextKind::Title => 0,
+        TextKind::Section => 1,
+        TextKind::Body => 2,
+        TextKind::Help => 3,
+    }
+}
 
 /// What a dialog does with its messages. Every method has a default that
 /// does nothing.
@@ -1906,6 +1929,21 @@ fn child_message(
             return 0;
         }
         WM_ERASEBKGND if kind.paints() => return 1,
+        // A label paints itself at once, in Windows' way, when its text
+        // changes or it is enabled or disabled, and our WM_PAINT paints it
+        // again after: a flash, on a card in the wrong colour. The text is
+        // kept (and the change told to screen readers) by the default
+        // procedure, as the label's own would; only the drawing is ours.
+        WM_SETTEXT | WM_ENABLE if matches!(kind, Kind::Text { .. }) => {
+            // SAFETY: the default handling of the message.
+            let result = unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            if message == WM_ENABLE {
+                card_changed(context, dialog, window);
+            }
+            // SAFETY: a control of this dialog.
+            unsafe { InvalidateRect(window, null(), 0) };
+            return result;
+        }
         WM_MOUSEWHEEL
             if kind == Kind::Combo
                 && context.template.scrolls
@@ -1958,23 +1996,7 @@ fn child_message(
             }
         }
         WM_ENABLE => {
-            // The card's labels and icon are grey with its control.
-            let area = scene_value(context, |scene| {
-                let child = scene.child(window)?;
-                Some(
-                    child
-                        .card
-                        .and_then(|card| scene.cards.get(card))
-                        .map_or(child.frame, |card| card.frame),
-                )
-            })
-            .flatten();
-            if let Some(area) = area {
-                // SAFETY: the dialog and its controls in that area.
-                unsafe {
-                    RedrawWindow(dialog, &area, null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
-                }
-            }
+            card_changed(context, dialog, window);
             if kind.paints() {
                 invalidate(window, None);
             }
@@ -1989,6 +2011,27 @@ fn child_message(
         _ => {}
     }
     result
+}
+
+/// A control was enabled or disabled: its card's labels and icon are grey
+/// with it, so the card is drawn again.
+fn card_changed(context: &Context<'_>, dialog: HWND, window: HWND) {
+    let area = scene_value(context, |scene| {
+        let child = scene.child(window)?;
+        Some(
+            child
+                .card
+                .and_then(|card| scene.cards.get(card))
+                .map_or(child.frame, |card| card.frame),
+        )
+    })
+    .flatten();
+    if let Some(area) = area {
+        // SAFETY: the dialog and its controls in that area.
+        unsafe {
+            RedrawWindow(dialog, &area, null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+    }
 }
 
 /// The pointer a dialog procedure gets for a WM_NOTIFY of a given type.
