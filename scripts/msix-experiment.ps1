@@ -556,6 +556,13 @@ switch ($Step) {
             Note 'install' 'installed, but Get-AppxPackage does not list it: nothing below can be observed'
             exit 1
         }
+        $kinds = @($package | ForEach-Object { if ($null -eq $_) { 'null' } else { $_.GetType().FullName } }) -join ', '
+        Write-Host "the package lookup gave: $kinds"
+        $package = @($package | Where-Object { $_ -and $_.PSObject.Properties['InstallLocation'] }) | Select-Object -First 1
+        if (-not $package) {
+            Note 'install' "installed, but the lookup gave no object with an install location ($kinds)"
+            exit 1
+        }
         Set-State 'location' $package.InstallLocation
         Set-State 'family' $package.PackageFamilyName
         Set-State 'full' $package.PackageFullName
