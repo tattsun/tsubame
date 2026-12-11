@@ -6,7 +6,9 @@ name: MSIX experiment
 #     gh workflow run msix-experiment.yml --ref <branch> [-f package-run=<run id>]
 #
 # It takes the package (artifact `tsubame-windows`) of a successful run of
-# the Windows frontend workflow on main, or of the run given, packs it as an
+# the Windows frontend workflow for a push to main, or of the run given
+# (which must be of this repository's own code: never a pull request from
+# a fork, whose package would run elevated here), packs it as an
 # MSIX with a test certificate made in this job and trusted on this runner
 # only, installs it and records what Windows does with it, step by step
 # (scripts/msix-experiment.ps1). docs/msix.md has the question and the
@@ -17,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       package-run:
-        description: "The run of the Windows frontend workflow whose package to use; empty for the newest successful one on main"
+        description: "The run of the Windows frontend workflow whose package to use (of this repository's code, not a fork's); empty for the newest successful one for a push to main"
         type: string
         default: ""
 
@@ -43,7 +45,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Take the package of a run on main
+      # A run "on main" by branch name alone could be a pull request from a
+      # fork whose branch is called main: its package would then run
+      # elevated here, next to a step that uploads (second security review).
+      # So the newest is looked for among pushes, and whichever run it is,
+      # it must be of the Windows frontend workflow, successful, and built
+      # from this repository.
+      - name: Take the package of a run of this repository's code
         id: package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,8 +61,24 @@ jobs:
           set -euo pipefail
           if [ -z "$RUN" ]; then
             RUN="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow windows.yml --branch main \
-              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+              --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
           fi
+          case "$RUN" in
+            ''|*[!0-9]*) echo "::error::not a run id: '$RUN'"; exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" \
+            --jq '[.path, .conclusion, .event, .repository.full_name, .head_repository.full_name] | @tsv' > run.tsv
+          IFS=$'\t' read -r path conclusion event repository head < run.tsv
+          echo "run $RUN: $path, $event, $conclusion, built from $head"
+          if [ "$path" != .github/workflows/windows.yml ] || [ "$conclusion" != success ] \
+            || [ "$repository" != "$GITHUB_REPOSITORY" ] || [ "$head" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::run $RUN is not a successful run of windows.yml on this repository's own code"
+            exit 1
+          fi
+          case "$event" in
+            push|workflow_dispatch|workflow_call|pull_request|schedule) ;;
+            *) echo "::error::run $RUN was started by $event"; exit 1 ;;
+          esac
           gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name tsubame-windows --dir pkg
           echo "the package of run $RUN:"
           cat pkg/BUILD-INFO.txt
