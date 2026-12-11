@@ -403,7 +403,46 @@ function Find-SdkTool([string]$Tool) {
 }
 
 function Get-ExperimentPackage {
-    return Get-AppxPackage -Name $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    $found = $null
+    try {
+        $found = @(Get-AppxPackage -Name $Name -ErrorAction Stop) | Select-Object -First 1
+    } catch {
+        Write-Host "Get-AppxPackage -Name failed: $($_.Exception.Message)"
+    }
+    if (-not $found) {
+        # Seen on the runner: nothing by name right after installing. All
+        # packages of all users, then this one by its name.
+        try {
+            $found = @(Get-AppxPackage -AllUsers -ErrorAction Stop | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
+        } catch {
+            Write-Host "Get-AppxPackage -AllUsers failed: $($_.Exception.Message)"
+        }
+    }
+    if (-not $found) {
+        # The Windows Runtime's package manager, which the cmdlets wrap.
+        try {
+            [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
+            $manager = New-Object Windows.Management.Deployment.PackageManager
+            $winrt = @($manager.FindPackagesForUser('') | Where-Object { $_.Id.Name -eq $Name }) | Select-Object -First 1
+            if ($winrt) {
+                $version = $winrt.Id.Version
+                $found = New-Object PSObject -Property @{
+                    InstallLocation = $winrt.InstalledLocation.Path
+                    PackageFullName = $winrt.Id.FullName
+                    PackageFamilyName = $winrt.Id.FamilyName
+                    Version = "$($version.Major).$($version.Minor).$($version.Build).$($version.Revision)"
+                }
+                Write-Host 'found through Windows.Management.Deployment.PackageManager'
+            }
+        } catch {
+            Write-Host "PackageManager.FindPackagesForUser failed: $($_.Exception.Message)"
+        }
+    }
+    if (-not $found) {
+        $folder = @(Get-ChildItem -Path "$env:ProgramFiles\WindowsApps" -Directory -Filter "${Name}_*" -ErrorAction SilentlyContinue)
+        Write-Host "no package found by Get-AppxPackage; folders under WindowsApps with its name: $($folder.Count)"
+    }
+    return $found
 }
 
 switch ($Step) {
@@ -524,6 +563,10 @@ switch ($Step) {
             exit 1
         }
         $package = Get-ExperimentPackage
+        if (-not $package) {
+            Note 'install' 'installed, but Get-AppxPackage does not list it: nothing below can be observed'
+            exit 1
+        }
         Set-State 'location' $package.InstallLocation
         Set-State 'family' $package.PackageFamilyName
         Set-State 'full' $package.PackageFullName
