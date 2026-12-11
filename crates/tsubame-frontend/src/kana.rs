@@ -74,18 +74,9 @@ pub fn to_full_width_ascii(text: &str) -> String {
 /// symbol. `None` for everything that is left to the romaji table:
 /// letters, digits, and the keys every table has its own rule for
 /// (`-` `,` `.` `[` `]` `/` `~`, which become `ー` `、` `。` `「` `」` `・`
-/// `〜`).
+/// `〜`). It is what the engine is sent: [`tsubame_ipc::proto::input_symbol`].
 pub fn full_width_symbol(key: char) -> Option<char> {
-    match key {
-        '-' | ',' | '.' | '[' | ']' | '/' | '~' => None,
-        // What the key in that place types on a Japanese keyboard, and
-        // what the quotes look like in Japanese text.
-        '\\' => Some('￥'),
-        '\'' => Some('’'),
-        '"' => Some('”'),
-        c if c.is_ascii_punctuation() => char::from_u32(c as u32 + 0xFEE0),
-        _ => None,
-    }
+    tsubame_ipc::proto::input_symbol(key)
 }
 
 /// Typed text as it is shown, and committed if it is not converted:

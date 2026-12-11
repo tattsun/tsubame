@@ -83,7 +83,7 @@ mod probe {
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{EngineState, ErrorCode, Setting, UserDataStatus, UserEntry, Want};
     use tsubame_ipc::settings::{
-        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, PRIVATE, SUGGEST_SHOW, Suggest,
+        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, PRIVATE, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
     use tsubame_tsf::com::{
@@ -135,7 +135,7 @@ mod probe {
         GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VSC_TO_VK,
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, SetFocus,
-        ToUnicode,
+        ToUnicode, VkKeyScanW,
     };
     use windows_sys::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr,
@@ -452,6 +452,23 @@ mod probe {
             assert!(c.is_ascii_lowercase() || c.is_ascii_digit());
             press(c.to_ascii_uppercase() as u16);
         }
+    }
+
+    /// Types a character with the key the keyboard layout has it on,
+    /// with Shift if it takes it. False if the layout has no key for it.
+    fn type_symbol(c: char) -> bool {
+        // SAFETY: a plain query of the keyboard layout.
+        let found = unsafe { VkKeyScanW(c as u16) };
+        if found == -1 {
+            return false;
+        }
+        let vk = (found & 0xFF) as u16;
+        match (found >> 8) & 0xFF {
+            0 => press(vk),
+            1 => chord(VK_SHIFT, vk),
+            _ => return false,
+        }
+        true
     }
 
     fn text_of(control: HWND) -> String {
@@ -2756,6 +2773,96 @@ mod probe {
             });
             self.clear(control);
             self.japanese();
+        }
+
+        /// A romaji table of the user's own, imported with the
+        /// command-line tool in Google Japanese Input's format: the next
+        /// word follows it, a symbol key in it (`;`) included, and the
+        /// built-in table is back after `romaji reset`.
+        fn romaji_table(&mut self, control: HWND) {
+            let name = "romaji-table/import";
+            if !user_data().is_some_and(|status| status.available) {
+                self.note(name, "skipped: this host keeps nothing for the user".into());
+                return;
+            }
+            let table = || {
+                Client::connect(&Endpoint::new(), ClientOptions::default())
+                    .ok()
+                    .and_then(|client| client.setting(ROMAJI_TABLE).ok())
+            };
+            match table() {
+                None => {
+                    self.note(name, "skipped: this host has no settings".into());
+                    return;
+                }
+                Some(setting) if setting.user_set => {
+                    // On a person's machine the table may be their own.
+                    self.note(name, "skipped: the user has a romaji table".into());
+                    return;
+                }
+                Some(_) => {}
+            }
+            let Some(tool) = command_line_tool() else {
+                self.note(name, "skipped: tsubame.exe is not next to the probe".into());
+                return;
+            };
+            let run = |arguments: &[&std::ffi::OsStr]| {
+                std::process::Command::new(&tool)
+                    .args(arguments)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            // The built-in table as `romaji export` prints it, and two
+            // rules of the user's: `zq` for a word, `;` for っ.
+            let exported = std::process::Command::new(&tool)
+                .args(["romaji", "export"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default();
+            let file = std::env::temp_dir().join("tsubame-probe-romaji.txt");
+            let written = std::fs::write(&file, format!("{exported}zq\t猫\n;\tっ\n")).is_ok();
+            let imported =
+                written && run(&["romaji".as_ref(), "import".as_ref(), file.as_os_str()]);
+            let _ = std::fs::remove_file(&file);
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("zq");
+            let semicolon = type_symbol(';');
+            type_text("ka");
+            press(VK_RETURN);
+            let ok = imported && semicolon;
+            let rules = exported.lines().count();
+            let text = text_of(control);
+            self.check(
+                name,
+                ok && text == "猫っか",
+                format!(
+                    "the built-in table exported: {rules} rules; imported with two more: \
+                     {imported}; `zq` `;` `ka` typed {} (a key for `;`: {semicolon})",
+                    code_points(&text)
+                ),
+            );
+            let reset = run(&["romaji".as_ref(), "reset".as_ref()]);
+            self.clear(control);
+            type_text("zq");
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            type_text("ka");
+            press(VK_RETURN);
+            self.expect_text("romaji-table/reset", control, "か");
+            if !reset {
+                self.check(
+                    "romaji-table/reset-command",
+                    false,
+                    "the table could not be put back".into(),
+                );
+            }
+            self.clear(control);
         }
 
         /// A key table of the user's own, imported with the command-line
@@ -5124,6 +5231,7 @@ mod probe {
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
         probe.kana_input(rich);
+        probe.romaji_table(rich);
         probe.secrets();
         // Before the tools, whose windows take the foreground: these two
         // require that it never moves while they run.
