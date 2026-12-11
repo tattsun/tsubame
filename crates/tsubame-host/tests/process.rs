@@ -144,6 +144,47 @@ fn serves_reports_status_and_refuses_a_second_instance() {
 }
 
 #[test]
+fn a_held_host_listens_at_once_and_loads_when_released() {
+    let fixture = Fixture::new();
+    let mut child = host_command(&fixture, "serve")
+        .arg("--dict")
+        .arg(&fixture.dictionary)
+        .arg("--hold-warm-up")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the host binary starts");
+    let mut host = HostProcess(None);
+    let release = child.stdin.take().expect("standard input is a pipe");
+    host.0 = Some(child);
+
+    // It listens and answers, and stays loading for as long as it is held.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let client = loop {
+        if let Ok(client) = Client::connect(&fixture.endpoint, client_options()) {
+            break client;
+        }
+        assert!(Instant::now() < deadline, "the host did not listen");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(client.status().unwrap().state, EngineState::Warming);
+    let output = run(host_command(&fixture, "status"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("warming up"));
+
+    // Closing the pipe lets it load.
+    drop(release);
+    assert!(wait_for(Duration::from_secs(30), || {
+        matches!(client.status(), Ok(status) if status.state == EngineState::Ready)
+    }));
+    assert_eq!(run(host_command(&fixture, "status")).status.code(), Some(0));
+    drop(client);
+    host.kill();
+}
+
+#[test]
 fn the_host_program_keeps_user_data_where_it_is_told_and_logs_none_of_it() {
     let fixture = Fixture::new();
     let dir = fixture.dir.join("user data");

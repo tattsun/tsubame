@@ -373,8 +373,10 @@ Both benchmarks run from the CLI and in CI on every pull request. The latency
 benchmark also times keystrokes through the engine host if `tsubame-host` has
 been built (`cargo build --release` builds both).
 The neural lane's benchmarks need the build and the model from
-[With the neural lane](#with-the-neural-lane); they run in CI on every pull
-request too.
+[With the neural lane](#with-the-neural-lane); CI runs them on pushes to
+`main`, every night, and on a pull request's branch when it is asked to
+([CONTRIBUTING.md](CONTRIBUTING.md)), and fails them at the limits listed in
+[`docs/ci.md`](docs/ci.md).
 
 ```sh
 cargo build --release
@@ -512,7 +514,8 @@ How to read this:
   dev (the two runs were on different processors, and one sentence is within
   what that alone changes).
 * CI fails if accuracy with verification drops below 78% on AJIMEE-Bench or
-  53% on KNB dev.
+  53% on KNB dev (in the runs that measure the lane: on `main`, every night
+  and on demand; [`docs/ci.md`](docs/ci.md) has every limit).
 
 ### Learning from commits
 
@@ -803,7 +806,9 @@ makes the conversion negligible: the numbers are the cost of the IPC.
 
 The host listens before it is ready because it verifies the whole dictionary
 before it converts anything. A frontend that connects in between is told that
-the engine is warming up, and passes keys through.
+the engine is warming up; the Windows text service keeps the keys typed
+meanwhile in the composition as typed and turns them into kana once the host
+can convert ([docs/windows-frontend.md](docs/windows-frontend.md)).
 
 ### Host start-up
 
@@ -1425,6 +1430,15 @@ frontends do not use it yet.
   sources), uses only standard GitHub-hosted runners, pins actions by commit,
   and runs with a read-only token and no secrets, so it is safe for pull
   requests from forks.
+* Every pull request gets, in about ten minutes, the checks every change
+  needs: formatting, lint and tests on Linux and Windows, the neural crates'
+  tests and a run through the engine host, the dictionary-only benchmarks,
+  cargo-deny, and the Windows package installed and typed through. The
+  neural lane's measurements, the live conversion study and longer fuzzing
+  run on pushes to `main`, every night, and on a pull request's branch when
+  its author starts them; [CONTRIBUTING.md](CONTRIBUTING.md) says which
+  change asks for which, and [`docs/ci.md`](docs/ci.md) has the limits that
+  make those runs fail and say why.
 * Pull requests and pushes to `main` are built and tested on Linux and
   Windows. The macOS jobs (build and tests, the IPC measurement, the neural
   lane's tests and smoke run) run every night and on demand instead, in
