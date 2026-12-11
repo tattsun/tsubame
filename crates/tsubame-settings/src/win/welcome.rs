@@ -21,21 +21,19 @@ use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, IDCANCEL, WS_CAPTION, WS_CHILD,
-    WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    DS_CENTER, DS_MODALFRAME, IDCANCEL, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
 };
 
 use tsubame_settings::host::UserDataHost;
 use tsubame_settings::text::T;
 
-use super::dialog::{self, BUTTON, Handler, STATIC, Template};
+use super::dialog::{self, Handler, PADDING, STATIC, Template, add_footer};
+use super::look::TextKind;
 use super::{Ui, mark_welcome_shown, welcome_shown, wide};
 
-const MARGIN: i16 = 7;
-const WIDTH: i16 = 260;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 50;
+/// The width of the text, in pixels at 96 DPI.
+const WIDTH: i32 = 440;
 const ID_IMPORT: u16 = 101;
 /// How long to wait for an engine host that is still starting.
 const HOST_WAIT: Duration = Duration::from_secs(30);
@@ -93,48 +91,26 @@ fn template(ui: &Ui) -> Template {
             | DS_CENTER as u32,
         WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
     );
-    let mut y = MARGIN;
+    t.cx = WIDTH + 2 * PADDING;
+    let mut y = PADDING;
     let text = ui.t(T::FirstRunText);
-    let h = m.height(text, WIDTH);
+    let h = m.height(TextKind::Body, text, WIDTH);
     t.add(
         STATIC,
         text,
         0,
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-        MARGIN,
+        PADDING,
         y,
         WIDTH,
         h,
     );
-    y += h + 8;
-    let import = ui.t(T::ImportStart);
-    let later = ui.t(T::FirstRunLater);
-    let import_width = m.width(import).max(MIN_BUTTON_WIDTH);
-    let later_width = m.width(later).max(MIN_BUTTON_WIDTH);
-    let right = MARGIN + WIDTH;
-    t.add(
-        BUTTON,
-        import,
-        ID_IMPORT,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        right - later_width - 4 - import_width,
-        y,
-        import_width,
-        BUTTON_HEIGHT,
-    );
-    t.add(
-        BUTTON,
-        later,
-        IDCANCEL as u16,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-        right - later_width,
-        y,
-        later_width,
-        BUTTON_HEIGHT,
-    );
-    y += BUTTON_HEIGHT + MARGIN;
-    t.cx = WIDTH + 2 * MARGIN;
-    t.cy = y;
+    y += h + PADDING;
+    let right = [
+        (ID_IMPORT, ui.t(T::ImportStart), true),
+        (IDCANCEL as u16, ui.t(T::FirstRunLater), false),
+    ];
+    t.cy = add_footer(&mut t, m, y, &[], &right);
     t
 }
 

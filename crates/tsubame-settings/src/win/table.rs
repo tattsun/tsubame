@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, IDCANCEL, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL, ES_MULTILINE,
+    ES_READONLY, IDCANCEL, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_frontend::keymap::Preset;
@@ -23,14 +23,16 @@ use tsubame_settings::host::HostError;
 use tsubame_settings::table::{self, InUse, Preview, Table};
 use tsubame_settings::text::{self, T, of};
 
-use super::dialog::{self, BUTTON, EDIT, Handler, STATIC, Template};
+use super::dialog::{
+    self, BUTTON, EDIT, Handler, PADDING, STATIC, Template, add_footer, button_width,
+};
+use super::look::{CHECK_SIZE, TextKind};
 use super::{Ui, ask, checked, enable, focus, open_file, save_file, set_path, set_text};
 
-const MARGIN: i16 = 7;
-const WIDTH: i16 = 300;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 50;
-const REPORT_HEIGHT: i16 = 80;
+/// The width of the content, and the height of what the file holds, in
+/// pixels at 96 DPI.
+const WIDTH: i32 = 520;
+const REPORT_HEIGHT: i32 = 140;
 
 // Also used by tsubame-settings-check (src/bin/check.rs).
 const ID_IN_USE: u16 = 101;
@@ -89,17 +91,21 @@ impl Window {
                 | if own_window { WS_MINIMIZEBOX } else { 0 },
             WS_EX_CONTROLPARENT | if own_window { WS_EX_APPWINDOW } else { 0 },
         );
+        t.cx = WIDTH + 2 * PADDING;
         let paragraph = WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX;
         let push = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32;
-        let mut y = MARGIN;
+        let x = PADDING;
+        let height = m.control_height();
+        let line = m.line(TextKind::Body);
+        let mut y = PADDING;
         for text in [
             self.t(T::RomajiIntro, T::KeyTableIntro),
             self.t(T::RomajiHowGoogle, T::KeyTableHowGoogle),
         ] {
             let text = ui.t(text);
-            let h = m.height(text, WIDTH);
-            t.add(STATIC, text, 0, paragraph, MARGIN, y, WIDTH, h);
-            y += h + 5;
+            let h = m.height(TextKind::Body, text, WIDTH);
+            t.add(STATIC, text, 0, paragraph, x, y, WIDTH, h);
+            y += h + 12;
         }
         // What is in use: room for the longest line there is.
         let longest = [
@@ -114,24 +120,15 @@ impl Window {
             text::host_error(ui.lang, HostError::NotRunning).to_string(),
         ]
         .iter()
-        .map(|text| m.height(text, WIDTH))
+        .map(|text| m.height(TextKind::Body, text, WIDTH))
         .max()
-        .unwrap_or(16);
-        t.add(STATIC, "", ID_IN_USE, paragraph, MARGIN, y, WIDTH, longest);
-        y += longest + 6;
+        .unwrap_or(40);
+        t.add(STATIC, "", ID_IN_USE, paragraph, x, y, WIDTH, longest);
+        y += longest + 16;
 
         let choose = ui.t(T::TableChooseFile);
-        let choose_width = m.width(choose).max(MIN_BUTTON_WIDTH);
-        t.add(
-            BUTTON,
-            choose,
-            ID_CHOOSE,
-            push,
-            MARGIN,
-            y,
-            choose_width,
-            BUTTON_HEIGHT,
-        );
+        let choose_width = button_width(m, choose);
+        t.add(BUTTON, choose, ID_CHOOSE, push, x, y, choose_width, height);
         t.add(
             STATIC,
             "",
@@ -139,12 +136,12 @@ impl Window {
             // One line, shortened by `set_path`: Windows' own path
             // ellipsis left a path a little too long whole, its end cut off.
             WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX,
-            MARGIN + choose_width + 6,
-            y + 3,
-            WIDTH - choose_width - 6,
-            8,
+            x + choose_width + 12,
+            y + (height - line) / 2,
+            WIDTH - choose_width - 12,
+            line,
         );
-        y += BUTTON_HEIGHT + 6;
+        y += height + 16;
         // The field's label comes right before it: UI Automation names the
         // field by it.
         t.add(
@@ -152,12 +149,12 @@ impl Window {
             ui.t(T::TableContents),
             0,
             WS_CHILD | WS_VISIBLE | SS_LEFT,
-            MARGIN,
+            x,
             y,
             WIDTH,
-            8,
+            line,
         );
-        y += 8 + 2;
+        y += line + 8;
         t.add(
             EDIT,
             "",
@@ -165,17 +162,16 @@ impl Window {
             WS_CHILD
                 | WS_VISIBLE
                 | WS_TABSTOP
-                | WS_BORDER
                 | WS_VSCROLL
                 | ES_MULTILINE as u32
                 | ES_READONLY as u32
                 | ES_AUTOVSCROLL as u32,
-            MARGIN,
+            x,
             y,
             WIDTH,
             REPORT_HEIGHT,
         );
-        y += REPORT_HEIGHT + 6;
+        y += REPORT_HEIGHT + 12;
         if self.table == Table::Keys {
             let alone = ui.t(T::KeyTableAlone);
             t.add(
@@ -183,12 +179,12 @@ impl Window {
                 alone,
                 ID_ALONE,
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                MARGIN,
+                x,
                 y,
-                (m.width(alone) + 14).min(WIDTH),
-                10,
+                (m.width(TextKind::Body, alone) + CHECK_SIZE + 8).min(WIDTH),
+                height,
             );
-            y += 10 + 6;
+            y += height + 8;
         }
         // What the last action came to: room for the longest.
         let result_height = [
@@ -198,101 +194,37 @@ impl Window {
             text::table_host_error(ui.lang, HostError::NotRunning),
         ]
         .iter()
-        .map(|text| m.height(text, WIDTH))
+        .map(|text| m.height(TextKind::Body, text, WIDTH))
         .max()
-        .unwrap_or(16);
-        t.add(
-            STATIC,
-            "",
-            ID_RESULT,
-            paragraph,
-            MARGIN,
-            y,
-            WIDTH,
-            result_height,
-        );
-        y += result_height + 6;
+        .unwrap_or(40);
+        t.add(STATIC, "", ID_RESULT, paragraph, x, y, WIDTH, result_height);
+        y += result_height + PADDING - 8;
 
         // The table in use, on the left; using the file and closing, on the
-        // right. If they do not fit on one row, the left pair goes above.
+        // right. If they do not fit in one row, the left pair goes above,
+        // with the content.
         let export = ui.t(T::TableExport);
         let reset = ui.t(T::TableReset);
         let apply = ui.t(self.t(T::RomajiApply, T::KeyTableApply));
         let close = ui.t(T::Close);
-        let export_width = m.width(export).max(MIN_BUTTON_WIDTH);
-        let reset_width = m.width(reset).max(MIN_BUTTON_WIDTH);
-        let apply_width = m.width(apply).max(MIN_BUTTON_WIDTH);
-        let close_width = m.width(close).max(MIN_BUTTON_WIDTH);
-        let right = MARGIN + WIDTH;
-        if export_width + reset_width + apply_width + close_width + 3 * 4 + 8 > WIDTH {
-            t.add(
-                BUTTON,
-                export,
-                ID_EXPORT,
-                push,
-                MARGIN,
-                y,
-                export_width,
-                BUTTON_HEIGHT,
-            );
-            t.add(
-                BUTTON,
-                reset,
-                ID_RESET,
-                push,
-                MARGIN + export_width + 4,
-                y,
-                reset_width,
-                BUTTON_HEIGHT,
-            );
-            y += BUTTON_HEIGHT + 6;
+        let widths: i32 = [export, reset, apply, close]
+            .iter()
+            .map(|text| button_width(m, text))
+            .sum();
+        let left = [(ID_EXPORT, export, false), (ID_RESET, reset, false)];
+        let right = [(ID_APPLY, apply, true), (IDCANCEL as u16, close, false)];
+        if widths + 3 * 8 + 16 > WIDTH {
+            let mut x = PADDING;
+            for (id, text, _) in left {
+                let width = button_width(m, text);
+                t.add(BUTTON, text, id, push, x, y - 8, width, height);
+                x += width + 8;
+            }
+            y += height + 8;
+            t.cy = add_footer(&mut t, m, y, &[], &right);
+        } else {
+            t.cy = add_footer(&mut t, m, y, &left, &right);
         }
-        let apply_x = right - close_width - 4 - apply_width;
-        t.add(
-            BUTTON,
-            apply,
-            ID_APPLY,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-            apply_x,
-            y,
-            apply_width,
-            BUTTON_HEIGHT,
-        );
-        t.add(
-            BUTTON,
-            close,
-            IDCANCEL as u16,
-            push,
-            right - close_width,
-            y,
-            close_width,
-            BUTTON_HEIGHT,
-        );
-        if !t.controls.iter().any(|control| control.id == ID_EXPORT) {
-            t.add(
-                BUTTON,
-                export,
-                ID_EXPORT,
-                push,
-                MARGIN,
-                y,
-                export_width,
-                BUTTON_HEIGHT,
-            );
-            t.add(
-                BUTTON,
-                reset,
-                ID_RESET,
-                push,
-                MARGIN + export_width + 4,
-                y,
-                reset_width,
-                BUTTON_HEIGHT,
-            );
-        }
-        y += BUTTON_HEIGHT + MARGIN;
-        t.cx = WIDTH + 2 * MARGIN;
-        t.cy = y;
         t
     }
 

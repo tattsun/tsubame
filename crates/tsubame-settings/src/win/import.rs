@@ -12,10 +12,9 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::{PBM_SETPOS, PBM_SETRANGE32};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL, ES_MULTILINE,
-    ES_READONLY, IDCANCEL, KillTimer, SendMessageW, SetTimer, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, IDCANCEL,
+    KillTimer, SendMessageW, SetTimer, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use tsubame_core::UserEntry;
@@ -23,14 +22,16 @@ use tsubame_settings::host::{HostError, Neural, Status, UserDataHost};
 use tsubame_settings::import::Import;
 use tsubame_settings::text::{self, T};
 
-use super::dialog::{self, BUTTON, EDIT, Handler, PROGRESS, STATIC, Template};
+use super::dialog::{
+    self, BUTTON, EDIT, Handler, PADDING, PROGRESS, STATIC, Template, add_footer, button_width,
+};
+use super::look::TextKind;
 use super::{Ui, enable, focus, item, open_file, set_path, set_text};
 
-const MARGIN: i16 = 7;
-const WIDTH: i16 = 300;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 50;
-const SUMMARY_HEIGHT: i16 = 72;
+/// The width of the content, and the height of what the file holds, in
+/// pixels at 96 DPI.
+const WIDTH: i32 = 520;
+const SUMMARY_HEIGHT: i32 = 128;
 
 const ID_CHOOSE: u16 = 101;
 const ID_FILE: u16 = 102;
@@ -116,25 +117,30 @@ impl Window {
                 | if own_window { WS_MINIMIZEBOX } else { 0 },
             WS_EX_CONTROLPARENT | if own_window { WS_EX_APPWINDOW } else { 0 },
         );
+        t.cx = WIDTH + 2 * PADDING;
         let paragraph = WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX;
-        let mut y = MARGIN;
+        let x = PADDING;
+        let height = m.control_height();
+        let line = m.line(TextKind::Body);
+        let mut y = PADDING;
         for text in [T::ImportIntro, T::ImportHowMicrosoft, T::ImportHowGoogle] {
             let text = ui.t(text);
-            let h = m.height(text, WIDTH);
-            t.add(STATIC, text, 0, paragraph, MARGIN, y, WIDTH, h);
-            y += h + 5;
+            let h = m.height(TextKind::Body, text, WIDTH);
+            t.add(STATIC, text, 0, paragraph, x, y, WIDTH, h);
+            y += h + 12;
         }
+        y += 4;
         let choose = ui.t(T::ImportChooseFile);
-        let choose_width = m.width(choose).max(MIN_BUTTON_WIDTH);
+        let choose_width = button_width(m, choose);
         t.add(
             BUTTON,
             choose,
             ID_CHOOSE,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            MARGIN,
+            x,
             y,
             choose_width,
-            BUTTON_HEIGHT,
+            height,
         );
         t.add(
             STATIC,
@@ -143,23 +149,23 @@ impl Window {
             // One line, shortened by `set_path`: Windows' own path
             // ellipsis left a path a little too long whole, its end cut off.
             WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX,
-            MARGIN + choose_width + 6,
-            y + 3,
-            WIDTH - choose_width - 6,
-            8,
+            x + choose_width + 12,
+            y + (height - line) / 2,
+            WIDTH - choose_width - 12,
+            line,
         );
-        y += BUTTON_HEIGHT + 6;
+        y += height + 16;
         t.add(
             STATIC,
             ui.t(T::ImportContents),
             0,
             WS_CHILD | WS_VISIBLE | SS_LEFT,
-            MARGIN,
+            x,
             y,
             WIDTH,
-            8,
+            line,
         );
-        y += 8 + 2;
+        y += line + 8;
         t.add(
             EDIT,
             "",
@@ -167,84 +173,62 @@ impl Window {
             WS_CHILD
                 | WS_VISIBLE
                 | WS_TABSTOP
-                | WS_BORDER
                 | WS_VSCROLL
                 | ES_MULTILINE as u32
                 | ES_READONLY as u32
                 | ES_AUTOVSCROLL as u32,
-            MARGIN,
+            x,
             y,
             WIDTH,
             SUMMARY_HEIGHT,
         );
-        y += SUMMARY_HEIGHT + 6;
+        y += SUMMARY_HEIGHT + 16;
         // The bar's label comes right before it, so that UI Automation
         // names the bar by it; the bar carries the same text as well,
         // which is not drawn, for clients that read the window text.
         let progress = ui.t(T::ImportProgress);
-        let progress_width = m.width(progress);
+        let progress_width = m.width(TextKind::Body, progress);
         t.add(
             STATIC,
             progress,
             0,
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-            MARGIN,
-            y + 1,
+            x,
+            y,
             progress_width,
-            8,
+            line,
         );
         t.add(
             PROGRESS,
             progress,
             ID_PROGRESS,
             WS_CHILD | WS_VISIBLE,
-            MARGIN + progress_width + 4,
+            x + progress_width + 12,
             y,
-            WIDTH - progress_width - 4,
-            10,
+            WIDTH - progress_width - 12,
+            line,
         );
-        y += 10 + 4;
-        let status_height = 32;
-        t.add(
-            STATIC,
-            "",
-            ID_STATUS,
-            paragraph,
-            MARGIN,
-            y,
-            WIDTH,
-            status_height,
-        );
-        y += status_height + 4;
+        y += line + 8;
+        let status_height = 2 * m.line(TextKind::Body) + 4;
+        t.add(STATIC, "", ID_STATUS, paragraph, x, y, WIDTH, status_height);
+        y += status_height + PADDING - 8;
         let start = ui.t(T::ImportStart);
         let stop = ui.t(T::ImportStop);
-        let close = ui.t(T::Close);
-        let start_width = m.width(start).max(m.width(stop)).max(MIN_BUTTON_WIDTH);
-        let close_width = m.width(close).max(MIN_BUTTON_WIDTH);
-        let right = MARGIN + WIDTH;
-        t.add(
-            BUTTON,
-            start,
-            ID_START,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-            right - close_width - 4 - start_width,
-            y,
-            start_width,
-            BUTTON_HEIGHT,
-        );
-        t.add(
-            BUTTON,
-            close,
-            IDCANCEL as u16,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-            right - close_width,
-            y,
-            close_width,
-            BUTTON_HEIGHT,
-        );
-        y += BUTTON_HEIGHT + MARGIN;
-        t.cx = WIDTH + 2 * MARGIN;
-        t.cy = y;
+        // Room for the longer of its two texts.
+        let start_text = if m.width(TextKind::Body, stop) > m.width(TextKind::Body, start) {
+            stop
+        } else {
+            start
+        };
+        let right = [
+            (ID_START, start_text, true),
+            (IDCANCEL as u16, ui.t(T::Close), false),
+        ];
+        t.cy = add_footer(&mut t, m, y, &[], &right);
+        // The button says what it does now.
+        if let Some(button) = t.controls.iter_mut().find(|c| c.id == ID_START) {
+            button.text = start.to_string();
+        }
         t
     }
 

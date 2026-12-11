@@ -41,6 +41,7 @@ compile_error!(
      `-C target-feature=+crt-static` to it."
 );
 
+mod draw;
 #[cfg(windows)]
 mod win;
 
