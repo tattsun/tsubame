@@ -170,8 +170,7 @@ file, not in the arithmetic. The two runs on
 PR #40's branch had left an extra engine host running before the step, but
 PR #42's run had not, so that is probably not it. For the next slow start,
 the step prints, after the benchmark: the engine hosts already running, the
-free memory, how much Windows read from disk for page faults during the
-starts, and the other processes that used the most processor time
+free memory, and the other processes that used the most processor time
 meanwhile. A run that passes prints the same, for comparison. The Linux
 step has not tripped and still fails pull requests.
 

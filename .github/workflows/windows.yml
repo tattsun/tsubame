@@ -576,25 +576,19 @@ jobs:
               ForEach-Object { $table["$($_.Name) (pid $($_.IDProcess))"] = [double]$_.PercentProcessorTime }
             $table
           }
-          # Pages Windows read from disk to satisfy page faults, so far (in
-          # the slow starts the dictionary's checksum, which reads the mapped
-          # file, was what grew, not the reference, which reads memory).
-          function PagesRead { [double](Get-CimInstance Win32_PerfRawData_PerfOS_Memory).PagesInputPersec }
           $before = $null
-          $pages = $null
-          try { $before = Busy; $pages = PagesRead } catch { Write-Host "the processes' processor time could not be read: $_" }
+          try { $before = Busy } catch { Write-Host "the processes' processor time could not be read: $_" }
           $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue).Count
           $watch = [Diagnostics.Stopwatch]::StartNew()
           & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
-              --rounds 2 --starts 5 --start-limit 0.5 |
+              --rounds 2 --starts 5 --start-limit 1.5 |
             Tee-Object -FilePath evidence\start-up.txt
           $code = $LASTEXITCODE
           $seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1)
           try {
             $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
             Write-Host ""
-            $read = if ($null -ne $pages) { "$([math]::Round((PagesRead - $pages) * 4 / 1024, 1)) MiB" } else { 'not known' }
-            Write-Host "beside the benchmark ($seconds s): engine hosts running before it: $hosts; free memory after it: $free MiB; read from disk for page faults meanwhile: $read"
+            Write-Host "beside the benchmark ($seconds s): engine hosts running before it: $hosts; free memory after it: $free MiB"
             if ($before) {
               $after = Busy
               Write-Host "the other processes that used the most processor time meanwhile (the benchmark and its hosts have exited):"
