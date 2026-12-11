@@ -9,7 +9,7 @@ from, and what they cannot see.
 
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
-| `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both` |
+| `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
 | `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
@@ -113,6 +113,8 @@ Latency of the dictionary lane has no limit.
 | Typing with the host's defaults, key to verified result, p95 of all 1,814 results | at most 120 ms | 40.8 to 78.6 ms | 53% over the slowest run |
 | The same, verified results that arrived | at least 99% | 100% | 1 point |
 | One key every 120 ms, nothing else running: verified while current | at least 95% | 99.7 to 100% | 4.7 points |
+| One key every 120 ms, three busy threads (one core free): verified while current | at least 50% | 78.3 to 98.0% (before TSU-32: 4.7 to 11.5%) | 28.3 points |
+| The same: the busy threads' work beside the lane, against beside a connection without it | at least 97% | 99.3 to 99.9% (before TSU-32: 96.1 to 97.6%) | 2.3 points |
 | AJIMEE-Bench through the host, top-1 | at least 78% | 86.5% | as in one process |
 | KNB dev through the host, top-1 | at least 53% | 57.4% | as in one process |
 | Sentences whose first candidate differs from one process (AJIMEE-Bench; KNB dev) | exactly 0 | 0 | none |
@@ -144,12 +146,18 @@ at all: it is within what the runners differ by. To measure a smaller
 difference, run both versions on one machine, alternately, as the README's
 latency sections describe. The shares of keys verified while still current
 at one key every 120 ms catch a lane that falls behind (they were 98 to
-100%; at three busy threads beside the lane they drop to 4 to 7%).
+100%; at three busy threads beside the lane they dropped to 4.7 to 11.5%
+until TSU-32, and are 78.3 to 98.0% since).
 
-The runs with one and four inference threads and with busy threads beside
-the lane have no limits: they show how the lane gives way, which varies far
-more between runners (87.5 to 100% of keys verified in time with two busy
-threads).
+With three busy threads, two figures have limits since TSU-32: the share
+of keys verified in time (at least 50%, the aim set then for a machine with
+one core free) and the busy threads' work beside the lane (at least 97% of
+their work beside a connection without it; before, the lane left them 96.1
+to 97.6%, which this would catch some of the time). The runs with one and
+four inference threads, and with two and four busy threads, have no
+limits: they show how the lane gives way, which varies far more between
+runners (with every core busy, 3.4 to 13.6% of keys verified in time on
+Linux and 46.1 to 75.6% on Windows, in the runs of TSU-32).
 
 ### The host's start-up
 
@@ -376,6 +384,57 @@ installer brings one: with a model the host also orders a verification
 after a key, off the key's path. Note that `compare=<ref>` alone swaps only
 the DLL: both builds then ask the installed host, which says whether live
 conversion is on, so both type with the same setting.
+
+### The lane beside busy threads
+
+Started by hand: `gh workflow run ci.yml --ref <branch> -f
+measure=contention -f compare=main` (or without `compare`). Only the job
+`neural lane beside busy threads` runs, on two Linux and two Windows
+runners, each with four logical cores. Each builds the branch's host and
+inference program and, with `compare`, those of the version given, from
+that version's own source, lock file and llama.cpp pin. It then runs
+`tsubame bench typing --through-host --loads 0,2,3,4 --start-beside <cores>`
+four times, in the order `base, this, this, base` (without `compare`, the
+branch twice). The benchmark program is the branch's in every run, so both
+versions are measured the same way. `scripts/contention-summary.py` writes
+one line per run and number of busy threads into the job's summary, and the
+outputs are kept as the artifact `contention-<os>-<runner>`.
+
+For each number of busy threads (threads of ordinary priority that count
+the work they get done), eight sentences are typed at one key every
+120 ms, alternately, sentence by sentence, on a connection that gets
+verified results and on one that does not. The summary gives:
+- the share of keys whose verified result arrived before the next key;
+- the busy threads' work per second while the first connection was typed
+  on, as a share of their work while the other was: what the lane took
+  from them, 100% being nothing;
+- key to verified result, verifications that ran out of time, and the
+  lane's state at the end;
+- on Linux, the inference process's processor time per key.
+
+Over the run, it gives the longest verification and the longest wait for
+the inference process to stop for a newer reading. Last, the host is
+started once more beside as many busy threads as there are cores, which
+stop once the lane has started: what the lane said then, how long after the
+threads stopped the first verified result arrived, and the share verified
+in the sentences typed after.
+
+What it cannot show:
+
+* **Laptops.** No runner runs on battery, slows its processor down to save
+  power, or has cores of two kinds. How the lane fares on such a machine,
+  and whether Windows's efficiency mode would help there, nobody has
+  measured.
+* **Other work.** The busy threads compute and hardly touch memory. A build
+  or a video export also wants memory bandwidth and the disk, and its
+  threads come and go.
+* **A difference smaller than the runs differ by.** The two runs of one
+  build on one runner are there to judge that. The busy threads' share of
+  work varied by about two points between runs of one build.
+
+It has no limits and does not run on `main` or at night. Two figures from
+it are checked on every run of the job through the engine host
+([above](#neural-lane-through-the-engine-host-neural-lane-through-the-engine-host)).
 
 ### The Windows job's evidence and summary
 

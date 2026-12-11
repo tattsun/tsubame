@@ -6,6 +6,9 @@ name: CI
 # through the engine host, run on pushes to main, every night, and when the
 # workflow is started by hand on a branch:
 #   gh workflow run ci.yml --ref <branch> -f measure=in-process|through-host|both
+# How the lane gives way to other programs, on Linux and Windows, against
+# another version on the same runners (by hand only):
+#   gh workflow run ci.yml --ref <branch> -f measure=contention [-f compare=main]
 # CONTRIBUTING.md says which change asks for which; docs/ci.md has the
 # thresholds that make those runs fail.
 on:
@@ -18,10 +21,14 @@ on:
   workflow_dispatch:
     inputs:
       measure:
-        description: "The neural lane's measurements to run: in one process, through the engine host, or both"
+        description: "The neural lane's measurements to run: in one process, through the engine host, both, or only typing beside busy threads (contention)"
         type: choice
         default: both
-        options: [both, in-process, through-host]
+        options: [both, in-process, through-host, contention]
+      compare:
+        description: "With contention: a branch, tag or commit whose host and inference process take turns with this one's on each runner"
+        type: string
+        default: ""
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -359,7 +366,7 @@ jobs:
       # A missing model fails the tests here instead of skipping them.
       TSUBAME_REQUIRE_MODEL: "1"
       # The benchmarks at the end: not on pull requests (see the top).
-      MEASURE: ${{ github.event_name != 'pull_request' && inputs.measure != 'through-host' }}
+      MEASURE: ${{ github.event_name != 'pull_request' && inputs.measure != 'through-host' && inputs.measure != 'contention' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -540,7 +547,7 @@ jobs:
   # Measurements only: not on pull requests (see the top).
   neural-host:
     name: neural lane through the engine host
-    if: github.event_name != 'pull_request' && inputs.measure != 'in-process'
+    if: github.event_name != 'pull_request' && inputs.measure != 'in-process' && inputs.measure != 'contention'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -713,6 +720,131 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Typing beside busy threads, on Linux and Windows, two runners each:
+  # how the lane gives way when other programs want the processors (one key
+  # every 120 ms, 0, 2, 3 and 4 busy threads of ordinary priority on the
+  # runner's four cores). With `compare`, that version's engine host and
+  # inference process are built too and take turns with this one's on the
+  # same runner (base, this, this, base), since runners differ from one
+  # another by more than many changes do. By hand only; no limits.
+  neural-contention:
+    name: neural lane beside busy threads (${{ matrix.os }}, runner ${{ matrix.runner }})
+    if: github.event_name == 'workflow_dispatch' && inputs.measure == 'contention'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        runner: [1, 2]
+    env:
+      TSUBAME_LLAMA_CPU: x86-64-v3
+      TSUBAME_REQUIRE_MODEL: "1"
+      COMPARE: ${{ inputs.compare }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Cache the llama.cpp source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/llama.cpp.tar
+          key: llama-src-${{ runner.os }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock') }}
+      - name: Fetch pinned llama.cpp
+        run: scripts/fetch-llama.sh
+      - name: Identify the runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Cache the llama.cpp build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tsubame-llama
+          key: llama-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ hashFiles('crates/tsubame-infer/llama.cpp.lock', 'crates/tsubame-infer/native/**', 'crates/tsubame-infer/build.rs') }}
+      - name: Cache the model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models
+          key: model-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+          enableCrossOsArchive: true
+      - name: Fetch the pinned model
+        run: scripts/fetch-model.sh
+      - name: Cache benchmark and dictionary data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            data/mozc
+            data/postal
+            data/ajimee
+            data/knbc
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: Build
+        run: |
+          cargo build --release --locked -p tsubame-cli --features neural
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
+      - name: Fetch pinned data and build the dictionary
+        run: |
+          scripts/fetch-data.sh data
+          target/release/tsubame dict build --mozc data/mozc --output data/tsubame.dic
+      # The other version's own source, lock file and llama.cpp pin, in a
+      # directory of its own; only its host and inference program are used.
+      - name: Build the version to compare with
+        if: env.COMPARE != ''
+        run: |
+          git fetch --no-tags --depth=1 origin "$COMPARE"
+          git worktree add --detach ../base FETCH_HEAD
+          mkdir -p ../base/third_party
+          cp third_party/llama.cpp.tar ../base/third_party/
+          cd ../base
+          scripts/fetch-llama.sh
+          cargo build --release --locked -p tsubame-infer --features llama
+          cargo build --release --locked -p tsubame-host
+          git log -1 --format='compared with %H %s'
+      - name: Typing beside busy threads
+        run: |
+          exe=""
+          [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir -p contention
+          run() {
+            label=$1 round=$2
+            if [ "$label" = base ]; then
+              set -- --host "../base/target/release/tsubame-host$exe" \
+                --infer "../base/target/release/tsubame-infer$exe"
+            else
+              set --
+            fi
+            # Last, a start with every core busy, which stop once the lane
+            # has started: how soon the lane works on a calm machine again.
+            target/release/tsubame bench typing --data data/ajimee/evaluation_items.json \
+              --through-host --items 2 --paced-items 8 --starts 1 --loads 0,2,3,4 \
+              --start-beside "$(nproc)" "$@" \
+              | tee "contention/$label-$round.txt"
+          }
+          if [ -n "$COMPARE" ]; then
+            run base 1; run this 1; run this 2; run base 2
+          else
+            run this 1; run this 2
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          python=python3
+          [ "$RUNNER_OS" = Windows ] && python=python
+          # UTF-8 on Windows too, where a pipe gets the ANSI code page.
+          "$python" -X utf8 -I scripts/contention-summary.py contention/*.txt | tee contention/summary.md
+          {
+            echo "### The lane beside busy threads (${{ matrix.os }}, runner ${{ matrix.runner }})"
+            cat contention/summary.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contention-${{ matrix.os }}-${{ matrix.runner }}
+          path: contention/
 
   dependencies:
     name: licenses + advisories (cargo-deny)

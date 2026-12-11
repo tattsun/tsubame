@@ -45,8 +45,7 @@
 //! | the process crashes or is killed | noticed at the next request to it (or the next status request); restarted |
 //! | the process hangs | the request times out, the process is killed and restarted |
 //! | it keeps failing | restarts wait longer each time (and from the second on, until someone types); after a few failed starts in a row the lane is off |
-//! | the machine is too slow for the model | measured at every start of the process (one pass over a long sentence must fit the time a verification gets); the lane is off, and the machine is measured again soon, in case that was a bad moment, then at growing intervals |
-//! | the machine is busy right now | a verification is abandoned when its time is up; after a few in a row the lane rests |
+//! | the machine is busy right now, or too slow for the model | the inference process runs each pass on as many threads as are fast right now; a verification starts no pass that the last one says will not end in its time, and gives up one that runs out of it; after a few in a row that did not finish one pass the lane rests for a few seconds, and the first verification after the rest decides whether it rests again (for twice as long, up to a limit) or goes on. At start-up, one pass over a long sentence that does not fit the time a verification gets counts as such a failure: the process is kept, and the lane rests (signing in is the busiest moment) |
 //!
 //! In every case the dictionary lane is untouched: it never waits for this
 //! thread, and this thread takes a connection's lock only to hand over a
@@ -104,10 +103,10 @@ pub struct NeuralOptions {
     pub threads: usize,
     /// The time one verification may take. Three fifths of it are the
     /// verifier's time budget (`VerifyOptions::time_budget`: no new pass
-    /// is started after it); an answer of the inference process that is
-    /// still outstanding when all of it is used up is abandoned. `None`:
-    /// no limit (benchmarks, which must not depend on the machine's
-    /// speed).
+    /// is started after it, nor one that the last pass says would end
+    /// after it); an answer of the inference process that is still
+    /// outstanding when all of it is used up is abandoned. `None`: no
+    /// limit (benchmarks, which must not depend on the machine's speed).
     pub budget: Option<Duration>,
     /// How the verification loop spends its effort. Its time budget is
     /// replaced by the one derived from `budget`, if that is set.
@@ -125,21 +124,18 @@ pub struct NeuralOptions {
     /// After this many verifications in a row that ran out of time before
     /// one pass finished, the lane rests.
     pub slow_after: u32,
-    /// How long it rests; doubled each time it happens again without a
-    /// verification succeeding in between.
+    /// How long it rests. The first verification after a rest is a trial:
+    /// if it runs out of time too, the lane rests again at once, for twice
+    /// as long; once one finishes, the rests start from this again. A rest
+    /// costs nothing but the verifications not done, and a trial at most
+    /// one verification's time at lowered priority, so rests are short:
+    /// the lane is back soon after the machine has calmed down.
     pub pause: Duration,
     /// The longest rest.
     pub max_pause: Duration,
     /// While there is no usable model file: how often, at most, the file is
     /// looked at again (and only when a key was pressed).
     pub recheck: Duration,
-    /// While the machine was found too slow: the longest time until it is
-    /// measured again (and only when a key was pressed). The first time it
-    /// is measured again after `recheck`, since one measurement may have
-    /// been taken at a bad moment (everything starts at once when the user
-    /// signs in); each time it is found too slow again the wait doubles,
-    /// up to this.
-    pub slow_recheck: Duration,
     /// A verified conversion counts as *seen by the user* once the frontend
     /// has had it for this long. A commit of something else is then a
     /// correction of it, which the dictionary lane learns from; before
@@ -165,10 +161,9 @@ impl NeuralOptions {
             max_restart_delay: Duration::from_secs(60),
             max_failed_starts: 5,
             slow_after: 3,
-            pause: Duration::from_secs(30),
-            max_pause: Duration::from_secs(600),
+            pause: Duration::from_secs(2),
+            max_pause: Duration::from_secs(16),
             recheck: Duration::from_secs(30),
-            slow_recheck: Duration::from_secs(600),
             shown_after: Duration::from_millis(250),
             remote: RemoteOptions::default(),
         }
@@ -480,10 +475,7 @@ impl NeuralLane {
                     inner.phase = Phase::Ready;
                     resumed = true;
                 }
-                Phase::Restarting
-                | Phase::Off(
-                    NeuralState::NoModel | NeuralState::WrongModel | NeuralState::TooSlow,
-                ) => {
+                Phase::Restarting | Phase::Off(NeuralState::NoModel | NeuralState::WrongModel) => {
                     if !inner.interest {
                         inner.interest = true;
                         self.wake.notify_all();
@@ -617,17 +609,9 @@ impl NeuralLane {
 
     /// Waits until trying again may help. False if the host stopped
     /// meanwhile, or if nothing but a restart of the host will help.
-    ///
-    /// `slow_in_a_row`: how many times in a row the machine has now been
-    /// found too slow for the model.
-    fn wait_while_off(&self, state: NeuralState, slow_in_a_row: u32) -> bool {
+    fn wait_while_off(&self, state: NeuralState) -> bool {
         let interval = match state {
             NeuralState::NoModel | NeuralState::WrongModel => self.options.recheck,
-            NeuralState::TooSlow => self
-                .options
-                .recheck
-                .saturating_mul(1u32 << slow_in_a_row.saturating_sub(1).min(16))
-                .min(self.options.slow_recheck),
             _ => {
                 let mut inner = lock(&self.inner);
                 while !self.stopped() {
@@ -657,13 +641,13 @@ impl NeuralLane {
             }
             // Keys are many: for them the file is looked at once in a
             // while. A status request is one, and gets its answer.
-            let asked = std::mem::take(&mut inner.look) && state != NeuralState::TooSlow;
+            let asked = std::mem::take(&mut inner.look);
             inner.interest = false;
             if !asked && checked.elapsed() < interval {
                 continue;
             }
             checked = Instant::now();
-            if (state == NeuralState::TooSlow && !asked) || signature(&self.options.model) != seen {
+            if signature(&self.options.model) != seen {
                 return true;
             }
         }
@@ -759,10 +743,12 @@ impl NeuralLane {
             status.model.clone_from(&ready.model);
             status.runtime.clone_from(&ready.runtime);
         }
+        // One pass over a long sentence that does not fit the time a
+        // verification gets: this machine is busy (signing in is the
+        // busiest moment) or too slow for the model. Which, only trying
+        // tells; the process is kept, and the lane starts with a rest.
         let warm = Duration::from_micros(u64::from(ready.warm_micros));
-        if self.options.budget.is_some_and(|budget| warm > budget) {
-            return End::Off(NeuralState::TooSlow);
-        }
+        let slow_start = self.options.budget.is_some_and(|budget| warm > budget);
         // The model is usually ready before the dictionary is: the
         // dictionary lane does not wait for this thread, this thread waits
         // for it.
@@ -801,10 +787,18 @@ impl NeuralLane {
         if !verifier.options().admission.numbers {
             session.set_rewriter(tsubame_core::Rewriter::off());
         }
+        let mut pause = self.options.pause;
+        // After a rest: the next verification decides whether the lane
+        // rests again at once.
+        let mut on_trial = slow_start;
         {
             let mut inner = lock(&self.inner);
             inner.interrupter = Some(interrupter);
-            inner.phase = Phase::Ready;
+            inner.phase = if slow_start {
+                Phase::Paused(Instant::now() + pause)
+            } else {
+                Phase::Ready
+            };
         }
         shared.emit(&Event::NeuralReady {
             threads: ready.threads,
@@ -814,11 +808,16 @@ impl NeuralLane {
             load_millis: ready.load_millis,
             warm_micros: ready.warm_micros,
         });
+        if slow_start {
+            shared.emit(&Event::NeuralPaused {
+                millis: u64::from(millis(pause)),
+            });
+            pause = (pause * 2).min(self.options.max_pause);
+        }
 
         let mut served = false;
         let mut last_conn = None;
         let mut slow = 0u32;
-        let mut pause = self.options.pause;
         loop {
             let job = match self.next_job() {
                 Next::Job(job) => job,
@@ -895,6 +894,7 @@ impl NeuralLane {
                 Status::Agreed | Status::Unresolved | Status::LimitReached => {
                     slow = 0;
                     pause = self.options.pause;
+                    on_trial = false;
                     served = true;
                     let changed = verified.changed();
                     let delivered = if live.is_some() {
@@ -930,8 +930,10 @@ impl NeuralLane {
                     slow += 1;
                     let mut inner = lock(&self.inner);
                     inner.status.timeouts = inner.status.timeouts.saturating_add(1);
-                    if slow >= self.options.slow_after && inner.phase == Phase::Ready {
+                    if (on_trial || slow >= self.options.slow_after) && inner.phase == Phase::Ready
+                    {
                         slow = 0;
+                        on_trial = true;
                         inner.phase = Phase::Paused(Instant::now() + pause);
                         inner.queue.clear();
                         paused = Some(pause);
@@ -962,15 +964,9 @@ pub(crate) fn run(shared: &Shared) {
     };
     let mut delay = lane.options.restart_delay;
     let mut failures = 0u32;
-    let mut slow_in_a_row = 0u32;
     while !lane.stopped() {
         let end = lane.session(shared);
         lane.retire();
-        if matches!(end, End::Off(NeuralState::TooSlow)) {
-            slow_in_a_row = slow_in_a_row.saturating_add(1);
-        } else {
-            slow_in_a_row = 0;
-        }
         if lane.stopped() {
             // Whatever the process did at the end, it did because the host
             // is stopping.
@@ -983,7 +979,7 @@ pub(crate) fn run(shared: &Shared) {
                 shared.emit(&Event::NeuralOff { state });
                 failures = 0;
                 delay = lane.options.restart_delay;
-                if !lane.wait_while_off(state, slow_in_a_row) {
+                if !lane.wait_while_off(state) {
                     break;
                 }
             }
@@ -1003,7 +999,7 @@ pub(crate) fn run(shared: &Shared) {
                     shared.emit(&Event::NeuralOff {
                         state: NeuralState::Failed,
                     });
-                    lane.wait_while_off(NeuralState::Failed, 0);
+                    lane.wait_while_off(NeuralState::Failed);
                     break;
                 }
                 lane.enter(Phase::Restarting);

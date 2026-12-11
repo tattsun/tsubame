@@ -1,0 +1,284 @@
+name: Release (Windows)
+
+# Builds a release of tsubame for Windows: the installer with the language
+# model, its checksums, a software bill of materials, and build provenance.
+# Started only by a tag `v<version>` (the version in Cargo.toml) or by hand
+# (`gh workflow run release.yml --ref <branch or tag>`); never by a pull
+# request or a push to a branch. docs/release.md describes it.
+#
+# What is released is what was tested: the first job is windows.yml itself,
+# on the same commit, and the installer is built from the package that job
+# built and tested. The release job restores no cache; windows.yml's caches,
+# which a tag's run can read only from main, are listed in docs/release.md.
+#
+# Nothing is published by a run started by hand: its files stay a workflow
+# artifact. A tag's run makes a draft release, which a person publishes.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      attest:
+        description: "Record provenance and the SBOM as GitHub attestations (public, permanent entries in Sigstore's transparency log)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Code signing: "off" until there is a certificate. "azure" signs with
+  # Azure Artifact Signing (the steps marked "Signing" below; the account,
+  # certificate profile and the identity the workflow signs in with are
+  # repository variables, and the sign-in is OIDC, so no secret is stored).
+  # Switching it on is a reviewed change of this line; docs/release.md says
+  # what another certificate authority would need instead.
+  SIGNING: "off"
+  # The publisher shown in Settings > Apps: the organisation's name exactly
+  # as in the certificate profile, from a repository variable (it is not
+  # written in the repository). Empty: build-installer.ps1's default. With
+  # signing on, it must be set and match the certificate.
+  PUBLISHER: ${{ vars.PUBLISHER_NAME }}
+
+jobs:
+  test:
+    name: build and test (windows.yml)
+    uses: ./.github/workflows/windows.yml
+    permissions:
+      contents: read
+
+  release:
+    name: installer, checksums, SBOM, provenance
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # Signing the attestations (Sigstore) and, with signing on, signing
+      # in to Azure: both by the workflow's OIDC token.
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then echo "::error::no version in Cargo.toml"; exit 1; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tsubame $version from $GITHUB_SHA ($GITHUB_REF)"
+
+      # The package windows.yml built and tested in this run.
+      - name: The tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-windows
+          path: release/sign/package
+      - name: Install the pinned toolchain
+        run: scripts/ci-install-rust.sh
+      - name: Build the installer's custom actions
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tsubame-setup
+          mkdir -p release/sign/setup
+          cp target/x86_64-pc-windows-msvc/release/tsubame_setup.dll release/sign/setup/
+          python -I scripts/check-pe-imports.py release/sign/setup/tsubame_setup.dll
+      # From the address in models.lock (an immutable revision), checked by
+      # size and SHA-256 by the package's own script before it is kept;
+      # build-installer.ps1 checks it again.
+      - name: Fetch the model
+        shell: powershell
+        run: |
+          & .\release\sign\package\fetch-model.ps1 -Destination "$env:RUNNER_TEMP\model"
+          exit $LASTEXITCODE
+
+      - name: "Signing: sign in to Azure"
+        if: ${{ env.SIGNING == 'azure' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Before the installer is built, so that what it installs is signed:
+      # the programs, the text service DLLs, the tools, and the custom
+      # actions DLL that runs inside Windows Installer.
+      - name: "Signing: the programs and DLLs"
+        if: ${{ env.SIGNING == 'azure' }}
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\release\sign
+          files-folder-filter: exe,dll
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # The action would otherwise restore its tools from a cache.
+          cache-dependencies: false
+
+      - name: Build the installer, with the model
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $models = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\model" -Filter '*.gguf')
+          if ($models.Count -ne 1) { Write-Host "expected one model, found $($models.Count)"; exit 1 }
+          $publisher = @{}
+          if ($env:PUBLISHER) { $publisher['Manufacturer'] = $env:PUBLISHER }
+          & .\scripts\build-installer.ps1 -Package "$PWD\release\sign\package" `
+            -SetupDll "$PWD\release\sign\setup\tsubame_setup.dll" -Model $models[0].FullName `
+            -Version $env:VERSION -Output "$PWD\release\out\tsubame-$env:VERSION-x64.msi" `
+            -Work "$env:RUNNER_TEMP\installer" @publisher
+          exit $LASTEXITCODE
+
+      - name: "Signing: the installer"
+        if: ${{ env.SIGNING == 'azure' }}
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\release\out
+          files-folder-filter: msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+      # Valid, and by the publisher the installer names (the name itself is
+      # not printed).
+      - name: "Signing: every signature is valid, by the publisher"
+        if: ${{ env.SIGNING != 'off' }}
+        shell: powershell
+        run: |
+          if (-not $env:PUBLISHER) { Write-Host 'signing is on but the repository variable PUBLISHER_NAME is empty'; exit 1 }
+          $bad = 0
+          $files = @(Get-ChildItem -LiteralPath release\sign, release\out -Recurse -File -Include *.exe, *.dll, *.msi)
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            $name = ''
+            if ($signature.SignerCertificate) {
+              $name = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            }
+            $publisher = if ($name -ceq $env:PUBLISHER) { 'the publisher' } else { 'NOT the publisher' }
+            Write-Host "$($signature.Status)  $($file.Name)  signed by $publisher"
+            if ($signature.Status -ne 'Valid' -or $name -cne $env:PUBLISHER) { $bad++ }
+          }
+          if ($bad) { exit 1 }
+
+      # A bill of materials of the installer: the Rust dependencies of every
+      # crate whose code is in it (cargo-cyclonedx, built from its crates.io
+      # source after checking that against a pinned SHA-256), and what Cargo
+      # does not know about (scripts/release-sbom.py).
+      - name: Software bill of materials
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tool_version=0.5.10
+          tool_sha256=705522d9b1837be5dfdd3829791140a85cbba18f64b9af577c932bbbe5dbdba7
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          crate="$temp/cargo-cyclonedx-$tool_version.crate"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$crate" \
+            "https://static.crates.io/crates/cargo-cyclonedx/cargo-cyclonedx-$tool_version.crate"
+          echo "$tool_sha256  $crate" | sha256sum -c -
+          mkdir -p "$temp/cyclonedx-src"
+          tar -xzf "$crate" -C "$temp/cyclonedx-src"
+          cargo install --locked --quiet --path "$temp/cyclonedx-src/cargo-cyclonedx-$tool_version" --root "$temp/cyclonedx"
+          PATH="$temp/cyclonedx/bin:$PATH" cargo cyclonedx --format json --all --spec-version 1.5 \
+            --target x86_64-pc-windows-msvc --features tsubame-infer/llama
+          edition="$(sed -n "s/^postal codes: Japan Post's edition of //p" release/sign/package/BUILD-INFO.txt)"
+          python -I scripts/release-sbom.py --version "$VERSION" \
+            --sbom-tool "$tool_version" "$tool_sha256" \
+            --installer "release/out/tsubame-$VERSION-x64.msi" --postal-edition "${edition:-unknown}" \
+            --output "release/out/tsubame-$VERSION-x64.cdx.json" \
+            crates/tsubame-host/tsubame-host.cdx.json crates/tsubame-tsf/tsubame-tsf.cdx.json \
+            crates/tsubame-infer/tsubame-infer.cdx.json crates/tsubame-settings/tsubame-settings.cdx.json \
+            crates/tsubame-cli/tsubame-cli.cdx.json packaging/windows/setup/tsubame-setup.cdx.json
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd release/out
+          sha256sum -- *.msi *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo '### Release files'
+            echo '```'
+            ls -l
+            echo
+            cat SHA256SUMS
+            echo '```'
+            echo "Signing: $SIGNING"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Provenance: which workflow, on which commit, built the installer,
+      # signed with the workflow's identity and recorded in Sigstore's public
+      # transparency log; and the SBOM bound to the installer's digest.
+      # Checked with `gh attestation verify <file> --repo <owner>/<repo>`.
+      # On a tag always; by hand only when asked for, because the records
+      # are public and permanent.
+      - name: Build provenance
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.attest }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/out/*.msi
+      - name: The SBOM, attested
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.attest }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/out/*.msi
+          sbom-path: release/out/tsubame-${{ steps.version.outputs.version }}-x64.cdx.json
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsubame-${{ steps.version.outputs.version }}-windows-release
+          path: release/out
+          if-no-files-found: error
+          retention-days: 14
+
+  # A tag only: a draft release with the files above. A person reads it
+  # and publishes it; nothing here publishes.
+  draft:
+    name: draft release (tags only)
+    needs: release
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsubame-${{ needs.release.outputs.version }}-windows-release
+          path: release
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "tsubame $GITHUB_REF_NAME" --notes "Draft made by the release workflow; see docs/release.md." \
+            release/*

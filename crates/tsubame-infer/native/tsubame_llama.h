@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bumped whenever a signature below changes; checked by the Rust side. */
-#define TSU_LLAMA_ABI 2
+#define TSU_LLAMA_ABI 3
 int32_t tsu_llama_abi(void);
 
 /* The llama.cpp commit this library was built from (from llama.cpp.lock). */
@@ -89,6 +89,11 @@ typedef struct tsu_context tsu_context;
 tsu_context *tsu_context_new(tsu_model *model, int32_t n_ctx, int32_t n_threads,
                              const int32_t *cancel, char *err, size_t err_cap);
 void tsu_context_free(tsu_context *ctx);
+/*
+ * Evaluations from now on run on `n_threads` threads (at least 1). Cheap:
+ * llama.cpp starts the threads of an evaluation when it begins.
+ */
+void tsu_context_set_threads(tsu_context *ctx, int32_t n_threads);
 
 #define TSU_EVAL_OK 0
 #define TSU_EVAL_CANCELLED 1
@@ -101,8 +106,9 @@ void tsu_context_free(tsu_context *ctx);
  * the `vocab_size` logits of the token that follows it. `logits_out` must
  * hold `(n - logits_from) * vocab_size` floats.
  *
- * Returns one of TSU_EVAL_*. After anything but TSU_EVAL_OK the cache is
- * empty.
+ * Returns one of TSU_EVAL_*. After TSU_EVAL_CANCELLED the cache holds the
+ * first `keep` positions, as before the call; after TSU_EVAL_NO_ROOM or
+ * TSU_EVAL_FAILED it is empty.
  */
 int32_t tsu_context_eval(tsu_context *ctx, int32_t keep, const int32_t *tokens, int32_t n,
                          int32_t logits_from, float *logits_out);

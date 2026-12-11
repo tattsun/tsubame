@@ -163,6 +163,25 @@ fn a_deadline_ends_the_call_and_the_process_lets_go() {
 }
 
 #[test]
+fn the_time_of_the_last_pass_is_what_the_next_is_expected_to_take() {
+    let (mut remote, server) = served(OracleScorer::new().with_delay(Duration::from_millis(60)));
+    assert_eq!(remote.expected_pass(), None, "nothing measured yet");
+    remote.score(&score_request("きょう", "今日")).unwrap();
+    let expected = remote.expected_pass().unwrap();
+    assert!(expected >= Duration::from_millis(60), "{expected:?}");
+    // A pass that ran out of time took at least as long as it ran.
+    remote.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    assert_eq!(
+        remote.score(&score_request("きょう", "今日")),
+        Err(ScoreError::TimedOut)
+    );
+    assert!(remote.expected_pass().unwrap() >= expected);
+    remote.set_deadline(None);
+    drop(remote);
+    assert!(matches!(server.join().unwrap(), ServeEnd::Closed));
+}
+
+#[test]
 fn an_interrupt_from_another_thread_is_prompt() {
     let (mut remote, _server) = served(OracleScorer::new().with_delay(Duration::from_secs(30)));
     let interrupter = remote.interrupter();

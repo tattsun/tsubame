@@ -108,6 +108,18 @@ The build is **not signed**. Code signing is a later decision.
    program you have not typed Japanese in starts with A, as with the input
    methods you know: press 半角/全角 (or Alt+\`), or click the A.
 
+### With the installer instead
+
+The same run has the artifact **tsubame-windows-installer**: `tsubame.msi`,
+built from the same files. Unblock it (see above) and double-click it, or
+run `msiexec /i tsubame.msi /l*v install.log` from an elevated prompt. It
+installs what `install.ps1 -AddToLanguageList` installs, for the account
+that runs it, and puts tsubame in *Settings → Apps* for uninstalling.
+Running it over an installation made by `install.ps1` replaces that
+installation. It does not run `install.ps1`'s checks first; if anything
+fails, it takes everything back, and `install.log` says where (search for
+`Return value 3`). [installer.md](installer.md) has the details.
+
 ## If the installation fails
 
 The install script says why, in words, and leaves the machine as it was: if
@@ -209,9 +221,13 @@ Please try, and note:
   seconds of your typing again. `tsubame-host.exe status` counts it under
   `processes`.
 * **Something heavy beside it** (a build, a video export on all cores):
-  typing must stay as fast as without the model. The model's results will
-  arrive late or not at all (status: `out of time` counts up, then
-  `paused after repeated time-outs`); that is intended.
+  typing must stay as fast as without the model, and the heavy work must
+  not get noticeably slower than with the model's lane switched off. The
+  model's results arrive later and fewer of them, rather than suddenly
+  none; with every core busy they may stop (status: `out of time` counts
+  up, then `resting: verifications did not fit their time`, a few seconds
+  at a time). Within a few seconds of the heavy work ending and your
+  typing again, they must be back.
 * **A password field and a private browser window**: `verified` in the
   status output must not grow while you type there. Nothing typed in such
   a place is given to the inference program.
@@ -1054,7 +1070,10 @@ In order of escalation:
 
 ## Uninstall
 
-`uninstall.ps1` (**Uninstall** under
+If you installed with the installer: *Settings → Apps → tsubame →
+Uninstall*. It does what `uninstall.ps1` does, below.
+
+Otherwise `uninstall.ps1` (**Uninstall** under
 [If input stops working](#if-input-stops-working)) unregisters the text
 service, removes the
 sign-in entry, stops the host, removes tsubame from the keyboards of the

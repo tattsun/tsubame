@@ -737,6 +737,47 @@ fn locked_text_wins_over_what_was_carried() {
 }
 
 #[test]
+fn no_further_pass_starts_that_is_expected_to_end_after_the_budget() {
+    /// The oracle, with what the host's scorer would say from the passes
+    /// before: each takes `expected`.
+    struct Expecting(OracleScorer, Option<Duration>);
+    impl Scorer for Expecting {
+        fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+            self.0.score(request)
+        }
+        fn complete(&mut self, request: &CompleteRequest) -> Result<Completion, ScoreError> {
+            self.0.complete(request)
+        }
+        fn canceller(&self) -> Canceller {
+            self.0.canceller()
+        }
+        fn expected_pass(&self) -> Option<Duration> {
+            self.1
+        }
+    }
+    // Three passes are needed; they take no time at all here.
+    let run = |expected: Option<Duration>| {
+        let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い転機");
+        let mut verifier = Verifier::new(
+            dictionary(),
+            Expecting(oracle, expected),
+            VerifyOptions {
+                time_budget: Some(Duration::from_millis(300)),
+                ..VerifyOptions::default()
+            },
+        );
+        verifier.verify(&request(1, "きょうはいいてんき"))
+    };
+    assert_eq!(run(None).status, Status::Agreed);
+    assert_eq!(run(Some(Duration::from_millis(100))).status, Status::Agreed);
+    // A pass that would take longer than the budget is not started after
+    // the first, which always runs: what it found is the result.
+    let result = run(Some(Duration::from_millis(400)));
+    assert_eq!(result.text(), "今日は良い天気");
+    assert_eq!((result.passes, result.status), (1, Status::LimitReached));
+}
+
+#[test]
 fn a_request_can_bring_its_own_time_budget_on_the_verifiers_clock() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
