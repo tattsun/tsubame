@@ -210,6 +210,41 @@ receiving system cannot draw is worse than none; skin-tone variants are not in
 the data. Whether an emoji can be drawn in the candidate window is up to the
 frontend's font.
 
+### Single kanji
+
+Triggered by the whole reading or phrase being a reading in Mozc's table of
+kanji by reading (`single_kanji.tsv`; at the pinned commit 3,724 readings
+in kana with 23,682 kanji, and two lines whose reading is not kana, which
+are left out): `かん` offers `汗`, `乾`, `看`, `患`, `監`, … Each reading's
+kanji are in the table's order, which puts the common ones first (they
+appear to be sorted by school grade and stroke count; Mozc offers them in
+the same order). A few lines of the table give a kanji with its kana
+ending (`恵み` for `めぐみ`); that is offered as written.
+
+The dictionary already has many kanji as words of their own (`感`, `間`,
+`館` for `かん`); those stay where the search put them. Only the others are
+added, after the words (rule 9 below):
+
+```text
+かん   感  間  館  干  甘  官  観  管  🥫  巻  缶  …  霞  汗  函  柑  看  竿  莞  陥  乾  患  喚  …
+きた   きた  来た  北  着た  キタ  喜多  ⬆️  …  木多  来  阿  鍛  來  釟  期他  …
+```
+
+**A list stops at 64 candidates** (the protocol's limit for one list).
+Readings with many words in the dictionary fill most of it before rule 9's
+place: `こう` and `しょう` get none of the added kanji (for `こう` that
+leaves out `交`, `構`, `硬`, `降`, among 258), `かん` gets 16 of its 134
+and `き` 26 of 172. Of the 3,724 readings, 661 had all their kanji in the
+list already, 2,732 now get some or all of the missing ones within the
+64, and 331 get none; of the 18,785 kanji the lists lacked, 13,879 now
+come within the 64. Longer lists are a change of the protocol, which
+this stage does not make.
+
+Microsoft IME has single kanji as a separate system dictionary, off by
+default; Google Japanese Input appends them to every phrase's list, as here
+(Mozc's `SingleKanjiRewriter`). Neither is switched off in tsubame yet:
+there is no setting for it.
+
 ## Where the candidates go
 
 Ranking is the hard part: `きょう` has to keep giving `今日` first, and the
@@ -246,9 +281,20 @@ test of that name in
    reading with more (`きごう`, `かおもじ`, a postal code that covers many
    towns) has the rest after the last ordinary candidate.
 8. **The user's own data comes first.** See the next section.
+9. **Single kanji come after the words.** The kanji the list does not have
+   yet follow the ordinary candidates that are words for the reading (one
+   word, followed by the particles that end the first candidate, if any)
+   and those within 5,000 cost units of the first candidate (a factor of
+   about 20,000 in probability; Mozc drops candidates further behind than
+   about 6,900 altogether). They go before the first ordinary candidate that
+   is neither: `かん` has its 48 words first and the kanji before the guess
+   `家ん`, and `きた` has `来た`, `着た` and `木多` before them because those
+   are close to the first candidate. All of them stand there, in the order
+   of the data; rule 7 does not cut them to eight, since the whole list is
+   what a user is looking for there.
 
-The numbers in these rules (three, six, eight) are constants at the top of
-`rewrite/mod.rs`. They were chosen by reading lists, not tuned on data: there
+The numbers in these rules (three, six, eight, 5,000) are constants at the
+top of `rewrite/mod.rs`. They were chosen by reading lists, not tuned on data: there
 is no data on which special candidate a person wanted.
 
 ```text
@@ -278,6 +324,14 @@ is no data on which special candidate a person wanted.
   preference for that reading**: from then on it comes directly after the
   first candidate, the most often chosen first. It is not learned as a word,
   because then `🐱` chosen once for `ねこ` would turn up in `猫がいる`.
+* **A single kanji that was chosen is remembered as a preference for that
+  reading**, like a symbol: `乾` chosen for `かん` comes directly after the
+  first candidate for `かん` (and `かんで`) from then on, and is never put
+  into a sentence by the search. It was first learned as a word, as a kanji
+  that the dictionary lists is; in the learning benchmark that turned
+  `田`, chosen for `だ` in a name, into the `だ` of `スタートだ`, and lost a
+  sentence net. A kanji the dictionary lists as a word (`缶` for `かん`) is
+  an ordinary candidate and is learned as any word is.
 * **Dates, answers and addresses teach nothing.** A date would be wrong
   tomorrow, and an address would be written into the learning file. They
   are not kept in the input history that suggestions come from either,
@@ -340,6 +394,7 @@ none.
 | --- | --- | --- | --- |
 | Number forms, dates, eras, calculator, 192 symbol readings | written for tsubame, part of the program | always | — |
 | Symbols, 顔文字, emoji by reading | Mozc's `symbol.tsv`, `emoticon.tsv`, `emoji_data.tsv` at the pinned commit | yes | 267 KiB (6,261 readings) |
+| Single kanji by reading | Mozc's `single_kanji.tsv` at the pinned commit | yes | 186 KiB (3,724 readings; same table as the row above, which is 453 KiB for 9,433 readings with them) |
 | Postal codes | Japan Post's `utf_ken_all.csv`, edition of 2026-11-30 | yes | 2.5 MiB (124,190 rows) |
 
 Both tables are optional sections of the dictionary file, and a dictionary
@@ -348,8 +403,10 @@ out and `--no-postal` the second. `scripts/fetch-data.sh` downloads the
 postal file with everything else (`--no-postal` skips it), `dict build` finds
 it next to Mozc's data (`--postal <FILE>` names another), and the CI
 benchmarks and the Windows package are built with it. With both tables the
-default dictionary is 62.5 MiB, 2.8 MiB of it this stage's (the index for
-reverse lookup, which came later, is 3.3 MiB of it).
+default dictionary is 62.7 MiB, 3.0 MiB of it this stage's (the index for
+reverse lookup, which came later, is 3.3 MiB of it). The single kanji are
+entries of a new kind in the same table: a build from before them skips
+entries of a kind it does not know, so the file format did not change.
 `tsubame dict info` shows what a file contains. Licences and notices are in
 [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (sections 1 and 7).
 
@@ -381,7 +438,7 @@ What a user or a packager should know about this data:
   place a user can see how old the addresses are. How a newer dictionary
   reaches an installed tsubame is not designed; it is the same question as
   for the main dictionary and the neural model.
-* *Size.* 2.5 MiB of 62.5 MiB.
+* *Size.* 2.5 MiB of 62.7 MiB.
 
 ## What was measured
 
@@ -464,6 +521,26 @@ median when the stage has nothing to add, and about 17 µs more when it does;
 the tables are in the
 [README](../README.md#latency-of-a-candidate-list-with-special-conversions).
 
+**Single kanji** (added later, in their own pull request). An AI model
+compared the versions before and after item by item on a development
+machine. With the dictionary lane, every item of both sets has the same
+output and the same first ten candidates, as rule 1 and the placement
+after the words require. The learning simulation scores the same
+sentences right and wrong as before (107 fixed, 34 broken); 12 more of
+its commits are now texts the dictionaries can spell (2,154 of 2,167,
+through a kanji the dictionary had no word for), which changes the wrong
+output of 5 sentences that stay wrong. A first version that learned a
+chosen kanji as a word lost one sentence net (`田` for `だ`, see
+[Learning](#learning-and-the-user-dictionary)); that is why it is a
+preference. The suggestion benchmark can type 12 more sentences through
+and its shares move by 0.1 point at most. Speed, on the same machine with
+the two builds run in turn: conversions, keystrokes and lists of ten are
+the same within the noise; committing a special candidate costs about
+4 µs more at the median, because the stage now also looks through the
+kanji of every stretch of the reading, and less than before at the 95th
+percentile, because it no longer compares each candidate with every
+earlier one. The pull request has the CI runner's figures.
+
 ## Weak points of this design
 
 Written by the AI model that built the stage, so that the next person to
@@ -490,6 +567,12 @@ change it knows where it is thin.
   was not asked of anybody. The class of that word was wrong until a late
   check by hand, which is a sign of how little of the learning of special
   candidates is covered by anything but the tests written with it.
+* **Rule 9 judges "word" from the search's own list.** A rare name
+  spelling that the dictionary has (`耿`, `鳫` for `かん`) is a word and
+  stays above the kanji if it is near the first candidate, and goes below
+  them if it is far behind and after a guess. The margin of 5,000 was
+  chosen by reading the lists of a few dozen readings, not measured on
+  what people pick.
 * **The name.** "Rewriting" here means adding candidates to a list, after
   Mozc's word for it, while [live-conversion.md](live-conversion.md) uses
   "rewrite" for a change of what is displayed while typing.
@@ -511,6 +594,8 @@ change it knows where it is thin.
 | Address → postal code | Not written. |
 | Bringing a newer edition of the postal codes to an installed tsubame | No update mechanism exists for any of tsubame's data. See [Data](#data). |
 | Emoji newer than Emoji 16.0; skin tones; an `えもじ` list of all emoji | See [Emoji](#emoji). A list of two thousand candidates is not a usable picker. |
-| Notes beside candidates (`大字`, `令和`, the name of a symbol) | A candidate has no field for a note; the candidate window would need one too. |
-| Katakana word → English spelling, single-kanji lists, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |
+| Notes beside candidates (`大字`, `令和`, the name of a symbol, `単漢字` and a kanji's readings) | A candidate has no field for a note; the candidate window would need one too. |
+| The added single kanji beyond the 64th candidate (all of them for `こう` and `しょう`) | The protocol's limit of 64 candidates per list. See [Single kanji](#single-kanji). |
+| A setting to switch single kanji off (Microsoft IME has them off by default) | No setting yet. |
+| Katakana word → English spelling, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |
 | Full-width digits in the reading (`１００えん`) | They get forms, but the search itself reads them worse than half-width digits (`１００園` first). Frontends send half-width digits. |

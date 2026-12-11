@@ -11,7 +11,7 @@ use crate::dict::source::RawEntry;
 use crate::dict::special::{Extras, PostalEntry, SpecialEntry};
 use crate::dict::{Dictionary, class};
 use crate::rewrite::date::{DateTime, FixedClock};
-use crate::rewrite::{EMOJI_FLOOR, FLOOR, Kind, PROMOTED, Rewriter};
+use crate::rewrite::{EMOJI_FLOOR, FLOOR, KANJI_MARGIN, Kind, PROMOTED, Rewriter};
 use crate::testutil::{BOS, NOUN, NUM_CLASSES, PARTICLE, VERB, connection, mini_source};
 use crate::user::UserData;
 use crate::user::dictionary::UserEntry;
@@ -90,6 +90,15 @@ fn source() -> crate::dict::source::SourceData {
         ("へいせい", "平成", NOUN, 3000),
         ("いま", "今", NOUN, 3000),
         ("いま", "居間", NOUN, 4500),
+        // Two words and a kanji for a reading that has more kanji (rule 9).
+        ("かん", "感", NOUN, 3000),
+        ("かん", "間", NOUN, 3500),
+        ("かん", "缶", NOUN, 9500),
+        // A reading whose first candidate is two words (`来た`), with a
+        // word behind it.
+        ("き", "来", VERB, 2500),
+        ("た", "た", PARTICLE, 300),
+        ("きた", "北", NOUN, 6000),
     ] {
         add(reading, word, class, cost);
     }
@@ -107,6 +116,9 @@ fn source() -> crate::dict::source::SourceData {
 }
 
 const STARS: [&str; 11] = ["☆", "★", "✩", "✪", "✫", "✬", "✭", "✮", "✯", "✰", "✱"];
+const KANJI: [&str; 11] = [
+    "干", "汗", "缶", "看", "乾", "感", "漢", "管", "関", "観", "鑑",
+];
 
 fn extras() -> Extras {
     let mut extras = Extras::default();
@@ -124,6 +136,13 @@ fn extras() -> Extras {
     for star in STARS {
         add("ほし", Kind::Symbol, star);
     }
+    // In the order of the data; `感` and `缶` are words of the dictionary
+    // too.
+    for kanji in KANJI {
+        add("かん", Kind::Kanji, kanji);
+    }
+    add("きた", Kind::Kanji, "北");
+    add("きた", Kind::Kanji, "鍛");
     let mut town = |code: u32, municipality: &str, town: &str| {
         extras.postal.push(PostalEntry {
             code,
@@ -209,6 +228,9 @@ const SPECIAL_READINGS: &[&str] = &[
     "3.14",
     "へいせい20ねん",
     "いま",
+    "かん",
+    "かんで",
+    "きた",
 ];
 
 fn strs(list: &[String]) -> Vec<&str> {
@@ -562,6 +584,133 @@ fn rule_8_the_users_dictionary_comes_first() {
     let on = list(&mut session, "100えん", 600);
     assert!(!on.contains(&"１００円".to_string()), "{on:?}");
     assert!(on.contains(&"百円".to_string()));
+}
+
+#[test]
+fn rule_9_single_kanji_come_after_the_words() {
+    let dict = dict();
+    let mut session = session(&dict);
+    // The words first (`缶` too, though far behind: it is a word), then the
+    // kanji the list does not have yet, in the order of the data, then
+    // the guesses far behind the first candidate.
+    // `缶` is far behind the first, and a word.
+    let words = plain(&dict, "かん", 4);
+    assert_eq!(strs(&words), ["感", "間", "缶", "かん"]);
+    let on = list(&mut session, "かん", 20);
+    assert_eq!(
+        strs(&on[..13]),
+        [
+            "感", "間", "缶", "干", "汗", "看", "乾", "漢", "管", "関", "観", "鑑", "かん"
+        ]
+    );
+    // Each once.
+    assert_eq!(on.iter().filter(|text| *text == "缶").count(), 1);
+    // All of them, beyond PROMOTED (rule 7 does not apply).
+    assert!(KANJI.len() > PROMOTED);
+    for kanji in KANJI {
+        assert!(on.contains(&kanji.to_string()), "{kanji}: {on:?}");
+    }
+
+    // A phrase: the kanji with the particle that ends it.
+    let on = list(&mut session, "かんで", 20);
+    assert_eq!(strs(&on[..4]), ["感で", "間で", "缶で", "干で"]);
+    assert!(position(&on, "汗で") > position(&on, "間で"), "{on:?}");
+
+    // A first candidate of two words: candidates near it in cost come
+    // first, words or not; then the kanji that are missing.
+    assert_eq!(strs(&plain(&dict, "きた", 3)), ["来た", "北", "きた"]);
+    assert_eq!(
+        strs(&list(&mut session, "きた", 4)),
+        ["来た", "北", "鍛", "きた"]
+    );
+}
+
+/// Where rule 9 puts the kanji, checked against the costs of the ordinary
+/// candidates: after every word for the reading and every candidate within
+/// the margin, before any other.
+#[test]
+fn rule_9_the_kanji_stand_before_the_first_far_guess() {
+    let dict = dict();
+    let mut session = session(&dict);
+    let mut off = Session::new(Arc::clone(&dict));
+    off.set_rewriter(Rewriter::off());
+    for reading in ["かん", "きた"] {
+        off.set_reading(reading);
+        let ordinary = off.candidates(30);
+        let top = ordinary[0].cost;
+        let far = ordinary
+            .iter()
+            .skip(1)
+            .find(|c| c.segments.len() > 1 && c.cost > top + KANJI_MARGIN)
+            .map(|c| c.text.clone());
+        let near: Vec<String> = ordinary
+            .iter()
+            .filter(|c| c.cost <= top + KANJI_MARGIN)
+            .map(|c| c.text.clone())
+            .collect();
+        let on = list(&mut session, reading, 40);
+        let first_kanji = on
+            .iter()
+            .position(|text| {
+                dict.special_entries(reading)
+                    .iter()
+                    .any(|(kind, kanji)| *kind == Kind::Kanji && kanji == text)
+                    && !ordinary.iter().any(|c| c.text == *text)
+            })
+            .unwrap_or_else(|| panic!("{reading}: no kanji in {on:?}"));
+        for text in &near {
+            assert!(position(&on, text) < first_kanji, "{reading}: {text}");
+        }
+        if let Some(far) = far {
+            assert!(position(&on, &far) > first_kanji, "{reading}: {far}");
+        }
+    }
+}
+
+#[test]
+fn a_chosen_kanji_is_remembered_for_its_reading_only() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    assert_eq!(list(&mut session, "かん", 1), ["感"]);
+    let before = list(&mut session, "かんで", 1);
+    session.set_reading("かん");
+    let report = session.commit("乾");
+    assert!(report.recognized && report.learned > 0, "{report:?}");
+    session.clear();
+    // Directly after the first candidate for that reading, with the
+    // particle that ends a phrase too.
+    assert_eq!(strs(&list(&mut session, "かん", 3)), ["感", "乾", "間"]);
+    assert_eq!(strs(&list(&mut session, "かんで", 2)), ["感で", "乾で"]);
+    // Not a word: the search never finds it by itself.
+    assert_eq!(list(&mut session, "かんで", 1), before);
+    let file = user.learning_file();
+    assert!(file.contains("かん\t乾\t"), "{file}");
+    assert!(!file.contains("\tw\n"), "a learned word: {file}");
+    // Taken back with the commit.
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    session.set_reading("かん");
+    assert!(session.commit("汗").learned > 0);
+    assert!(session.undo_commit());
+    assert_eq!(user.lesson_count(), 0);
+    // A session that may not teach learns nothing from it.
+    session.set_teaching(false);
+    session.set_reading("かん");
+    assert_eq!(
+        session.commit("汗"),
+        CommitReport {
+            recognized: true,
+            learned: 0
+        }
+    );
+    assert_eq!(user.lesson_count(), 0);
+    // A suppressed kanji is not offered, and cannot be committed.
+    user.add_entry(entry("かん", "汗", "抑制単語")).unwrap();
+    let mut session = with_user(&user);
+    assert!(!list(&mut session, "かん", 40).contains(&"汗".to_string()));
+    session.set_reading("かん");
+    assert!(!session.commit("汗").recognized);
 }
 
 // ----- the list as a whole ---------------------------------------------------

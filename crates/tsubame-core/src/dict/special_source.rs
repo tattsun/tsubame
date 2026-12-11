@@ -1,6 +1,6 @@
 //! Sources of what a dictionary holds besides its words (see
-//! [`special`](super::special)): Mozc's symbol, 顔文字 and emoji tables, and
-//! Japan Post's postal code file.
+//! [`special`](super::special)): Mozc's symbol, 顔文字, emoji and single-kanji
+//! tables, and Japan Post's postal code file.
 //!
 //! All of them are optional. A dictionary built without them converts as
 //! before and offers only the symbols and 顔文字 that are built into
@@ -18,10 +18,12 @@ use crate::rewrite::Kind;
 
 /// File names in a [`MozcSource`] directory, as `scripts/fetch-data.sh`
 /// stores them. In the Mozc repository they are `src/data/symbol/symbol.tsv`,
-/// `src/data/emoticon/emoticon.tsv` and `src/data/emoji/emoji_data.tsv`.
+/// `src/data/emoticon/emoticon.tsv`, `src/data/emoji/emoji_data.tsv` and
+/// `src/data/single_kanji/single_kanji.tsv`.
 pub const MOZC_SYMBOL_FILE: &str = "symbol.tsv";
 pub const MOZC_EMOTICON_FILE: &str = "emoticon.tsv";
 pub const MOZC_EMOJI_FILE: &str = "emoji_data.tsv";
+pub const MOZC_SINGLE_KANJI_FILE: &str = "single_kanji.tsv";
 
 /// The reading under which every 顔文字 of the data is listed.
 pub const ALL_EMOTICONS_READING: &str = "かおもじ";
@@ -174,6 +176,42 @@ pub fn parse_mozc_emoji(text: &str, entries: &mut Vec<SpecialEntry>) {
     }
 }
 
+/// Parses Mozc's `single_kanji.tsv`: a reading, a tab, and the kanji read
+/// that way, one after the other without separators, the common ones first
+/// (`かん` then `干刊甘…`).
+///
+/// A few lines give a kanji with its kana ending (`恵み恩慈潤` for `めぐみ`):
+/// kana belong to the kanji before them, so `恵み` is one entry. Lines whose
+/// reading is not kana (the file has two, `はｎ` and `びん(表外)`) are left
+/// out.
+pub fn parse_mozc_single_kanji(text: &str, entries: &mut Vec<SpecialEntry>) {
+    for line in text.lines() {
+        let Some((reading, kanji)) = line.split_once('\t') else {
+            continue;
+        };
+        if line.starts_with('#') || !is_kana_reading(reading) {
+            continue;
+        }
+        let mut units: Vec<String> = Vec::new();
+        for c in kanji.trim_end_matches('\r').chars() {
+            match units.last_mut() {
+                Some(unit) if is_hiragana(c) => unit.push(c),
+                _ if is_hiragana(c) => {}
+                _ => units.push(c.to_string()),
+            }
+        }
+        for unit in units {
+            if is_storable(reading, &unit) {
+                entries.push(SpecialEntry {
+                    reading: reading.to_string(),
+                    kind: Kind::Kanji,
+                    text: unit,
+                });
+            }
+        }
+    }
+}
+
 /// Splits one line of a CSV file whose fields may be in double quotes.
 fn csv_fields(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];
@@ -278,16 +316,18 @@ fn read(path: &Path) -> Result<Option<String>, BuildError> {
 }
 
 impl MozcSource {
-    /// The symbols, 顔文字 and emoji next to the dictionary files, from
-    /// whichever of [`MOZC_SYMBOL_FILE`], [`MOZC_EMOTICON_FILE`] and
-    /// [`MOZC_EMOJI_FILE`] the directory has. None of them is required.
+    /// The symbols, 顔文字, emoji and single kanji next to the dictionary
+    /// files, from whichever of [`MOZC_SYMBOL_FILE`], [`MOZC_EMOTICON_FILE`],
+    /// [`MOZC_EMOJI_FILE`] and [`MOZC_SINGLE_KANJI_FILE`] the directory has.
+    /// None of them is required.
     pub fn extras(&self) -> Result<Extras, BuildError> {
         let mut extras = Extras::default();
         type Parser = fn(&str, &mut Vec<SpecialEntry>);
-        let files: [(&str, &str, Parser); 3] = [
+        let files: [(&str, &str, Parser); 4] = [
             (MOZC_SYMBOL_FILE, "symbols", parse_mozc_symbols),
             (MOZC_EMOTICON_FILE, "emoticons", parse_mozc_emoticons),
             (MOZC_EMOJI_FILE, "emoji", parse_mozc_emoji),
+            (MOZC_SINGLE_KANJI_FILE, "kanji", parse_mozc_single_kanji),
         ];
         for (file, key, parse) in files {
             let Some(text) = read(&self.dir().join(file))? else {
@@ -391,6 +431,32 @@ mod tests {
         );
         assert_eq!(emoji_version("E15.1"), Some((15, 1)));
         assert_eq!(emoji_version("15.1"), None);
+    }
+
+    #[test]
+    fn single_kanji_one_by_one_with_their_kana_endings() {
+        let text = "かん\t干刊甘\n\
+                    めぐみ\t恵み恩\n\
+                    ねえさん\t姉さん\n\
+                    はｎ\t判\n\
+                    びん(表外)\t民\n\
+                    \n\
+                    あ\tぁ亜\r\n\
+                    いぶき\t𣷹\n";
+        assert_eq!(
+            special(parse_mozc_single_kanji, text),
+            [
+                pair("かん", "干"),
+                pair("かん", "刊"),
+                pair("かん", "甘"),
+                pair("めぐみ", "恵み"),
+                pair("めぐみ", "恩"),
+                pair("ねえさん", "姉さん"),
+                // Kana that follow nothing are not a kanji's ending.
+                pair("あ", "亜"),
+                pair("いぶき", "𣷹"),
+            ]
+        );
     }
 
     #[test]

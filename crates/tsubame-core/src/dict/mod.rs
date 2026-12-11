@@ -684,6 +684,15 @@ impl Dictionary {
             .collect()
     }
 
+    /// Like [`Dictionary::special_entries`], without copying the texts out
+    /// of the file.
+    pub(crate) fn special_entries_in_place(
+        &self,
+        reading: &str,
+    ) -> Vec<(crate::rewrite::Kind, &str)> {
+        special::SpecialTable::new(self.section(&self.special)).lookup(reading)
+    }
+
     /// Number of readings that have special entries.
     pub fn special_reading_count(&self) -> usize {
         special::SpecialTable::new(self.section(&self.special)).len()

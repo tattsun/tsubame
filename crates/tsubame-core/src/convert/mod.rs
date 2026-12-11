@@ -796,7 +796,7 @@ impl Session {
             let class = match word.kind {
                 Kind::Number => number,
                 Kind::Symbol | Kind::Emoticon | Kind::Emoji => symbol,
-                Kind::Calculation | Kind::Postal | Kind::Date | Kind::Era => other,
+                Kind::Calculation | Kind::Postal | Kind::Date | Kind::Era | Kind::Kanji => other,
             };
             // The search for the best conversion skips these words, so its
             // tableau stays as it is.
