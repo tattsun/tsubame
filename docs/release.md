@@ -91,28 +91,93 @@ downloads; the Store requires signed MSI files
 
 ### With Azure Artifact Signing (as designed in)
 
-Microsoft's signing service (formerly Trusted Signing). What the owner
-would set up:
+Microsoft's signing service (formerly Trusted Signing). Decided by the
+owner (2026-12-12): the organisation's name may appear in the
+certificate, so this is the route, with a *public trust* certificate
+profile validated for the organisation (Microsoft accepts organisations in
+Japan; individuals only in the United States or Canada). The validated
+name is the publisher Windows shows, and the installer's publisher in
+Settings > Apps must be the same: it reaches the build from the
+repository variable `PUBLISHER_NAME` (the name is not written in the
+repository), and with signing on the workflow refuses to finish if a
+signature is not by that name.
 
-1. An Azure subscription, an Artifact Signing account and a certificate
-   profile of the *public trust* kind. Microsoft validates the identity
-   behind it: an organisation (Japan is among the countries it accepts), or
-   an individual only in the United States or Canada. The validated name is
-   the publisher Windows shows, and **whether the organisation's name may
-   appear there is not decided**.
-2. An identity for the workflow (an app registration or a user-assigned
-   managed identity) with a federated credential for this repository's
-   tags (or a GitHub environment, below), and the role *Artifact Signing
-   Certificate Profile Signer* on the profile. The sign-in is OIDC: no
-   password or key is stored in GitHub.
-3. Repository variables (not secrets; none of them grants anything):
-   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
-   `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT`,
-   `ARTIFACT_SIGNING_PROFILE`.
-4. Recommended: a GitHub environment `release` with required reviewers and
-   the federated credential bound to it, and `environment: release` on the
-   release job, so that signing needs a person's approval in GitHub too.
-5. `SIGNING: "azure"`.
+**What the owner does, in order.** Names of the Azure portal as in
+Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)
+(read 2026-12-12). Nothing here is a secret; no password or key goes to
+GitHub.
+
+*In Azure (the organisation's Microsoft Entra tenant):*
+
+1. An Azure subscription for the organisation, if there is none.
+2. **Subscriptions** > the subscription > **Resource providers** >
+   `Microsoft.CodeSigning` > **Register**.
+3. **Artifact Signing Accounts** > **Create**: the subscription, a new
+   resource group, an account name (3 to 24 letters and digits, globally
+   unique), region **Japan East** (endpoint
+   `https://jpe.codesigning.azure.net`), pricing **Basic**.
+4. On the new account, **Access control (IAM)** > **Add role
+   assignment**: *Artifact Signing Identity Verifier* for the person who
+   fills in the validation.
+5. On the account, **Identity validations** > **Organization** > **New
+   identity** > **Public**. The organisation's legal name, its website, a
+   primary email (a person's own mailbox on the organisation's domain; the
+   links sent there expire in seven days), a secondary email on the same
+   domain, a business identifier (in Japan, the corporate number), the
+   **Seller ID** from Partner Center, the registered address, and the first
+   and last name of the person who represents the organisation, exactly as
+   on their identity document. Check **Certificate subject preview**, then
+   **Create**.
+6. When the status turns to **Action Required**, that person completes
+   their own identity verification through the link (sent by email too;
+   Microsoft Authenticator holds the verified ID). If Microsoft asks for
+   documents (business registration, domain registration), upload them in
+   the portal. Microsoft takes 1 to 30 business days; the status becomes
+   **Completed**.
+7. On the account, **Certificate profiles** > **Create** > **Public
+   Trust**: a profile name (5 to 100 letters and digits), **Verified CN and
+   O** = the validation above; street address and postal code left out.
+   The subject preview shows the name Windows will show: that exact text
+   is the publisher name for step 13.
+
+*The identity the workflow signs in as (OIDC, no secret):*
+
+8. **Microsoft Entra ID** > **App registrations** > **New registration**:
+   a name such as "tsubame release signing", this tenant only, no
+   redirect address. Note its *Application (client) ID* and the *Directory
+   (tenant) ID*.
+9. In that registration, **Certificates & secrets** > **Federated
+   credentials** > **Add credential** > *GitHub Actions deploying Azure
+   resources*: organisation `tattsun`, repository `tsubame`, entity type
+   **Environment**, environment name `release`. Create no client secret.
+10. On the certificate profile of step 7, **Access control (IAM)** > **Add
+    role assignment**: *Artifact Signing Certificate Profile Signer* for
+    that app registration.
+
+*In GitHub (the repository's Settings):*
+
+11. **Environments** > **New environment** `release`: **Required
+    reviewers** (the owner), and **Deployment branches and tags** limited
+    to tags `v*`. Only a run a reviewer approves gets the OIDC token that
+    step 9 trusts.
+12. **Secrets and variables** > **Actions** > **Variables** (variables,
+    not secrets; none of them grants anything without step 9):
+    `AZURE_CLIENT_ID` (step 8), `AZURE_TENANT_ID` (step 8),
+    `AZURE_SUBSCRIPTION_ID`, `ARTIFACT_SIGNING_ENDPOINT`
+    (`https://jpe.codesigning.azure.net`), `ARTIFACT_SIGNING_ACCOUNT` (step
+    3), `ARTIFACT_SIGNING_PROFILE` (step 7).
+13. Also a variable `PUBLISHER_NAME`: the name from step 7's subject
+    preview, character for character.
+
+*Then, in a pull request (reviewed like any other):*
+
+14. In `release.yml`: `SIGNING: "azure"`, and `environment: release` on
+    the release job. From then on the release job waits for a reviewer's
+    approval, and runs only for tags.
+15. The first tag's run is the first signed build: its log lists each file
+    as signed by the publisher, or fails. To try signing before a tag,
+    allow the pull request's branch in the environment for that one run by
+    hand, and take it out again.
 
 Supply chain: the signing action downloads its tools when it runs (a
 PowerShell Gallery module, NuGet packages of Microsoft's signing client and
@@ -146,12 +211,12 @@ workflow stays.
 
 ## Decisions for the owner
 
-1. **Who signs, under which name** (above): Azure Artifact Signing as
-   designed in, if an organisation can be validated and its name may be
-   shown; otherwise another CA, or SignPath Foundation.
+1. **Who signs, under which name.** Decided (2026-12-12): Azure Artifact
+   Signing under the organisation's name, as designed in. Left to the
+   owner: the steps above.
 2. **A release build without caches.** Recommendation: yes, through a
    switch of `windows.yml` used only by this workflow, before the first
    release.
 3. **Attestations on every tag.** Recommendation: yes (as designed).
 4. **The `release` environment with required reviewers.** Recommendation:
-   yes, at the latest when signing is switched on.
+   yes, together with signing (steps 11 and 14 above).

@@ -40,6 +40,11 @@ env:
   # Switching it on is a reviewed change of this line; docs/release.md says
   # what another certificate authority would need instead.
   SIGNING: "off"
+  # The publisher shown in Settings > Apps: the organisation's name exactly
+  # as in the certificate profile, from a repository variable (it is not
+  # written in the repository). Empty: build-installer.ps1's default. With
+  # signing on, it must be set and match the certificate.
+  PUBLISHER: ${{ vars.PUBLISHER_NAME }}
 
 jobs:
   test:
@@ -139,10 +144,12 @@ jobs:
         run: |
           $models = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\model" -Filter '*.gguf')
           if ($models.Count -ne 1) { Write-Host "expected one model, found $($models.Count)"; exit 1 }
+          $publisher = @{}
+          if ($env:PUBLISHER) { $publisher['Manufacturer'] = $env:PUBLISHER }
           & .\scripts\build-installer.ps1 -Package "$PWD\release\sign\package" `
             -SetupDll "$PWD\release\sign\setup\tsubame_setup.dll" -Model $models[0].FullName `
             -Version $env:VERSION -Output "$PWD\release\out\tsubame-$env:VERSION-x64.msi" `
-            -Work "$env:RUNNER_TEMP\installer"
+            -Work "$env:RUNNER_TEMP\installer" @publisher
           exit $LASTEXITCODE
 
       - name: "Signing: the installer"
@@ -158,16 +165,24 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           cache-dependencies: false
-      - name: "Signing: every signature is valid"
+      # Valid, and by the publisher the installer names (the name itself is
+      # not printed).
+      - name: "Signing: every signature is valid, by the publisher"
         if: ${{ env.SIGNING != 'off' }}
         shell: powershell
         run: |
+          if (-not $env:PUBLISHER) { Write-Host 'signing is on but the repository variable PUBLISHER_NAME is empty'; exit 1 }
           $bad = 0
           $files = @(Get-ChildItem -LiteralPath release\sign, release\out -Recurse -File -Include *.exe, *.dll, *.msi)
           foreach ($file in $files) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
-            Write-Host "$($signature.Status)  $($file.Name)  $($signature.SignerCertificate.Subject)"
-            if ($signature.Status -ne 'Valid') { $bad++ }
+            $name = ''
+            if ($signature.SignerCertificate) {
+              $name = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            }
+            $publisher = if ($name -ceq $env:PUBLISHER) { 'the publisher' } else { 'NOT the publisher' }
+            Write-Host "$($signature.Status)  $($file.Name)  signed by $publisher"
+            if ($signature.Status -ne 'Valid' -or $name -cne $env:PUBLISHER) { $bad++ }
           }
           if ($bad) { exit 1 }
 
