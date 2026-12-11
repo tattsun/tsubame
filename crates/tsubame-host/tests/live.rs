@@ -20,7 +20,7 @@ use tsubame_ipc::proto::{
     Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PieceState, Setting,
     SuggestionSource, Want,
 };
-use tsubame_ipc::settings::PRIVATE;
+use tsubame_ipc::settings::{PRIVATE, ROMAJI_TABLE};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -483,6 +483,34 @@ fn a_reconversion_is_not_live_and_nothing_rewrites_it() {
     assert!(display.live);
     assert_eq!(display.reading, "ねこが");
 
+    drop(client);
+    host.shutdown();
+}
+
+/// A live composition types with the user's romaji table, as any other:
+/// from the next word after it changed.
+#[test]
+fn a_live_composition_types_with_the_users_romaji_table() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let client = fixture.client();
+    enable(&client, "steady");
+    assert_eq!(typed(&client, "ka").reading, "か");
+    client.cancel().unwrap();
+
+    let tool = fixture.client();
+    // Changed in the middle of a word: that word ends with the old table.
+    let display = typed(&client, "k");
+    assert_eq!(display.pending, "k");
+    tool.set_setting(ROMAJI_TABLE, "zq\tねこ\nka\tカ\n")
+        .unwrap();
+    assert_eq!(typed(&client, "a").reading, "か");
+    client.cancel().unwrap();
+    let display = typed(&client, "zqka");
+    assert_eq!(display.reading, "ねこカ");
+    client.cancel().unwrap();
+
+    drop(tool);
     drop(client);
     host.shutdown();
 }

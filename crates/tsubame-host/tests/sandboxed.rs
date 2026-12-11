@@ -24,7 +24,7 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{Edit, ErrorCode, FixedPhrase, Setting, UserEntry, Want};
 use tsubame_ipc::settings::{
-    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
+    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, ROMAJI_TABLE,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -401,6 +401,38 @@ fn a_sandboxed_client_has_no_live_conversion() {
     let after = tool.live_status().unwrap();
     assert_eq!(after, before);
     assert_eq!(tool.setting(LIVE).unwrap().value, "on");
+}
+
+/// The user's romaji table is the host's to apply: a sandboxed connection
+/// types with it like every other, from its next word, and can neither
+/// read it nor set it.
+#[test]
+fn a_sandboxed_client_types_with_the_users_romaji_table() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let tool = fixture.client();
+    let client = sandboxed(&fixture);
+    assert_eq!(client.input("ka", Want::NONE).unwrap().reading, "か");
+    client.cancel().unwrap();
+
+    tool.set_setting(ROMAJI_TABLE, "zq\tねこ\nka\tカ\n")
+        .unwrap();
+    assert_eq!(client.input("zq", Want::NONE).unwrap().reading, "ねこ");
+    assert_eq!(client.input("ka", Want::NONE).unwrap().reading, "ねこカ");
+    client.cancel().unwrap();
+
+    assert!(refused(client.setting(ROMAJI_TABLE)));
+    for value in ["", "ka\tか\n"] {
+        assert!(
+            refused(client.set_setting(ROMAJI_TABLE, value)),
+            "{value:?}"
+        );
+    }
+    assert_eq!(
+        tool.setting(ROMAJI_TABLE).unwrap().value,
+        "zq\tねこ\nka\tカ\n"
+    );
+    assert_eq!(client.input("zq", Want::NONE).unwrap().reading, "ねこ");
 }
 
 #[test]

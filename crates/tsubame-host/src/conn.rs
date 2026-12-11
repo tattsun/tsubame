@@ -45,7 +45,7 @@ use tsubame_ipc::proto::{
     Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
     TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
-use tsubame_ipc::settings::Suggest;
+use tsubame_ipc::settings::{ROMAJI_TABLE, Suggest};
 use tsubame_ipc::transport::Connection;
 use tsubame_neural::Verified;
 
@@ -105,6 +105,12 @@ struct State {
     /// Created on the first request that needs the dictionary.
     core: Option<Core>,
     table: Arc<RomajiTable>,
+    /// The generation of the host's table that `table` is; see
+    /// [`State::follow_table`].
+    table_generation: u64,
+    /// The frontend gave the connection a table of its own (`CONFIGURE`),
+    /// which the user's does not replace.
+    own_table: bool,
     /// The part of the reading that was set directly rather than typed.
     base: String,
     left_context: String,
@@ -222,9 +228,10 @@ impl Conn {
     pub(crate) fn new(
         id: u64,
         connection: Connection,
-        table: Arc<RomajiTable>,
+        table: (u64, Arc<RomajiTable>),
         sandboxed: bool,
     ) -> Self {
+        let (table_generation, table) = table;
         Conn {
             id,
             sandboxed,
@@ -235,6 +242,8 @@ impl Conn {
                 version: None,
                 core: None,
                 table,
+                table_generation,
+                own_table: false,
                 base: String::new(),
                 left_context: String::new(),
                 revision: 0,
@@ -779,6 +788,29 @@ impl State {
         self.renumber(conn)
     }
 
+    /// Takes the host's romaji table (the user's, or the built-in one) if
+    /// it changed, unless the frontend gave the connection one of its own
+    /// or keys are being composed with the old one: a table changes
+    /// between words, never within one. Costs a load of the generation.
+    fn follow_table(&mut self, shared: &Shared) {
+        if self.own_table || shared.romaji.generation() == self.table_generation {
+            return;
+        }
+        if self
+            .core
+            .as_ref()
+            .is_some_and(|core| !core.composer.is_empty())
+        {
+            return;
+        }
+        let (generation, table) = shared.romaji.current();
+        self.table_generation = generation;
+        self.table = Arc::clone(&table);
+        if let Some(core) = &mut self.core {
+            core.composer = Composer::with_table(table);
+        }
+    }
+
     /// The core, created on first use; an error code if the engine cannot
     /// convert (yet).
     fn core(&mut self, shared: &Shared, conn: &Conn) -> Result<&mut Core, ErrorCode> {
@@ -994,6 +1026,8 @@ impl State {
 
     /// [`Request::Edit`].
     fn edit(&mut self, shared: &Shared, conn: &Conn, edit: Edit) -> Outcome {
+        // The user's romaji table, as for `INPUT`: between words.
+        self.follow_table(shared);
         if let Err(code) = self.core(shared, conn) {
             return Outcome::error(code);
         }
@@ -1330,6 +1364,7 @@ impl State {
             )),
             Request::Input { keys, want } => {
                 self.leave_live();
+                self.follow_table(shared);
                 let base_len = self.base.len();
                 let core = match self.core(shared, conn) {
                     Ok(core) => core,
@@ -1814,10 +1849,17 @@ impl State {
             }
             Request::Configure(Setting::RomajiTable(text)) => {
                 let table = if text.is_empty() {
-                    Arc::clone(&shared.default_table)
+                    // The user's table, or the built-in one.
+                    let (generation, table) = shared.romaji.current();
+                    self.table_generation = generation;
+                    self.own_table = false;
+                    table
                 } else {
                     match RomajiTable::from_tsv(&text) {
-                        Ok(table) => Arc::new(table),
+                        Ok(table) => {
+                            self.own_table = true;
+                            Arc::new(table)
+                        }
                         Err(_) => return Outcome::error(ErrorCode::InvalidSetting),
                     }
                 };
@@ -1879,8 +1921,19 @@ impl State {
                 {
                     return Outcome::error(ErrorCode::InvalidSetting);
                 }
+                // A romaji table is refused unless it can be typed with.
+                if name == ROMAJI_TABLE
+                    && !value.is_empty()
+                    && crate::romaji::user_table(&value).is_err()
+                {
+                    return Outcome::error(ErrorCode::InvalidSetting);
+                }
                 match store.settings.set(&name, &value) {
                     Ok(()) => {
+                        if name == ROMAJI_TABLE {
+                            // Checked above; the built-in table otherwise.
+                            let _ = shared.romaji.follow(&store.settings);
+                        }
                         // Private mode applies to this connection at once;
                         // the others follow at their next request.
                         let keeps_nothing = self.keeps_nothing(shared);

@@ -556,6 +556,29 @@ impl fmt::Debug for Display {
     }
 }
 
+/// What [`Request::Input`] carries for a symbol key typed in Japanese
+/// input: the symbol's full-width form, as frontends show it. `None` for
+/// everything that goes as it is: letters, digits, and the keys every
+/// romaji table has its own rule for (`-` `,` `.` `[` `]` `/` `~`, which
+/// become `ー` `、` `。` `「` `」` `・` `〜`).
+///
+/// Frontends send keys this way, and the host reads a user's romaji table,
+/// which is written with the keys as they are pressed, through it: a rule
+/// for `t'i` is one for `t’i`.
+#[inline]
+pub fn input_symbol(key: char) -> Option<char> {
+    match key {
+        '-' | ',' | '.' | '[' | ']' | '/' | '~' => None,
+        // What the key in that place types on a Japanese keyboard, and
+        // what the quotes look like in Japanese text.
+        '\\' => Some('￥'),
+        '\'' => Some('’'),
+        '"' => Some('”'),
+        c if c.is_ascii_punctuation() => char::from_u32(c as u32 + 0xFEE0),
+        _ => None,
+    }
+}
+
 impl Request {
     /// Whether the request changes the reading of the composition, so that
     /// the reply starts a new revision. The requests of protocols 4 and 7 that

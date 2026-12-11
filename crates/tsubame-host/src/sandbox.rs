@@ -459,11 +459,16 @@ mod tests {
     /// nothing an application needs, and a sandboxed connection keeps
     /// nothing either way. Nor are live conversion's: there is none in a
     /// sandbox.
+    ///
+    /// The user's romaji table is not readable: the host types with it for
+    /// every connection, sandboxed ones included, and no text service
+    /// needs it.
     const SETTINGS: &[(&str, bool)] = &[
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
         (INPUT_METHOD, true),
         (PRIVATE, false),
+        (tsubame_ipc::settings::ROMAJI_TABLE, false),
         // Suggestions are not shown in a sandbox, so nothing there needs
         // their settings.
         (SUGGEST_SHOW, false),

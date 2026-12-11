@@ -25,7 +25,7 @@ use tsubame_ipc::proto::{
     ErrorCode, FixedPhrase, MAX_FRAME_LEN, PROTOCOL_VERSION, Reply, Request, Setting, UserEntry,
     Want,
 };
-use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
+use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, ROMAJI_TABLE};
 use tsubame_ipc::transport::Connection;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -547,17 +547,25 @@ fn random_request(random: &mut Random) -> Request {
     }
 }
 
-/// Names a sandboxed client asks for: the three it may read, and two that
-/// are no setting.
-const SETTING_NAMES: [&str; 5] = [
+/// Names a sandboxed client asks for: the three it may read, one it may
+/// not, and two that are no setting.
+const SETTING_NAMES: [&str; 6] = [
     KEYS_PRESET,
     KEYS_TABLE,
     INPUT_METHOD,
+    ROMAJI_TABLE,
     "keys",
     "no.such.setting",
 ];
 /// Values it tries to set: valid ones, the default, and an invalid one.
-const SETTING_VALUES: [&str; 5] = ["atok", "", "emacs", "kana", "Composition\tCtrl k\tCancel\n"];
+const SETTING_VALUES: [&str; 6] = [
+    "atok",
+    "",
+    "emacs",
+    "kana",
+    "Composition\tCtrl k\tCancel\n",
+    "a\tあ\n",
+];
 
 /// Whether a sandboxed client may make the request (the rule the host
 /// enforces, written out again independently of its code).
