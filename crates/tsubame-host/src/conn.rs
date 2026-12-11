@@ -1743,8 +1743,9 @@ impl State {
             Request::ClearLearning => match store(shared) {
                 Ok(store) => {
                     store.user.clear_learning();
-                    // Forgotten on disk too, now rather than in a moment.
-                    store.save_soon();
+                    // Forgotten on disk too, set-aside copies included, now
+                    // rather than in a moment.
+                    store.forget_set_asides(true);
                     Outcome::reply(Reply::Ack {
                         revision: self.revision,
                     })
@@ -1846,7 +1847,7 @@ impl State {
             Request::ClearHistory => match store(shared) {
                 Ok(store) => {
                     store.user.clear_history();
-                    store.save_soon();
+                    store.forget_set_asides(false);
                     Outcome::reply(Reply::Ack {
                         revision: self.revision,
                     })

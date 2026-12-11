@@ -55,7 +55,7 @@ The directory holds:
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `romaji.tsv` | The user's own romaji table, if they have one ([Settings](#settings)). |
-| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
+| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. Clearing learning deletes `learning.tsv.damaged` and `input-history.tsv.damaged`, clearing the history `input-history.tsv.damaged`: they hold what was typed. |
 
 There is no cache and no copy anywhere else. The only record of sentences
 is the input history, which is limited in size and can be cleared.
@@ -114,7 +114,10 @@ the same switches through the protocol (`SET_LEARNING`, `CLEAR_LEARNING`).
 * the system dictionary still suggests.
 
 `tsubame learning clear` also clears the history, and says how many
-entries went. To clear the history alone, or remove one entry:
+entries went. Clearing also deletes the set-aside copies of a damaged
+learning or history file ([Damaged files](#damaged-files)), which hold
+what was typed as much as the files did; clearing the history alone
+deletes the history's. To clear the history alone, or remove one entry:
 
 ```sh
 tsubame suggest clear                    # forget the whole input history
@@ -124,7 +127,8 @@ tsubame suggest off                      # show no suggestions; the history is k
 
 To delete everything, stop the host and delete the directory. To delete
 only what was learned, `tsubame learning clear`, or stop the host and
-delete `learning.tsv` and `input-history.tsv`. The host does not need any
+delete `learning.tsv` and `input-history.tsv` (and their `.damaged`
+copies, if there are any). The host does not need any
 of the files to exist.
 
 If the user deletes or retypes what they have just committed, the frontend
@@ -290,7 +294,8 @@ system dictionary.
   A file that keeps the class of a learned word is version 2 of the
   format. A build from before classes were kept does not read it and sets
   it aside the same way, so going back to such a build loses what was
-  learned (the set-aside file still has it). A file with nothing to keep a
+  learned (the set-aside file still has it, until learning is cleared).
+  A file with nothing to keep a
   class for stays version 1.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
