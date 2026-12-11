@@ -18,6 +18,12 @@
 //! The only text it handles is its own test input, which it prints as code
 //! points.
 //!
+//! It also opens the settings program the ways a user does: Ctrl+F7 over a
+//! selection (the word registration window must show the selected word)
+//! and the input indicator's right-click menu (its items, and the settings
+//! window from it), and closes what opened. Elevated, it checks that none
+//! of this opens anything and that the menu says why.
+//!
 //! Run as an ordinary program it talks to the user's own engine host. It
 //! switches learning off while it types and back to what it was at the
 //! end, and removes the two made-up words it imports into the user
@@ -86,7 +92,9 @@ mod probe {
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
+    use tsubame_tsf::modebar::{MENU, unavailable_text};
     use tsubame_tsf::modes;
+    use tsubame_tsf::tools::Unavailable;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0};
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -129,8 +137,8 @@ mod probe {
         TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_NATIVE, TF_DEFAULT_SELECTION,
         TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
         TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORPROCESS,
-        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_PROFILETYPE_INPUTPROCESSOR,
-        TF_SELECTION,
+        TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT,
+        TF_PROFILETYPE_INPUTPROCESSOR, TF_SELECTION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
@@ -140,6 +148,11 @@ mod probe {
         PeekMessageW, PostMessageW, RegisterClassExW, SW_SHOW, SendMessageW, SetCursorPos,
         SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, WM_CLOSE, WM_KEYDOWN,
         WM_SYSKEYDOWN, WNDCLASSEXW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetDlgItem, GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, KillTimer,
+        MF_BYPOSITION, MF_GRAYED, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer, WM_GETTEXT,
+        WM_GETTEXTLENGTH,
     };
 
     // Virtual-key codes the tests press.
@@ -178,6 +191,12 @@ mod probe {
     const VK_OEM_3: u16 = 0xC0;
     const EM_GETSEL: u32 = 0x00B0;
     const EM_SETSEL: u32 = 0x00B1;
+    /// Asks a popup menu's window for its menu.
+    const MN_GETHMENU: u32 = 0x01E1;
+    /// The titles of the settings program's windows that the text service
+    /// opens (crates/tsubame-settings/src/text.rs).
+    const WORD_TITLE: &str = "単語の登録 - tsubame";
+    const SETTINGS_TITLE: &str = "tsubame の設定";
     const EM_SETREADONLY: u32 = 0x00CF;
 
     // Edit control styles and messages that are not in the bindings used.
@@ -876,6 +895,115 @@ mod probe {
         }
     }
 
+    /// The text of control `id` of a window of another program.
+    fn dialog_text(window: HWND, id: i32) -> String {
+        // SAFETY: the messages are marshalled by the system; the buffer is
+        // as long as announced. A window that has gone makes them fail.
+        unsafe {
+            let control = GetDlgItem(window, id);
+            if control.is_null() {
+                return String::new();
+            }
+            let mut len = 0usize;
+            SendMessageTimeoutW(
+                control,
+                WM_GETTEXTLENGTH,
+                0,
+                0,
+                SMTO_ABORTIFHUNG,
+                2000,
+                &mut len,
+            );
+            let mut buffer = vec![0u16; len.min(4096) + 1];
+            let mut copied = 0usize;
+            SendMessageTimeoutW(
+                control,
+                WM_GETTEXT,
+                buffer.len(),
+                buffer.as_mut_ptr() as LPARAM,
+                SMTO_ABORTIFHUNG,
+                2000,
+                &mut copied,
+            );
+            String::from_utf16_lossy(&buffer[..copied.min(buffer.len())])
+        }
+    }
+
+    /// Closes a dialog of another program as its close box would, and
+    /// waits until it has gone.
+    fn close_window(class: &str, title: &str) -> bool {
+        if let Some(window) = find_window(class, title) {
+            // SAFETY: a posted message; a window that has gone ignores it.
+            unsafe {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+            }
+        }
+        wait_for(Duration::from_secs(10), || {
+            find_window(class, title).is_none()
+        })
+    }
+
+    /// What the menu test saw while the mode button's menu was open.
+    #[derive(Default)]
+    struct MenuVisit {
+        /// The key that ends the visit: an item's access key, or Escape.
+        key: u16,
+        /// For the screenshot: the probe's window, and where to put it.
+        frame: HWND,
+        screenshot: Option<PathBuf>,
+        /// The items: text and whether greyed. `None` if no menu was open.
+        items: Option<Vec<(String, bool)>>,
+    }
+
+    thread_local! {
+        static MENU_VISIT: std::cell::RefCell<MenuVisit> = std::cell::RefCell::default();
+    }
+
+    /// Runs inside the menu's own message loop, once: reads the menu, takes
+    /// the screenshot and presses the key. Pumps nothing itself: the key
+    /// must reach the menu's loop, not this probe's.
+    unsafe extern "system" fn menu_timer(_window: HWND, _message: u32, id: usize, _time: u32) {
+        // SAFETY: plain calls on the thread's own timer and menu; the
+        // buffers are as long as announced.
+        unsafe {
+            KillTimer(null_mut(), id);
+            let popup = FindWindowW(wide("#32768").as_ptr(), null());
+            if popup.is_null() {
+                return;
+            }
+            let menu = SendMessageW(popup, MN_GETHMENU, 0, 0) as HMENU;
+            let mut items = Vec::new();
+            for position in 0..GetMenuItemCount(menu).max(0) as u32 {
+                let mut text = [0u16; 128];
+                let len = GetMenuStringW(
+                    menu,
+                    position,
+                    text.as_mut_ptr(),
+                    text.len() as i32,
+                    MF_BYPOSITION,
+                );
+                let state = GetMenuState(menu, position, MF_BYPOSITION);
+                let text = String::from_utf16_lossy(&text[..len.max(0) as usize]);
+                // A separator has no text; whether it counts as greyed
+                // does not matter.
+                let greyed = !text.is_empty() && state & MF_GRAYED != 0;
+                items.push((text, greyed));
+            }
+            let (key, frame, path) = MENU_VISIT.with(|visit| {
+                let mut visit = visit.borrow_mut();
+                visit.items = Some(items);
+                (visit.key, visit.frame, visit.screenshot.clone())
+            });
+            if let Some(path) = path {
+                let mut area = RECT::default();
+                GetWindowRect(popup, &mut area);
+                let _ = screenshot(frame, Some(area), &path);
+            }
+            key_event(key, false);
+            key_event(key, true);
+        }
+    }
+
     /// Where Microsoft Edge is installed, if it is.
     fn edge() -> Option<PathBuf> {
         ["ProgramFiles(x86)", "ProgramFiles"]
@@ -1262,6 +1390,168 @@ mod probe {
         }
 
         /// The mode button: the thing the taskbar's input indicator shows.
+        /// The settings program from the text service
+        /// (crates/tsubame-tsf/src/tools.rs): Ctrl+F7 opens word
+        /// registration with the selected text, and the mode button's menu
+        /// opens the settings. In an elevated program (`ordinary` false)
+        /// the menu's items are greyed with a line that says why, and
+        /// Ctrl+F7 is left to the application.
+        fn tools(&mut self, control: HWND, ordinary: bool) {
+            // Made-up test input, as a selection.
+            let selected = "ツバメ";
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            // SAFETY: a NUL-terminated string, and a message, to our own
+            // control.
+            unsafe {
+                SetWindowTextW(control, wide(selected).as_ptr());
+                SendMessageW(control, EM_SETSEL, 0, -1);
+            }
+            pump(Duration::from_millis(150));
+            chord(VK_CONTROL, VK_F7);
+            let word_window = || find_window("#32770", WORD_TITLE);
+            if ordinary {
+                let opened = wait_for(Duration::from_secs(20), || word_window().is_some());
+                let word = word_window()
+                    .map(|window| dialog_text(window, 101))
+                    .unwrap_or_default();
+                self.check(
+                    "tools/add-word-key",
+                    opened && word == selected,
+                    format!(
+                        "Ctrl+F7 opened word registration: {opened}; the word it shows is the                          selection: {} ({})",
+                        word == selected,
+                        code_points(&word)
+                    ),
+                );
+                let closed = close_window("#32770", WORD_TITLE);
+                self.check(
+                    "tools/add-word-close",
+                    closed,
+                    format!("the window closed: {closed}"),
+                );
+            } else {
+                let opened = wait_for(Duration::from_secs(3), || word_window().is_some());
+                self.check(
+                    "tools/add-word-key",
+                    !opened,
+                    format!("Ctrl+F7 in an elevated program opens nothing: {}", !opened),
+                );
+                close_window("#32770", WORD_TITLE);
+            }
+            self.expect_text("tools/add-word-key-text", control, selected);
+
+            if ordinary {
+                // In direct input the key belongs to the application.
+                self.set_open(false);
+                self.mode_becomes("direct");
+                // SAFETY: a message to our own control.
+                unsafe {
+                    SendMessageW(control, EM_SETSEL, 0, -1);
+                }
+                chord(VK_CONTROL, VK_F7);
+                let opened = wait_for(Duration::from_secs(3), || word_window().is_some());
+                self.check(
+                    "tools/add-word-key-direct",
+                    !opened,
+                    format!("Ctrl+F7 in direct input opens nothing: {}", !opened),
+                );
+                close_window("#32770", WORD_TITLE);
+                self.japanese();
+            }
+            self.clear(control);
+
+            // The menu of the mode button, as a right click on the input
+            // indicator opens it.
+            let button = match self.framework.as_ref().map(Framework::mode_button) {
+                Some(Ok(button)) => button,
+                _ => {
+                    self.check("tools/menu", false, "no mode button".into());
+                    return;
+                }
+            };
+            let mut frame = RECT::default();
+            // SAFETY: our own window.
+            unsafe {
+                GetWindowRect(self.frame, &mut frame);
+            }
+            let point = POINT {
+                x: (frame.left + frame.right) / 2,
+                y: frame.top + 60,
+            };
+            let screenshot = self.screenshot.as_ref().map(|path| {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                path.with_file_name(format!("{stem}-menu.bmp"))
+            });
+            MENU_VISIT.with(|visit| {
+                *visit.borrow_mut() = MenuVisit {
+                    key: if ordinary { u16::from(b'S') } else { VK_ESCAPE },
+                    frame: self.frame,
+                    screenshot,
+                    items: None,
+                };
+            });
+            let area = RECT::default();
+            // SAFETY: a timer of this thread with a callback of this
+            // program; the rectangle outlives the call, which returns when
+            // the menu closes.
+            let hr = unsafe {
+                let timer = SetTimer(null_mut(), 0, 700, Some(menu_timer));
+                let hr = button.OnClick(TF_LBI_CLK_RIGHT, point, &area);
+                KillTimer(null_mut(), timer);
+                hr
+            };
+            let items = MENU_VISIT.with(|visit| visit.borrow_mut().items.take());
+            let Some(items) = items else {
+                self.check(
+                    "tools/menu",
+                    false,
+                    format!("a right click opened no menu ({})", hex(hr)),
+                );
+                return;
+            };
+            let mut expected: Vec<(String, bool)> = MENU
+                .iter()
+                .map(|(_, text, _)| (text.to_string(), !ordinary))
+                .collect();
+            if !ordinary {
+                expected.push((String::new(), false));
+                expected.push((unavailable_text(Unavailable::Elevated).to_string(), true));
+            }
+            let listed: Vec<String> = items
+                .iter()
+                .map(|(text, grey)| {
+                    format!(
+                        "{}{}",
+                        code_points(text),
+                        if *grey { " (greyed)" } else { "" }
+                    )
+                })
+                .collect();
+            self.check(
+                "tools/menu",
+                items == expected,
+                format!(
+                    "a right click opens the menu with {} item(s), as expected: {}; {}",
+                    items.len(),
+                    items == expected,
+                    listed.join(" | ")
+                ),
+            );
+            if ordinary {
+                let opened = wait_for(Duration::from_secs(20), || {
+                    find_window("#32770", SETTINGS_TITLE).is_some()
+                });
+                self.check(
+                    "tools/menu-settings",
+                    opened,
+                    format!("choosing the settings with its access key opened them: {opened}"),
+                );
+                close_window("#32770", SETTINGS_TITLE);
+            }
+        }
+
         fn indicator(&mut self) {
             let state = diagnostic("indicator").unwrap_or_default();
             self.check(
@@ -3522,6 +3812,7 @@ mod probe {
         probe.user_dictionary(rich);
         probe.key_table(rich, plain);
         probe.secrets();
+        probe.tools(rich, expect_medium);
         probe.host_death("richedit", rich);
         probe.updates("richedit", rich);
         if expect_medium {

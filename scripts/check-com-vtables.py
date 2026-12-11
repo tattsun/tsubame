@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares the hand-written COM declarations of crates/tsubame-tsf/src/com.rs
-with Microsoft's `windows` crate, which is generated from the Windows SDK's
-metadata.
+(the text service) and crates/tsubame-settings/src/bin/check/uia.rs (UI
+Automation, for the settings program's CI checker) with Microsoft's
+`windows` crate, which is generated from the Windows SDK's metadata.
 
 tsubame does not depend on the `windows` crate (see the note in com.rs); it
 is used here as a reference only, read as text. For every interface declared
@@ -29,10 +30,16 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OURS = os.path.join(HERE, "..", "crates", "tsubame-tsf", "src", "com.rs")
+CRATES = os.path.join(HERE, "..", "crates")
+# The files with declarations, and how many interfaces each has at least
+# (fewer means the parser no longer understands the file).
+OURS = [
+    (os.path.join(CRATES, "tsubame-tsf", "src", "com.rs"), 30),
+    (os.path.join(CRATES, "tsubame-settings", "src", "bin", "check", "uia.rs"), 4),
+]
 
 # Files of the reference that declare the interfaces tsubame uses.
-REFERENCE_FILES = ["UI/TextServices/mod.rs", "System/Com/mod.rs"]
+REFERENCE_FILES = ["UI/TextServices/mod.rs", "System/Com/mod.rs", "UI/Accessibility/mod.rs"]
 
 # Names that are other spellings of the same ABI type. Handles and strings
 # are pointers; the framework's small typedefs are integers. The reference
@@ -61,6 +68,7 @@ ALIASES = {
     "LPARAM": "isize",
     "c_void": "void",
     "TF_STATUS": "TS_STATUS",
+    "UIA_HWND": "*void",
 }
 
 
@@ -98,9 +106,9 @@ def split_arguments(text):
     return [part.strip() for part in parts]
 
 
-def read_ours():
+def read_ours(path):
     """{name: (iid, [(method, None | ([types], return))])}"""
-    text = open(OURS, encoding="utf-8").read()
+    text = open(path, encoding="utf-8").read()
     interfaces = {}
     pattern = re.compile(
         # No method is declared without a return type, so the first `);`
@@ -190,10 +198,16 @@ def flatten(vtables, name):
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
-    ours = read_ours()
+    ours = {}
+    for path, least in OURS:
+        found = read_ours(path)
+        if len(found) < least:
+            raise SystemExit(
+                f"only {len(found)} interfaces found in {os.path.basename(path)}: "
+                "the parser is out of date"
+            )
+        ours.update(found)
     iids, vtables = read_reference(sys.argv[1])
-    if len(ours) < 30:
-        raise SystemExit(f"only {len(ours)} interfaces found in com.rs: the parser is out of date")
     problems = []
     checked_methods = 0
     for name, (iid, methods) in sorted(ours.items()):

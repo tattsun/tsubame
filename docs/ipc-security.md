@@ -398,7 +398,8 @@ others:
 Everything else is answered with error 12, `NotPermitted`, and the
 connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
 `REMOVE_ENTRY`, `SET_LEARNING`, `CLEAR_LEARNING`, `NEURAL_STATUS`,
-`SET_SETTING`, `GET_SETTING` for any other name, and `CONFIGURE` romaji
+`SET_SETTING`, `GET_SETTING` for any other name (`private`, whether the
+user has private mode on, among them), and `CONFIGURE` romaji
 table (a user's own table is meant to be applied by the host, for every
 application, not sent from inside a sandbox). **A request or a setting
 added later is refused** until someone adds it to the list, with a test:

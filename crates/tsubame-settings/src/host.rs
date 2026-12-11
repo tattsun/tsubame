@@ -109,6 +109,15 @@ pub trait UserDataHost {
     /// What the neural lane is doing. [`HostError::TooOld`] from a host
     /// before protocol version 3, which has no lane.
     fn neural(&self) -> Result<Neural, HostError>;
+    /// The value of one of the user's settings (`tsubame_ipc::settings`
+    /// names them; `GET_SETTING`). A host that keeps no user data answers
+    /// with the default. [`HostError::TooOld`] from a host before protocol
+    /// version 5, or one that does not know the setting.
+    fn setting(&self, name: &str) -> Result<String, HostError>;
+    /// Changes one of the user's settings (`SET_SETTING`); the empty value
+    /// is the default. [`HostError::NoUserData`] from a host that keeps no
+    /// user data, which changes none.
+    fn set_setting(&self, name: &str, value: &str) -> Result<(), HostError>;
 }
 
 /// Connects to the user's engine host (or the one of `endpoint`), with
@@ -186,5 +195,19 @@ impl UserDataHost for Client {
             state: status.state,
             model: status.model,
         })
+    }
+
+    fn setting(&self, name: &str) -> Result<String, HostError> {
+        if self.protocol_version() < 5 {
+            return Err(HostError::TooOld);
+        }
+        Ok(Client::setting(self, name)?.value)
+    }
+
+    fn set_setting(&self, name: &str, value: &str) -> Result<(), HostError> {
+        if self.protocol_version() < 5 {
+            return Err(HostError::TooOld);
+        }
+        Ok(Client::set_setting(self, name, value)?)
     }
 }
