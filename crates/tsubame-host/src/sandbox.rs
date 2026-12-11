@@ -213,6 +213,7 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::settings::PRIVATE;
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -388,6 +389,10 @@ mod tests {
     /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
     /// test below until it is listed here.
     ///
+    /// `private` is not readable: whether the user has private mode on is
+    /// nothing an application needs, and a sandboxed connection keeps
+    /// nothing either way.
+    ///
     /// The user's romaji table is not readable: the host types with it for
     /// every connection, sandboxed ones included, and no text service
     /// needs it.
@@ -395,6 +400,7 @@ mod tests {
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
         (INPUT_METHOD, true),
+        (PRIVATE, false),
         (tsubame_ipc::settings::ROMAJI_TABLE, false),
     ];
 

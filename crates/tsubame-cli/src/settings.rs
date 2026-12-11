@@ -165,6 +165,9 @@ fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
                 words.join(", "),
                 spec.default
             ));
+            if !spec.saved {
+                out.push_str("    not saved: back to the default whenever tsubame-host starts\n");
+            }
         }
         Kind::Table { max_bytes, file } => {
             let command = if spec.name == ROMAJI_TABLE {
