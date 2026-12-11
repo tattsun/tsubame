@@ -175,18 +175,15 @@ function Get-RunEntry {
     return $null
 }
 
-# Files Windows will delete when it next starts.
+# Files Windows will rename or delete when it next starts. The value holds
+# pairs of source and target (an empty target deletes); how .NET returns
+# the empty strings differs between versions, so this returns every path
+# named, and the custom actions only ever schedule deletions.
 function Get-PendingDeletes {
     $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
         -Name 'PendingFileRenameOperations' -ErrorAction SilentlyContinue)
     if (-not $value) { return @() }
-    $entries = @($value.PendingFileRenameOperations)
-    $deletes = @()
-    # Pairs of source and target; an empty target is a deletion.
-    for ($i = 0; $i + 1 -lt $entries.Count; $i += 2) {
-        if (-not $entries[$i + 1]) { $deletes += ($entries[$i] -replace '^\\\?\?\\', '') }
-    }
-    return $deletes
+    return @(@($value.PendingFileRenameOperations) | Where-Object { $_ } | ForEach-Object { $_ -replace '^\\\?\?\\', '' })
 }
 
 # A program that holds a DLL loaded, as a program a user types in holds the
