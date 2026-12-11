@@ -264,7 +264,6 @@ pub extern "system" fn RemoveOldFiles(handle: MSIHANDLE) -> u32 {
 /// names) leaves them, and Windows would otherwise delete the new files.
 /// See `files::without_deletions_of`.
 fn keep_installed_files(install: &Install, dir: &Path) {
-    const VALUE: &str = "PendingFileRenameOperations";
     let Some(key) = Key::open_with(
         HKEY_LOCAL_MACHINE,
         r"SYSTEM\CurrentControlSet\Control\Session Manager",
@@ -273,38 +272,96 @@ fn keep_installed_files(install: &Install, dir: &Path) {
         install.log("the list of operations for the next start cannot be opened");
         return;
     };
-    let Some(value) = key.multi_string(VALUE) else {
-        return;
-    };
     let dir = dir.to_string_lossy();
-    let Some((kept, dropped)) =
-        files::without_deletions_of(&value, &dir, |path| Path::new(path).is_file())
-    else {
-        return;
-    };
-    let written = if kept.iter().all(|&c| c == 0) {
-        key.delete_value(VALUE)
-    } else {
-        key.set_multi_string(VALUE, &kept)
-    };
-    for path in &dropped {
-        install.log(&format!(
-            "{path} was to be deleted when Windows next starts, which would delete the new file: {}",
-            if written { "not any more" } else { "could not be changed" }
-        ));
+    // `MoveFileEx` adds to the second value instead of the first when the
+    // second exists (as it does on a serviced Windows), or when the first
+    // has grown too big; Windows carries out both at its next start.
+    for name in [
+        "PendingFileRenameOperations",
+        "PendingFileRenameOperations2",
+    ] {
+        let Some(value) = key.multi_string(name) else {
+            continue;
+        };
+        let Some((kept, dropped)) =
+            files::without_deletions_of(&value, &dir, |path| Path::new(path).is_file())
+        else {
+            continue;
+        };
+        let written = if kept.iter().all(|&c| c == 0) {
+            key.delete_value(name)
+        } else {
+            key.set_multi_string(name, &kept)
+        };
+        for path in &dropped {
+            install.log(&format!(
+                "{path} was to be deleted when Windows next starts, which would delete the new file: {}",
+                if written {
+                    "not any more"
+                } else {
+                    "could not be changed"
+                }
+            ));
+        }
     }
 }
 
 /// Deferred, elevated, uninstalling (and installing, for what earlier
 /// versions left): the AppContainer profiles of inference processes that
 /// engine hosts left behind, for every user of the machine, and the
-/// firewall rules of early test builds.
+/// firewall rules of early test builds. Data: `uninstall` when the user
+/// uninstalls (not when a newer version replaces this one), which also
+/// removes what `regsvr32 /u` left of the text service's registration.
 #[unsafe(no_mangle)]
 pub extern "system" fn RemoveLeftovers(handle: MSIHANDLE) -> u32 {
     run(handle, "RemoveLeftovers", |install| {
         remove_profiles(install);
         remove_firewall_rules(install);
+        if install
+            .data()
+            .first()
+            .is_some_and(|mode| mode == "uninstall")
+        {
+            remove_registration(install);
+        }
     })
+}
+
+/// What is left of the text service's registration after the DLL's own
+/// `DllUnregisterServer` (which `UnregisterProfile`s it) has run: its class
+/// and its key among the text services, in both registry views. The
+/// framework can keep the latter with values of its own; `uninstall.ps1`
+/// removes the same keys.
+fn remove_registration(install: &Install) {
+    let clsid = crate::CLSID;
+    let mut removed = 0;
+    for root in ["SOFTWARE", r"SOFTWARE\WOW6432Node"] {
+        for parent in [r"Classes\CLSID", r"Microsoft\CTF\TIP"] {
+            let path = format!("{root}\\{parent}");
+            let Some(key) = Key::open(HKEY_LOCAL_MACHINE, &path) else {
+                continue;
+            };
+            if key
+                .subkeys()
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(clsid))
+            {
+                let gone = key.delete_tree(clsid);
+                install.log(&format!(
+                    "HKLM\\{path}\\{clsid}: {}",
+                    if gone {
+                        "removed"
+                    } else {
+                        "could not be removed"
+                    }
+                ));
+                removed += usize::from(gone);
+            }
+        }
+    }
+    install.log(&format!(
+        "{removed} key(s) of the registration left over removed"
+    ));
 }
 
 /// Deferred, as the user who installs (impersonated), after the text

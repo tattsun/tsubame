@@ -176,15 +176,23 @@ function Get-RunEntry {
     return $null
 }
 
-# Files Windows will rename or delete when it next starts. The value holds
+# Files Windows will rename or delete when it next starts. Each value holds
 # pairs of source and target (an empty target deletes); how .NET returns
 # the empty strings differs between versions, so this returns every path
-# named, and the custom actions only ever schedule deletions.
+# named, and the custom actions only ever schedule deletions. MoveFileEx
+# adds to the second value when it exists (as on a serviced Windows).
 function Get-PendingDeletes {
-    $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
-        -Name 'PendingFileRenameOperations' -ErrorAction SilentlyContinue)
-    if (-not $value) { return @() }
-    return @(@($value.PendingFileRenameOperations) | Where-Object { $_ } | ForEach-Object { $_ -replace '^\\\?\?\\', '' })
+    $paths = @()
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager')
+    if (-not $key) { return @() }
+    try {
+        foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+            $paths += @(@($key.GetValue($name)) | Where-Object { $_ } | ForEach-Object { "$_" -replace '^\\\?\?\\', '' })
+        }
+    } finally {
+        $key.Close()
+    }
+    return $paths
 }
 
 # No installed file is among Windows' deletions at its next start. A removal
@@ -314,8 +322,11 @@ switch ($Step) {
             foreach ($kind in 'x64', 'x86') {
                 $installed = Join-Path $Dir "$kind\tsubame_tsf.dll"
                 Check (Test-Path -LiteralPath $installed) "a new $kind text service is in place"
+                # One from the earlier build, which the program above holds;
+                # more if programs of the steps before still hold one that
+                # install.ps1 installed.
                 $aside = @(Get-ChildItem -LiteralPath (Join-Path $Dir $kind) -Filter 'tsubame_tsf.dll.old-*' -Force)
-                Check ($aside.Count -eq 1) "the $kind text service that is still loaded was set aside ($($aside.Count) file(s))"
+                Check ($aside.Count -ge 1) "the $kind text service that is still loaded was set aside ($($aside.Count) file(s))"
                 $pending = @(Get-PendingDeletes)
                 foreach ($file in $aside) {
                     Check ($pending -contains $file.FullName) "$($file.Name) is deleted when Windows next starts"

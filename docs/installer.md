@@ -61,7 +61,8 @@ What it does, in order:
 6. Adds tsubame to the installing user's keyboards with `InstallLayoutOrTip`
    (`0411:{class}{profile}`), as Microsoft recommends for an input method
    that should be usable at once. Windows adds Japanese to the user's
-   languages if it is not there.
+   languages if it is not there (CI checks this: a user with English only
+   gets Japanese with tsubame and, on the runner, the US keyboard layout).
 7. Removes what earlier versions can leave behind: AppContainer profiles
    of inference processes whose engine host was killed at the wrong
    moment, for every user of the machine, and the firewall rules that test
@@ -126,7 +127,9 @@ each other. A newer version is never replaced by an older one.
 
 Settings > Apps > tsubame > Uninstall, or `msiexec /x tsubame.msi /qn`.
 It takes tsubame out of the keyboards of the user who uninstalls, removes
-the registration, stops tsubame's programs, removes the files (those still
+the registration (`regsvr32 /u`, then, as `uninstall.ps1` does, the
+class's and the text service's keys if anything of them is left; CI found
+the latter left after `regsvr32 /u`), stops tsubame's programs, removes the files (those still
 loaded when Windows next starts), the Start menu folder, the sign-in entry,
 `HKLM\SOFTWARE\tsubame` and the left-overs of step 7. The user's own data
 (`%LOCALAPPDATA%\tsubame`: user dictionary, learning, settings) stays, as
