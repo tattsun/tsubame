@@ -578,9 +578,10 @@ jobs:
       # gets to it, at the integrity level of an ordinary program, driven
       # with the messages its own controls send, checked through the engine
       # host and with UI Automation (accessible names, through the same COM
-      # interface screen readers use), and photographed at 100% and at 200%
-      # or, where the runner's display does not offer 200%, the largest
-      # scale it does (175% at 1920x1080).
+      # interface screen readers use), and photographed, light and dark, at
+      # 100% and at 200% or, where the runner's display does not offer 200%,
+      # the largest scale it does (175% at 1920x1080); then in high
+      # contrast, which the checker switches on and off again.
       # The probe above has already opened word registration with Ctrl+F7
       # and the settings from the mode button's menu. See
       # crates/tsubame-settings/src/bin/check.rs.
@@ -600,7 +601,7 @@ jobs:
           $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\settings-check.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
               --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
-              --scale 200 |
+              --scale 200 --high-contrast on |
             ForEach-Object { $log.WriteLine($_); $_ }
           $code = $LASTEXITCODE
           $log.Close()

@@ -277,7 +277,7 @@ one word behind the cursor ([Live conversion](#live-conversion), which has
 its own keys and checks). The table and the items below describe typing
 with it off, as Microsoft IME and Google Japanese Input type by default.
 Switch it off for them (`tools\tsubame.exe live off`, or the settings
-window's 入力 tab), and back on afterwards (`tools\tsubame.exe live on`);
+window's 入力 page), and back on afterwards (`tools\tsubame.exe live on`);
 most of them are worth trying both ways.
 
 | Key | Nothing being typed | Typing | Converting |
@@ -593,8 +593,14 @@ has opened these windows)
     what the program does with it.
 1. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-1. **The settings window.** Its six tabs (with the mouse, with Ctrl+Tab
-    and Ctrl+Shift+Tab, and with Tab then the arrow keys). Learning on/off and clearing; private mode (type
+1. **The settings window.** Its six pages (with the mouse in the list on
+    the left, with Ctrl+Tab and Ctrl+Shift+Tab, and with Tab to the list
+    then the arrow keys); a page taller than the window scrolls with the
+    wheel and the scroll bar, and Tab scrolls to the control it reaches.
+    Does it look at home beside Windows' own Settings, light and dark, and
+    with a high-contrast theme? Are the switches, drop-down lists and
+    buttons clear to use with the keyboard (a focus ring once Tab is
+    pressed)? With Narrator, is each switch read with its setting's name? Learning on/off and clearing; private mode (type
     and convert while it is on: nothing should be learned; restart the host
     and it is off again); romaji or kana input on 全般 (see
     [Kana input](#kana-input)) and its ローマ字テーブル... window (see
@@ -602,10 +608,10 @@ has opened these windows)
     (choose ATOK, then try ATOK's keys in a program you switch to) and its
     自分のキー設定... window (read a keymap exported from Google Japanese
     Input; try キー設定に重ねず、このファイルだけを使う, and 標準に戻す...);
-    live conversion on the 入力 tab (on for a new installation; switch it
+    live conversion on the 入力 page (on for a new installation; switch it
     off, then type in a program you switch to: see
     [Live conversion](#live-conversion)); suggestions on
-    the サジェスト tab (switch them off, change how many and from which
+    the サジェスト page (switch them off, change how many and from which
     character, then type in a program you switch to; 入力履歴を消去...); the
     language model's line, and the command shown when there is no model.
     Change something with `tools\tsubame.exe` while the window is open: the
@@ -645,7 +651,7 @@ they work and how they differ from Microsoft IME's)
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-1. **Switching them off.** In the settings window's サジェスト tab, or
+1. **Switching them off.** In the settings window's サジェスト page, or
     with `tools\tsubame.exe suggest off`: from the next key there should be
     no list, in every program. Switching it on brings it back. Also try
     表示する件数 3 and 表示するまでの文字数 2 (`settings set suggest.count
@@ -810,7 +816,7 @@ what Enter does, and the waiting times the host has adapted to your typing
 and to the model. These are settings like the key table's (`tsubame
 settings` lists them all: `live`, `live.preset`, `live.policy`,
 `live.enter`); the settings window has the switch, the preset and Enter on
-its 入力 tab (設定 in the input indicator's menu). Others, each taking
+its 入力 page (設定 in the input indicator's menu). Others, each taking
 effect the same way:
 
 ```powershell
@@ -891,7 +897,7 @@ Please try, in Notepad and in a browser at least:
     word there: it should stay kana until Space (as live conversion off),
     without clicking anywhere. Then `live on` the same way: the next word
     you type should convert as you type. The settings window's switch (入力
-    tab) should do the same for the program you go back to.
+    page) should do the same for the program you go back to.
 1. **The first sentence after installing**, before anything else: on a
     machine where tsubame was never installed (or for a Windows user who
     never used it), without opening the settings, type

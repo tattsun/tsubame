@@ -46,8 +46,11 @@ pub enum T {
     PageSuggest,
     PageDictionary,
     PageNeural,
-    /// The accessible name of the row of tabs.
+    /// The accessible name of the list of pages.
     Pages,
+    /// What a switch says beside it.
+    SwitchOn,
+    SwitchOff,
     GroupDictionary,
     GroupLearning,
     GroupNeural,
@@ -187,6 +190,8 @@ impl T {
             T::PageDictionary => "辞書と学習",
             T::PageNeural => "言語モデル",
             T::Pages => "設定のページ",
+            T::SwitchOn => "オン",
+            T::SwitchOff => "オフ",
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
             T::GroupNeural => "言語モデルによる確認",

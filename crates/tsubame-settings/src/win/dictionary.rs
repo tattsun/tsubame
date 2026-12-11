@@ -3,8 +3,8 @@
 //!
 //! The list is a virtual list view: it asks for the text of the rows it
 //! shows, so a dictionary of 100,000 entries costs no more than one of ten.
-//! The window can be resized; its controls are laid out again in dialog
-//! units, converted for the dialog's current font and DPI.
+//! The window can be resized; its controls are laid out again, in pixels
+//! at the dialog's DPI.
 
 use core::ptr::null;
 
@@ -21,13 +21,11 @@ use windows_sys::Win32::UI::Controls::{
     LVS_REPORT, LVS_SHOWSELALWAYS, NM_DBLCLK, NM_RETURN, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
     NMLVKEYDOWN,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, EN_CHANGE, ES_AUTOHSCROLL, GetClientRect, IDCANCEL,
-    MapDialogRect, MoveWindow, SendMessageW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
-    WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_THICKFRAME, WS_VISIBLE,
+    SendMessageW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use tsubame_core::UserEntry;
@@ -36,19 +34,20 @@ use tsubame_settings::host::HostError;
 use tsubame_settings::text::{self, T};
 use tsubame_settings::word::WordForm;
 
-use super::dialog::{self, BUTTON, EDIT, Handler, LIST_VIEW, STATIC, Template, notification};
+use super::dialog::{
+    self, BUTTON, EDIT, Handler, LIST_VIEW, STATIC, Template, button_width, notification,
+};
+use super::look::{TextKind, scale};
 use super::{Single, Ui, ask, enable, focus, item, save_file, set_text, text_of, wide};
 
-const MARGIN: i16 = 7;
-const GAP: i16 = 4;
-const BUTTON_HEIGHT: i16 = 14;
-const MIN_BUTTON_WIDTH: i16 = 60;
-const STATUS_HEIGHT: i16 = 24;
-/// The list's size when the window opens, in dialog units.
-const LIST_WIDTH: i16 = 340;
-const LIST_HEIGHT: i16 = 190;
-/// Column widths when the window opens, in dialog units.
-const COLUMN_WIDTHS: [i16; 4] = [80, 80, 60, 110];
+// Pixels at 96 DPI.
+const MARGIN: i32 = 20;
+const GAP: i32 = 8;
+/// The list's size when the window opens.
+const LIST_WIDTH: i32 = 600;
+const LIST_HEIGHT: i32 = 360;
+/// Column widths when the window opens.
+const COLUMN_WIDTHS: [i32; 4] = [140, 140, 100, 190];
 
 const ID_SEARCH_LABEL: u16 = 100;
 const ID_SEARCH: u16 = 101;
@@ -64,8 +63,12 @@ const ID_CLOSE: u16 = IDCANCEL as u16;
 
 struct Window {
     tool: DictionaryTool,
-    search_label_width: i16,
-    button_width: i16,
+    /// Sizes in pixels at 96 DPI, measured once.
+    search_label_width: i32,
+    button_width: i32,
+    line: i32,
+    status_height: i32,
+    control_height: i32,
     /// The DPI the column widths were last set for.
     dpi: u32,
     /// Keeps the text of the last cell asked for alive while the list
@@ -81,14 +84,17 @@ pub fn show(ui: &Ui, owner: HWND) {
     let buttons = [T::Add, T::Edit, T::Delete, T::Import, T::Export, T::Close];
     let button_width = buttons
         .iter()
-        .map(|b| m.width(ui.t(*b)))
+        .map(|b| button_width(m, ui.t(*b)))
         .max()
-        .unwrap_or(MIN_BUTTON_WIDTH)
-        .max(MIN_BUTTON_WIDTH);
+        .unwrap_or(96);
+    let line = m.line(TextKind::Body);
     let mut window = Window {
         tool: DictionaryTool::new(),
-        search_label_width: m.width(ui.t(T::SearchLabel)),
+        search_label_width: m.width(TextKind::Body, ui.t(T::SearchLabel)),
         button_width,
+        line,
+        status_height: 2 * line + 4,
+        control_height: m.control_height(),
         dpi: 0,
         cell: Vec::new(),
     };
@@ -105,8 +111,8 @@ fn button(t: &mut Template, label: &str, id: u16) {
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
         0,
-        MIN_BUTTON_WIDTH,
-        BUTTON_HEIGHT,
+        96,
+        32,
     );
 }
 
@@ -126,7 +132,7 @@ impl Window {
         );
         let label = WS_CHILD | WS_VISIBLE | SS_LEFT;
         // In the order Tab goes through them; each label just before the
-        // control it names.
+        // control it names. Placed by `layout` once the window exists.
         t.add(
             STATIC,
             ui.t(T::SearchLabel),
@@ -135,30 +141,24 @@ impl Window {
             0,
             0,
             1,
-            8,
+            1,
         );
         t.add(
             EDIT,
             "",
             ID_SEARCH,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
             0,
             0,
             1,
-            14,
+            1,
         );
-        t.add(STATIC, ui.t(T::ListLabel), ID_LIST_LABEL, label, 0, 0, 1, 8);
+        t.add(STATIC, ui.t(T::ListLabel), ID_LIST_LABEL, label, 0, 0, 1, 1);
         t.add(
             LIST_VIEW,
             "",
             ID_LIST,
-            WS_CHILD
-                | WS_VISIBLE
-                | WS_TABSTOP
-                | WS_BORDER
-                | LVS_REPORT
-                | LVS_OWNERDATA
-                | LVS_SHOWSELALWAYS,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
             0,
             0,
             1,
@@ -174,104 +174,97 @@ impl Window {
         ] {
             button(&mut t, ui.t(label), id);
         }
-        t.add(
-            STATIC,
-            "",
-            ID_STATUS,
-            label | SS_NOPREFIX,
-            0,
-            0,
-            1,
-            STATUS_HEIGHT,
-        );
+        t.add(STATIC, "", ID_STATUS, label | SS_NOPREFIX, 0, 0, 1, 1);
         t.cx = MARGIN + LIST_WIDTH + GAP + self.button_width + MARGIN;
-        t.cy = MARGIN + 14 + 6 + 8 + 3 + LIST_HEIGHT + GAP + STATUS_HEIGHT + MARGIN;
+        t.cy = MARGIN
+            + self.control_height
+            + 12
+            + self.line
+            + 8
+            + LIST_HEIGHT
+            + GAP
+            + self.status_height
+            + MARGIN;
         t
     }
 
     /// Places the controls for the dialog's current size.
     fn layout(&self, dialog: HWND) {
-        // Dialog units to pixels, with the dialog's units as they are now.
-        let px = |x: i16, y: i16| -> (i32, i32) {
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: i32::from(x),
-                bottom: i32::from(y),
-            };
-            // SAFETY: a rectangle of this dialog.
-            unsafe { MapDialogRect(dialog, &mut rect) };
-            (rect.right, rect.bottom)
-        };
+        let dpi = dialog::dpi(dialog);
+        let px = |value: i32| scale(value, dpi);
         let mut client = RECT::default();
         // SAFETY: the rectangle is valid for writing.
         unsafe { GetClientRect(dialog, &mut client) };
         let (width, height) = (client.right, client.bottom);
-        let (margin, gap) = (px(MARGIN, MARGIN), px(GAP, GAP));
-        let (button_width, button_height) = px(self.button_width, BUTTON_HEIGHT);
-        let (_, field_height) = px(0, 14);
-        let (_, label_height) = px(0, 8);
-        let (_, status_height) = px(0, STATUS_HEIGHT);
-        let (search_label_width, _) = px(self.search_label_width, 0);
-        let (_, label_nudge) = px(0, 3);
+        let (margin, gap) = (px(MARGIN), px(GAP));
+        let control_height = dialog::control_height(dialog);
+        let button_width = px(self.button_width);
+        let line = px(self.line);
+        let status_height = px(self.status_height);
         let place = |id: u16, x: i32, y: i32, w: i32, h: i32| {
-            // SAFETY: a control of this dialog.
-            unsafe { MoveWindow(item(dialog, id), x, y, w.max(1), h.max(1), 1) };
+            let frame = RECT {
+                left: x,
+                top: y,
+                right: x + w.max(1),
+                bottom: y + h.max(1),
+            };
+            dialog::place(dialog, id, frame);
         };
-        let list_right = width - margin.0 - gap.0 - button_width;
-        let mut y = margin.1;
+        let list_right = width - margin - gap - button_width;
+        let mut y = margin;
+        let search_label_width = px(self.search_label_width);
         place(
             ID_SEARCH_LABEL,
-            margin.0,
-            y + label_nudge,
+            margin,
+            y + (control_height - line) / 2,
             search_label_width,
-            label_height,
+            line,
         );
-        let search_x = margin.0 + search_label_width + gap.0;
-        place(ID_SEARCH, search_x, y, list_right - search_x, field_height);
-        y += field_height + px(0, 6).1;
+        let search_x = margin + search_label_width + gap;
         place(
-            ID_LIST_LABEL,
-            margin.0,
+            ID_SEARCH,
+            search_x,
             y,
-            list_right - margin.0,
-            label_height,
+            list_right - search_x,
+            control_height,
         );
-        y += label_height + px(0, 3).1;
+        y += control_height + px(12);
+        place(ID_LIST_LABEL, margin, y, list_right - margin, line);
+        y += line + px(8);
         let list_top = y;
-        let list_bottom = height - margin.1 - status_height - gap.1;
+        let list_bottom = height - margin - status_height - gap;
         place(
             ID_LIST,
-            margin.0,
+            margin,
             list_top,
-            list_right - margin.0,
+            list_right - margin,
             list_bottom - list_top,
         );
         place(
             ID_STATUS,
-            margin.0,
-            list_bottom + gap.1,
-            width - 2 * margin.0,
+            margin,
+            list_bottom + gap,
+            width - 2 * margin,
             status_height,
         );
-        let x = width - margin.0 - button_width;
+        let x = width - margin - button_width;
         let mut y = list_top;
         for (i, id) in [ID_ADD, ID_EDIT, ID_DELETE, ID_IMPORT, ID_EXPORT]
             .iter()
             .enumerate()
         {
             if i == 3 {
-                y += px(0, 8).1;
+                y += px(16);
             }
-            place(*id, x, y, button_width, button_height);
-            y += button_height + gap.1;
+            place(*id, x, y, button_width, control_height);
+            y += control_height + gap;
         }
         place(
             ID_CLOSE,
             x,
-            list_bottom - button_height,
+            list_bottom - control_height,
             button_width,
-            button_height,
+            control_height,
         );
         // SAFETY: repaint the whole dialog once.
         unsafe { InvalidateRect(dialog, null(), 1) };
@@ -281,22 +274,13 @@ impl Window {
     /// from the template's units, after a change of DPI in proportion.
     fn fit_columns(&mut self, dialog: HWND) {
         let list = item(dialog, ID_LIST);
-        // SAFETY: GetDpiForWindow only reads.
-        let dpi = unsafe { GetDpiForWindow(dialog) };
-        if dpi == 0 || dpi == self.dpi {
+        let dpi = dialog::dpi(dialog);
+        if dpi == self.dpi {
             return;
         }
-        for (column, dlu) in COLUMN_WIDTHS.iter().enumerate() {
+        for (column, width) in COLUMN_WIDTHS.iter().enumerate() {
             let width = if self.dpi == 0 {
-                let mut rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: i32::from(*dlu),
-                    bottom: 0,
-                };
-                // SAFETY: a rectangle of this dialog.
-                unsafe { MapDialogRect(dialog, &mut rect) };
-                rect.right
+                scale(*width, dpi)
             } else {
                 // SAFETY: a list view message.
                 let now = unsafe { SendMessageW(list, LVM_GETCOLUMNWIDTH, column, 0) } as i32;
@@ -549,10 +533,18 @@ impl Handler for Window {
         self.fit_columns(dialog);
     }
 
-    fn min_size(&self) -> Option<(i16, i16)> {
+    fn min_size(&self) -> Option<(i32, i32)> {
         Some((
-            MARGIN + 200 + GAP + self.button_width + MARGIN,
-            MARGIN + 14 + 6 + 8 + 3 + 6 * (BUTTON_HEIGHT + GAP) + 8 + STATUS_HEIGHT + MARGIN,
+            MARGIN + 280 + GAP + self.button_width + MARGIN,
+            MARGIN
+                + self.control_height
+                + 12
+                + self.line
+                + 8
+                + 6 * (self.control_height + GAP)
+                + 16
+                + self.status_height
+                + MARGIN,
         ))
     }
 

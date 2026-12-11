@@ -10,7 +10,7 @@ repository.workspace = true
 publish = false
 
 # The model has no user interface and no operating-system calls: the
-# windows that show it (on Windows, plain Win32 windows in a program of its
+# windows that show it (on Windows, Win32 windows in a program of its
 # own) are a thin layer over it, so that a different toolkit, or another
 # platform, replaces only that layer. Everything it changes, it changes
 # through the engine host, as the command-line tool does.
@@ -63,6 +63,9 @@ windows-sys = { version = "0.101", features = [
     # tsubame-settings-check only.
     "Win32_System_Com",
     "Win32_System_Console",
+    # A note of a crash, written only when tsubame-settings-check asks.
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

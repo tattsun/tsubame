@@ -1,19 +1,23 @@
 //! The Win32 layer: windows for the model of `tsubame_settings`.
 //!
-//! Every window is a modal dialog built in memory (`dialog`), coloured by
-//! `theme`, with its texts from `tsubame_settings::text`. The windows talk
-//! to the engine host through one connection, made when it is first
-//! needed; if no host is running, the one next to this program is started,
-//! with the same arguments the text service would give it.
+//! Every window is a modal dialog built in memory (`dialog`), drawn in
+//! Windows 11's look by `look` in the colours of `theme`, with its texts
+//! from `tsubame_settings::text`. The windows talk to the engine host
+//! through one connection, made when it is first needed; if no host is
+//! running, the one next to this program is started, with the same
+//! arguments the text service would give it.
 //!
-//! Accessibility comes from the controls being Windows' own: each has an
-//! accessible name (its text, or for a field the label placed just before
-//! it), every control can be reached with Tab, and labels carry access
-//! keys. Nothing is drawn by hand.
+//! Accessibility comes from the controls being Windows' own, however they
+//! are drawn: each has an accessible name (its text, or for a field the
+//! label placed just before it), every control can be reached with Tab,
+//! and labels carry access keys. Only the drawing is this program's, and
+//! in high contrast it uses the user's colours.
 
+mod crash;
 mod dialog;
 mod dictionary;
 mod import;
+mod look;
 mod settings;
 mod table;
 mod theme;
@@ -57,7 +61,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Controls::{
-    BST_CHECKED, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES,
+    BST_CHECKED, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES,
     INITCOMMONCONTROLSEX, InitCommonControlsEx, TASKDIALOG_BUTTON, TASKDIALOGCONFIG,
     TASKDIALOGCONFIG_0, TD_INFORMATION_ICON, TD_WARNING_ICON, TDF_ALLOW_DIALOG_CANCELLATION,
     TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
@@ -124,6 +128,7 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
 }
 
 pub fn main() -> i32 {
+    crash::install();
     // SAFETY: called before any window exists; the manifest asks for the
     // same, so this normally fails harmlessly with "already set".
     unsafe {
@@ -131,7 +136,7 @@ pub fn main() -> i32 {
     }
     let controls = INITCOMMONCONTROLSEX {
         dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES,
+        dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
     };
     // SAFETY: the structure is valid for the call.
     unsafe { InitCommonControlsEx(&controls) };
@@ -395,7 +400,12 @@ pub fn text_of(dialog: HWND, id: u16) -> String {
     }
 }
 
+/// Sets a control's text, unless it is that already (a label is drawn
+/// again when its text is set).
 pub fn set_text(dialog: HWND, id: u16, text: &str) {
+    if text_of(dialog, id) == text {
+        return;
+    }
     let text = wide(text);
     // SAFETY: NUL-terminated string.
     unsafe { SetWindowTextW(item(dialog, id), text.as_ptr()) };
@@ -424,9 +434,9 @@ pub fn set_path(dialog: HWND, id: u16, path: &Path) {
                 SelectObject(dc, font)
             };
             let extent = |text: &str| {
-                let units: Vec<u16> = text.encode_utf16().collect();
+                let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
                 let mut size = SIZE::default();
-                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32 - 1, &mut size);
                 size.cx
             };
             let room = (rect.right - rect.left) - extent("W");
