@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fails if a Windows program file needs a DLL that Windows itself lacks.
 
-    check-pe-imports.py [--forbid-only] <file or directory>...
+    check-pe-imports.py [--forbid-only] [--self-test] <file or directory>...
 
 Reads the import tables (ordinary and delay-loaded) of every `.dll` and
 `.exe` given, or found under a directory given, and compares the names of
@@ -16,6 +16,16 @@ one cannot be loaded there. Nothing run on the build machine notices. See
 `--forbid-only` checks only for the runtime DLLs named in FORBIDDEN: for
 programs that are not in the package and may use more of Windows than the
 list allows.
+
+Without it, the check also looks through each file's bytes for the names
+in NETWORK_NAMES (Windows' networking DLLs and its HTTP COM objects), as
+text of either width and any case: a program can load a DLL by name at run
+time (LoadLibrary, GetProcAddress) or create a COM object through ole32
+without importing anything, and the import tables alone would not show it.
+It is a tripwire, not a proof: a name put together at run time, or a file
+path that names a share on another machine, passes it.
+
+`--self-test` first checks the scan against small examples.
 
 The files are read as bytes; nothing in them is run, so this works on any
 system. Standard library only.
@@ -70,6 +80,27 @@ ALLOWED_FOR = {
     # Nothing that is installed has a reason to.
     "msi.dll": {"tsubame_setup.dll"},
 }
+
+# Names that no program of the package has a reason to contain: the DLLs
+# Windows makes network connections with, and the COM objects that send
+# HTTP requests. Base names, compared without case, so that "WS2_32.dll",
+# "ws2_32" and L"Ws2_32.DLL" all count.
+NETWORK_NAMES = (
+    "ws2_32",
+    "wsock32",
+    "mswsock",
+    "winhttp",
+    "wininet",
+    "urlmon",
+    "dnsapi",
+    "iphlpapi",
+    "webio",
+    "xmlhttp",
+)
+
+# Network names that only the files named with them may contain. Empty: the
+# updater (docs/updater.md), when it exists, gets "winhttp" here.
+NETWORK_ALLOWED_FOR = {}
 
 # What a binary linked with the dynamic C or C++ runtime imports. These get
 # their own message, because the cure is known: link the static runtime.
@@ -157,6 +188,27 @@ def imports(data):
         raise NotPe(f"truncated or damaged: {error}") from None
 
 
+def network_names(data):
+    """The names of NETWORK_NAMES that occur in `data`, in ASCII or UTF-16."""
+    # bytes.lower() changes A-Z only, which is also right for the low byte
+    # of a UTF-16 code unit.
+    lowered = data.lower()
+    return sorted(
+        name
+        for name in NETWORK_NAMES
+        if name.encode("ascii") in lowered or name.encode("utf-16-le") in lowered
+    )
+
+
+def self_test():
+    assert network_names(b"MZ\0kernel32.dll\0LoadLibraryA\0") == []
+    assert network_names(b"\0WS2_32.dll\0") == ["ws2_32"]
+    assert network_names("x\0WinHttp.dll\0".encode("utf-16-le")) == ["winhttp"]
+    assert network_names("MSXML2.XMLHTTP".encode("utf-16-le")) == ["xmlhttp"]
+    assert network_names(b"w\0s\0") == []
+    print("self-test: the network names are found in both widths")
+
+
 def find(paths):
     for path in paths:
         if os.path.isdir(path):
@@ -170,7 +222,11 @@ def find(paths):
 
 def main(arguments):
     forbid_only = "--forbid-only" in arguments
-    paths = [a for a in arguments if a != "--forbid-only"]
+    if "--self-test" in arguments:
+        self_test()
+    paths = [a for a in arguments if a not in ("--forbid-only", "--self-test")]
+    if "--self-test" in arguments and not paths:
+        return 0
     if not paths or any(a.startswith("-") for a in paths):
         print(__doc__.strip(), file=sys.stderr)
         return 2
@@ -180,7 +236,8 @@ def main(arguments):
         checked += 1
         try:
             with open(path, "rb") as file:
-                machine, names = imports(file.read())
+                data = file.read()
+            machine, names = imports(data)
         except (OSError, NotPe) as error:
             print(f"{path}: cannot be read as a Windows program: {error}")
             failed += 1
@@ -205,6 +262,15 @@ def main(arguments):
                     "(for this file) in scripts/check-pe-imports.py"
                 )
                 failed += 1
+        if not forbid_only:
+            for name in network_names(data):
+                if os.path.basename(path).lower() in NETWORK_ALLOWED_FOR.get(name, ()):
+                    continue
+                print(
+                    f"  error: contains the name {name!r}: networking, which no program "
+                    "of tsubame may use (see NETWORK_NAMES in scripts/check-pe-imports.py)"
+                )
+                failed += 1
     if checked == 0:
         print("error: no .dll or .exe found")
         return 1
@@ -214,7 +280,10 @@ def main(arguments):
     if forbid_only:
         print(f"ok: {checked} file(s) import no C or C++ runtime DLL")
     else:
-        print(f"ok: {checked} file(s) import only what Windows itself has")
+        print(
+            f"ok: {checked} file(s) import only what Windows itself has, "
+            "and name no networking DLL or HTTP object"
+        )
     return 0
 
 

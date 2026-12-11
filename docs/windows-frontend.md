@@ -1485,7 +1485,10 @@ package, so on the files a tester gets):
   not on an explicit list of DLLs of Windows itself. The list is exact
   names, ten of them today, and has nothing for networking on it: a
   program in the package that starts importing `ws2_32.dll` fails the
-  same check. The neural job of the *CI* workflow runs the same script on
+  same check. Since the security review of 2026-12-12 it also fails a
+  file that contains the name of a networking DLL or of Windows' HTTP
+  objects anywhere in its bytes (loading one by name at run time needs no
+  import). The neural job of the *CI* workflow runs the same script on
   the Windows program that contains llama.cpp, for the runtime DLLs only.
 * *The check can fail.* A control DLL built the way the first package was
   (dynamic runtime) is rejected by the script in every run.
