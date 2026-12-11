@@ -53,8 +53,9 @@ one a release reads): the llama.cpp source archive (checked against its
 SHA-256 again after restoring), the llama.cpp build, the dictionary data
 (checked file by file again), and the model (used by tests only; the
 release fetches its own). The llama.cpp build is the one not checked again.
-Building a release without any cache would need a switch in `windows.yml`
-for those steps; worth doing before the first release (a decision below).
+Building a release without any cache needs a switch in `windows.yml` for
+those steps. Decided (2026-12-12): releases are built without caches; the
+switch is not built yet and is needed before the first release.
 
 **Third-party actions** in the workflow, each pinned by commit:
 `actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
@@ -219,12 +220,16 @@ workflow stays.
 
 ## Decisions for the owner
 
-1. **Who signs, under which name.** Decided (2026-12-12): Azure Artifact
-   Signing under the organisation's name, as designed in. Left to the
-   owner: the steps above.
-2. **A release build without caches.** Recommendation: yes, through a
-   switch of `windows.yml` used only by this workflow, before the first
-   release.
-3. **Attestations on every tag.** Recommendation: yes (as designed).
-4. **The `release` environment with required reviewers.** Recommendation:
-   yes, together with signing (steps 11 and 14 above).
+All decided by the owner on 2026-12-12.
+
+1. **Who signs, under which name.** Azure Artifact Signing under the
+   organisation's name, as designed in. The owner is setting it up (a
+   tenant made from Partner Center, a pay-as-you-go subscription, the
+   provider registered; the signing account and the identity validation
+   next): the steps above.
+2. **A release build without caches.** Yes. Not built yet: a switch of
+   `windows.yml` used only by this workflow, before the first release.
+3. **Attestations on every tag.** Yes, as designed.
+4. **The `release` environment with required reviewers.** Yes. Set up
+   together with signing (steps 11 and 14 above); `release.yml` gets
+   `environment: release` in that change.

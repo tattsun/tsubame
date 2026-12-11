@@ -1,14 +1,15 @@
 # Updates: design
 
 A design, not code. Nothing in tsubame updates itself yet. The decisions
-it depends on are listed at the end, each with a recommendation.
+it depends on are listed at the end, all decided on 2026-12-12.
 
 Fixed by the owner and not reopened here: the installer bundles the model;
 the neural lane is on from installation; automatic updates are asked about
 at first start, with yes as the default; the engine, the engine host and
-the text service contain no network code, ever. The last decision about
-the Store (that the Store updates Store installations) meets a fact found
-while writing this, under [The Store](#the-store).
+the text service contain no network code, ever. An earlier decision that
+the Store updates Store installations met a fact found while writing this
+([The Store](#the-store)); the owner replaced it on 2026-12-12: the Store
+lists the same MSI, and this updater updates it.
 
 ## One program, the only one on the network
 
@@ -62,9 +63,9 @@ Two independent checks, either of which alone stops a forged installer:
 
 1. **A signed manifest.** `tsubame-update.json` names the version, the
    oldest version it may be installed over, and for each file its URL,
-   size and SHA-256. `tsubame-update.json.sig` is an ECDSA P-256 / SHA-256
-   signature of the manifest's exact bytes. The public keys are compiled
-   into the updater. The installer is downloaded to a directory only the
+   size and SHA-256. `tsubame-update.json.sig` is an OpenSSH file
+   signature of the manifest's exact bytes, RSA with SHA-512 (below). The
+   public keys are compiled into the updater. The installer is downloaded to a directory only the
    system account can write (`%ProgramData%\tsubame\updates`), and installed
    only if its size and SHA-256 are the manifest's.
 2. **The installer's Authenticode signature**, once there is a code-signing
@@ -76,25 +77,95 @@ who can replay an old manifest can at worst keep machines where they are,
 not take them back. The manifest carries a sequence number the updater
 remembers, so an older manifest is never acted on after a newer one.
 
-**Where the manifest key lives.** Offline, with the owner: on a hardware
-key (a YubiKey's PIV applet does ECDSA P-256 on the device, the key cannot
-be copied off it), with a second key on a second device kept apart, for
-replacing the first. It is never in CI, a repository secret or a cloud
-service. Signing is a manual step of a release: the owner downloads the
-release files, checks them (`gh attestation verify`, the checksums), signs
-the manifest on their own machine and uploads the `.sig`. A release without
-it is simply not offered by the updater.
+**Where the manifest key lives.** Decided by the owner (2026-12-12): in
+the owner's password manager, used through its SSH agent, by hand on the
+owner's own machine at each release, with the password manager asking for
+approval every time the key is used. Never in CI, a repository secret or a
+cloud service the workflow can reach. When the number of users grows, the
+key moves to hardware keys (below, replacing keys). The trade-off accepted
+for now: a key in a password manager can be exported, so it is only as
+safe as the owner's machine and the vault (its account and recovery, every
+device it is unlocked on). Malware on that machine can ask the agent to
+sign while the vault is unlocked (the approval prompt is what stands in
+the way), and whoever gets the vault gets the key itself; a hardware key
+gives neither. It is still far safer than a key the release workflow could
+use, which would make a compromised GitHub account enough.
+
+Signing a release: the owner downloads the release files, checks them
+(`gh attestation verify`, the checksums), and signs the manifest on their
+own machine with
+`ssh-keygen -Y sign -n tsubame-update -f <public key file> tsubame-update.json`
+(given the public key, `ssh-keygen` has the agent sign), then uploads the
+`.sig`. A release without it is not offered by the updater.
+
+**The algorithm and the format.** The password manager's agent can sign
+with Ed25519 or with RSA (SHA-256 or SHA-512). The updater checks
+signatures with Windows' own cryptography (CNG) and no new dependency,
+which settles it:
+
+- **RSA, 4096 bits, `rsa-sha2-512`: the one used.** `ssh-keygen -Y sign`
+  with an RSA key signs `rsa-sha2-512` over SHA-512 (verified here with
+  OpenSSH 10.2 on 2026-12-12: a 4096-bit key, the signature's fields
+  decoded). CNG verifies such a signature on every supported Windows:
+  `BCryptVerifySignature` on a `BCRYPT_RSA_ALGORITHM` key with PKCS #1
+  v1.5 padding and SHA-512 (Microsoft's documentation; read, not run on
+  Windows). The updater accepts `rsa-sha2-512` only, not `rsa-sha2-256`
+  or `ssh-rsa` (SHA-1), and RSA keys of 4096 bits only.
+- **Ed25519: not used.** CNG has no EdDSA: Microsoft's list of CNG
+  algorithm identifiers (read 2026-12-12) has RSA, DSA, ECDSA on the NIST
+  curves and ML-DSA for signatures, nothing for Ed25519. The updater
+  would have to carry its own Ed25519 code, a new dependency in the one
+  program that handles what comes from the network.
+- **The format: OpenSSH's file signature** (`SSHSIG`,
+  [PROTOCOL.sshsig](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig);
+  read). The updater reads the blob (`SSHSIG`, version 1, the public key,
+  the namespace, a reserved field, the hash algorithm, the signature) and
+  requires: the public key to be one it trusts; the namespace
+  `tsubame-update`, so that a signature the key made for anything else (a
+  git commit, say) is refused; the hash algorithm `sha512`; the signature
+  algorithm `rsa-sha2-512`. It then verifies the signature over what
+  OpenSSH signs: the `SSHSIG` preamble, the namespace, the reserved field,
+  the hash algorithm and the manifest's SHA-512. A small parser of
+  untrusted bytes, tested against signatures made by `ssh-keygen` and
+  fuzzed like the engine's parsers.
+
+**The spare key.** A second RSA key, made apart from the first and never
+kept in the same vault: in a different password manager account, or
+offline (an encrypted file on a medium in a safe, its passphrase stored
+separately). Its public key is compiled into the updater from the first
+version. It signs nothing but key changes.
+
+**Replacing keys, from the updater's first version.** The first released
+updater already:
+
+- trusts two public keys, the signing key and the spare, and acts on a
+  manifest signed by either;
+- reads a `keys` field in the manifest: the public keys the offered
+  version trusts. If it differs from the updater's own, the manifest must
+  be signed by a key the updater trusts now, and a change that drops or
+  replaces the spare must be signed by the spare. So a stolen signing key
+  cannot remove the way back;
+- after installing such a version, trusts the new keys only (they come
+  compiled into the new updater, and the manifest's `keys` field says the
+  same).
+
+A lost signing key: the spare signs an update that brings a new signing
+key. A stolen one: the same, as soon as it is known; until then the thief
+can sign updates, which only the approval prompt and the vault's own
+protection prevent, the accepted risk above. Moving to hardware keys is an
+ordinary key change, signed by the current key: if the hardware keys hold
+RSA keys usable through an SSH agent the format stays; otherwise the
+updater that brings them also brings their format.
 
 **A compromised release account.** Whoever takes over the GitHub account
 or the repository can publish a release and, with code signing done by the
 release workflow (Azure's signing service signs whatever the workflow
-asks), even a correctly signed installer. That is exactly what the offline
-manifest key is for: without it no updater installs anything. They could
-still offer a forged installer to people who download it by hand, which is
-why the release page and `SHA256SUMS` are not the root of trust for the
-updater. Keys are replaced by an update signed with the old key that
-carries the new one; if the old one is lost or stolen, the second key
-(compiled in from the start) signs that update.
+asks), even a correctly signed installer. That is exactly what the
+manifest key is for: it is on the owner's machine, never where the
+workflow or the repository can reach it, and without its signature no
+updater installs anything. They could still offer a forged installer to
+people who download it by hand, which is why the release page and
+`SHA256SUMS` are not the root of trust for the updater.
 
 Not adopted: verifying GitHub's attestations in the updater. They prove
 which workflow built a file, which a compromised repository can also make
@@ -180,10 +251,10 @@ allows existing users to install in-app updates through your app, if your
 installer supports it. The Store does not provide these updates
 automatically or manually to existing users."
 ([Publish update to your MSI/EXE app](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/publish-update-to-your-app-on-store)).
-So *Store installations are updated by the Store* cannot hold as decided.
-The difference between the Store version and the other would then be only
-where people find it; both would be updated by this updater, with the same
-question. (Microsoft's update orchestration platform for Windows 11,
+So *Store installations are updated by the Store* could not hold. Decided
+instead (2026-12-12): the Store lists the same MSI, and this updater
+updates it, with the same question. The difference between the Store
+version and the other is only where people find it. (Microsoft's update orchestration platform for Windows 11,
 generally available since August 2026, can schedule an application's own
 updater but still runs the application's own download.) Store policy also
 requires the MSI to be signed with a certificate from Microsoft's Trusted
@@ -192,29 +263,31 @@ the release workflow's files meet the second.
 
 ## Decisions for the owner
 
-1. **The Store** (above). Recommendation: if tsubame is listed in the
-   Store, list the same MSI and let this updater update it, asking the same
-   question; replace the decision "Store installations are updated by the
-   Store" with that.
-2. **Where updates come from.** GitHub Releases of this repository
-   (recommended: no other service to run or secure), or a domain of the
-   project in front of it (one host name for firewalls, but another account
-   that can be taken over).
-3. **The manifest key.** Recommendation: an offline hardware key held by the
-   owner, a second one stored apart, and signing by hand at each release.
-   The alternative, a key the release workflow can use, makes releasing
-   one step shorter and makes a compromised GitHub account enough to push
-   an update to every machine.
-4. **Whose answer counts.** Recommendation: the machine's, from whoever
-   answers first, changeable by any user, overridden by policy. The
-   alternative, per user, does not fit a per-machine installation (one
-   user's "no" would not stop another's "yes").
-5. **No answer.** Recommendation: no network until answered, asked again at
-   the next start.
-6. **How it installs.** Recommendation: the system account's scheduled
-   task. The alternative, asking for an administrator each time, fails for
-   standard users and teaches people to click through consent prompts.
-7. **Data updates.** Recommendation: with program releases only, a release
-   at least monthly for the postal codes; data-only updates when that
-   becomes a burden.
-8. **How often it checks.** Recommendation: once a day.
+All decided by the owner on 2026-12-12: as recommended, except the
+manifest key, which starts in a password manager rather than on hardware
+keys.
+
+1. **The Store.** Decided: the same MSI is listed in the Store, and this
+   updater updates it, asking the same question. This replaces "Store
+   installations are updated by the Store".
+2. **Where updates come from.** Decided: GitHub Releases of this
+   repository (no other service to run or secure). Not chosen: a domain of
+   the project in front of it (one host name for firewalls, but another
+   account that can be taken over).
+3. **The manifest key.** Decided: a key in the owner's password manager,
+   signing by hand through its SSH agent with approval every time; hardware
+   keys when the number of users grows; never in CI. Above: RSA 4096 with
+   `rsa-sha2-512` in OpenSSH's signature format, a spare key kept apart,
+   key replacement from the first version.
+4. **Whose answer counts.** Decided: the machine's, from whoever answers
+   first, changeable by any user, overridden by policy. (Per user does not
+   fit a per-machine installation: one user's "no" would not stop another's
+   "yes".)
+5. **No answer.** Decided: no network until answered, asked again at the
+   next start.
+6. **How it installs.** Decided: the system account's scheduled task.
+   (Asking for an administrator each time fails for standard users and
+   teaches people to click through consent prompts.)
+7. **Data updates.** Decided: with program releases, at least monthly for
+   the postal codes; data-only updates when that becomes a burden.
+8. **How often it checks.** Decided: once a day.
