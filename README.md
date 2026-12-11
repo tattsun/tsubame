@@ -793,7 +793,9 @@ makes the conversion negligible: the numbers are the cost of the IPC.
 
 The host listens before it is ready because it verifies the whole dictionary
 before it converts anything. A frontend that connects in between is told that
-the engine is warming up, and passes keys through.
+the engine is warming up; the Windows text service keeps the keys typed
+meanwhile in the composition as typed and turns them into kana once the host
+can convert ([docs/windows-frontend.md](docs/windows-frontend.md)).
 
 ### Time to a verified result
 
