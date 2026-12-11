@@ -4773,6 +4773,19 @@ mod probe {
         /// A machine without the browser, or one where its window does
         /// not come up, is noted; once the page takes plain letters, the
         /// conversion must arrive.
+        ///
+        /// Plain letters arriving do not mean that the text service has
+        /// the text box yet. Edge hands it the box only once the page has
+        /// told the browser which element has the focus; until then the
+        /// browser's own context has the focus, with the keyboard
+        /// disabled, and keys reach the page as letters whatever input
+        /// method is on. After a slow start of the browser (on CI runners
+        /// busy installing updates: its window after 28 s instead of 1 to
+        /// 3) that can come after the first keys. So the word is typed
+        /// again, [`EDGE_ATTEMPTS`] times in all, [`EDGE_RETRY_AFTER`]
+        /// apart, without 半角/全角 (Japanese input stays on for the
+        /// thread); the check fails only if no attempt is converted, and
+        /// its line says which one was.
         fn browser(&mut self) {
             const NAME: &str = "browser/edge";
             let Some(edge) = edge() else {
@@ -4790,6 +4803,7 @@ mod probe {
                 std::env::temp_dir().join(format!("tsubame-probe-edge-{}", std::process::id()));
             let page = "data:text/html,<title>ready</title><textarea autofocus \
                         oninput=document.title=this.value></textarea>";
+            let start = Instant::now();
             let started = std::process::Command::new(&edge)
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .args([
@@ -4816,6 +4830,7 @@ mod probe {
                 window = find_window("Chrome_WidgetWin_1", "ready");
                 window.is_some()
             });
+            let window_after = start.elapsed().as_millis();
             match window {
                 None => self.note(NAME, "its window did not appear within 30 s".into()),
                 Some(window) => {
@@ -4827,34 +4842,60 @@ mod probe {
                     let direct =
                         wait_for(Duration::from_secs(5), || text_of(window).starts_with("ab"));
                     let first = text_of(window);
-                    // Japanese input on, a word, converted and committed.
+                    // Japanese input on, a word, converted and committed;
+                    // again if it arrived as letters (see above).
                     press(VK_KANJI);
-                    type_text("nihongo");
-                    press(VK_SPACE);
-                    press(VK_RETURN);
-                    let converted = wait_for(Duration::from_secs(5), || {
-                        text_of(window).starts_with("ab日本語")
-                    });
-                    let second = text_of(window);
-                    // The title has the browser's name after the page's.
+                    let mut titles = Vec::new();
+                    let mut converted = None;
+                    for attempt in 1..=EDGE_ATTEMPTS {
+                        if attempt > 1 {
+                            pump(EDGE_RETRY_AFTER);
+                        }
+                        type_text("nihongo");
+                        press(VK_SPACE);
+                        press(VK_RETURN);
+                        let done = wait_for(Duration::from_secs(5), || {
+                            text_of(window).contains("日本語")
+                        });
+                        titles.push(text_of(window));
+                        if done {
+                            converted = Some(attempt);
+                            break;
+                        }
+                    }
+                    // The page's text, without the browser's name after it.
                     let shown = |title: &str| {
-                        let text: String = title.chars().take(12).collect();
-                        code_points(&text)
+                        let page = title.split(" - ").next().unwrap_or_default();
+                        code_points(&page.chars().take(32).collect::<String>())
                     };
                     // SAFETY: a message with no pointers to a window of
                     // another program.
                     unsafe {
                         PostMessageW(window, WM_CLOSE, 0, 0);
                     }
+                    let attempts = titles
+                        .iter()
+                        .map(|title| shown(title))
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    let verdict = match converted {
+                        Some(1) => "converted at the first attempt".to_string(),
+                        Some(n) => format!(
+                            "converted at attempt {n}; the attempts before it arrived as \
+                             letters, as when Edge has not yet handed the text service its \
+                             text box"
+                        ),
+                        None => format!("not converted in {EDGE_ATTEMPTS} attempts"),
+                    };
                     let outcome = format!(
-                        "in the foreground: {foreground}; plain letters arrived: {direct} (title \
-                         starts {}); after 半角/全角, `nihongo`, Space, Enter the page has \
-                         日本語: {converted} (title starts {})",
-                        shown(&first),
-                        shown(&second)
+                        "{verdict}; its window {window_after} ms after it was started, in the \
+                         foreground: {foreground}; plain letters arrived: {direct} (title \
+                         {}); after 半角/全角, `nihongo`, Space, Enter, the title after each \
+                         attempt: {attempts}",
+                        shown(&first)
                     );
                     if direct {
-                        self.check(NAME, converted, outcome);
+                        self.check(NAME, converted.is_some(), outcome);
                     } else {
                         // The page never had the keyboard: nothing was
                         // learned about the text service.
@@ -6711,6 +6752,12 @@ mod probe {
         probe.restore_live(live_was);
         finish(probe)
     }
+
+    /// How many times `browser/edge` types its word before it gives up.
+    const EDGE_ATTEMPTS: u32 = 3;
+
+    /// How long `browser/edge` waits before it types its word again.
+    const EDGE_RETRY_AFTER: Duration = Duration::from_secs(3);
 
     /// What `timing` types: everyday words the system dictionary goes on
     /// from, so that most keys after the first kana show the list (the

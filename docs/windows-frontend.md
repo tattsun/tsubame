@@ -1859,7 +1859,15 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   `ab日本語`. The DLL is then running inside the browser, where the probe
   cannot ask it anything, so this shows that composition and conversion
   work there and nothing more (no look at the candidate window, the
-  indicator or the timings).
+  indicator or the timings). Edge hands the text service the text box
+  only once the page has told the browser where the focus is; until then
+  keys reach the page as letters, whatever input method is on. After a
+  slow start of the browser (on a runner busy installing updates its
+  window once came after 28 s instead of 1 to 3) that came after the
+  first keys, and `nihongo` arrived as letters while the text service
+  was connected and Japanese input on. So the probe types the word again
+  up to twice, 3 s apart, and says which attempt was converted; it fails
+  if none was (TSU-55).
 * *Learning*: choosing the second candidate teaches the host; Ctrl+Z
   right after takes it back (`UNDO_COMMIT`). The probe switches learning
   off for the rest of its run and restores the setting, so that a person
