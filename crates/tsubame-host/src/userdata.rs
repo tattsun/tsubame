@@ -198,6 +198,7 @@ impl Store {
                 reason: ignored.reason,
             })
         });
+        settings.follow_private(shared.private_flag());
 
         shared.emit(&Event::UserDataReady {
             entries: user.entry_count(),

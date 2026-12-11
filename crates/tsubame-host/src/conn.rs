@@ -391,6 +391,7 @@ impl Conn {
             if self.closed.load(Ordering::SeqCst)
                 || state.generation != generation
                 || state.secure
+                || shared.private_mode()
                 || state.lane_reading != reading
             {
                 return false;
@@ -478,7 +479,9 @@ impl Conn {
             let Ok(mut state) = self.state.lock() else {
                 return false;
             };
-            if self.closed.load(Ordering::SeqCst) || state.generation != generation || state.secure
+            if self.closed.load(Ordering::SeqCst)
+                || state.generation != generation
+                || state.keeps_nothing(shared)
             {
                 return false;
             }
@@ -527,6 +530,7 @@ impl Conn {
                 return;
             }
             let generation = state.generation;
+            let keeps_nothing = state.keeps_nothing(shared);
             let state = &mut *state;
             let (Some(core), Some(composing)) = (state.core.as_mut(), state.live.as_mut()) else {
                 return;
@@ -537,6 +541,12 @@ impl Conn {
             if let Some(policy) = composing.policy.as_mut()
                 && composing.wake.is_some_and(|at| at <= now)
             {
+                // Private mode switched on since the last key: nothing
+                // more goes to the model, and nothing is waited for.
+                if keeps_nothing && policy.verification() {
+                    composing.ordered.clear();
+                    policy.set_verification(false);
+                }
                 let step = policy.tick(now, &mut core.session);
                 composing.wake = step.wake;
                 wake = step.wake;
@@ -702,13 +712,19 @@ impl State {
         self.touch(conn);
     }
 
+    /// Whether nothing of this connection may be kept: it is in secure
+    /// input, or the user has private mode on.
+    fn keeps_nothing(&self, shared: &Shared) -> bool {
+        self.secure || shared.private_mode()
+    }
+
     /// What the neural lane should look at in the connection's current
     /// state, if anything: a reading, of a frontend that wants updates and
-    /// is not in secure input.
-    fn neural_request(&self) -> Option<NeuralRequest> {
+    /// is not in secure input (or private mode).
+    fn neural_request(&self, shared: &Shared) -> Option<NeuralRequest> {
         // A live composition's policy orders its own verifications.
         if self.late.candidates == 0
-            || self.secure
+            || self.keeps_nothing(shared)
             || self.lane_reading.is_empty()
             || self.live.is_some()
         {
@@ -747,7 +763,7 @@ impl State {
                 Engine::Warming => return Err(ErrorCode::NotReady),
                 Engine::Failed => return Err(ErrorCode::EngineUnavailable),
             };
-            session.set_private(self.secure);
+            session.set_private(self.keeps_nothing(shared));
             // A sandboxed client converts with what the user taught but
             // teaches nothing (see `crate::sandbox`).
             session.set_teaching(!conn.sandboxed);
@@ -928,9 +944,10 @@ impl State {
         self.live = None;
     }
 
-    /// Whether the policy of a live composition should wait for the model.
+    /// Whether the policy of a live composition should wait for the model:
+    /// not in secure input or private mode, where nothing is given to it.
     fn verification(&self, shared: &Shared) -> bool {
-        !self.secure && shared.neural.as_ref().is_some_and(|lane| lane.is_ready())
+        !self.keeps_nothing(shared) && shared.neural.as_ref().is_some_and(|lane| lane.is_ready())
     }
 
     /// [`Request::Edit`].
@@ -1155,6 +1172,12 @@ impl State {
             // Not part of the version this connection agreed on.
             return Outcome::error(ErrorCode::Unsupported);
         }
+        // Private mode may have been switched by another connection since
+        // the last request: the session follows before it does anything.
+        let keeps_nothing = self.keeps_nothing(shared);
+        if let Some(core) = &mut self.core {
+            core.session.set_private(keeps_nothing);
+        }
 
         match request {
             Request::Hello { .. } => unreachable!("handled above"),
@@ -1326,7 +1349,7 @@ impl State {
                         self.left_context.push_str(core.session.left_context());
                     }
                     // Nothing was converted on this connection yet.
-                    None if self.secure => self.left_context.clear(),
+                    None if keeps_nothing => self.left_context.clear(),
                     None => {
                         let context = format!("{}{text}", self.left_context);
                         self.left_context = tail(&context, MAX_CONTEXT_BYTES).to_string();
@@ -1507,8 +1530,9 @@ impl State {
                     self.secure = on;
                     self.touch(conn);
                 }
+                let keeps_nothing = self.keeps_nothing(shared);
                 if let Some(core) = &mut self.core {
-                    core.session.set_private(on);
+                    core.session.set_private(keeps_nothing);
                 }
                 Outcome::reply(Reply::Ack {
                     revision: self.revision,
@@ -1678,6 +1702,12 @@ impl State {
                 }
                 match store.settings.set(&name, &value) {
                     Ok(()) => {
+                        // Private mode applies to this connection at once;
+                        // the others follow at their next request.
+                        let keeps_nothing = self.keeps_nothing(shared);
+                        if let Some(core) = &mut self.core {
+                            core.session.set_private(keeps_nothing);
+                        }
                         // On disk now rather than at the next turn.
                         store.save_soon();
                         Outcome::reply(Reply::Ack {
@@ -1793,7 +1823,7 @@ fn handle_frame(shared: &Shared, conn: &Arc<Conn>, body: &[u8]) -> Next {
             && shared.neural.is_some()
             && !conn.sandboxed
             && state.generation != before)
-            .then(|| (state.generation, state.neural_request()));
+            .then(|| (state.generation, state.neural_request(shared)));
         (outcome, neural)
     };
     let Ok(outcome) = outcome else {

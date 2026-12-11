@@ -158,6 +158,9 @@ fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
                 words.join(", "),
                 spec.default
             ));
+            if !spec.saved {
+                out.push_str("    not saved: back to the default whenever tsubame-host starts\n");
+            }
         }
         Kind::Line { max_bytes } => {
             out.push_str(&format!(

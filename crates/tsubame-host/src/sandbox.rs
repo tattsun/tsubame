@@ -226,7 +226,7 @@ impl Application {
 mod tests {
     use super::*;
     use tsubame_ipc::proto::{Edit, FixedPhrase, UserEntry, Want};
-    use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET};
+    use tsubame_ipc::settings::{LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE};
     use tsubame_ipc::transport::PeerInfo;
 
     fn every_request() -> Vec<(Request, bool)> {
@@ -425,9 +425,15 @@ mod tests {
     /// Every setting there is, with whether a sandboxed connection may
     /// read it. A setting added to `tsubame_ipc::settings::ALL` fails the
     /// test below until it is listed here.
+    ///
+    /// `private` is not readable: whether the user has private mode on is
+    /// nothing an application needs, and a sandboxed connection keeps
+    /// nothing either way. Nor are live conversion's: there is none in a
+    /// sandbox.
     const SETTINGS: &[(&str, bool)] = &[
         (KEYS_PRESET, true),
         (KEYS_TABLE, true),
+        (PRIVATE, false),
         (LIVE, false),
         (LIVE_PRESET, false),
         (LIVE_POLICY, false),

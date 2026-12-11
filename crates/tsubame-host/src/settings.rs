@@ -14,9 +14,14 @@
 //!
 //! Neither can stop the host or affect anything but the setting itself:
 //! what is wrong falls back to the default.
+//!
+//! A setting that is not saved ([`Spec::saved`], private mode) is in
+//! neither file: a line naming it in `settings.tsv` is ignored like any
+//! other that cannot be used, and it is never written.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tsubame_ipc::settings::{self, Invalid, Kind, Spec};
 use tsubame_ipc::store::{PrivateDir, StoreError};
@@ -56,6 +61,17 @@ struct State {
     values: BTreeMap<&'static str, String>,
     /// Counts changes; starts at 1.
     generation: u32,
+    /// Told whether private mode is on, under the same lock as the value,
+    /// so that it never disagrees with it (see [`Settings::follow_private`]).
+    private: Option<Arc<AtomicBool>>,
+}
+
+impl State {
+    fn private_on(&self) -> bool {
+        self.values
+            .get(settings::PRIVATE)
+            .is_some_and(|value| value == "on")
+    }
 }
 
 impl Settings {
@@ -74,7 +90,7 @@ impl Settings {
                     let parsed = line.split_once('\t').and_then(|(name, value)| {
                         let spec = settings::spec(name.trim())?;
                         let value = value.trim();
-                        (spec.is_inline() && spec.check(value).is_ok())
+                        (spec.is_inline() && spec.saved && spec.check(value).is_ok())
                             .then_some((spec.name, value))
                     });
                     match parsed {
@@ -97,7 +113,7 @@ impl Settings {
                 reason,
             }),
         }
-        for spec in settings::ALL {
+        for spec in settings::ALL.iter().filter(|spec| spec.saved) {
             let Kind::Table { max_bytes, file } = spec.kind else {
                 continue;
             };
@@ -120,6 +136,7 @@ impl Settings {
             state: Mutex::new(State {
                 values,
                 generation: 1,
+                private: None,
             }),
         }
     }
@@ -154,7 +171,19 @@ impl Settings {
         if before.as_deref() != Some(value) {
             state.generation = state.generation.wrapping_add(1).max(1);
         }
+        if let Some(flag) = &state.private {
+            flag.store(state.private_on(), Ordering::SeqCst);
+        }
         Ok(())
+    }
+
+    /// Keeps `flag` equal to whether private mode is on, from now on. The
+    /// host checks private mode on every request and while it holds other
+    /// locks; it reads `flag` there rather than taking this lock.
+    pub(crate) fn follow_private(&self, flag: Arc<AtomicBool>) {
+        let mut state = lock(&self.state);
+        flag.store(state.private_on(), Ordering::SeqCst);
+        state.private = Some(flag);
     }
 
     /// The number of changes so far.
@@ -168,7 +197,7 @@ impl Settings {
         let state = lock(&self.state);
         let mut choices = String::new();
         let mut files = Vec::new();
-        for spec in settings::ALL {
+        for spec in settings::ALL.iter().filter(|spec| spec.saved) {
             let value = state.values.get(spec.name);
             match spec.kind {
                 Kind::Choice(_) | Kind::Line { .. } => {
@@ -213,7 +242,7 @@ fn read_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE};
+    use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, PRIVATE};
 
     fn dir() -> (tempdir::Dir, PrivateDir) {
         let temp = tempdir::Dir::new();
@@ -313,6 +342,30 @@ mod tests {
         save(&again, &dir);
         assert_eq!(dir.read(SETTINGS_FILE, 1024).unwrap(), None);
         assert_eq!(dir.read("keys.tsv", 1024).unwrap(), None);
+    }
+
+    #[test]
+    fn private_mode_is_never_on_disk() {
+        let (_temp, dir) = dir();
+        // Written by hand: not taken.
+        dir.write(SETTINGS_FILE, b"private\ton\n").unwrap();
+        let mut reported = Vec::new();
+        let settings = Settings::load(&dir, |ignored| reported.push(ignored));
+        assert_eq!(settings.get(PRIVATE), Some(("off".to_string(), false, 1)));
+        assert_eq!(reported.len(), 1);
+        // Switched on: in memory, and not in what is written.
+        settings.set(PRIVATE, "on").unwrap();
+        assert_eq!(settings.get(PRIVATE), Some(("on".to_string(), true, 2)));
+        settings.set(KEYS_PRESET, "atok").unwrap();
+        save(&settings, &dir);
+        let written = dir.read(SETTINGS_FILE, 1024).unwrap().unwrap();
+        let written = String::from_utf8(written).unwrap();
+        assert!(written.contains("keys.preset\tatok"));
+        assert!(!written.contains("private"));
+        // A host that starts again has it off.
+        let again = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(again.get(PRIVATE).unwrap().0, "off");
+        assert_eq!(again.get(KEYS_PRESET).unwrap().0, "atok");
     }
 
     #[test]

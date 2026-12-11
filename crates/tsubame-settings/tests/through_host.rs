@@ -9,11 +9,12 @@ use tsubame_core::{DictionarySource, MozcSource, UserEntry, build_to_file};
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientOptions};
 use tsubame_ipc::proto::{EngineState, Want};
+use tsubame_ipc::settings::{KEYS_PRESET, PRIVATE};
 use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
 use tsubame_settings::host::{HostError, UserDataHost, connect};
 use tsubame_settings::import::Import;
-use tsubame_settings::settings::{Action, Count, Settings, Toggle};
+use tsubame_settings::settings::{Action, Choice, Count, Settings, Toggle};
 use tsubame_settings::word::{Registered, WordForm};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -121,6 +122,30 @@ fn the_settings_show_and_change_what_the_host_has() {
     settings.set(&host, Toggle::Learning, true).unwrap();
     assert_eq!(settings.toggle(Toggle::Learning), Some(true));
 
+    // Private mode is the host's setting: another connection sees it.
+    let private = |client: &Client| client.setting(PRIVATE).unwrap().value;
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(false));
+    settings.set(&host, Toggle::PrivateMode, true).unwrap();
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(true));
+    assert_eq!(private(&typist), "on");
+    settings.set(&host, Toggle::PrivateMode, false).unwrap();
+    assert_eq!(private(&typist), "off");
+
+    // So is the key preset, which the window lists by the setting's values.
+    let presets = Choice::KeyPreset.values();
+    assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
+    assert_eq!(presets[0], "ms-ime");
+    let atok = presets.iter().position(|p| *p == "atok").unwrap();
+    settings.choose(&host, Choice::KeyPreset, atok).unwrap();
+    assert_eq!(settings.choice(Choice::KeyPreset), Some(atok));
+    assert_eq!(typist.setting(KEYS_PRESET).unwrap().value, "atok");
+    assert_eq!(
+        settings.choose(&host, Choice::KeyPreset, presets.len()),
+        Err(HostError::Refused)
+    );
+    settings.choose(&host, Choice::KeyPreset, 0).unwrap();
+    assert_eq!(typist.setting(KEYS_PRESET).unwrap().value, "ms-ime");
+
     // This host was started without the neural lane, and says so.
     assert_eq!(
         settings.neural().map(|n| n.state),
@@ -144,6 +169,18 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     settings.refresh(&host);
     assert_eq!(settings.error(), Some(HostError::NoUserData));
     assert_eq!(settings.toggle(Toggle::Learning), None);
+    // The user's settings are the defaults there, and cannot be changed:
+    // shown, but not offered.
+    assert_eq!(settings.toggle(Toggle::PrivateMode), Some(false));
+    assert!(!settings.enabled(tsubame_settings::settings::Item::Toggle(
+        Toggle::PrivateMode
+    )));
+    assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
+    assert!(!settings.enabled(tsubame_settings::settings::Item::Choice(Choice::KeyPreset)));
+    assert_eq!(
+        settings.set(&host, Toggle::PrivateMode, true),
+        Err(HostError::NoUserData)
+    );
     let form = WordForm::from_selection("ツバメ");
     assert!(matches!(
         form.register(&host),

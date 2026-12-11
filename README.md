@@ -97,6 +97,7 @@ process of its own that is allowed nothing but computation
 | `crates/tsubame-host` | The `tsubame-host` binary: the long-running engine process, with the neural lane in it. |
 | `crates/tsubame-frontend` | What a frontend does with a key, independent of the platform: the composition state machine, tested through a real host on every platform. |
 | `crates/tsubame-tsf` | The Windows frontend: a Text Services Framework DLL that translates between Windows and the state machine. First milestone; installed and typed with by one person on one machine so far, see [`docs/windows-frontend.md`](docs/windows-frontend.md). |
+| `crates/tsubame-settings` | The settings program (`tsubame-settings.exe`): the settings window, word registration, the dictionary tool and the import of another IME's dictionary, in plain Win32 over a model that has no UI and its own tests. The text service starts it from the input indicator's menu and Ctrl+F7; [`docs/windows-frontend.md`](docs/windows-frontend.md#the-settings-program). |
 | `packaging/windows` | Install, uninstall and diagnostics scripts for Windows test builds; [`docs/windows-testing.md`](docs/windows-testing.md) says how to try one. |
 | `docs/ipc-protocol.md`, `docs/ipc-security.md` | The protocol specification, and who may connect and why. |
 | `docs/special-conversions.md` | [Special conversions](docs/special-conversions.md): number forms, dates and times, eras, the calculator, symbols, 顔文字, emoji and postal codes; every trigger, the rules for where their candidates go, the data behind them, and what is left out. |
@@ -212,7 +213,13 @@ target/release/tsubame userdict import exported.txt
 target/release/tsubame userdict add つばめ 燕 --pos 名詞
 target/release/tsubame userdict list
 target/release/tsubame learning status     # also: on, off, clear
+target/release/tsubame settings set private on   # private mode: nothing kept anywhere, until off
 ```
+
+On Windows the same is in a window: the settings program, opened from the
+input indicator's right-click menu or the Start menu, has the learning and
+private-mode switches, the key preset, a dictionary tool, word registration
+(also Ctrl+F7, with the selected text filled in) and the import.
 
 `import` reports the encoding it found and what it did with every part
 of speech that does not map cleanly: Microsoft IME's names are given
