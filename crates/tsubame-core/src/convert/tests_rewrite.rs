@@ -503,16 +503,43 @@ fn rule_6_special_candidates_follow_the_words_for_the_reading() {
             "〒100-0001 東京都千代田区千代田"
         ]
     );
-    // Seven digits without the hyphen are a number: no address.
+    // Seven digits without the hyphen are usually a number: the address
+    // comes after its common forms and before the rare ones.
     let million = list(&mut session, "1000001", 600);
+    assert_eq!(million[0], "1000001");
+    let address = position(&million, "東京都千代田区千代田");
+    assert_eq!(million[address + 1], "〒100-0001 東京都千代田区千代田");
+    for common in [
+        "１０００００１",
+        "1,000,001",
+        "１，０００，００１",
+        "百万一",
+        "100万1",
+    ] {
+        assert!(
+            position(&million, common) < address,
+            "{common}: {million:?}"
+        );
+    }
+    for rare in ["壱百万壱", "0xF4241"] {
+        assert!(position(&million, rare) > address, "{rare}: {million:?}");
+    }
     assert_eq!(
-        strs(&million[..3]),
-        ["1000001", "１０００００１", "1,000,001"]
+        list(&mut session, "１０００００１", 600)[address],
+        million[address]
     );
-    assert!(
-        !million.iter().any(|text| text.contains('区')),
-        "{million:?}"
-    );
+    // Only seven digits that are a code in the table.
+    for reading in ["1000002", "100000", "10000010", "4520961"] {
+        let numbers = list(&mut session, reading, 600);
+        let towns = numbers
+            .iter()
+            .filter(|text| text.contains('都') || text.contains('県'));
+        assert_eq!(
+            towns.count(),
+            usize::from(reading == "4520961") * 20,
+            "{reading}: {numbers:?}"
+        );
+    }
     // Emoji come after EMOJI_FLOOR ordinary candidates; a 顔文字 for the
     // same reading comes where symbols do.
     let cat = list(&mut session, "ねこ", 12);
@@ -889,7 +916,7 @@ fn every_offered_candidate_can_be_committed() {
         ("100えん", "２００円"),
         ("1+1=", "3"),
         ("100-0001", "東京都千代田区丸の内"),
-        ("1000001", "東京都千代田区千代田"),
+        ("1000002", "東京都千代田区千代田"),
     ] {
         session.set_reading(reading);
         assert!(!session.commit(text).recognized, "{reading} as {text}");

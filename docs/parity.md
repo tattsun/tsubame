@@ -84,9 +84,8 @@ in the tables):
 1. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
    number does not offer digits, and there are no emoji.~~ The engine now
    offers these ([special-conversions.md](special-conversions.md)); nobody
-   has used them in an application yet. A postal code needs its hyphen, the
-   addresses are one month's edition that nothing updates, and candidates
-   carry no notes.
+   has used them in an application yet. The addresses are one month's
+   edition that nothing updates, and candidates carry no notes.
 
 1. The conversion is the dictionary lane's until the model is fetched by
    hand: the neural lane, which is where tsubame's measured accuracy comes
@@ -401,8 +400,10 @@ tsubame is selected has not been tried
 <a id="row-postal-codes"></a>**Postal code → address**: engine, in the
 default dictionary: a code typed with its hyphen (`100-0001`) offers its
 address directly after the first candidate; seven digits without a hyphen
-are a number, as in Google Japanese Input (for Microsoft IME, ❓: see
-R-special-conversions). The data is Japan Post's edition of 2026-11-30 and
+(`1000001`, half- or full-width) offer it too, after the number's common
+forms, never first. Google Japanese Input converts only the hyphenated code;
+for Microsoft IME, ❓ (see R-special-conversions). Seven digits were added by
+the project owner's decision. The data is Japan Post's edition of 2026-11-30 and
 **nothing updates it**. No codes of large offices; no conversion of three or
 five digits; no address → code
 
