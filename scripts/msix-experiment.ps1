@@ -211,7 +211,26 @@ function Invoke-Regsvr32([string]$Kind, [string[]]$Arguments) {
 function Register-Classic([string]$Location) {
     $a = Invoke-Regsvr32 '64' @('/s', ('"' + (Join-Path $Location 'x64\tsubame_tsf.dll') + '"'))
     $b = Invoke-Regsvr32 '32' @('/s', ('"' + (Join-Path $Location 'x86\tsubame_tsf.dll') + '"'))
-    return "regsvr32 64-bit exit $a, 32-bit exit $b"
+    $text = "regsvr32 64-bit exit $a, 32-bit exit $b"
+    if ($a -eq 0 -and $b -eq 0) { return $text }
+    # regsvr32 could not load the DLLs from the package's folder. The same
+    # registration is made from copies outside the package and then pointed
+    # at the package's files, so that the framework tries to load those in
+    # every kind of process the probe runs.
+    $copy = Join-Path $Work 'registered-copy'
+    foreach ($kind in 'x64', 'x86') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $copy $kind) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $Package "$kind\tsubame_tsf.dll") -Destination (Join-Path $copy $kind) -Force
+    }
+    $c = Invoke-Regsvr32 '64' @('/s', ('"' + (Join-Path $copy 'x64\tsubame_tsf.dll') + '"'))
+    $d = Invoke-Regsvr32 '32' @('/s', ('"' + (Join-Path $copy 'x86\tsubame_tsf.dll') + '"'))
+    foreach ($pair in @(@('HKLM:\SOFTWARE', 'x64'), @('HKLM:\SOFTWARE\WOW6432Node', 'x86'))) {
+        $server = "$($pair[0])\Classes\CLSID\$Clsid\InprocServer32"
+        if (Test-Path -LiteralPath $server) {
+            Set-Item -LiteralPath $server -Value (Join-Path $Location "$($pair[1])\tsubame_tsf.dll")
+        }
+    }
+    return "$text; registered from copies outside the package (exit $c, $d) and pointed at the package's files"
 }
 
 # Runs a program as an ordinary program (medium integrity, not elevated),
@@ -279,7 +298,8 @@ function Get-Processes {
     foreach ($process in @(Get-Process -Name 'tsubame-host', 'tsubame-infer', 'tsubame-settings' -IncludeUserName -ErrorAction SilentlyContinue)) {
         $path = '(path not readable)'
         try { $path = $process.Path } catch { }
-        $lines += "$($process.Name) pid $($process.Id) user $($process.UserName) file $path package $([MsixExperiment.Native]::PackageOf($process.Id))"
+        $user = "$($process.UserName)" -replace '^.*\\', ''
+        $lines += "$($process.Name) pid $($process.Id) user $user file $path package $([MsixExperiment.Native]::PackageOf($process.Id))"
     }
     if ($lines.Count -eq 0) { return @('no tsubame process is running') }
     return $lines
@@ -571,6 +591,8 @@ switch ($Step) {
         $location = Get-State 'location'
         Note 'acl/folder' (Get-AclText $location)
         Note 'acl/x64-dll' (Get-AclText (Join-Path $location 'x64\tsubame_tsf.dll'))
+        # icacls leaves out the conditions of conditional entries; the SDDL has them.
+        Note 'acl/x64-dll-sddl' ((Get-Acl -LiteralPath (Join-Path $location 'x64\tsubame_tsf.dll')).Sddl)
         Note 'acl/x86-dll' (Get-AclText (Join-Path $location 'x86\tsubame_tsf.dll'))
         Note 'acl/host' (Get-AclText (Join-Path $location 'tsubame-host.exe'))
         Note 'acl/infer' (Get-AclText (Join-Path $location 'tsubame-infer.exe'))
@@ -599,6 +621,36 @@ switch ($Step) {
     'register-inside' {
         $location = Get-State 'location'
         $dll = Join-Path $location 'x64\tsubame_tsf.dll'
+        # Whether a command runs inside the package at all: a file written by
+        # cmd and by PowerShell, as each application of the package, and
+        # what Windows logged about it.
+        $since = Get-Date
+        $family = Get-State 'family'
+        foreach ($case in @(@{ Tag = 'cmd-as-settings'; App = 'settings'; Command = "$env:SystemRoot\System32\cmd.exe"; File = 'inside-cmd-settings.txt' },
+                @{ Tag = 'cmd-as-host'; App = 'host'; Command = "$env:SystemRoot\System32\cmd.exe"; File = 'inside-cmd-host.txt' },
+                @{ Tag = 'powershell-as-settings'; App = 'settings'; Command = $PowerShellExe; File = 'inside-ps-settings.txt' })) {
+            $file = Join-Path $Shared $case.File
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            if ($case.Command -eq $PowerShellExe) {
+                $arguments = "-NoProfile -Command Set-Content -LiteralPath '$file' -Value inside"
+            } else {
+                $arguments = "/c echo inside> `"$file`""
+            }
+            $command = "Invoke-CommandInDesktopPackage -PackageFamilyName '$family' -AppId $($case.App) -Command '$($case.Command)' -Args '$($arguments -replace "'", "''")'"
+            $launch = Invoke-PowerShell $command
+            Start-Sleep -Seconds 5
+            Note "inside/$($case.Tag)" "the file written from inside is there: $(Test-Path -LiteralPath $file); the launch said: $("$launch".Trim() -replace '\s*\r?\n\s*', ' | ')"
+        }
+        foreach ($log in 'Microsoft-Windows-AppModel-Runtime/Admin', 'Microsoft-Windows-AppXDeploymentServer/Operational') {
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -ErrorAction SilentlyContinue |
+                Where-Object { $_.Level -le 3 } | Select-Object -First 8)
+            foreach ($entry in $events) {
+                $message = "$($entry.Message)" -replace '\s+', ' '
+                if ($env:COMPUTERNAME) { $message = $message.Replace($env:COMPUTERNAME, '%COMPUTERNAME%') }
+                Note 'inside/events' "$($log.Split('-')[2]) $($entry.Id): $message"
+            }
+            if ($events.Count -eq 0) { Note 'inside/events' "${log}: no warning or error" }
+        }
         foreach ($case in @(@{ Tag = 'regsvr32-in-package-ordinary'; Inner = 'inner-regsvr32'; Ordinary = $true },
                 @{ Tag = 'profile-in-package-ordinary'; Inner = 'inner-profile'; Ordinary = $true },
                 @{ Tag = 'regsvr32-in-package-elevated'; Inner = 'inner-regsvr32'; Ordinary = $false },
@@ -682,8 +734,8 @@ switch ($Step) {
             if ($answer -match 'neural lane\s+ready') { $ready = $true; break }
             Start-Sleep -Milliseconds 500
         }
-        $lane = @($answer -split "`r?`n" | Where-Object { $_ -match 'neural|model|taken away|inference' } | ForEach-Object { $_.Trim() })
-        Note 'neural' "ready: $ready; $($lane -join ' | ')"
+        $lane = @($answer -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 25)
+        Note 'neural' "ready: $ready; status: $($lane -join ' | ')"
         foreach ($line in Get-Processes) { Note 'processes/after-status' $line }
         exit 0
     }
@@ -731,7 +783,7 @@ switch ($Step) {
         Clear-Registration
         Note 'com-only/regsvr32' (Register-Classic $location)
         foreach ($key in "HKLM:\SOFTWARE\Classes\CLSID\$Clsid", "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\$Clsid") {
-            Remove-Item -LiteralPath $key -Recurse -Force
+            if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
         }
         Note 'com-only/registry' (Get-Registration)
         Stop-Hosts
@@ -752,7 +804,9 @@ switch ($Step) {
         foreach ($pair in @(@("HKLM\SOFTWARE\Classes\CLSID\$Clsid", "HKCU\Software\Classes\CLSID\$Clsid"),
                 @("HKLM\SOFTWARE\Microsoft\CTF\TIP\$Clsid", "HKCU\Software\Microsoft\CTF\TIP\$Clsid"))) {
             $file = Join-Path $Work 'copy.reg'
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
             cmd /c "reg export `"$($pair[0])`" `"$file`" /y /reg:64 >nul 2>&1"
+            if (-not (Test-Path -LiteralPath $file)) { Note 'user-only' "nothing to copy at $($pair[0])"; continue }
             $text = [IO.File]::ReadAllText($file)
             $text = [regex]::Replace($text, [regex]::Escape('[HKEY_LOCAL_MACHINE\' + $pair[0].Substring(5)),
                 ('[HKEY_CURRENT_USER\' + $pair[1].Substring(5)).Replace('$', '$$'), 'IgnoreCase')
@@ -787,6 +841,13 @@ switch ($Step) {
         foreach ($try in 1..30) { if (Test-Path -LiteralPath $answer) { break }; Start-Sleep -Seconds 1 }
         Note 'update/holder' ((Get-Content -LiteralPath $answer -ErrorAction SilentlyContinue | Select-Object -First 1) -join '')
         Note 'update/before' "registered: $(Get-Registration)"
+        # The engine host of the old version runs, started from the
+        # package's folder (which gives it the package's identity): the
+        # program of the package that holds files of the old version.
+        $engine = Start-Process -FilePath (Join-Path $old 'tsubame-host.exe') -PassThru -WindowStyle Hidden `
+            -ArgumentList @('serve', '--dict', ('"' + (Join-Path $old 'tsubame.dic') + '"'), '--quiet')
+        Start-Sleep -Seconds 3
+        foreach ($line in Get-Processes) { Note 'update/before' $line }
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try {
             Add-AppxPackage -Path (Join-Path $Work 'tsubame-1.0.1.0.msix')
@@ -803,7 +864,8 @@ switch ($Step) {
         [void](Find-ExperimentPackage)
         $new = Get-State 'location'
         Note 'update/after' "installed version $(Get-State 'version') at $new"
-        Note 'update/after' "the old folder is still there: $(Test-Path -LiteralPath $old); the holder is alive: $(-not $holder.HasExited)"
+        Note 'update/after' "the old folder is still there: $(Test-Path -LiteralPath $old); the holder is alive: $(-not $holder.HasExited); the old version's host still runs: $(-not $engine.HasExited)"
+        foreach ($line in Get-Processes) { Note 'update/after' $line }
         Note 'update/after' "registered: $(Get-Registration); the file the registration names exists: $(Test-Path -LiteralPath $dll)"
         $catalog = "$(cmd /c "reg query HKCR\PackagedCom /s /f $($Clsid.Trim('{}')) 2>&1" | Out-String)".Trim() -replace '\s*\r?\n\s*', ' | '
         Note 'update/catalog' $catalog
