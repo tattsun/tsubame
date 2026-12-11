@@ -314,7 +314,8 @@ keep the keyboard), topmost, without an owner window.
   for pushed updates); it reads no rectangle and touches no window. Windows
   delivers the timer message once the thread has no key, posted message or
   paint left, so the composition is on screen first and a burst of keys is
-  drawn once. The timer's read-only edit session reads the rectangle and
+  usually drawn once (a timer that falls due while keys are still arriving
+  can go off between two of them, never inside one). The timer's read-only edit session reads the rectangle and
   measures, places and shows the list, if the focused document still has
   the composition; a layout change re-arms the same timer instead of
   asking for a session of its own. The window is only repainted when it
@@ -1776,9 +1777,16 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   That the list is drawn after the key: the probe hands `arigatou` over
   as a burst with no timer or painting between the keys (straight to the
   framework's keystroke manager in the rich edit control; through the
-  input queue in the plain one, which takes its keys through IMM32). No
-  key draws the list, and it is drawn once afterwards
-  (`suggestions-after-keys`). With Tab and Enter in the same burst, the
+  input queue in the plain one, which takes its keys through IMM32, and
+  where the probe holds back a timer message that comes out of the queue
+  between the keys). No key draws the list, and it is drawn once
+  afterwards (`suggestions-after-keys`). These checks go by the text
+  service's counters: that no key drew the list itself (`lists_late`)
+  holds in every attempt; the rest needs an attempt in which nothing was
+  drawn and no timer went off while the keys were handled. Through the
+  input queue the timer went off between the keys twice on slow runners
+  (PR #43's and PR #41's runs); such an attempt is reported and repeated,
+  at most three times. With Tab and Enter in the same burst, the
   suggestion is committed and nothing is drawn
   (`suggestion-before-drawn`). A composition ended by Escape, or by the
   focus moving to the other control, before the timer goes off gets no
