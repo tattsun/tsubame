@@ -14,6 +14,8 @@ from, and what they cannot see.
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
+| `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*` ([release.md](release.md)) |
+| `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
 
 The nightly runs start between 17:00 and 18:30 UTC and take at most about 40
 minutes (the job through the engine host), so their results are there well

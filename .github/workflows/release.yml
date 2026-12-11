@@ -41,11 +41,12 @@ env:
   # Switching it on is a reviewed change of this line; docs/release.md says
   # what another certificate authority would need instead.
   SIGNING: "off"
-  # The publisher shown in Settings > Apps: the organisation's name exactly
-  # as in the certificate profile, from a repository variable (it is not
-  # written in the repository). Empty: build-installer.ps1's default. With
-  # signing on, it must be set and match the certificate.
-  PUBLISHER: ${{ vars.PUBLISHER_NAME }}
+  # The publisher shown in Settings > Apps (the organisation's name exactly
+  # as in the certificate profile) comes from the repository variable
+  # PUBLISHER_NAME, and only to the two steps that use it: a step's
+  # environment is printed at the top of its log, and the run logs of this
+  # public repository are public. Empty: build-installer.ps1's default.
+  # With signing on, it must be set and match the certificate.
 
 jobs:
   test:
@@ -144,6 +145,7 @@ jobs:
         shell: powershell
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHER: ${{ vars.PUBLISHER_NAME }}
         run: |
           $models = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\model" -Filter '*.gguf')
           if ($models.Count -ne 1) { Write-Host "expected one model, found $($models.Count)"; exit 1 }
@@ -168,11 +170,14 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           cache-dependencies: false
-      # Valid, and by the publisher the installer names (the name itself is
-      # not printed).
+      # Valid, and by the publisher the installer names (the check prints no
+      # name; the step's environment, with the name, is at the top of its
+      # log, as it is for the step that builds the installer).
       - name: "Signing: every signature is valid, by the publisher"
         if: ${{ env.SIGNING != 'off' }}
         shell: powershell
+        env:
+          PUBLISHER: ${{ vars.PUBLISHER_NAME }}
         run: |
           if (-not $env:PUBLISHER) { Write-Host 'signing is on but the repository variable PUBLISHER_NAME is empty'; exit 1 }
           $bad = 0
