@@ -25,6 +25,9 @@
 //!   in one piece, as before protocol 8, its first page of 64, and every
 //!   page after it, for the readings and for those with the longest lists.
 //!
+//! [`window`] is the accuracy benchmark asked the way the candidate window
+//! asks, through the same kind of host.
+//!
 //! The host keeps its user data in a directory of the benchmark's own,
 //! removed at the end: the commits never reach the user's, and neither does
 //! live conversion, which is a setting kept there and switched on here.
@@ -37,17 +40,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::accuracy::{Options, Outcome, Report, min_cer};
 use super::hosted::Scratch;
 use super::latency::{
     Samples, TARGET, TARGET_MAX_KANA, bucket_of, format_ns, new_buckets, print_header, print_row,
     print_table,
 };
-use super::machine;
+use super::{Item, machine};
 use tsubame_core::live::{Config as LiveConfig, Live};
 use tsubame_core::romaji::kana_to_romaji;
 use tsubame_core::{Composer, Dictionary, Request, RomajiTable, Session};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{Edit, EngineState, FixedPhrase, Want};
+use tsubame_ipc::proto::{Edit, EngineState, FixedPhrase, MAX_CANDIDATES, UserEntry, Want};
 use tsubame_ipc::settings::LIVE;
 use tsubame_ipc::transport::{Endpoint, TransportError};
 
@@ -208,6 +212,11 @@ static STARTS: AtomicU32 = AtomicU32::new(0);
 
 /// Launches the host on an endpoint of its own and waits until it converts.
 fn start(dict_path: &str, host: &Path) -> Result<Started, String> {
+    start_at(dict_path, host, None)
+}
+
+/// [`start`], with the host's clock set to `now` if given (`serve --now`).
+fn start_at(dict_path: &str, host: &Path, now: Option<&str>) -> Result<Started, String> {
     let number = STARTS.fetch_add(1, Ordering::Relaxed);
     let name = format!("bench{}s{number}", std::process::id());
     let endpoint = Endpoint::new()
@@ -230,6 +239,7 @@ fn start(dict_path: &str, host: &Path) -> Result<Started, String> {
         .arg("--no-neural")
         .arg("--user-data-dir")
         .arg(&scratch.0)
+        .args(now.map(|now| ["--now", now]).into_iter().flatten())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -776,4 +786,130 @@ fn with_suggestions(
         )
     );
     Ok(p95)
+}
+
+/// What [`window`] found besides the report.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowRun {
+    /// Entries of the user dictionary given to the host.
+    pub entries: usize,
+    /// Items whose reading the host converted into more than one phrase.
+    pub cut: usize,
+    /// Items whose expected text is offered by the list of a phrase after
+    /// the first, and not by the first's.
+    pub later: usize,
+}
+
+/// The accuracy benchmark asked the way the candidate window asks: through
+/// a real host (dictionary lane only), with the entries of `user_dict` added
+/// as the settings program adds them. For each item: the reading, the
+/// phrases the host converts it into (`PHRASES`), then the first page of
+/// each phrase's list (`PHRASE_PAGE` from 0, as many as one reply carries),
+/// in turn, as the user opens them: a second Space for the first, → for the
+/// next. An item's candidates are those of the first list that offers an
+/// expected text (the first phrase's if none does), each with the other
+/// phrases as shown: what the user commits by picking from it. Nothing is
+/// committed, so nothing is learned.
+///
+/// This is the list the Windows text service shows. `bench accuracy`
+/// without this asks the engine's whole-reading list
+/// (`Session::candidates`), which differs from it in how deep it searches and
+/// in what the rewriting stage is given.
+pub fn window(
+    dict_path: &str,
+    host: &Path,
+    user_dict: Option<&str>,
+    now: Option<&str>,
+    items: &[Item],
+    options: Options,
+) -> Result<(Report, WindowRun), String> {
+    let started = start_at(dict_path, host, now)?;
+    let client = &started.client;
+    let mut run = WindowRun::default();
+    if let Some(path) = user_dict {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+        let (entries, invalid) = tsubame_core::user::dictionary::parse_entries(&text);
+        if let Some(line) = invalid.first() {
+            return Err(format!("{path}: line {line} is not an entry"));
+        }
+        for entry in entries {
+            let entry = UserEntry {
+                reading: entry.reading,
+                word: entry.word,
+                pos: entry.pos,
+                comment: entry.comment,
+            };
+            if !entry.is_valid() || !call("adding an entry", client.add_entry(&entry))? {
+                return Err(format!("{path}: the host did not add an entry"));
+            }
+            run.entries += 1;
+        }
+    }
+    let n_best = options.n_best.max(1);
+    let mut outcomes = Vec::with_capacity(items.len());
+    for item in items {
+        let context = if options.use_context {
+            item.context.as_str()
+        } else {
+            ""
+        };
+        call("left context", client.set_left_context(context))?;
+        call("reading", client.set_reading(&item.reading, Want::BEST))?;
+        let list = call("phrases", client.phrases(&[]))?;
+        let shown: Vec<&str> = list.phrases.iter().map(|p| p.text.as_str()).collect();
+        // The list of each phrase in turn, as the window asks for it when
+        // the user moves there: the phrases before it as shown, then its
+        // length. The first list that offers an expected text is the one
+        // the user picks from; without one, the first phrase's.
+        let mut ranked: Vec<String> = Vec::new();
+        let mut fixed: Vec<FixedPhrase> = Vec::new();
+        for (index, phrase) in list.phrases.iter().enumerate() {
+            let chars = u16::try_from(phrase.reading.chars().count())
+                .map_err(|_| "a phrase longer than a request can say".to_string())?;
+            let mut asked = fixed.clone();
+            asked.push(FixedPhrase { chars, text: None });
+            let page = call(
+                "phrase page",
+                client.phrase_page(&asked, 0, MAX_CANDIDATES as u8),
+            )?;
+            let (before, after) = (shown[..index].concat(), shown[index + 1..].concat());
+            let texts: Vec<String> = page
+                .texts
+                .iter()
+                .take(n_best)
+                .map(|text| format!("{before}{text}{after}"))
+                .collect();
+            let offers = texts.iter().any(|text| item.expected.contains(text));
+            if index == 0 || offers {
+                ranked = texts;
+            }
+            if offers {
+                if index > 0 {
+                    run.later += 1;
+                }
+                break;
+            }
+            fixed.push(FixedPhrase {
+                chars,
+                text: Some(phrase.text.clone()),
+            });
+        }
+        if list.phrases.len() > 1 {
+            run.cut += 1;
+        }
+        call("cancel", client.cancel())?;
+        let output = ranked.first().cloned().unwrap_or_default();
+        outcomes.push(Outcome {
+            rank: ranked
+                .iter()
+                .position(|text| item.expected.contains(text))
+                .map(|at| at + 1),
+            cer: min_cer(&item.expected, &output),
+            output,
+            ranked,
+            kind: None,
+            detail: String::new(),
+        });
+    }
+    Ok((Report { n_best, outcomes }, run))
 }

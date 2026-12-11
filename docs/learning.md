@@ -219,9 +219,125 @@ came out right), but they also break unrelated sentences (`少しは` →
 `す腰は`): a class is wide, and a lesson about it fires in places that share
 only the class. Sharing the step halves what the plain lesson learns, and
 the plain lesson is what carries over to new sentences. So it was removed.
-Tying a lesson to the word before itself, not its class, would be narrower.
-But it would write pairs of the user's words into the learning file, which
-holds no neighbouring words by design (above), so it was not tried.
+Tying a lesson to the word before itself, not its class, is narrower. It
+writes pairs of the user's words into the learning file, which holds no
+neighbouring words by design (above), so at first it was not tried. With
+the project owner's agreement it was then built and measured, and it is not
+adopted either (next). The learning file still holds no neighbouring words.
+
+**Not tied to the word itself either.** Here a lesson holds only directly
+after one word, known by its reading and spelling (`ゴメン` after `ほんと`).
+It sits next to the plain lesson, which holds after any word. The search
+keeps a word that such a lesson follows apart from the other words of its
+class, so the lesson fires only there. It was measured the same way
+(2026-12, AI-run, on a development machine) in three modes, and with the
+pair's step scaled:
+
+| Mode | Learning: top-1 (fixed / broken) | Learning + class |
+| --- | --- | --- |
+| Without (what ships) | 1080 (107 / 34) | 1075 (107 / 39) |
+| A pair on top of every plain lesson | 1082 (105 / 30) | 1074 (105 / 38) |
+| Pairs only for readings with another chosen spelling, on top | 1081 (107 / 33) | 1075 (107 / 39) |
+| The same, in place of the plain lesson | 1040 (106 / 73) | 1036 (106 / 77) |
+| On top of every lesson, pair step 50% / 200% | 1078 / 1079 | 1071 / 1071 |
+| Readings with another chosen spelling, pair step 200% | 1079 (106 / 34) | 1073 (106 / 40) |
+
+None is better. The first three rows differ by at most two sentences of
+2,167. Item by item against "without" (learning + class):
+
+* **On top of every lesson:** 13 sentences fixed and 14 broken.
+* **Only for readings with another chosen spelling:** 4 fixed and 4 broken.
+
+The fixed sentences are what pairs are for:
+
+* `といってくれた` → `と言ってくれた`
+* `1晩最近行った` → `一番最近行った`
+* `イイぞ` → `いいぞ`
+* `わけでは無い` → `わけではない`
+
+The broken ones follow a pair the author did not keep to:
+
+* `ショップに行った` came out `ショップにいった`.
+* `感謝できたこと` came out `感謝できた古都`.
+* The first mode also brings back `少しは` → `す腰は` from the class
+  variant. The second mode does not.
+
+In place of the plain lesson is clearly worse: the plain lesson is what
+carries over to new sentences. Pairs made each commit of the simulation
+about 1% slower, within the noise of runs made side by side.
+
+The mechanism works where a conflict repeats. A made-up user typed six
+sentences eight times over: `ほんとゴメン`, `それはごめん`, `彼に言ってもらった`,
+`店へ行ってきた`, `そういってくれた`, `何と言っても`. The learning that ships
+got 15 of the 48 right; it flips between the spellings and never settles.
+With pairs on top of every lesson it got 43 right, and with pairs only for
+readings with another chosen spelling, 42.
+
+The code is kept, unmerged, on the branch
+`experiment-word-pairs-not-adopted`. Its commit message has the details. It
+does not save pairs in the learning file, does not clear or cap them, and
+has no tests of its own.
+
+Mozc keeps context of this kind:
+
+* `rewriter/user_segment_history_rewriter.cc` learns a choice together with
+  the segments to its left and right. It keeps up to 20,000 entries with
+  their last use. They are keyed by fingerprints of the words, not the
+  words themselves.
+* `prediction/user_history_storage.cc` links each history entry to the
+  entries that followed it.
+
+Microsoft IME's documentation says nothing about what its learning keeps.
+A fingerprint does not hide a word from someone who can try the
+dictionary's words one by one, so it would not change what the file
+reveals.
+
+**What would change the answer.**
+
+* **Longer histories.** A lesson about a pair helps only when the same
+  conflict comes back, and in this data it rarely does:
+  * The simulation's authors have 56 sentences each on average (median
+    36).
+  * In the dev half's morpheme annotation, 269 (author, reading) pairs of
+    content words of two or more kana are written two ways by the same
+    author. 176 are homophones (`行った` and `いった`, of `行く` and
+    `言う`); 93 are one word in two spellings (`言う` and `いう`). This
+    count was AI-run.
+  * Only 43 of them have both spellings at least twice.
+  * A pair lesson could reach at most 192 later occurrences. Many of
+    those the dictionary already gets right (`という`).
+
+  A real user types for months. A simulation that could show a difference
+  needs:
+  * authors with thousands of sentences each, in the order written, with
+    checked readings, under a licence the fetch scripts can pin;
+  * commits of phrases, as people type, not whole sentences.
+
+  The experiment pairs words within one conversion only, so for commits
+  of phrases it would also have to carry the last committed word over to
+  the next conversion.
+* **The neural lane.** With a model installed, verification reads the
+  sentence and the text before it. It could settle `行って` against `言って`
+  by meaning. It does not settle the made-up sequence above, because of how
+  it treats what the user taught ("With the neural lane", below):
+  * While the sequence flips, the spelling in the dictionary's draft is
+    always the one the user chose last. That is a taught spelling
+    (`UserData::taught` < 0), so the model's objection to it is passed
+    over.
+  * The other spelling is one the user corrected away from (> 0), so a
+    constraint that brings it in is not applied.
+
+  So a conflict that repeats is left to learning, model or not. Four of
+  the made-up sequence's six sentences hinge on habits (`ゴメン` or
+  `ごめん`, `言って` or `いって`), which a model cannot know.
+
+  Pairs as built would also need `taught` to answer for the word before.
+  Otherwise a pair lesson that overrules the plain lesson (`ゴメン` after
+  `ほんと`, where the plain lesson now prefers `ごめん`) stands on a
+  spelling the user last corrected away from. The model could then undo
+  it.
+
+  This is read from the code, not measured through the host.
 
 ## How it is measured
 
@@ -447,8 +563,9 @@ What this says, and does not:
   converter back and forth, and each lesson can break the other use. The
   broken sentences in the tables above are where this shows (they were not
   classified one by one). A lesson conditioned on the class of the word
-  before was built and measured, and did worse ("Not tied to the word
-  before", above).
+  before was built and measured, and did worse; one conditioned on the
+  word itself did no better on this data, though it settles a conflict
+  that repeats ("Not tied to the word before", above).
 * **The ceiling is low on this data.** Three points, where failures that
   are a matter of spelling habit are estimated at over half. Most of a
   short history's mistakes are first occurrences; the model can only repeat

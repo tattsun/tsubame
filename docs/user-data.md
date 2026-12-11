@@ -701,6 +701,21 @@ candidate is the search's best and needs none), only for a reading that
 starts with a registered word, and for at most four words; without
 registered words nothing is searched.
 
+The candidate window asks for another list: the list of the phrase it
+shows (`PHRASE_PAGE`, a first page of 64), which comes from a search for
+at least 64 ways to write that phrase rather than the ten or so the
+whole-reading list above starts from. That search finds the registered
+word's forms without the extra searches, and rule 10 puts them second in
+the phrase's list the same way. Asked through a host the way the window
+asks (`tsubame bench accuracy --window`: the phrases, then each phrase's
+list), all 13 registered words of the set stand where they stand above,
+and so do the 20 ordinary sentences' first candidates. In a sentence the
+window does more than the whole-reading list: a registered word that
+starts a later phrase comes second in that phrase's list
+(`かれにこうた` is `彼に|小唄`, and the list of `こうた` has `乞うた`
+second; the list of `いった` in `えきにいった` has `逝った` second), while the
+first candidate stays the search's. CI runs the set both ways.
+
 ## What is verified, and what is not
 
 * The checks of the directory and the files, the atomic replacement, the

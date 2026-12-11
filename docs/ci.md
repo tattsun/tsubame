@@ -64,20 +64,28 @@ Only the latency figures vary.
 | User dictionary of made-up words: the expected output among the first ten | 100% | 100% (33 of 33) | none |
 | The same: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
 | The same: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
+| The same readings as the candidate window asks for them, through the host: the expected output among the first ten of a phrase's list | 100% | 100% (33 of 33) | none |
+| The same, as the window asks: a registered word meant, top-1 | at least 61% | 61.5% (8 of 13) | none: one sentence fails it |
+| The same, as the window asks: ordinary sentences, top-1 | at least 85% | 85.0% (17 of 20) | none: one sentence fails it |
 | KNB corpus dev: sentences whose first candidate changes when the made-up user dictionary is loaded | exactly 0 | 0 | none |
 
-The first five and the last four are deterministic: a change either moves
-them or it does not. The last four were set on a development machine when
-the set was added (TSU-48), from the figures of that change; `main` before
-it had 97% among the first ten (`乞うた` was not) and 7 of 13 registered
-words first. The made-up dictionary and its readings
+The first five and the last seven are deterministic: a change either moves
+them or it does not. Four of them (the made-up set asked for the
+whole-reading list, and the KNB check) were set on a development machine
+when the set was added (TSU-48), from the figures of that change; `main`
+before it had 97% among the first ten (`乞うた` was not) and 7 of 13
+registered words first. The three "as the window asks" were added after
+paging (TSU-47), from that change's figures: `tsubame bench accuracy
+--window` asks a host for the reading's phrases and then for each phrase's
+list in turn, as the Windows candidate window does, and every registered
+word of the set stood where it stands in the whole-reading list. The made-up dictionary and its readings
 (`crates/tsubame-cli/benchdata/user-words.tsv` and `user-words.json`) are
 described in [user-data.md](user-data.md), "Where a user's word stands".
-When one of these four trips, the order of candidates changed for users
+When one of these seven trips, the order of candidates changed for users
 with registered words: either a registered word fell back where it is
 meant, or a user's word took over an ordinary sentence. The step prints
 every reading of the set with the place of the expected output and the
-first candidate, and every KNB sentence whose first candidate changed;
+first candidate, both ways (the window's lines start with `window:`), and every KNB sentence whose first candidate changed;
 look at those items and find what moved them. Do not lower a limit to make
 the run pass. Raise a floor when the figures improve. Floors just under the current figure are meant to be raised when the
 figure improves. The held-out floor was set from the figure recorded in the
@@ -298,6 +306,26 @@ installer brings one: with a model the host also orders a verification
 after a key, off the key's path. Note that `compare=<ref>` alone swaps only
 the DLL: both builds then ask the installed host, which says whether live
 conversion is on, so both type with the same setting.
+
+### The Windows job's evidence and summary
+
+The `Windows frontend` job keeps what its steps print under `evidence/` (the
+artifact `windows-probe-evidence`) and copies parts of it into the job's
+summary:
+- the time spent in the text service per key, from the probe's runs;
+- the settings program's checks;
+- the neural lane through the installed host.
+
+These files are UTF-8 without a byte-order mark. The step "Text under
+evidence is UTF-8" fails on one that is not, and the top of `windows.yml`
+says how a PowerShell step writes them.
+
+Until 2026-12-11 the PowerShell steps wrote these files with `Tee-Object`,
+which in Windows PowerShell 5.1 writes UTF-16. In the summary:
+- the two neural-lane sections showed every character separated by a
+  replacement mark;
+- the per-key section had been empty since the job was added: its `grep`
+  found nothing in UTF-16.
 
 ### Without limits
 

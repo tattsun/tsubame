@@ -37,6 +37,13 @@ defaults:
   run:
     shell: bash
 
+# Text a later step, the job's summary or the evidence artifact reads is
+# UTF-8 without a byte-order mark: in `shell: powershell` steps (Windows
+# PowerShell 5.1, whose Tee-Object writes UTF-16 and Out-File a byte-order
+# mark) write it with an IO.StreamWriter (.NET's default is UTF-8 without
+# one) and read it with `-Encoding UTF8`. The step "Text under evidence is
+# UTF-8" fails on a file that is not.
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -424,8 +431,10 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-medium.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame-tsf-probe.exe" run --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\medium.bmp" |
-            Tee-Object -FilePath evidence\probe-medium.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($LASTEXITCODE) { exit 1 }
 
       # Sandboxed applications: the probe, as an ordinary program, teaches
@@ -441,8 +450,10 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-appcontainer.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame-tsf-probe.exe" sandboxed --as appcontainer --integrity medium --host "$dir\tsubame-host.exe" |
-            Tee-Object -FilePath evidence\probe-appcontainer.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (sandboxed program, low integrity level)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -451,8 +462,10 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-low.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame-tsf-probe.exe" sandboxed --as low --integrity medium --host "$dir\tsubame-host.exe" |
-            Tee-Object -FilePath evidence\probe-low.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (64-bit program, elevated)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -461,8 +474,10 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-x64.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x64.bmp" |
-            Tee-Object -FilePath evidence\probe-x64.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Type through it (32-bit program, elevated)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -471,8 +486,10 @@ jobs:
           $env:PATH = $env:BARE_PATH
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-x86.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\x86\tsubame-tsf-probe.exe" run --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\x86.bmp" |
-            Tee-Object -FilePath evidence\probe-x86.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($LASTEXITCODE) { exit 1 }
       - name: Key handling time
         if: ${{ !cancelled() }}
@@ -503,7 +520,9 @@ jobs:
           # The script reports problems it finds as text; an error record in
           # its output is a bug in the script itself.
           $output = & "$env:ProgramFiles\tsubame\diagnose.ps1" 2>&1
-          $output | Out-String -Stream | Tee-Object -FilePath evidence\diagnose.txt
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\diagnose.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+          $output | Out-String -Stream | ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
           if ($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) {
             Write-Host 'diagnose.ps1 raised an error'
             exit 1
@@ -515,7 +534,7 @@ jobs:
               'no model installed',
               'readable by sandboxed applications: yes', '64-bit usable in sandboxed applications (immersive support): declared',
               '32-bit usable in sandboxed applications (immersive support): declared') {
-            if (-not (Select-String -Path evidence\diagnose.txt -SimpleMatch $expected -Quiet)) {
+            if (-not (Select-String -Path evidence\diagnose.txt -Encoding UTF8 -SimpleMatch $expected -Quiet)) {
               Write-Host "diagnose.ps1 did not print: $expected"
               exit 1
             }
@@ -543,12 +562,14 @@ jobs:
           Write-Host "Start menu: $($links.Count) shortcut(s): $(($links | ForEach-Object { $_.Name }) -join ' | ')"
           $shortcuts = $links.Count -eq 3 -and @($links | Where-Object { $_.Name -match '\?' }).Count -eq 0
           if (-not $shortcuts) { Write-Host 'the installer did not put the three shortcuts in the Start menu' }
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\settings-check.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
               --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out "$PWD\evidence" `
               --scale 200 |
-            Tee-Object -FilePath evidence\settings-check.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
           $code = $LASTEXITCODE
-          $lines = @(Get-Content evidence\settings-check.txt | Where-Object { $_ -match '^check: ' })
+          $log.Close()
+          $lines = @(Get-Content -Encoding UTF8 evidence\settings-check.txt | Where-Object { $_ -match '^check: ' })
           $summary = "### The settings program`n`n``````n" + ($lines -join "`n") + "`n``````n"
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object System.Text.UTF8Encoding($false)))
           if ($code -or -not $shortcuts) { exit 1 }
@@ -585,11 +606,13 @@ jobs:
           $before = $null
           try { $before = Busy } catch { Write-Host "the processes' processor time could not be read: $_" }
           $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue).Count
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\start-up.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           $watch = [Diagnostics.Stopwatch]::StartNew()
           & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
               --rounds 2 --starts 5 --start-limit 1.5 |
-            Tee-Object -FilePath evidence\start-up.txt
+            ForEach-Object { $log.WriteLine($_); $_ }
           $code = $LASTEXITCODE
+          $log.Close()
           $seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1)
           try {
             $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
@@ -608,7 +631,7 @@ jobs:
           if ($code) {
             # The limit is the benchmark's last check: if it says OVER and
             # got to its last line, nothing else failed.
-            $text = Get-Content -LiteralPath evidence\start-up.txt -Raw
+            $text = Get-Content -LiteralPath evidence\start-up.txt -Encoding UTF8 -Raw
             $over = [regex]::Match($text, 'fastest start until converting: ([\d.]+) times the reference, limit ([\d.]+): OVER')
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $over.Success -and $text.Contains('with suggestions p95')) {
               Write-Host "::warning title=Host start-up over its limit::the host's fastest start took $($over.Groups[1].Value) times the reference, over the limit of $($over.Groups[2].Value). On a pull request this is a warning; on main it fails (docs/ci.md, ""The host's start-up"")."
@@ -659,10 +682,13 @@ jobs:
                 $current = $label
               }
               $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
+              $log = New-Object IO.StreamWriter -ArgumentList $out -Property @{ AutoFlush = $true; NewLine = "`n" }
               & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label |
-                Out-File -Encoding utf8 -FilePath $out
-              if ($LASTEXITCODE) { Write-Host "run $n ($label) failed"; $failed++ }
-              Select-String -LiteralPath $out -Pattern '^timing: (setup|summary)|^probe: FAILED' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
+                ForEach-Object { $log.WriteLine($_) }
+              $code = $LASTEXITCODE
+              $log.Close()
+              if ($code) { Write-Host "run $n ($label) failed"; $failed++ }
+              Select-String -LiteralPath $out -Encoding UTF8 -Pattern '^timing: (setup|summary)|^probe: FAILED' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
             }
           }
           if ($current -ne 'this') {
@@ -778,11 +804,14 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\neural-typing.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame.exe" bench typing --through-host --dict "$dir\tsubame.dic" `
               --host "$dir\tsubame-host.exe" --model $model `
               --data data\ajimee\evaluation_items.json --items 10 --paced-items 5 --starts 2 --loads 0,4 |
-            Tee-Object -FilePath evidence\neural-typing.txt
-          if ($LASTEXITCODE) { exit 1 }
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $code = $LASTEXITCODE
+          $log.Close()
+          if ($code) { exit 1 }
       # The everyday case: the engine host started by a program that is not
       # elevated (the runner's shell is). The probe runs the benchmark as such
       # a program (medium integrity, the Administrators group for deny only,
@@ -800,12 +829,15 @@ jobs:
           $dir = "$env:ProgramFiles\tsubame"
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\neural-typing-ordinary.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
           & "$dir\tools\tsubame-tsf-probe.exe" ordinary "$dir\tools\tsubame.exe" bench typing --through-host `
               --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" --model $model `
               --data "$PWD\data\ajimee\evaluation_items.json" --items 4 --paced-items 2 --starts 1 --loads 0 |
-            Tee-Object -FilePath evidence\neural-typing-ordinary.txt
-          if ($LASTEXITCODE) { exit 1 }
-          $output = Get-Content evidence\neural-typing-ordinary.txt -Raw
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $code = $LASTEXITCODE
+          $log.Close()
+          if ($code) { exit 1 }
+          $output = Get-Content -Encoding UTF8 evidence\neural-typing-ordinary.txt -Raw
           foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
             if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
           }
@@ -840,6 +872,32 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      # The rule at the top of this file: every text file under evidence/ is
+      # UTF-8 without a byte-order mark (UTF-16 has a NUL byte in every
+      # ASCII character).
+      - name: Text under evidence is UTF-8
+        if: ${{ !cancelled() && hashFiles('evidence/**/*.txt') != '' }}
+        run: |
+          python -I - <<'PY'
+          import pathlib, sys
+          bad = 0
+          for path in sorted(pathlib.Path("evidence").rglob("*.txt")):
+              data = path.read_bytes()
+              why = None
+              if data[:2] in (b"\xff\xfe", b"\xfe\xff") or data[:3] == b"\xef\xbb\xbf":
+                  why = "starts with a byte-order mark"
+              elif b"\0" in data:
+                  why = "has NUL bytes (UTF-16?)"
+              else:
+                  try:
+                      data.decode("utf-8")
+                  except UnicodeDecodeError as error:
+                      why = f"is not UTF-8 ({error})"
+              if why:
+                  print(f"::error::{path.as_posix()} {why}")
+                  bad = 1
+          sys.exit(bad)
+          PY
       - name: Screenshots as PNG
         if: ${{ !cancelled() }}
         shell: powershell
