@@ -107,7 +107,7 @@ next needs one, and the host still speaks the old text service's protocol
 version ([ipc-protocol.md](ipc-protocol.md#handshake-and-versions)), so
 typing goes on. Programs started after the upgrade load the new DLL. The
 installer says none of this, because it has no dialogs; the release notes
-and the updater should.
+and the updater ([updater.md](updater.md)) should.
 
 The machine-wide settings key `HKLM\SOFTWARE\tsubame` (the trace switch of
 `diagnose.ps1`) is removed with the older version, so tracing is off again
@@ -209,9 +209,10 @@ nuget.org.
 
 ## Signing
 
-Not done yet: there is no certificate. The release workflow (a separate
-change) is to sign the programs and DLLs before the package is built, so
-that what the package installs is signed, and the package after.
+Not done yet: there is no certificate. The release workflow
+([release.md](release.md#signing)) has the steps in place, switched off:
+it signs the programs and DLLs before the package is built, so that what
+the package installs is signed, and the package after.
 
 ## Decisions for the owner
 

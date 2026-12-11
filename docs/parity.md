@@ -602,7 +602,7 @@ measured against.
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-windows-testing |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none; an updater is designed, not built | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
@@ -1103,6 +1103,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R-source | Source files under `crates/` and `packaging/`, named in the cell |
 | R-special-conversions | [special-conversions.md](special-conversions.md) |
 | R-suggestions | [suggestions.md](suggestions.md) |
+| R-updater | [updater.md](updater.md) |
 | R-user-data | [user-data.md](user-data.md) |
 | R-windows-frontend | [windows-frontend.md](windows-frontend.md) |
 | R-windows-testing | [windows-testing.md](windows-testing.md) |

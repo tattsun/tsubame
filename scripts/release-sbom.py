@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Assembles the software bill of materials of a Windows release.
+
+    release-sbom.py --version <a.b.c> --output <file.cdx.json>
+                    --installer <tsubame.msi> <crate SBOM>...
+
+The crate SBOMs are what `cargo cyclonedx` writes for the crates whose
+programs are in the package (their Rust dependencies, with licences and
+checksums from Cargo.lock). This adds what Cargo does not know about, from
+the files that pin it in this repository:
+
+- llama.cpp, compiled into the inference program
+  (crates/tsubame-infer/llama.cpp.lock: commit and the archive's SHA-256);
+- the language model in the installer (crates/tsubame-neural/models.lock:
+  revision, size, SHA-256);
+- the dictionary's sources: Mozc's dictionary data (scripts/fetch-data.sh:
+  commit) and Japan Post's postal codes (the edition the build used);
+- the tools that built the installer (WiX Toolset, pinned in
+  scripts/build-installer.ps1) and this SBOM (cargo-cyclonedx).
+
+The result is one CycloneDX 1.5 document whose subject is the installer,
+with its SHA-256. Standard library only.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(relative):
+    with open(os.path.join(ROOT, relative), encoding="utf-8") as f:
+        return f.read()
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def lock_value(text, key):
+    match = re.search(rf"^{re.escape(key)}\s*=\s*(\S+)", text, re.M)
+    if not match:
+        sys.exit(f"error: no {key} in the lock file")
+    return match.group(1)
+
+
+def extra_components(postal_edition):
+    llama = read("crates/tsubame-infer/llama.cpp.lock")
+    commit = lock_value(llama, "commit")
+    components = [
+        {
+            "type": "library",
+            "bom-ref": f"pkg:github/ggml-org/llama.cpp@{commit}",
+            "name": "llama.cpp",
+            "version": lock_value(llama, "tag"),
+            "purl": f"pkg:github/ggml-org/llama.cpp@{commit}",
+            "licenses": [{"license": {"id": "MIT"}}],
+            "hashes": [{"alg": "SHA-256", "content": lock_value(llama, "archive_sha256")}],
+            "description": "Compiled from source into tsubame-infer.exe; the hash is of the "
+            "source archive (see crates/tsubame-infer/llama.cpp.lock)",
+        }
+    ]
+    for line in read("crates/tsubame-neural/models.lock").splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#") or len(fields) != 5:
+            continue
+        name, _prompt, size, digest, url = fields
+        match = re.match(r"https://huggingface\.co/([^/]+)/([^/]+)/resolve/([0-9a-f]+)/", url)
+        purl = f"pkg:huggingface/{match.group(1)}/{match.group(2)}@{match.group(3)}" if match else None
+        component = {
+            "type": "machine-learning-model",
+            "bom-ref": purl or name,
+            "name": name,
+            "licenses": [{"license": {"id": "CC-BY-SA-4.0"}}],
+            "hashes": [{"alg": "SHA-256", "content": digest}],
+            "externalReferences": [{"type": "distribution", "url": url}],
+            "description": f"The neural lane's model, {size} bytes, installed as models\\{name}.gguf",
+        }
+        if purl:
+            component["purl"] = purl
+        components.append(component)
+        break
+    mozc = re.search(r"^MOZC_COMMIT=([0-9a-f]+)", read("scripts/fetch-data.sh"), re.M).group(1)
+    components.append(
+        {
+            "type": "data",
+            "bom-ref": f"pkg:github/google/mozc@{mozc}#src/data/dictionary_oss",
+            "name": "Mozc dictionary data",
+            "version": mozc,
+            "licenses": [
+                {"license": {"name": "Mozc's BSD 3-clause licence and the IPAdic licence; "
+                             "see THIRD_PARTY_NOTICES"}}
+            ],
+            "description": "Compiled into tsubame.dic (files and checksums in scripts/fetch-data.sh; "
+            "notices in THIRD_PARTY_NOTICES)",
+        }
+    )
+    components.append(
+        {
+            "type": "data",
+            "bom-ref": "japan-post-postal-codes",
+            "name": "Japan Post postal code data (utf_ken_all.csv)",
+            "version": postal_edition,
+            "description": "Compiled into tsubame.dic; see THIRD_PARTY_NOTICES",
+        }
+    )
+    return components
+
+
+def tools():
+    wix = read("scripts/build-installer.ps1")
+    version = re.search(r"^\$WixVersion = '([^']+)'", wix, re.M).group(1)
+    digest = re.search(r"^\$WixSha256 = '([0-9a-f]+)'", wix, re.M).group(1)
+    return [
+        {
+            "type": "application",
+            "name": "WiX Toolset",
+            "version": version,
+            "purl": f"pkg:nuget/wix@{version}",
+            "hashes": [{"alg": "SHA-256", "content": digest}],
+        },
+        {"type": "application", "name": "cargo-cyclonedx", "purl": "pkg:cargo/cargo-cyclonedx"},
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--installer", required=True)
+    parser.add_argument("--postal-edition", default="unknown")
+    parser.add_argument("crates", nargs="+")
+    args = parser.parse_args()
+
+    components = {}
+    dependencies = []
+    for path in args.crates:
+        with open(path, encoding="utf-8") as f:
+            bom = json.load(f)
+        top = bom.get("metadata", {}).get("component")
+        for component in ([top] if top else []) + bom.get("components", []):
+            key = component.get("purl") or component.get("bom-ref") or component["name"]
+            components.setdefault(key, component)
+        dependencies.extend(bom.get("dependencies", []))
+    for component in extra_components(args.postal_edition):
+        components.setdefault(component["bom-ref"], component)
+
+    # One entry per ref in the dependency graph (several crate SBOMs share
+    # dependencies).
+    graph = {}
+    for entry in dependencies:
+        graph.setdefault(entry["ref"], set()).update(entry.get("dependsOn", []))
+
+    installer_name = os.path.basename(args.installer)
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "version": 1,
+        "metadata": {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tools": {"components": tools()},
+            "component": {
+                "type": "application",
+                "bom-ref": "tsubame-installer",
+                "name": "tsubame",
+                "version": args.version,
+                "description": f"The Windows installer {installer_name}",
+                "licenses": [{"expression": "MIT OR Apache-2.0"}],
+                "hashes": [{"alg": "SHA-256", "content": sha256(args.installer)}],
+            },
+        },
+        "components": sorted(components.values(), key=lambda c: (c.get("type", ""), c["name"])),
+        "dependencies": [
+            {"ref": ref, "dependsOn": sorted(depends)} for ref, depends in sorted(graph.items())
+        ],
+    }
+    with open(args.output, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(document, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    print(f"{args.output}: {len(components)} components")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
