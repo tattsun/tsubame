@@ -307,6 +307,10 @@ bench typing: type the sentences key by key and measure what a typist would see
         --loads <N,N,..>  With --through-host: repeat the paced run with this
                           many busy threads beside it [default: 0]
         --starts <N>      With --through-host: times to start the host [default: 3]
+        --start-beside <N>  With --through-host: at the end, start the host
+                          again beside N busy threads, stop them once the lane
+                          has started, and type the paced sentences: how soon
+                          the lane works after a busy start
         --live            With --through-host: type with live conversion on, in
                           real time, under each --policy [default: the steady
                           preset without and with adapting and bursts] and
@@ -1418,6 +1422,7 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
         value("key-interval", None),
         value("loads", None),
         value("starts", None),
+        value("start-beside", None),
         flag("oracle"),
         flag("no-timings"),
         flag("live"),
@@ -1458,6 +1463,13 @@ fn bench_typing(raw: &[String]) -> Result<(), String> {
             key_interval: std::time::Duration::from_millis(args.number("key-interval", 120)? as u64),
             loads,
             starts: args.number("starts", 3)?,
+            start_beside: args
+                .get("start-beside")
+                .map(|n| {
+                    n.parse::<usize>()
+                        .map_err(|_| "`--start-beside` expects a number".to_string())
+                })
+                .transpose()?,
         };
         // The host's own time limit: this is the product as it runs.
         return bench::hosted::typing(&hosted_launch(&args, None)?, &items, &options);

@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::accuracy::{Options, Outcome, Report, min_cer};
@@ -143,6 +143,12 @@ impl Running {
     /// Starts a host and waits until it converts, and, with the lane, until
     /// the model is ready. A lane that is off is an error that says why.
     pub fn start(launch: &Launch) -> Result<Running, String> {
+        Running::start_lane(launch, false)
+    }
+
+    /// Like [`Running::start`], but with the lane in whatever state it is
+    /// in once it has started (off included) rather than an error.
+    fn start_lane(launch: &Launch, any_state: bool) -> Result<Running, String> {
         let number = LAUNCHES.fetch_add(1, Ordering::Relaxed);
         let name = format!("bench{}x{number}", std::process::id());
         let endpoint = Endpoint::new()
@@ -226,24 +232,24 @@ impl Running {
             loop {
                 let status = call("neural status", client.neural_status())?;
                 match status.state {
-                    NeuralState::Ready => break Some((started.elapsed(), status)),
+                    // Resting from the start: its pass at start-up did not
+                    // fit the time a verification gets. It tries again
+                    // when typed at, which is what the benchmark does.
+                    NeuralState::Ready | NeuralState::Paused => {
+                        break Some((started.elapsed(), status));
+                    }
                     NeuralState::Starting | NeuralState::Restarting
                         if started.elapsed() <= PATIENCE =>
                     {
                         std::thread::sleep(Duration::from_millis(2));
                     }
+                    NeuralState::Starting | NeuralState::Restarting => {
+                        return Err("the host's neural lane did not start".to_string());
+                    }
+                    _ if any_state => break Some((started.elapsed(), status)),
                     state => {
-                        let hint = if state == NeuralState::TooSlow {
-                            format!(
-                                " (one pass took {} ms; `--budget-ms 0` measures without a \
-                                 time limit)",
-                                status.warm_micros / 1000
-                            )
-                        } else {
-                            String::new()
-                        };
                         return Err(format!(
-                            "the host's neural lane is not running: {}{hint}",
+                            "the host's neural lane is not running: {}",
                             state.describe()
                         ));
                     }
@@ -564,21 +570,31 @@ pub struct TypingOptions {
     pub loads: Vec<usize>,
     /// How many times to start the host for the start-up times.
     pub starts: usize,
+    /// At the end, start the host again beside this many busy threads, stop
+    /// them, and type: how soon the lane works once the machine is calm.
+    pub start_beside: Option<usize>,
 }
 
 /// Threads that do nothing useful as fast as they can: the other programs
-/// of a busy machine.
+/// of a busy machine. They count what they get done, so that what the lane
+/// takes from them can be measured: the same keys at the same pace are
+/// typed on a connection that is verified for and on one that is not, and
+/// the work the threads did per second is compared.
 pub(super) struct Load {
     stop: Arc<AtomicBool>,
+    /// Blocks of work done, all threads together.
+    done: Arc<AtomicU64>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Load {
     pub(super) fn start(threads: usize) -> Load {
         let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicU64::new(0));
         let threads = (0..threads)
             .map(|_| {
                 let stop = Arc::clone(&stop);
+                let done = Arc::clone(&done);
                 std::thread::spawn(move || {
                     let mut x = 1u64;
                     while !stop.load(Ordering::Relaxed) {
@@ -587,12 +603,76 @@ impl Load {
                                 x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
                             );
                         }
+                        done.fetch_add(1, Ordering::Relaxed);
                     }
                 })
             })
             .collect();
-        Load { stop, threads }
+        Load {
+            stop,
+            done,
+            threads,
+        }
     }
+
+    fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+/// Work done by the busy threads, and processor time used by the engine
+/// host and the inference process, over the parts of a paced run that typed
+/// on one connection.
+#[derive(Default)]
+struct Spent {
+    /// Blocks of the busy threads' work.
+    work: u64,
+    wall: Duration,
+    /// Processor time of the host and of the inference process (Linux).
+    host: Option<Duration>,
+    infer: Option<Duration>,
+}
+
+impl Spent {
+    fn rate(&self) -> f64 {
+        self.work as f64 / self.wall.as_secs_f64().max(1e-9)
+    }
+}
+
+/// Processor time a process has used so far (user and system), where the
+/// system says (Linux).
+fn cpu_time(pid: u32) -> Option<Duration> {
+    if !cfg!(target_os = "linux") || pid == 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name, in parentheses, may contain spaces.
+    let rest = stat.rsplit_once(')')?.1;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // After the name: state is field 3 of the line, utime 14, stime 15.
+    let ticks: u64 = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    // The kernel's USER_HZ is 100 on every Linux a runner uses.
+    Some(Duration::from_millis(ticks * 10))
+}
+
+/// Measures `body` into `spent`.
+fn spending<T>(spent: &mut Spent, load: &Load, pids: (u32, u32), body: impl FnOnce() -> T) -> T {
+    let (work, began) = (load.done(), Instant::now());
+    let (host, infer) = (cpu_time(pids.0), cpu_time(pids.1));
+    let result = body();
+    spent.wall += began.elapsed();
+    spent.work += load.done() - work;
+    let add = |total: &mut Option<Duration>, before: Option<Duration>, pid: u32| {
+        *total = match (before, cpu_time(pid)) {
+            (Some(before), Some(after)) => {
+                Some(total.unwrap_or_default() + after.saturating_sub(before))
+            }
+            _ => None,
+        };
+    };
+    add(&mut spent.host, host, pids.0);
+    add(&mut spent.infer, infer, pids.1);
+    result
 }
 
 impl Drop for Load {
@@ -620,6 +700,8 @@ struct Typed {
     /// Sentences whose last reading was verified, and how long after the
     /// last key.
     finals: Samples,
+    /// When the first verified result arrived.
+    first_verified: Option<Instant>,
     correct_draft: usize,
     correct_shown: usize,
     /// Unhurried pass only: sentences whose result is the one the whole
@@ -668,6 +750,7 @@ fn type_sentence(
                 && update.revision == revision
             {
                 let elapsed = sent.elapsed();
+                typed.first_verified.get_or_insert_with(Instant::now);
                 typed.verified[bucket_of(kana)].add(elapsed);
                 typed.verified_all.add(elapsed);
                 *shown = first(&update.candidates);
@@ -924,34 +1007,41 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
     let mut rows: Vec<(String, Typed, Typed)> = Vec::new();
     for &load in &options.loads {
         let busy = Load::start(load);
+        let before = status()?;
+        let pids = (running.host_pid(), before.worker_pid);
         // The same keys at the same pace on a connection that is not
-        // verified for: what the load alone does to the keystroke path.
+        // verified for: what the load alone does to the keystroke path, and
+        // how much the busy threads get done without the lane. The two
+        // connections take turns, sentence by sentence, so that a runner
+        // that slows down or speeds up meanwhile affects both alike.
         let mut idle = Typed {
             verified: vec![Samples::default(); BUCKETS.len()],
             ..Typed::default()
         };
-        for item in paced {
-            type_sentence(
-                &plain,
-                &keys_of(item),
-                Some(options.key_interval),
-                Duration::ZERO,
-                &mut idle,
-            )?;
-        }
-        let before = status()?;
         let mut pass = Typed {
             verified: vec![Samples::default(); BUCKETS.len()],
             ..Typed::default()
         };
+        let (mut spent_idle, mut spent_lane) = (Spent::default(), Spent::default());
         for item in paced {
-            let (draft, shown) = type_sentence(
-                &client,
-                &keys_of(item),
-                Some(options.key_interval),
-                patience,
-                &mut pass,
-            )?;
+            spending(&mut spent_idle, &busy, pids, || {
+                type_sentence(
+                    &plain,
+                    &keys_of(item),
+                    Some(options.key_interval),
+                    Duration::ZERO,
+                    &mut idle,
+                )
+            })?;
+            let (draft, shown) = spending(&mut spent_lane, &busy, pids, || {
+                type_sentence(
+                    &client,
+                    &keys_of(item),
+                    Some(options.key_interval),
+                    patience,
+                    &mut pass,
+                )
+            })?;
             pass.correct_draft += usize::from(item.expected.contains(&draft));
             pass.correct_shown += usize::from(item.expected.contains(&shown));
         }
@@ -995,6 +1085,28 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
             percent(pass.correct_draft, pass.sentences),
             percent(pass.correct_shown, pass.sentences)
         );
+        if load > 0 && spent_idle.rate() > 0.0 {
+            println!(
+                "  busy threads' work while typing on the verified connection: {:.1}% of their \
+                 work while typing on the other",
+                100.0 * spent_lane.rate() / spent_idle.rate()
+            );
+        }
+        let per_key = |time: Option<Duration>, keys: usize| {
+            time.map_or_else(
+                || "not available".to_string(),
+                |time| format!("{:.1} ms", time.as_secs_f64() * 1000.0 / keys.max(1) as f64),
+            )
+        };
+        if before.worker_pid == after.worker_pid {
+            println!(
+                "  processor time per key typed, verified connection: inference process {}, \
+                 engine host {} (other connection: engine host {})",
+                per_key(spent_lane.infer, pass.keys),
+                per_key(spent_lane.host, pass.keys),
+                per_key(spent_idle.host, idle.keys),
+            );
+        }
         rows.push((label, idle, pass));
     }
 
@@ -1034,6 +1146,85 @@ pub fn typing(launch: &Launch, items: &[Item], options: &TypingOptions) -> Resul
     println!("memory at the end");
     print_memory("engine host", running.host_pid());
     print_memory("inference process", end.worker_pid);
+    drop(running);
+    if let Some(load) = options.start_beside {
+        start_beside(
+            launch,
+            load,
+            paced,
+            &keys_of,
+            options.key_interval,
+            patience,
+        )?;
+    }
+    Ok(())
+}
+
+/// Starts the host beside `load` busy threads (a machine that is busy when
+/// the user signs in), stops them once the lane has started, and types the
+/// `paced` sentences: what the lane made of its start, and how soon after
+/// the machine calmed down verified results arrive.
+fn start_beside(
+    launch: &Launch,
+    load: usize,
+    paced: &[Item],
+    keys_of: &dyn Fn(&Item) -> String,
+    key_interval: Duration,
+    patience: Duration,
+) -> Result<(), String> {
+    let busy = Load::start(load);
+    let host = Running::start_lane(launch, true)?;
+    drop(busy);
+    let calm = Instant::now();
+    let (took, status) = host.lane.clone().ok_or("the lane is needed")?;
+    println!(
+        "
+started beside {load} busy threads, which stop once the lane has started"
+    );
+    println!(
+        "  the lane after {}: {} (one pass took {:.1} ms)",
+        format_ns(took.as_nanos() as u64),
+        status.state.describe(),
+        f64::from(status.warm_micros) / 1000.0
+    );
+    let client = host.listening_client(1)?;
+    let mut typed = Typed {
+        verified: vec![Samples::default(); BUCKETS.len()],
+        ..Typed::default()
+    };
+    for item in paced {
+        type_sentence(
+            &client,
+            &keys_of(item),
+            Some(key_interval),
+            patience,
+            &mut typed,
+        )?;
+    }
+    let typing = calm.elapsed();
+    let state = call("neural status", client.neural_status())?.state;
+    println!(
+        "  then {} sentences, one key every {} ms, in {}: verified while still current: {} of \
+         {} ({:.1}%)",
+        typed.sentences,
+        key_interval.as_millis(),
+        format_ns(typing.as_nanos() as u64),
+        typed.verified_all.len(),
+        typed.asked,
+        percent(typed.verified_all.len(), typed.asked)
+    );
+    match typed.first_verified {
+        Some(at) => println!(
+            "  first verified result {} after the busy threads stopped; the lane now {}",
+            format_ns(at.saturating_duration_since(calm).as_nanos() as u64),
+            state.describe()
+        ),
+        None => println!(
+            "  first verified result: none in {}; the lane now {}",
+            format_ns(typing.as_nanos() as u64),
+            state.describe()
+        ),
+    }
     Ok(())
 }
 
