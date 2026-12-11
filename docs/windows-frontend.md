@@ -1772,6 +1772,22 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   list then closes. This is checked in both controls, and the list is
   painted into a screenshot. The probe types with learning off, so the
   input history is not exercised there, and neither is Ctrl+Delete.
+  That the list is drawn after the key: the probe hands `arigatou` over
+  as a burst with no timer or painting between the keys (straight to the
+  framework's keystroke manager in the rich edit control; through the
+  input queue in the plain one, which takes its keys through IMM32). No
+  key draws the list, and it is drawn once afterwards
+  (`suggestions-after-keys`). With Tab and Enter in the same burst, the
+  suggestion is committed and nothing is drawn
+  (`suggestion-before-drawn`). A composition ended by Escape, or by the
+  focus moving to the other control, before the timer goes off gets no
+  list (`suggestions-gone`). With 150 ms of no messages before the last
+  key, as in a program that never delivers the timer, that key draws the
+  list itself (`suggestions-late-timer`). In the rich edit control, the
+  list follows the text when the control's margin grows and when the
+  control moves in its window; text the program puts in front of the
+  composition ends it there, so that case shows nothing
+  (`suggestions-follow-layout`).
 * *The host*: killed in the middle of a composition, the word is finished
   in kana once a new host is up, with the keys after the kill and Enter
   arriving while the text service starts it (`host-death`), and while a
@@ -1956,7 +1972,8 @@ it: with live conversion off they pass as before.
 
 **Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
 does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
-`no_layout` above zero; it has not), layout-change repositioning, an
+`no_layout` above zero; it has not), layout-change repositioning other
+than the list of suggestions in the rich edit control, an
 application that refuses edit sessions outright (three refusals in a row
 switch to direct input; no control in the probe refuses), re-entrancy, the
 poisoned state, the cursor in an application that will not have it inside

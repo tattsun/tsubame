@@ -658,7 +658,15 @@ Verified:
   * with private mode switched on through the host, as the settings
     window does, typing shows no list. Where the host keeps no user data
     (the elevated runs) private mode cannot be switched, and the check is
-    noted as skipped.
+    noted as skipped;
+  * the list is drawn after the keys: a burst of keys with no timer or
+    painting in between draws nothing, and the list is drawn once after
+    it; Tab and Enter in the same burst commit a suggestion that was never
+    drawn; a composition ended by Escape or by a focus change before the
+    timer goes off gets no list; and where no message comes for 150 ms,
+    the next key draws the list itself;
+  * in the rich edit control, the list follows the text when the
+    control's margin grows and when the control moves in its window.
 
   It also takes a screenshot of the list. In an AppContainer and at low
   integrity, it checks that the suggestion requests are refused, that
@@ -673,4 +681,9 @@ Not verified:
   learning off while it types, which also switches the history off, so it
   sees dictionary suggestions only.
 * Screen readers, high contrast, and several monitors.
+* Whether the list coming a moment after the text can be seen or felt,
+  and how it behaves in real programs: scrolling and resizing while it is
+  up (the probe moves a control and changes a margin, in one rich edit
+  control), and programs whose message loop does not deliver the timer
+  (the probe stands in for one by handling no message).
 * Anything on macOS. There is no macOS frontend.

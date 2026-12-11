@@ -4,13 +4,16 @@
 Reads the output of `tsubame-tsf-probe timing` (one file per run; each run
 labels its lines with the build it ran, `--label`) and prints, as Markdown,
 for each kind of key: how many keys, and the 50th and 95th percentile of
-the time the framework took to hand the key down (`ITfKeystrokeMgr`
-`TestKeyDown` + `KeyDown`, measured by the probe from outside the DLL),
-per build, pooled over all runs of that build. Then the same for how long
-the thread was busy with messages after each key (painting, and drawing
-the list if a build does that after the key), and each run's median, so
-that the spread between runs of one build can be set against the
-difference between the builds.
+the time a key took, measured by the probe from outside the DLL, per
+build, pooled over all runs of that build. In the rich edit control that
+is the framework handing the key down (`ITfKeystrokeMgr` `TestKeyDown` +
+`KeyDown`); in the plain edit control, which takes its keys through IMM32,
+the time from putting the key into the input queue until its press and
+release have been handled, with timers and painting held back. Then the
+same for how long the thread was busy with messages after each key
+(painting, and drawing the list if a build does that after the key), and
+each run's own 50th and 95th percentile, so that the spread between runs
+of one build can be set against the difference between the builds.
 
 The baseline is the label given with --baseline (default: `base`), the
 other label is compared with it. Only the standard library is used.
@@ -98,6 +101,8 @@ def fmt(value):
 
 
 def main(argv):
+    # Windows would otherwise write its own code page into the pipe.
+    sys.stdout.reconfigure(encoding="utf-8")
     baseline = "base"
     paths = []
     arguments = iter(argv)
@@ -137,10 +142,11 @@ def main(argv):
         f"{len(by_label[first])} runs of `{first}` and {len(by_label[second])} of `{second}`, "
         "alternating on one runner (in this order: "
         + ", ".join(f"{label}" for label, *_ in runs)
-        + "). Times are in microseconds, measured by the probe around "
-        "`ITfKeystrokeMgr::TestKeyDown` + `KeyDown`, pooled over the runs of each build. "
-        "Percentiles are of single keys (nearest rank). The first word in each control "
-        "and round is not counted."
+        + "). Times are in microseconds, pooled over the runs of each build. In the rich "
+        "edit control the probe times `ITfKeystrokeMgr::TestKeyDown` + `KeyDown`; in the "
+        "plain edit control (IMM32) the time from `SendInput` until the key's press and "
+        "release have been handled, timers and painting held back. Percentiles are of single "
+        "keys (nearest rank). The first word in each control and round is not counted."
     )
     for kind in ("richedit", "edit"):
         out.append("")
@@ -197,18 +203,88 @@ def main(argv):
 
     out.append("")
     out.append(
-        "**Run by run.** The median key-down time of each run for letters that left the list "
-        "on screen (rich edit and plain edit together), to show how much runs of one build "
-        "differ from each other:"
+        "**Run by run.** Each run's own 50th and 95th percentile, in the order the runs "
+        "were made, to show how much runs of one build differ from each other. A difference "
+        "between the builds above that is smaller than this spread is not one the runs can "
+        "show."
     )
-    out.append("")
-    _, list_keys = kinds_of_key(None)[0]
-    for label in labels:
-        medians = []
-        for run in by_label[label]:
-            downs = [key["down"] for key in run[2] if list_keys(key)]
-            medians.append(percentile(downs, 500))
-        out.append(f"* `{label}`: " + ", ".join(fmt(value) for value in medians))
+    for at, name in ((500, "p50"), (950, "p95")):
+        out.append("")
+        out.append(f"| Keys, {name} of each run | `{first}` | `{second}` |")
+        out.append("|---|---|---|")
+        for kind in ("richedit", "edit"):
+            for title, wanted in kinds_of_key(None):
+                row = [f"{kind}: {title}"]
+                for label in labels:
+                    values = []
+                    for run in by_label[label]:
+                        downs = [
+                            key["down"] for key in run[2] if key["kind"] == kind and wanted(key)
+                        ]
+                        values.append(percentile(downs, at))
+                    known = [value for value in values if value is not None]
+                    spread = (
+                        f" (spread {fmt(max(known) - min(known))})" if len(known) > 1 else ""
+                    )
+                    row.append(", ".join(fmt(value) for value in values) + spread)
+                out.append("| " + " | ".join(row) + " |")
+
+    # Runs of both builds drift together over a job (the runner gets slower
+    # or faster). Neighbouring runs share most of that drift: within each
+    # block of four runs that has two of each build (base, this, this, base),
+    # the difference of the two builds' mean run percentile does not depend
+    # on a steady drift at all.
+    blocks = [runs[i : i + 4] for i in range(0, len(runs) - 3, 4)]
+    blocks = [
+        block
+        for block in blocks
+        if sorted(run[0] for run in block) == sorted([first, first, second, second])
+    ]
+    if blocks:
+        out.append("")
+        out.append(
+            f"**Neighbouring runs.** For each block of four runs in a row (two of each "
+            f"build), `{second}` minus `{first}` of the mean of the runs' percentiles. A drift "
+            "that both builds share within a block cancels out."
+        )
+        out.append("")
+        out.append("| Keys | p50, block by block | p95, block by block |")
+        out.append("|---|---|---|")
+        for kind in ("richedit", "edit"):
+            for title, wanted in kinds_of_key(None):
+                row = [f"{kind}: {title}"]
+                for at in (500, 950):
+                    differences = []
+                    for block in blocks:
+                        means = {}
+                        for label in labels:
+                            values = [
+                                percentile(
+                                    [
+                                        key["down"]
+                                        for key in run[2]
+                                        if key["kind"] == kind and wanted(key)
+                                    ],
+                                    at,
+                                )
+                                for run in block
+                                if run[0] == label
+                            ]
+                            means[label] = (
+                                None
+                                if None in values
+                                else sum(values) / len(values)
+                            )
+                        if means[first] is None or means[second] is None:
+                            differences.append(None)
+                        else:
+                            differences.append(round(means[second] - means[first]))
+                    row.append(
+                        ", ".join(
+                            "–" if value is None else f"{value:+,}" for value in differences
+                        )
+                    )
+                out.append("| " + " | ".join(row) + " |")
 
     out.append("")
     out.append("**What the DLL itself counted**, summed or averaged over each build's runs:")
