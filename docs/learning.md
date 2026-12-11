@@ -67,8 +67,9 @@ the dictionary either. What committing one teaches depends on its kind:
   learned is that spelling of that number, not a style for all numbers.
   Numbers of more than eight digits are not learned, so that telephone and
   card numbers stay out of the file.
-* A symbol, a 顔文字 or an emoji is remembered as a preference for its
-  reading: a lesson without a word. It moves the candidate to directly
+* A symbol, a 顔文字, an emoji or a single kanji from the table of kanji
+  by reading is remembered as a preference for its reading: a lesson
+  without a word. It moves the candidate to directly
   after the first one for that reading and has no effect on the search, so
   `🐱` chosen for `ねこ` does not turn up in `猫がいる`.
 * A date, a time, the answer to a calculation and an address for a postal
