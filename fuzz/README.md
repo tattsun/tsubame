@@ -53,9 +53,11 @@ inputs to start from; pass it as a second corpus directory to use them:
 cargo +nightly fuzz run decode_request fuzz/corpus/decode_request fuzz/seeds/decode_request
 ```
 
-The `Fuzz` workflow runs all seven weekly, on demand (with a chosen
-duration), and briefly on pull requests that touch the code of either
-format or of the host. A
+The `Fuzz` workflow runs every target for ten minutes every night, on
+demand (with a chosen duration and targets: `gh workflow run fuzz.yml --ref
+<branch> -f seconds=600 -f targets="decode_request frames"`), and for a
+minute on pull requests that touch the code of either format or of the
+host. A
 crash fails the job and the input is printed in the log, base64-encoded;
 decode it into a file and pass the file to `cargo fuzz run <target> <file>`
 to reproduce.
