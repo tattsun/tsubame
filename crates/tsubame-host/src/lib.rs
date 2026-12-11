@@ -587,21 +587,21 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
         let dictionary = Dictionary::open(path)?;
         let open = started.elapsed();
         let started = Instant::now();
-        let parts = verify(&dictionary)?;
+        // With the index of the search by beginning of reading, which
+        // suggestions use: built while the checksum is still being
+        // verified, rather than at the first keystroke.
+        let verified = verify(&dictionary)?;
         let verify = started.elapsed();
-        // The index of the search by beginning of reading, which suggestions
-        // use: built here, once, rather than at the first keystroke.
-        dictionary.prepare_predictions();
         let dictionary = Arc::new(dictionary);
         let started = Instant::now();
         let mut session = Session::new(Arc::clone(&dictionary));
         std::hint::black_box(session.convert(&Request::new("にほんご").n_best(2)));
         std::hint::black_box(dictionary.predict("にほ", None, 5));
         let warm = started.elapsed();
-        Ok::<_, tsubame_core::DictError>((dictionary, open, verify, parts, warm))
+        Ok::<_, tsubame_core::DictError>((dictionary, open, verify, verified, warm))
     }));
     let (engine, event) = match result {
-        Ok(Ok((dictionary, open, verify, parts, warm))) => {
+        Ok(Ok((dictionary, open, verify, verified, warm))) => {
             let started = Instant::now();
             let store = user_data.and_then(|dir| {
                 catch_unwind(AssertUnwindSafe(|| Store::open(shared, &dictionary, dir)))
@@ -617,10 +617,12 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
                 entries: dictionary.num_entries(),
                 open_micros: micros(open),
                 verify_micros: micros(verify),
-                parts: parts
+                parts: verified
+                    .parts
                     .into_iter()
                     .map(|(part, took)| (part, micros(took)))
                     .collect(),
+                predictions_micros: micros(verified.predictions),
                 warm_micros: micros(warm),
                 user_data_micros: user_data.map(micros),
             };
@@ -662,31 +664,56 @@ const VERIFY_LANES: [&[VerifyPart]; 3] = [
     &[VerifyPart::Reverse],
 ];
 
+/// The lane that also builds the index of the search by beginning of
+/// reading ([`Dictionary::prepare_predictions`]), once its parts have
+/// passed. The index walks the reading trie, so it must come after the
+/// trie's check, which is in this lane; and this lane, with it, still
+/// finishes well before the checksum.
+const PREDICTIONS_LANE: usize = 1;
+
+/// What [`verify`] did, and how long each piece took.
+struct Verified {
+    /// Each part of the verification, in the order of [`VerifyPart::ALL`].
+    parts: Vec<(VerifyPart, Duration)>,
+    /// Building the index of the search by beginning of reading.
+    predictions: Duration,
+}
+
 /// [`Dictionary::verify`], its parts at the same time on threads of their
 /// own (the first lane on this thread; a lane whose thread cannot be
-/// started runs here too). Returns how long each part took, in the order
-/// of [`VerifyPart::ALL`], or the error `verify` would have returned: that
-/// of the first part in that order that failed. A lane stops at its first
-/// failure, so a part it did not run comes after one that failed.
-fn verify(dictionary: &Dictionary) -> Result<Vec<(VerifyPart, Duration)>, tsubame_core::DictError> {
+/// started runs here too), and the index of the search by beginning of
+/// reading built beside the checksum. Returns how long each took, or the
+/// error `verify` would have returned: that of the first part in the order
+/// of [`VerifyPart::ALL`] that failed. A lane stops at its first failure,
+/// so a part it did not run comes after one that failed.
+///
+/// The index is built from bytes whose checksum may not be confirmed yet,
+/// but only after the structure it reads has passed its check, so it reads
+/// within bounds; if the checksum then fails, the dictionary and its index
+/// are thrown away together.
+fn verify(dictionary: &Dictionary) -> Result<Verified, tsubame_core::DictError> {
     type Outcome = (VerifyPart, Result<Duration, tsubame_core::DictError>);
-    let run = |lane: &[VerifyPart]| -> Vec<Outcome> {
+    let run = |lane: usize| -> (Vec<Outcome>, Option<Duration>) {
         let mut outcomes = Vec::new();
-        for &part in lane {
+        for &part in VERIFY_LANES[lane] {
             let started = Instant::now();
             let result = dictionary.verify_part(part);
             let failed = result.is_err();
             outcomes.push((part, result.map(|()| started.elapsed())));
             if failed {
-                break;
+                return (outcomes, None);
             }
         }
-        outcomes
+        let predictions = (lane == PREDICTIONS_LANE).then(|| {
+            let started = Instant::now();
+            dictionary.prepare_predictions();
+            started.elapsed()
+        });
+        (outcomes, predictions)
     };
-    let mut outcomes: Vec<Outcome> = thread::scope(|scope| {
-        let others: Vec<_> = VERIFY_LANES[1..]
-            .iter()
-            .map(|&lane| {
+    let (mut outcomes, predictions) = thread::scope(|scope| {
+        let others: Vec<_> = (1..VERIFY_LANES.len())
+            .map(|lane| {
                 let spawned = thread::Builder::new()
                     .name("tsubame-verify".to_string())
                     .stack_size(THREAD_STACK)
@@ -694,24 +721,33 @@ fn verify(dictionary: &Dictionary) -> Result<Vec<(VerifyPart, Duration)>, tsubam
                 (lane, spawned)
             })
             .collect();
-        let mut outcomes = run(VERIFY_LANES[0]);
+        let (mut outcomes, mut predictions) = run(0);
         for (lane, spawned) in others {
-            match spawned {
+            let (more, built) = match spawned {
                 Ok(handle) => match handle.join() {
-                    Ok(lane) => outcomes.extend(lane),
+                    Ok(done) => done,
                     // Caught by `warm_up`, like a panic on this thread.
                     Err(panic) => std::panic::resume_unwind(panic),
                 },
-                Err(_) => outcomes.extend(run(lane)),
-            }
+                Err(_) => run(lane),
+            };
+            outcomes.extend(more);
+            predictions = predictions.or(built);
         }
-        outcomes
+        (outcomes, predictions)
     });
     outcomes.sort_by_key(|(part, _)| VerifyPart::ALL.iter().position(|p| p == part));
-    outcomes
+    let parts = outcomes
         .into_iter()
         .map(|(part, result)| result.map(|took| (part, took)))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    // Every part passed, so the lane that builds the index got to it.
+    let predictions = predictions.unwrap_or_else(|| {
+        let started = Instant::now();
+        dictionary.prepare_predictions();
+        started.elapsed()
+    });
+    Ok(Verified { parts, predictions })
 }
 
 /// How long the host waits before it tries again to open the sandboxed
@@ -867,5 +903,18 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener, sandboxed: bool) {
                 kind: std::io::ErrorKind::OutOfMemory,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index of prediction walks the reading trie: the lane that builds
+    /// it must have checked the trie first.
+    #[test]
+    fn the_prediction_index_is_built_after_the_trie_check() {
+        let lane = VERIFY_LANES[PREDICTIONS_LANE];
+        assert!(lane.contains(&VerifyPart::Trie), "{lane:?}");
     }
 }

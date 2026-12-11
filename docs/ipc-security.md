@@ -675,7 +675,12 @@ is not confirmed yet. Each part reads only through bounds-checked slices
 and returns an error instead of panicking; a test damages every byte of a
 fixture dictionary in turn and runs each part on it, and a panic would
 still be caught and counted as a damaged file. If several parts fail, the
-error reported is the one the single pass would have reported.
+error reported is the one the single pass would have reported. The index
+that suggestions search by beginning of reading is built on the second of
+those threads once the trie, the entries and the tables have passed, so
+it too is built from bytes whose checksum is not confirmed yet, but it
+walks only a trie whose ranges have been checked; if the checksum then
+fails, it is thrown away with the dictionary.
 
 The checksum is FNV-1a: it finds damage (a truncated copy, a bad disk), not
 an attacker. Whoever can write the dictionary file can give it a valid

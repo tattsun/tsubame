@@ -500,6 +500,7 @@ fn the_host_waits_for_every_part_of_the_check_and_says_how_long_each_took() {
     let Some(Event::DictionaryReady {
         verify_micros,
         parts,
+        predictions_micros,
         ..
     }) = events.iter().find(|e| ready(e))
     else {
@@ -507,11 +508,13 @@ fn the_host_waits_for_every_part_of_the_check_and_says_how_long_each_took() {
     };
     let named: Vec<VerifyPart> = parts.iter().map(|(part, _)| *part).collect();
     assert_eq!(named, VerifyPart::ALL);
-    // The whole took at least as long as its longest part.
+    // The whole took at least as long as its longest part, and the index
+    // of prediction was built within it.
     assert!(
         parts.iter().all(|(_, took)| took <= verify_micros),
         "{parts:?}"
     );
+    assert!(predictions_micros <= verify_micros, "{events:?}");
 
     // A file whose checksum is right but whose structure is not: each lane
     // that is not the checksum's finds it, and conversion never starts.

@@ -825,7 +825,12 @@ at the same time on three threads (the checksum; the trie, the entries and
 the tables; the reverse index) and converts once every one has passed. The
 checksum, FNV-1a over the 62.5 MiB file, is a chain of multiplications that
 one core runs in order, so it alone is what the start waits for. A faster
-checksum would need a new dictionary format; that was not done.
+checksum would need a new dictionary format; that was not done. The index
+that suggestions search by beginning of reading
+([suggestions.md](docs/suggestions.md)) is built in the second lane, once
+the trie, the entries and the tables have passed (it walks the trie), so it
+is ready before the checksum is; the host's log gives its time as
+`prediction index`, beside the parts.
 
 From the CI runs of the pull request that made the change (`tsubame bench
 ipc --starts 5`; the parts are the host's own account, from its log):
@@ -1037,10 +1042,11 @@ emoji by reading, postal codes): in the run on `main` after those were
 merged the host converted after 118 to 121 ms on an `Intel Xeon 6975P-C`
 (four starts), and after 139 to 151 ms on an `AMD EPYC 7763` in the last run
 of the pull request merged there, which had the same files. Suggestions
-while typing add to this: the host builds the index of its search by
-beginning of reading before it says it is ready, two bytes per node of the
-dictionary's trie (about 3.5 MB), and `tsubame bench latency` prints how long
-that takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
+while typing need an index of the search by beginning of reading, two bytes
+per node of the dictionary's trie (about 3.5 MB), which the host builds
+before it says it is ready, beside the checksum (see
+[Host start-up](#host-start-up)); `tsubame bench latency` prints how long it
+takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
 Conversions are also verified after
 463 to 646 ms: 264 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
 15 ms loading it, 87 to 103 ms one pass over a long sentence, which the

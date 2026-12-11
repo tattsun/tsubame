@@ -79,6 +79,9 @@ pub enum Event {
         /// Each part of the verification, in the order of
         /// [`VerifyPart::ALL`].
         parts: Vec<(VerifyPart, u64)>,
+        /// Building the index of the search by beginning of reading, at the
+        /// same time as the checksum.
+        predictions_micros: u64,
         /// The conversion run to bring code and data into memory.
         warm_micros: u64,
         /// Loading the user dictionary and what was learned, if the host
@@ -245,6 +248,7 @@ impl fmt::Display for Event {
                 open_micros,
                 verify_micros,
                 parts,
+                predictions_micros,
                 warm_micros,
                 user_data_micros,
             } => {
@@ -259,7 +263,12 @@ impl fmt::Display for Event {
                     let comma = if i == 0 { "" } else { "," };
                     write!(f, "{comma} {} {}", part.name(), ms(*micros))?;
                 }
-                write!(f, "), warm-up conversion {}", ms(*warm_micros))?;
+                write!(
+                    f,
+                    "; prediction index {}), warm-up conversion {}",
+                    ms(*predictions_micros),
+                    ms(*warm_micros)
+                )?;
                 if let Some(micros) = user_data_micros {
                     write!(f, ", user data {}", ms(*micros))?;
                 }
