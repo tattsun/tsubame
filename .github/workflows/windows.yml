@@ -474,7 +474,7 @@ jobs:
                 echo
                 echo "$arch run:"
                 echo '```'
-                grep -E '^\s+(time\.|count\.(keys|keys_eaten|keys_before_policy|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics|mode_switches|mode_clicks|ticks|updates_applied|commits_undone|resizes|retractions|retractions_failed|suggestions_shown|lists_deferred|list_timers|lists_repainted)=|link=|engine=|indicator=|host_stalls=)' \
+                grep -E '^\s+(time\.|count\.(keys|keys_eaten|keys_before_policy|edit_sessions|edits_refused|edit_failures|no_layout|reentered|panics|mode_switches|mode_clicks|ticks|updates_applied|commits_undone|resizes|retractions|retractions_failed|suggestions_shown|lists_deferred|list_timers|lists_repainted|lists_late)=|link=|engine=|indicator=|host_stalls=)' \
                   "evidence/probe-$arch.txt" | sed 's/^ *//' || true
                 echo '```'
               fi

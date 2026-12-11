@@ -39,6 +39,7 @@ DIAGNOSTICS = [
     ("count.lists_repainted", "of them repainted in place"),
     ("count.lists_deferred", "keys that left the list to the timer"),
     ("count.list_timers", "timer went off"),
+    ("count.lists_late", "lists a key drew itself, the timer being late"),
     ("time.edit.samples", "edit sessions"),
 ]
 

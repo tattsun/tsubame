@@ -2151,7 +2151,8 @@ mod probe {
         /// draws the list, and it is drawn once afterwards. Tab and Enter
         /// work on the suggestions the state machine holds, before anything
         /// was drawn. A composition that is gone before the timer goes off
-        /// (Escape, or the focus moving to `other`) gets no list.
+        /// (Escape, or the focus moving to `other`) gets no list. And where
+        /// the timer is not delivered, a later key draws the list itself.
         fn deferred_list(&mut self, kind: &str, control: HWND, other: HWND) {
             let name = |what: &str| format!("{kind}/{what}");
             if !self.suggesting(&name("suggestions-later")) {
@@ -2257,6 +2258,31 @@ mod probe {
                     left.0,
                     left.1,
                     code_points(&left.2)
+                ),
+            );
+
+            // A message loop that never delivers the timer (one that only
+            // fetches its own window's messages): nothing is handled
+            // between the keys, and the last one comes after the list has
+            // waited longer than the text service lets it. That key draws
+            // the list itself.
+            self.clear(control);
+            let drawn_before = counter("suggestions_shown");
+            let late_before = counter("lists_late");
+            let eaten = hand_word("arig");
+            std::thread::sleep(Duration::from_millis(150));
+            let drawn_early = counter("suggestions_shown") - drawn_before;
+            let eaten = eaten && hand_key(&keys, b'A'.into()).0;
+            let drawn = counter("suggestions_shown") - drawn_before;
+            let late = counter("lists_late") - late_before;
+            let up = list_visible();
+            self.check(
+                &name("suggestions-late-timer"),
+                eaten && drawn_early == 0 && drawn == 1 && late == 1 && up,
+                format!(
+                    "`arig`, 150 ms without a message, `a` (all consumed: {eaten}): drawn \
+                     {drawn_early} time(s) before the last key and {drawn} in all; keys that \
+                     drew it because the timer was late: {late}; on screen: {up}"
                 ),
             );
             self.clear(control);

@@ -151,6 +151,14 @@ const WARM_UP_AFTER_MS: u32 = 200;
 /// composition, and after a burst of keys rather than during it.
 const LIST_DELAY_MS: u32 = 10;
 
+/// How long the list of suggestions may wait for its timer before a key
+/// draws it itself, as it did before the timer. In an application whose
+/// message loop delivers the timer, it goes off long before (a burst of
+/// keys holds it back only while the keys are queued). One that fetches
+/// only its own window's messages never delivers it; there the list comes
+/// at most a key late instead of never.
+const LIST_LATE: Duration = Duration::from_millis(100);
+
 /// How long after the conversion it keeps looking. A better answer that
 /// comes later than this would replace text the user has been reading for
 /// a while; it is dropped instead. In a live composition: after the last
@@ -2641,7 +2649,14 @@ impl Core {
                 None
             };
             let span = state.machine.preedit().map(|preedit| preedit.focus_utf16());
+            let late = state
+                .list_since
+                .is_some_and(|since| since.elapsed() >= LIST_LATE);
+            if later && late && matches!(page, Some(Listed::Suggestions(_))) {
+                trace::count(Counter::ListsLate);
+            }
             if later
+                && !late
                 && matches!(page, Some(Listed::Suggestions(_)))
                 && span.is_some()
                 && let Some(doc) = doc

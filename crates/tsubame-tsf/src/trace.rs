@@ -140,9 +140,13 @@ pub enum Counter {
     /// The list of suggestions was drawn again where it was, at the size it
     /// had: its window was repainted, not moved.
     ListsRepainted,
+    /// The list of suggestions had waited for its timer too long (the
+    /// application's message loop does not deliver it, or keys kept
+    /// coming): a key drew it itself.
+    ListsLate,
 }
 
-const COUNTERS: usize = Counter::ListsRepainted as usize + 1;
+const COUNTERS: usize = Counter::ListsLate as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -191,6 +195,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "lists_deferred",
     "list_timers",
     "lists_repainted",
+    "lists_late",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
