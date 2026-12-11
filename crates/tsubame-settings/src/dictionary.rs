@@ -15,7 +15,7 @@ use std::path::Path;
 
 use tsubame_core::UserEntry;
 use tsubame_core::kana::to_hiragana;
-use tsubame_core::user::dictionary::format_entries;
+use tsubame_core::user::dictionary::export_entries;
 
 use crate::host::{HostError, UserDataHost};
 
@@ -292,9 +292,10 @@ impl DictionaryTool {
     }
 
     /// The whole dictionary (not only the rows shown) as text in the format
-    /// Google Japanese Input imports and tsubame reads back.
+    /// Google Japanese Input imports and tsubame reads back
+    /// ([`export_entries`]).
     pub fn export_text(&self) -> String {
-        format_entries(self.entries.iter())
+        export_entries(self.entries.iter())
     }
 
     /// Writes [`DictionaryTool::export_text`] to `path`, which the user
