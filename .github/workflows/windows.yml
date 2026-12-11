@@ -160,7 +160,16 @@ jobs:
           # codes cannot be built by accident.
           "$tsubame" dict build --mozc data/mozc \
             --postal data/postal/utf_ken_all.csv --output data/tsubame.dic
-          "$tsubame" dict info data/tsubame.dic --verify
+          info="$RUNNER_TEMP/dict-info.txt"
+          "$tsubame" dict info data/tsubame.dic --verify | tee "$info"
+          # The single kanji and the conjugation tables are optional for
+          # `dict build`: without their files it builds a dictionary without
+          # them. The package must have both (the 20 types of
+          # MOZC_CONJUGATIONS in crates/tsubame-core/src/dict/source.rs).
+          grep -q '^    special\.kanji=[1-9]' "$info" ||
+            { echo "::error::the packaged dictionary has no single kanji"; exit 1; }
+          [ "$(grep -c '^    conj\.' "$info")" -ge 20 ] ||
+            { echo "::error::the packaged dictionary lacks conjugation tables"; exit 1; }
 
       # The package is what a tester installs: the same files in the same
       # layout are installed and tested below, then uploaded.

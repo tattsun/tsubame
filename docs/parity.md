@@ -856,9 +856,10 @@ candidate window and has not been tried on a real machine.)
     interface text in Japanese. *Depends on:* [the settings screen](#next-settings-windows)
     and [installer and signing](#next-installer-signing).
 
-1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, conjugation
-    of user verbs, usage notes; [single-kanji candidates](#row-single-kanji)
-    are in the engine but stop at a list's 64th candidate. *Depends on:* the
+1. <a id="next-dictionary-depth"></a>**Dictionary depth:** a way to deliver new words, usage
+    notes; [single-kanji candidates](#row-single-kanji) are in the engine but
+    stop at a list's 64th candidate, and a user's verbs and adjectives
+    [conjugate](#row-conjugating). *Depends on:* the
     update mechanism of [installer and signing](#next-installer-signing) for the first.
 
 ## Not confirmed
