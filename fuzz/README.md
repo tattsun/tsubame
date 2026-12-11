@@ -6,20 +6,20 @@ least trusted of its clients meets it:
 
 | Target | What it exercises |
 |---|---|
-| `decode_request` | The host's decoder for requests from a frontend |
 | `decode_reply` | The frontend's decoder for replies and updates from the host |
+| `decode_request` | The host's decoder for requests from a frontend |
 | `frames` | The frame splitter fed a stream in arbitrary pieces, with both decoders behind it |
-| `wire_request` | The inference process's decoder for what the host sends it |
-| `wire_reply` | The host's decoder for what the inference process sends: the process that runs the model is the least trusted one |
-| `wire_frames` | The frame splitter of that pipe, with both of its decoders behind it |
-| `sandboxed_session` | A whole engine host, run in-process, fed request sequences through the endpoint for sandboxed applications (Unix) |
 | `import_file` | Reading a dictionary file exported by another input method (`tsubame_core::user::import`): encodings, formats, limits |
+| `sandboxed_session` | A whole engine host, run in-process, fed request sequences through the endpoint for sandboxed applications (Unix) |
+| `wire_frames` | The frame splitter of the pipe between the host and its inference process, with both of its decoders behind it |
+| `wire_reply` | The host's decoder for what the inference process sends: the process that runs the model is the least trusted one |
+| `wire_request` | The inference process's decoder for what the host sends it |
 
-The first three are the protocol between frontends and the engine host
-(`tsubame_ipc::proto`); the last three are the private format between the
-host and its inference process (`tsubame_neural::wire`). `import_file` is
-the user dictionary import of the command-line tool and the dictionary
-tool.
+`decode_request`, `decode_reply` and `frames` are the protocol between
+frontends and the engine host (`tsubame_ipc::proto`); `wire_request`,
+`wire_reply` and `wire_frames` are the private format between the host and
+its inference process (`tsubame_neural::wire`). `import_file` is the user
+dictionary import of the command-line tool and the dictionary tool.
 
 Each decoder target checks that nothing panics, and that what decodes
 re-encodes to the same bytes (or, for `frames`, that the result does not
@@ -61,6 +61,15 @@ host. A
 crash fails the job and the input is printed in the log, base64-encoded;
 decode it into a file and pass the file to `cargo fuzz run <target> <file>`
 to reproduce.
+
+## Adding a target
+
+The `Fuzz` workflow runs every file in `fuzz_targets/`; it has no list of
+its own. A new target is `fuzz_targets/<name>.rs`, its `[[bin]]` in
+`Cargo.toml`, a few valid inputs in `seeds/<name>/`, and its row in the
+table above. Put the `[[bin]]` and the row where the name sorts, not at the
+end, so that two pull requests adding different targets do not edit the
+same lines.
 
 This directory is a Cargo workspace of its own, with its own `Cargo.lock`,
 so that the fuzzing runtime never becomes a dependency of tsubame itself.
