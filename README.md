@@ -77,8 +77,8 @@ model read it, so that what has been shown rarely changes again.
 [`docs/live-conversion.md`](docs/live-conversion.md) has the rules, the
 presets and the measurements. The engine host runs it for a frontend that
 asks (protocol version 7) when the user has switched it on
-(`tsubame live on`; off by default); the Windows frontend does not use it
-yet.
+(`tsubame live on`; off by default), and the Windows frontend shows what
+it says.
 
 In the engine host the async lane is split in two once more: the loop and
 the lattice stay in the host, and the model answers its questions from a
@@ -1379,8 +1379,8 @@ process may only compute, see `docs/ipc-security.md`); words are
 admitted only for voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
 policy ([`docs/live-conversion.md`](docs/live-conversion.md)) is measured
-by simulated typing and by typing through the engine host, which runs it,
-but nobody has typed with it, and the frontends do not use it yet.
+by simulated typing, by typing through the engine host, which runs it, and
+by the Windows frontend's tests and probe, but nobody has typed with it.
 
 ## Dependencies and supply chain
 
@@ -1529,7 +1529,7 @@ No code was taken from other input methods.
   commits, phrase editing, secure input in the protocol; the lane inside
   the engine host, with the model in a process of its own; the display
   policy of live conversion, measured and run by the engine host
-  (protocol version 7), not yet used by a frontend;
+  (protocol version 7), shown by the Windows frontend;
   reconversion of committed text (reverse lookup, protocol version 4, the
   Windows frontend).
 * **M3:** macOS frontend (Swift + InputMethodKit).

@@ -102,6 +102,11 @@ been verified and by whom. For installing and trying a build, see
   back; applications can ask through the framework's reconversion
   function. See [Reconversion](#reconversion) and
   [reconversion.md](reconversion.md).
+* **Live conversion**, off unless the user switches it on (`tsubame live
+  on`): the text converts while it is typed, as the engine host's display
+  policy decides; Space converts what is on screen phrase by phrase; what
+  the user chose is never replaced. See [Live conversion](#live-conversion).
+  Nobody has typed with it on a real machine yet.
 * **Suggestions while typing** (protocol version 6): a list under the
   composition, without Space, from the user's input history and the
   dictionaries. Its keys are in the key table; with Microsoft IME's: Tab
@@ -115,9 +120,8 @@ been verified and by whom. For installing and trying a build, see
   after installation; a private mode for the whole engine. See
   [The settings program](#the-settings-program).
 
-Not in this milestone: **live conversion** (the conversion appearing while
-typing; nothing here stands in its way, see below), a menu on the mode
-indicator, clicking in the candidate window, drawing
+Not in this milestone: a menu on the mode indicator, clicking in the
+candidate window, drawing
 the candidates inside applications that ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
@@ -509,12 +513,93 @@ a better answer for the same reading some time after it has answered
   pressing Enter. That race is inherent in replacing text after showing it;
   the 1.5 s limit bounds how late it can happen.
 
-**Live conversion is not built** and nothing here makes it harder: the state
-machine keeps its own copy of the reading, every reply and update carries the
-reading's revision, the document is updated by "make it show the current
-state" rather than by replaying keys, and updates are already polled without
-a thread. What live conversion adds is a display policy while typing, which
-another change is working out in the shared core.
+### Live conversion
+
+Settings of the user, kept by the engine host with the key table's and
+read the same way (`live`, **off by default**, and `live.enter`;
+[user-data.md](user-data.md#settings)). Off, nothing in this
+document changes: the requests are the ones of protocol 2, and the tests
+of that path are the same as before live conversion existed. On, the engine
+host runs the display policy ([live-conversion.md](live-conversion.md)) and
+the DLL shows what it says:
+
+* **The host owns the reading and the caret.** A composition that starts
+  in hiragana mode while live conversion is on is a live one. Its keys are
+  the key table's for a composition (Microsoft IME's, ATOK's, Kotoeri's or
+  the user's own), and each is an `EDIT` of protocol 7 at the caret
+  (insert keys, Backspace, Delete, move the caret),
+  and the reply (`DISPLAY`) is what to show: the reading in pieces, each
+  converted or still kana, the pending keys at the caret. The state machine
+  keeps the last display and nothing else; the two copies of the reading of
+  an ordinary composition ([the cursor](#the-cursor-and-taking-a-commit-back))
+  do not exist here.
+* **Between keys** the host pushes a new display when a pause converts the
+  word at the caret or the model answers. The DLL looks for one from the
+  same window timer as for [pushed updates](#pushed-updates), every 25 ms,
+  until 1.5 s after the last key or change (the longest pause the host
+  adapts to is 1.2 s), while the host says that more may come. A display for
+  an older revision is not shown.
+* **Space** converts what is on screen, phrase by phrase, with the
+  candidates of each, exactly like an ordinary conversion: the DLL settles
+  the pending keys and puts the caret at the end (`EDIT`), says that the list
+  is open (`CONVERTING`, after which nothing automatic changes the display),
+  and asks for `PHRASES`, which the host answers with what it shows, the
+  words still kana converted. Escape or Backspace goes back to live typing
+  (`CONVERTING` off). Typing on commits the conversion, as everywhere in
+  Windows input: **what the user chose is committed and cannot be replaced
+  by anything the host does afterwards**. `DECIDE`, which keeps a choice
+  inside a composition that goes on, is not used by this frontend.
+* **Enter** commits what is shown, or first converts what is still kana
+  (`EDIT` flush), as the setting `live.enter` says: `shown` (the default),
+  `convert`, or `twice` (the first Enter converts and shows it, the second
+  commits; if converting changes nothing, the first commits).
+* **A capital letter** starts a Latin run as in an ordinary composition; its
+  keys go into the reading as typed (`EDIT` with the whole reading) and are
+  converted with it.
+* **Kana input** ([below](#kana-input)): a key sends its kana as the edit,
+  never a Latin run, and the host joins a sound mark to the kana in front
+  of it, as in an ordinary composition.
+* **Suggestions** ([suggestions.md](suggestions.md)) come with each display
+  while the caret is at the end, and the list works as in an ordinary
+  composition, with the same keys: Tab or ↓ enters it, Enter or a digit
+  commits an entry, Esc goes back to the live composition as it was, a
+  character commits the selected entry and starts the next composition
+  (live again), Ctrl+Delete forgets an entry of the history. A display the
+  host pushes between keys leaves the list as it is. Committing an entry
+  teaches the host its whole reading, as outside live conversion.
+* **Leaving live conversion.** F6 to F10 and 無変換 write the whole
+  reading another way, as in an ordinary composition; the composition goes
+  on as an ordinary one, from its reading, and what was converted shows as
+  kana again (Space converts it). So do switching to another input mode
+  (katakana, full-width letters: they spell the text, not the converter),
+  and losing the host in the middle of a composition. That composition then
+  waits for the host as any other does while it restarts or loads its
+  dictionary (the keys typed meanwhile stay as typed, become kana when it
+  answers, and Enter waits for that). A key typed with nothing composed
+  while no host answers starts such an ordinary composition too: whether
+  live conversion is on cannot be asked then. The composition after that is
+  live again. Ctrl+Backspace after a live commit brings the text back as
+  kana.
+* **Reconversion** ([above](#reconversion)) is never live, whatever the
+  setting: the user asked for that conversion by hand. It is the same
+  ordinary conversion as with live conversion off; the host runs no policy
+  on it and pushes nothing for it, and its commit is learned from as a
+  reconversion. Escape goes back to its reading as an ordinary composition
+  (kana until Space), and once more puts the text back. 変換 with a live
+  composition on screen converts it, as Space does; it reconverts only with
+  nothing composed. Checked by the frontend's tests, the host's tests and
+  the CI probe (`live-reconversion-kept`); not by a person.
+* **When the setting is read.** Whether live conversion is on is asked
+  (`GET_SETTING` of `live`; of `live.enter` too when the settings'
+  generation moved) when the focus comes to a place and when a key is
+  released with nothing composed, at most once per composition, so that
+  the key that starts a composition never waits for it. A change takes
+  effect from the composition after that (in practice: after switching
+  back from the terminal the command was typed in). A host from before
+  protocol 7 is asked once per connection.
+* **The keystroke.** A key of a live composition is one request, as an
+  ordinary key is; the host runs the policy before it replies. `bench ipc`
+  times both ([live-conversion.md](live-conversion.md#with-edits-and-through-the-host)).
 
 ### Password and private fields
 
@@ -1028,7 +1113,9 @@ program never writes the host's files.
 * **Settings**, on three tabs, as Google Japanese Input's properties have
   tabs. 全般 has the key preset (Microsoft IME, ATOK, Kotoeri or none, the
   setting `keys.preset`; the user's own key table stays with
-  `tsubame keys`) and private mode. 辞書と学習 has the user dictionary (how
+  `tsubame keys`) and private mode. Live conversion's settings are not
+  there yet: they are changed with `tsubame live` (or `tsubame settings
+  set`), and the window would need a switch and two choices for them. 辞書と学習 has the user dictionary (how
   many words; word registration, the dictionary tool, the import) and
   learning (on and off; clearing it, after a confirmation). 言語モデル has
   the language model: the state the host
@@ -1408,7 +1495,9 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
    the user's data, no neural lane, limits of its own. A sandboxed DLL
    asks for nothing that is refused there: it types, converts, reconverts,
    commits, takes a commit back and reads the key table's two settings, so
-   keys do what they do in every other application. It changes no setting
+   keys do what they do in every other application. It does not ask
+   whether live conversion is on (the DLL knows its connection is the
+   sandboxed one), and types as with it off. It changes no setting
    (the command-line tool does that, outside any sandbox).
 
 **Differences the user can notice:**
@@ -1416,6 +1505,10 @@ gets) is in [ipc-security.md](ipc-security.md#sandboxed-processes).*
 * Corrections made in a sandboxed application are not learned. What was
   learned elsewhere applies.
 * The language model does not check conversions there.
+* No live conversion there, whatever `live` says: the text stays kana
+  until Space, and Enter commits it as typed, as with live conversion off.
+  The host does not serve it to sandboxed connections; why is in
+  [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).
 * No list of suggestions appears while typing, and what is committed
   there is not offered as a suggestion elsewhere.
 * Readings are limited to 512 kana (elsewhere 1,365); a key beyond that
@@ -1658,21 +1751,35 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   end the composition. A host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has
   moved in.
+* *Live conversion*, in the rich edit control: the probe switches it on
+  through the protocol, moves the focus away and back, and checks that
+  `nihongo` shows as `日本語` before Enter (preset `eager`) and is committed
+  so without leaving live conversion; that with `steady` and a 400 ms pause
+  `sakana` stays kana right after the keys and converts to `魚` by itself
+  through the DLL's timer (the `live_displays` counter goes up); and that a
+  candidate chosen with Space and ↓ is still what the control shows a
+  second later, while the pause passes, and is what Enter commits. Then it
+  puts the setting back as it was. Without a model: the installed host has
+  none, so this is the dictionary-only path.
 
 **Sandboxed processes**, in two more runs of the installed probe. As an
-ordinary program it adds a made-up word to the user dictionary and teaches
-the user's host one conversion, then starts itself in an AppContainer of
+ordinary program it adds a made-up word to the user dictionary, teaches
+the user's host one conversion and switches live conversion on (`eager`),
+then starts itself in an AppContainer of
 its own (a profile it creates and deletes) and, in the second run, at low
 integrity. Inside, it checks that it is where it should be (integrity
 level, AppContainer or not), that the plain endpoint is the sandboxed one,
 that the word and the taught conversion are there, that committing another
 conversion teaches nothing, that every request a sandboxed client may not
-make is refused while the connection keeps converting, that the status is
-the reduced one and that a reading of 513 kana is refused; then it types
-`nihongo`, Space, Enter in a rich edit control through the text service
-and expects `日本語`, and checks that the DLL did not try to start a host.
-Outside again it checks that the user's data is as it left it and takes
-the word and the lesson back. The workflow also checks the immersive
+make is refused (live conversion's requests and settings among them)
+while the connection keeps converting, that the status is the reduced one
+and that a reading of 513 kana is refused; then it types `nihongo`, Space,
+Enter in a rich edit control through the text service and expects
+`日本語`, types `nihongo` again and expects `にほんご` half a second later
+with no live display taken (live conversion is on, and not there), and
+checks that the DLL did not try to start a host. Outside again it checks
+that the user's data is as it left it and takes the word, the lesson and
+the live conversion settings back. The workflow also checks the immersive
 support category in both registry views and that the DLLs' access lists
 let AppContainers read and run them and nothing more.
 
@@ -1800,7 +1907,21 @@ sequences with all of those mixed in; the five input modes and their keys,
 the three presets where they differ from Microsoft IME's, and a key table
 set in a real host, read by the frontend, used, and read again after the
 host restarts. That every preset parses without a problem and that the
-quick lookup agrees with the table for every key, stage and modifier.
+quick lookup agrees with the table for every key, stage and modifier. Live
+conversion (`crates/tsubame-frontend/tests/live.rs`): what the host
+converts is shown while typing, a pause converts through a pushed display,
+a display for an older revision is ignored, the three Enter modes, Space
+converting what is shown and Escape going back, a chosen candidate not
+replaced while the pause passes, caret moves and edits, Latin runs,
+function keys, other input modes, a key of the user's own table, the list
+of suggestions in a live composition (the same list and keys, Escape back
+to the live text, a commit learned for the whole reading, an entry
+forgotten staying gone when the host pushes, none in a Latin word or a
+private field), kana input with sound marks, a host
+that dies mid-composition, a host without protocol 7, the setting taking
+effect from the next composition, and the setting never being asked for
+while a key is pressed. The tests of everything else were not changed by
+it: with live conversion off they pass as before.
 
 **Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
 does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
@@ -1836,13 +1957,32 @@ Google Japanese Input do.
 
 Stated plainly, for whoever reviews this:
 
-* **The cursor lives in the frontend, not in the host.** The host's
-  composition is append-only, so the frontend keeps what is behind the
-  cursor to itself and re-sends the part in front of it after every move.
-  It works, but there are now two owners of one reading, and everything
-  that wants the reading as the user sees it (live conversion, suggestions
-  while typing) will have to know that the host has half of it. The
-  protocol should get a cursor, or an "insert at" request.
+* **The cursor lives in the frontend, not in the host**, in an ordinary
+  composition. The host's composition is append-only there, so the
+  frontend keeps what is behind the cursor to itself and re-sends the part
+  in front of it after every move. A live composition uses protocol 7,
+  where the host has the caret (`EDIT`), and has one owner, which also
+  decides that suggestions come only with the caret at the end; the
+  ordinary path was left as it was so that live conversion off changes
+  nothing. The two could become one: the ordinary path on `EDIT` too.
+* **Live conversion: leaving it shows kana.** A function key or a host
+  that went away turns a live composition into an ordinary one, which has
+  no converted text: what was converted shows as kana until Space. The same
+  for Ctrl+Backspace after a live commit. Keeping the converted text would
+  need `DECIDE` or a conversion state built from the display.
+* **Live conversion: a choice ends the composition.** A candidate chosen
+  after Space is committed when the user types on, as in every Windows
+  input method; there is no way yet to correct one word and go on typing
+  the same sentence with it kept in the composition (`DECIDE` exists in the
+  protocol for that).
+* **Live conversion: Enter with pending keys.** With `enter=shown`, a
+  trailing `n` is committed as `ん` without asking the host first, so the
+  host sees a commit that differs from what it displayed by that `ん` and
+  treats it as a correction of the words it held back (it learns from it
+  as from any commit).
+* **Live conversion: the setting is read late.** A change made with
+  `tsubame live` reaches a program at its next focus change or after the
+  next composition there, not at once.
 * **Width rules are in the frontend, in front of the romaji table.** The
   host reads a user's table through the same rule so that symbol keys in
   it work, but the rule is fixed (a symbol no rule takes is full-width),

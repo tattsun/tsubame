@@ -554,47 +554,47 @@ under *tsubame*.
 **Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
 they work and how they differ from Microsoft IME's)
 
-48. **The list.** In Notepad, type `arigatou` without pressing Space. A
+49. **The list.** In Notepad, type `arigatou` without pressing Space. A
     list should appear under the text. Is it in the right place, readable,
     and out of the way of what you type? Microsoft IME shows its list from
     the first character, with five entries: does tsubame's feel the same?
-49. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+50. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
     on: the suggestion should be committed and the new letter start the
     next word. Shift+Tab or ↑ to start from the bottom. Space inside the
     list. Esc and Backspace inside the list: you should be back to what you
     typed. Which of these differ from what your hands expect?
-50. **Your own phrases.** Commit a phrase you often type, say
+51. **Your own phrases.** Commit a phrase you often type, say
     お世話になっております. Then type `osewa`: it should be the first
     suggestion, in every program. Ctrl+Delete on it in the list should remove it until
     you type it again.
-51. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+52. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
     next key there should be no list, in every program. `suggest on`
     brings it back. Also try `settings set suggest.count 3`, `settings set
     suggest.min-chars 2`, and `suggest status`.
-52. **Private places.** In an InPrivate window, nothing should be suggested
+53. **Private places.** In an InPrivate window, nothing should be suggested
     at all. What you commit there should not be suggested anywhere else
     later. A password field should show no list. With private mode on (the
     settings window, or `settings set private on`) no list should appear in
     any program, and nothing you commit then should be suggested after you
     switch it off.
-53. **Learning off and cleared.** After `learning off`, your own phrases
+54. **Learning off and cleared.** After `learning off`, your own phrases
     should no longer be suggested, though dictionary words still are.
     After `learning clear`, `suggest status` should show an empty history.
-54. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+55. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
     you feel any difference?
-55. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
+56. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
     enters the list, ↓ and ↑ walk it, Shift+Enter or Ctrl+Enter commits the
     first suggestion without entering the list, Ctrl+Delete removes an
     entry. With `keys preset kotoeri`: ↓, Tab or Ctrl+N enters it, and
     Shift+Enter commits the first suggestion. Is that what ATOK, Kotoeri or
     Google Japanese Input with that keymap does for you?
 
-Not in the build yet, so not worth reporting: the conversion appearing while
-you type (live conversion), thumb-shift input, modes and private mode in
-the indicator's menu, a key for private mode, clicking in the candidate
-window or the suggestion list, an × button on a suggestion, the suggestion
-list growing past its setting when entered, the suggestion settings in the
-settings window (they are on the command line).
+Not in the build yet, so not worth reporting: thumb-shift input, modes and
+private mode in the indicator's menu, a key for private mode, clicking in
+the candidate window or the suggestion list, an × button on a suggestion,
+the suggestion list growing past its setting when entered, the suggestion
+and live conversion settings in the settings window (they are on the
+command line). Live conversion is [below](#live-conversion).
 
 ### Other key tables
 
@@ -687,6 +687,101 @@ formatting of the characters afterwards (for example "`本` bold, `語`
 italic, the rest plain", or "all six plain"), how many Escapes the cancel
 took and what each one showed, and what each Ctrl+Z did. A screenshot of
 each result helps.
+
+## Live conversion
+
+The text converts while you type, without Space, as the engine host decides
+([live-conversion.md](live-conversion.md)). It is **off** unless you switch
+it on; off, everything above is unchanged. Nobody has typed with it on a
+real machine yet: everything below is new.
+
+**Switching it on.** In a PowerShell window (not elevated):
+
+```powershell
+& "C:\Program Files\tsubame\tools\tsubame.exe" live status
+& "C:\Program Files\tsubame\tools\tsubame.exe" live on
+```
+
+Then click back into the program you type in (the setting is read when the
+focus comes to a text field, or after the next thing you commit there).
+`live status` shows whether it is on, the preset, what Enter does, and the
+waiting times the host has adapted to your typing and to the model. These
+are settings like the key table's (`tsubame settings` lists them all:
+`live`, `live.preset`, `live.policy`, `live.enter`); the settings window
+does not show them yet. Others, each taking effect the same way:
+
+```powershell
+& "C:\Program Files\tsubame\tools\tsubame.exe" live preset calm      # steady (default), eager, calm
+& "C:\Program Files\tsubame\tools\tsubame.exe" live enter twice      # shown (default), convert, twice
+& "C:\Program Files\tsubame\tools\tsubame.exe" live off
+```
+
+Live conversion works in hiragana mode; in the katakana and full-width
+modes the keys type as they do without it, and switching to one of those
+in the middle of a sentence goes on with it as without live conversion.
+The keys are those of your key table ([above](#other-key-tables)); with
+Microsoft IME's, the default:
+
+| Key | Typing (live) | After Space |
+|---|---|---|
+| letters, digits, symbols | typed at the cursor; what is before it converts as the preset decides | commit the conversion, start typing again |
+| a capital letter | a Latin word, as without live conversion, converted with the rest | as letters do |
+| ← →, Home, End, Delete, Backspace | move and delete at the cursor; the word the cursor is in shows as kana | as without live conversion |
+| Space, 変換 | convert what is shown, phrase by phrase, with candidates | next candidate, as without live conversion |
+| Enter | as the setting `live.enter` says: `shown` commits what is shown; `convert` converts what is still kana and commits; `twice` converts and shows it, a second Enter commits | commit |
+| Esc | discard | close the list; again: back to live typing |
+| F6–F10, 無変換 | as without live conversion; the text goes on as an ordinary composition (shown as kana) | the same, for the focused phrase |
+
+Please try, in Notepad and in a browser at least:
+
+57. **Typing a sentence** (`kyouhaiitenkidesune`): does the text convert
+    while you type, one word behind the cursor (`steady`)? Does the last
+    word convert when you stop for a moment? Does anything flicker, or
+    change after you have read it? Try `eager` and `calm` too, and say which
+    you would keep.
+58. **Space in the middle of it**: the phrases should be what was on screen,
+    with the words that were still kana converted. Choose another candidate
+    for a phrase, **wait a few seconds**, then type on or press Enter:
+    **what you chose must stay exactly as you chose it**. If anything you
+    chose by hand ever changes by itself, that is the most important thing
+    to report.
+59. **Enter**, with each of `shown`, `convert` and `twice`, while the last
+    word is still kana. Which do you want as the default?
+60. **Corrections**: Backspace over a converted word, move the cursor into
+    the middle and type, Delete. Does the text around the cursor behave?
+61. **Typing fast, and pasting-speed bursts** (hold a key, or type a long
+    word quickly): the host waits for the burst to end before converting.
+    Does the display lag behind your typing?
+62. **The keystroke**: does typing feel any slower than with live conversion
+    off? (It should not: each key is still one request to the host.)
+63. **Without the model** (no language model installed) and with it: the
+    first converts from the dictionary only.
+64. **Killing the host** in the middle of a live composition: nothing typed
+    may be lost; the composition goes on as an ordinary one (kana), keeps
+    what you type while the host comes back (Enter waits for it), and
+    converts with Space. The next sentence should be live again.
+65. **Reconversion with live conversion on**: select a word you wrote
+    earlier and press 変換, choose another candidate, **wait a few
+    seconds**: nothing may change by itself. Esc goes back to the reading
+    as an ordinary composition (kana until Space), and once more puts the
+    text back.
+66. **Suggestions while typing live** (with `live on`; items 49–56 are
+    the same list without it): type `arigatou` slowly. The list should
+    appear under the text while it converts, and work as it does with live
+    conversion off: Tab or ↓ enters it, Enter or a digit commits an entry,
+    Esc goes back to what you typed with its conversion as it was, a letter
+    commits the entry and starts the next sentence, which converts again.
+    Does the list ever jump or close while you only wait?
+67. **Kana input with live conversion on** (Alt+あ or the setting
+    `input.method`; [item 7](#kana-input)): type a sentence with the kana
+    keys, with ゛ and ゜ (が, ぱ). Does it convert as you type, as with
+    romaji?
+68. **In a sandboxed application** (the Start menu's search box, a Store
+    application; item 36): there is no live conversion there, by design.
+    The text should stay kana until Space, and Enter commit it as typed,
+    while Notepad next to it goes on converting as you type.
+
+Afterwards `live off` puts everything back as it was.
 
 ## Your own words
 
@@ -788,8 +883,10 @@ contain any: they are states, counts and timings.
   ask the host, and types into a small window (do not touch the keyboard or
   the mouse meanwhile). It needs a running host. It adds one made-up word
   to your user dictionary and teaches one conversion of かんじ, with
-  learning switched on for the moment, and takes all three back at the
-  end; if you interrupt it, check as above. From an elevated PowerShell add
+  learning switched on for the moment, switches live conversion on (the
+  sandboxed process must type without it), and takes all of it back at
+  the end; if you interrupt it, check as above and with `tsubame.exe live
+  status`. From an elevated PowerShell add
   `--integrity medium`.
 
 When reporting a problem, the most useful things are: the application and its
