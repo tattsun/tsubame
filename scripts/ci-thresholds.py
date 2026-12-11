@@ -44,6 +44,8 @@ def accuracy(file, what, floor, recorded):
 
 # Per job: (output file, what is measured, pattern whose first group is the
 # figure, "min" / "max" / "equal", limit, unit, what CI recorded before).
+# A new limit goes at the end of its job's group, so that two pull requests
+# adding limits to different jobs never edit the same lines.
 CHECKS = {
     "benchmarks": [
         accuracy("accuracy.txt", "AJIMEE-Bench, dictionary lane", 53, "54.0%"),

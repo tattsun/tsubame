@@ -29,15 +29,15 @@ tsubame-core = { path = "../crates/tsubame-core" }
 tsubame-host = { path = "../crates/tsubame-host" }
 
 [[bin]]
-name = "decode_request"
-path = "fuzz_targets/decode_request.rs"
+name = "decode_reply"
+path = "fuzz_targets/decode_reply.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "decode_reply"
-path = "fuzz_targets/decode_reply.rs"
+name = "decode_request"
+path = "fuzz_targets/decode_request.rs"
 test = false
 doc = false
 bench = false
@@ -50,22 +50,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "wire_request"
-path = "fuzz_targets/wire_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "wire_reply"
-path = "fuzz_targets/wire_reply.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "wire_frames"
-path = "fuzz_targets/wire_frames.rs"
+name = "import_file"
+path = "fuzz_targets/import_file.rs"
 test = false
 doc = false
 bench = false
@@ -78,8 +64,22 @@ doc = false
 bench = false
 
 [[bin]]
-name = "import_file"
-path = "fuzz_targets/import_file.rs"
+name = "wire_frames"
+path = "fuzz_targets/wire_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_reply"
+path = "fuzz_targets/wire_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_request"
+path = "fuzz_targets/wire_request.rs"
 test = false
 doc = false
 bench = false

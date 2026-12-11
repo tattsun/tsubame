@@ -697,7 +697,7 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 
 Not tested by anyone: a real Store application, the Start menu's search
 box, Settings, a browser's sandbox (the testing guide asks a person,
-[item 36](windows-testing.md#sandboxed-applications)); LPAC processes; the candidate window over an
+[Sandboxed applications](windows-testing.md#sandboxed-applications)); LPAC processes; the candidate window over an
 immersive application; another sandbox adding instances to the pipe (the
 client-side check that refuses them is tested with a sandboxed pipe created
 by a low-integrity process); the limits under a real flood on Windows; the

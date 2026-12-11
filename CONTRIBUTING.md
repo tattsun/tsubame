@@ -69,3 +69,34 @@ they were set, and what they cannot see.
 A new measurement with a limit goes into `scripts/ci-thresholds.py` and the
 table in [docs/ci.md](docs/ci.md), so that its failure is reported the same
 way.
+
+## Shared files: adding an entry without a conflict
+
+Several files collect entries from many pull requests. They are laid out so
+that two pull requests adding *different* entries edit different lines, and
+nothing has to be renumbered:
+
+* **Fuzz targets.** The `Fuzz` workflow runs every file in
+  `fuzz/fuzz_targets/`; there is no list to edit. Add the file, its
+  `[[bin]]` in `fuzz/Cargo.toml`, seeds in `fuzz/seeds/<name>/`, and its row
+  in the table of [fuzz/README.md](fuzz/README.md), the `[[bin]]` and the row
+  where the name sorts.
+* **[docs/windows-testing.md](docs/windows-testing.md).** Every item is
+  written `1.` (Markdown numbers them). Add a new item at the end of its
+  group (*The mode*, *Typing*, *Places*, ...), not at the end of the list.
+  Refer to an item by its bold title; if a link is needed, put
+  `<a id="...">` at the start of the item, after `1. `.
+* **[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).** Sections have no numbers
+  and are sorted by name, as is the contents list. A new section goes where
+  its name sorts, with its own fields (source, version, `Stored:` saying
+  whether it is in the repository or which script downloads it). Refer to a
+  section by its name.
+* **[docs/parity.md](docs/parity.md).** Its last section, "Keeping this
+  document true", has the rules: source keys are names (`M-mode-per-thread`),
+  never the next number, sorted in their table; long explanations of the
+  tsubame column go into a note under the table; "The short version"
+  changes only when a status mark changes; "What to build next" refers to
+  items by link, never by number.
+* **`scripts/ci-thresholds.py`.** A new limit goes at the end of its job's
+  group in `CHECKS`, and its row at the end of its job's table in
+  [docs/ci.md](docs/ci.md).
