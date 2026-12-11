@@ -1,9 +1,10 @@
 //! Live conversion through the state machine, against a real host: the host
 //! says what to show, the machine shows it and sends the keys as edits.
 //!
-//! The other tests of this crate run with live conversion off (the
-//! default) and are unchanged by it: that is the proof that a user who has
-//! not switched it on types as before.
+//! Live conversion is on unless the user switched it off. The other tests
+//! of this crate run for a user who switched it off (`Rig::new`) and are
+//! unchanged by it: that is the proof that such a user types as before.
+//! The default itself is checked here with `Rig::fresh_user`.
 
 mod common;
 
@@ -38,6 +39,26 @@ fn no_edits(calls: &[Call]) -> bool {
     calls
         .iter()
         .all(|call| !matches!(call, Call::Edit(_) | Call::Converting(_)))
+}
+
+/// A user who never chose (a new installation) types live, with the
+/// default `steady`: the keys go as edits, and the text converts once they
+/// stop. (They come faster than anybody types: a burst, kana until it
+/// ends.) Enter commits what is shown.
+#[test]
+fn a_user_who_never_chose_types_live() {
+    let mut rig = Rig::fresh_user();
+    rig.type_keys("nekoga");
+    assert!(rig.machine.is_live());
+    assert!(rig.poll_until_shown("猫が", Duration::from_secs(5)));
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が");
+    let calls = rig.take_calls();
+    assert!(calls.contains(&insert("n")), "{calls:?}");
+    assert!(!calls.contains(&Call::Input("n".to_string())), "{calls:?}");
+    // Asked once per composition, never while a key is pressed, as with
+    // it switched off.
+    assert_eq!(rig.engine.live_asked_on_key, 0);
 }
 
 #[test]
@@ -475,6 +496,28 @@ fn a_sandboxed_process_types_without_live_conversion() {
     ordinary.live_on(EAGER, EnterMode::Shown);
     ordinary.type_keys("nekoga");
     assert_eq!(ordinary.preedit(), "猫|が");
+}
+
+/// The same for a user who never chose, who has live conversion everywhere
+/// else (the default): not in a sandbox.
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_process_of_a_user_who_never_chose_types_without_live_conversion() {
+    let mut rig = Rig::sandboxed_fresh_user();
+    rig.type_keys("nekoga");
+    assert!(!rig.machine.is_live());
+    assert_eq!(rig.preedit(), "ねこが");
+    assert!(!rig.poll_until_shown("猫が", Duration::from_millis(300)));
+    rig.key(Key::Space);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が");
+    let calls = rig.take_calls();
+    assert!(no_edits(&calls), "{calls:?}");
+    assert_eq!(rig.engine.live_asked, 0);
+
+    let mut ordinary = Rig::fresh_user();
+    ordinary.type_keys("nekoga");
+    assert!(ordinary.machine.is_live());
 }
 
 /// The host restarts with live conversion on (TSU-39's waiting state). A
