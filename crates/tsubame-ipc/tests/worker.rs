@@ -211,6 +211,22 @@ fn probe(args: &[String]) {
                 .sum::<u64>()
                 .to_string(),
         );
+        // Twice the limit, asked for and not touched: without the limit,
+        // the system promises it.
+        let mut beyond: Vec<u8> = Vec::new();
+        say(
+            channel,
+            "memory-beyond-limit",
+            if beyond
+                .try_reserve_exact(2 * worker::MEMORY_LIMIT as usize)
+                .is_ok()
+            {
+                "ok"
+            } else {
+                "denied:alloc"
+            },
+        );
+        drop(beyond);
 
         // What it was not given.
         say(channel, "read-file", &outcome(std::fs::read(readable)));
@@ -249,6 +265,8 @@ fn probe(args: &[String]) {
                     .and_then(|mut child| child.wait()),
             ),
         );
+        #[cfg(target_os = "linux")]
+        linux::probe(channel, &inherited.file, readable, directory);
         #[cfg(windows)]
         {
             // What Windows shares with every AppContainer: its own files.
@@ -908,6 +926,9 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     assert_eq!(report["given-file"], "Ok([71, 71, 85, 70])");
     assert_eq!(report["thread"], "ok");
     assert_eq!(report["memory"], (32u64 << 20).to_string());
+    // But not without end (macOS has no such limit for mapped memory).
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(denied(&report, "memory-beyond-limit"), "{report:?}");
 
     // What it was not given, on every system: the user's files, a file
     // that every user may read, writing anything, the network (loopback
@@ -937,6 +958,17 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     {
         assert_eq!(bits, restriction::ALL, "{bits:#x}");
         assert_eq!(report["environment"], "0");
+    }
+    // What neither Landlock nor the rest of the list covers: a file's mode,
+    // times and mounts, by name or through the file the worker was given,
+    // and the limits and priority of another process (the host's, here).
+    // Its own limits it may read.
+    #[cfg(target_os = "linux")]
+    {
+        for what in linux::REFUSED {
+            assert!(denied(&report, what), "{what}: {report:?}");
+        }
+        assert_eq!(report["prlimit-own"], "ok", "{report:?}");
     }
     #[cfg(target_os = "macos")]
     assert!(denied(&report, "stat-file"), "{report:?}");
@@ -1017,6 +1049,13 @@ fn the_probes_succeed_without_the_lockdown() {
         "start-process",
     ] {
         assert_eq!(report[what], "ok", "{what}: {report:?}");
+    }
+    #[cfg(target_os = "linux")]
+    for what in linux::REFUSED
+        .iter()
+        .chain(&["prlimit-own", "memory-beyond-limit"])
+    {
+        assert_eq!(report[*what], "ok", "{what}: {report:?}");
     }
     assert!(probe.scratch.dir.join("written-by-worker").exists());
     assert!(probe.listener.accept().is_ok());
@@ -1526,5 +1565,143 @@ mod lower {
             code, 0,
             "a process at {label} opened the worker (what: see the copy's output)"
         );
+    }
+}
+
+/// Probes for what Linux's seccomp filter refuses beyond files, sockets and
+/// processes. Each changes nothing when it succeeds (it sets what is
+/// already there), since without the lockdown it does succeed, on the
+/// test's own files and the test process itself.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    use tsubame_ipc::transport::Connection;
+
+    use super::{outcome, say};
+
+    /// What the lockdown must refuse, by the names the probe reports.
+    pub const REFUSED: [&str; 7] = [
+        "chmod-by-name-fchmodat2",
+        "times-by-name",
+        "chmod-given-file",
+        "open-tree",
+        "limits-of-parent",
+        "priority-of-parent",
+        "scheduler-of-parent",
+    ];
+
+    /// `fchmodat2`, not in the `libc` crate on every architecture.
+    const SYS_FCHMODAT2: libc::c_long = 452;
+
+    fn result(rc: libc::c_long) -> std::io::Result<()> {
+        if rc < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn probe(channel: &Connection, given: &File, readable: &str, directory: &str) {
+        let readable = CString::new(readable).unwrap();
+        let directory = CString::new(directory).unwrap();
+        // SAFETY (the block): every call takes integers and pointers to
+        // NUL-terminated strings or to locals of the right type, all alive
+        // for the call; a descriptor returned is closed once.
+        unsafe {
+            let mut stat: libc::stat = std::mem::zeroed();
+            let mode = if libc::stat(readable.as_ptr(), &raw mut stat) == 0 {
+                stat.st_mode & 0o7777
+            } else {
+                0o600
+            };
+            say(
+                channel,
+                "chmod-by-name-fchmodat2",
+                &outcome(result(libc::syscall(
+                    SYS_FCHMODAT2,
+                    libc::AT_FDCWD,
+                    readable.as_ptr(),
+                    mode,
+                    0,
+                ))),
+            );
+            say(
+                channel,
+                "times-by-name",
+                &outcome(result(libc::c_long::from(libc::utimensat(
+                    libc::AT_FDCWD,
+                    readable.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                )))),
+            );
+            let fd = given.as_raw_fd();
+            let mode = if libc::fstat(fd, &raw mut stat) == 0 {
+                stat.st_mode & 0o7777
+            } else {
+                0o600
+            };
+            say(
+                channel,
+                "chmod-given-file",
+                &outcome(result(libc::c_long::from(libc::fchmod(fd, mode)))),
+            );
+            let tree = libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, directory.as_ptr(), 0);
+            if tree >= 0 {
+                libc::close(tree as libc::c_int);
+            }
+            say(channel, "open-tree", &outcome(result(tree)));
+
+            let parent = libc::getppid();
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            say(
+                channel,
+                "limits-of-parent",
+                &outcome(result(libc::c_long::from(libc::prlimit(
+                    parent,
+                    libc::RLIMIT_NOFILE,
+                    std::ptr::null(),
+                    &raw mut limit,
+                )))),
+            );
+            say(
+                channel,
+                "prlimit-own",
+                &outcome(result(libc::c_long::from(libc::prlimit(
+                    0,
+                    libc::RLIMIT_NOFILE,
+                    std::ptr::null(),
+                    &raw mut limit,
+                )))),
+            );
+            // getpriority can return -1 as a value; the parent's is 0 in CI
+            // and anything else only makes the call a no-op all the same.
+            let nice = libc::getpriority(libc::PRIO_PROCESS, parent as libc::id_t);
+            say(
+                channel,
+                "priority-of-parent",
+                &outcome(result(libc::c_long::from(libc::setpriority(
+                    libc::PRIO_PROCESS,
+                    parent as libc::id_t,
+                    nice,
+                )))),
+            );
+            let policy = libc::sched_getscheduler(parent);
+            let mut param: libc::sched_param = std::mem::zeroed();
+            libc::sched_getparam(parent, &raw mut param);
+            say(
+                channel,
+                "scheduler-of-parent",
+                &outcome(result(libc::c_long::from(libc::sched_setscheduler(
+                    parent,
+                    policy.max(0),
+                    &raw const param,
+                )))),
+            );
+        }
     }
 }

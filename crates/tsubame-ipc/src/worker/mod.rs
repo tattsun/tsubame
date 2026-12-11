@@ -29,9 +29,9 @@
 //!
 //! | | by the host, before the worker runs | by the worker, in [`lockdown`] |
 //! |---|---|---|
-//! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no socket at all, since Windows will not start its sockets library for it; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, only images Microsoft signed and none remote or low-labelled, strict handle checks), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in a less privileged AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
+//! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no socket at all, since Windows will not start its sockets library for it; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, only images Microsoft signed and none remote or low-labelled, strict handle checks), job object (no child processes, at most [`MEMORY_LIMIT`] of memory, no clipboard or other desktop access, killed when the host exits), an access list that lets no other process open it or its threads, below-normal priority | checks that it is in a less privileged AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
 //! | macOS | — | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started; lower priority; no core dump |
-//! | Linux | — | no new privileges, not dumpable; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`; lower priority; no core dump |
+//! | Linux | — | no new privileges, not dumpable; at most [`MEMORY_LIMIT`] of data; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`, no changing a file's mode, times or attributes, no mounts, nothing done to another process's limits or priority; lower priority; no core dump |
 //!
 //! What this does *not* do is listed in `docs/ipc-security.md`: on Windows
 //! the worker can still read what Windows shares with every restricted
@@ -86,7 +86,23 @@ pub mod restriction {
     pub const NO_DUMP: u16 = 1 << 4;
     /// Every bit that has a meaning.
     pub const ALL: u16 = FILES | SOCKETS | PROCESSES | PRIORITY | NO_DUMP;
+    /// What a worker must have taken away before it may go on: the
+    /// lockdown fails without it, and the engine host turns its lane off.
+    pub const REQUIRED: u16 = FILES | SOCKETS | PROCESSES;
 }
+
+/// The most memory a worker may have of its own (Windows: committed
+/// private memory, a limit of its job; Linux: its data, `RLIMIT_DATA`,
+/// which counts the heap and private writable mappings and not the model
+/// file, mapped read-only). Past it, allocations fail and the worker ends;
+/// the host notices and starts another. Measured for the model of
+/// 2026-12 on Linux: about 37 MB of private memory in use and at most
+/// 111 MB of data on four threads after 120 verifications, so a gigabyte
+/// leaves room for growth and still keeps a worker that runs away from
+/// taking the machine's memory with it. A larger model asks for a new
+/// measurement. Not on macOS, where the limit does not hold for mapped
+/// memory.
+pub const MEMORY_LIMIT: u64 = 1 << 30;
 
 /// A worker process, as its parent sees it.
 pub struct Worker {
@@ -221,11 +237,58 @@ impl std::error::Error for LockdownError {}
 /// [`restriction`].
 ///
 /// Call it after [`inherit`] and before starting any thread or reading
-/// anything from the pipe or the file. On Windows and macOS the
-/// restrictions are all or nothing and a failure is an error. On Linux,
-/// which is a development platform for tsubame and has kernels and
+/// anything from the pipe or the file. It is an error unless at least
+/// [`restriction::REQUIRED`] is in force: no file can be opened, no socket
+/// made and no process started or inspected. (On Windows and macOS the
+/// restrictions are all or nothing anyway. On Linux, which has kernels and
 /// containers without Landlock or seccomp, each mechanism is used if it is
-/// there, and the return value says which were.
+/// there; without seccomp, or without the right to give up privileges that
+/// both need, the process would keep the user's files and the network.)
 pub fn lockdown() -> Result<u16, LockdownError> {
-    sys::lockdown()
+    lockdown_allowing_unconfined(false)
+}
+
+/// [`lockdown`], except that with `allow` a process that could not be
+/// confined as far as [`restriction::REQUIRED`] goes on all the same, with
+/// what could be taken away (the bits say what). For development on a
+/// system without the means, when asked for by name: the engine host
+/// passes it on only when it was given `--allow-unconfined-inference`.
+pub fn lockdown_allowing_unconfined(allow: bool) -> Result<u16, LockdownError> {
+    enough(sys::lockdown()?, allow)
+}
+
+/// `bits`, if they are enough to go on with.
+fn enough(bits: u16, allow_unconfined: bool) -> Result<u16, LockdownError> {
+    if !allow_unconfined && bits & restriction::REQUIRED != restriction::REQUIRED {
+        return Err(LockdownError(
+            "this system could not take files, sockets and other processes away from the worker",
+        ));
+    }
+    Ok(bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{enough, restriction};
+
+    #[test]
+    fn a_worker_goes_on_only_with_what_is_required_unless_allowed() {
+        use restriction::{FILES, NO_DUMP, PRIORITY, PROCESSES, SOCKETS};
+        // What Linux gave before the second security review: without the
+        // right to give up privileges, then with Landlock alone.
+        for partial in [
+            PRIORITY | NO_DUMP,
+            PRIORITY | NO_DUMP | FILES,
+            FILES | SOCKETS,
+        ] {
+            assert!(enough(partial, false).is_err(), "{partial:#x}");
+            assert_eq!(enough(partial, true), Ok(partial));
+        }
+        assert_eq!(
+            enough(restriction::REQUIRED, false),
+            Ok(restriction::REQUIRED)
+        );
+        assert_eq!(enough(restriction::ALL, false), Ok(restriction::ALL));
+        assert_eq!(FILES | SOCKETS | PROCESSES, restriction::REQUIRED);
+    }
 }

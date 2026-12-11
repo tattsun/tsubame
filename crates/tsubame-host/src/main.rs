@@ -78,6 +78,12 @@ serve: listen for frontends of the current user and convert for them
                                 [default: 250]
         --neural-ignore-taught  Experiments only: let the model overrule what
                                 the user taught
+        --allow-unconfined-inference
+                                Development only: run the inference process
+                                even where this system cannot take files,
+                                sockets and other processes away from it
+                                (Linux without seccomp); it then reads what
+                                is typed with all of the user's rights
         --user-data-dir <DIR>   Where the user dictionary and the learning
                                 data are kept [default: see docs/user-data.md]
         --no-user-data          Keep neither: convert with the system
@@ -129,6 +135,7 @@ struct Args {
     neural_budget_ms: Option<u64>,
     neural_shown_after_ms: Option<u64>,
     neural_ignore_taught: bool,
+    allow_unconfined_inference: bool,
     user_data_dir: Option<String>,
     no_user_data: bool,
     sandboxed_endpoint: Option<bool>,
@@ -183,6 +190,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
                 args.neural_shown_after_ms = Some(number(name, value(name)?)?);
             }
             "--neural-ignore-taught" => args.neural_ignore_taught = true,
+            "--allow-unconfined-inference" => args.allow_unconfined_inference = true,
             "--user-data-dir" => args.user_data_dir = Some(value(name)?),
             "--no-user-data" => args.no_user_data = true,
             "--sandboxed-endpoint" => args.sandboxed_endpoint = Some(true),
@@ -369,6 +377,14 @@ fn neural_options(args: &Args) -> Option<NeuralOptions> {
     if args.neural_ignore_taught {
         options.verify.taught_margin = options.verify.min_margin;
         options.verify.refuse_corrected = false;
+    }
+    if args.allow_unconfined_inference {
+        // Said even with --quiet: it is not something to have on unawares.
+        eprintln!(
+            "tsubame-host: --allow-unconfined-inference: the inference process may run \
+             without its sandbox on this system; for development only"
+        );
+        options.allow_unconfined = true;
     }
     Some(options)
 }

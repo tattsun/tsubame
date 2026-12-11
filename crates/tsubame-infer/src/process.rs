@@ -1,7 +1,7 @@
 //! The inference process, from start to exit.
 //!
 //! ```text
-//! tsubame-infer --model <name> [--threads <n>]
+//! tsubame-infer [--allow-unconfined] --model <name> [--threads <n>]
 //! ```
 //!
 //! It is started by the engine host (`tsubame_ipc::worker::Worker::spawn`)
@@ -14,8 +14,9 @@
 //! 1. take the pipe and the file ([`tsubame_ipc::worker::inherit`]);
 //! 2. give up everything else ([`tsubame_ipc::worker::lockdown`]): from
 //!    here on the process cannot open a file, reach the network or start a
-//!    program (to the extent the operating system allows; the host is told
-//!    what is in force);
+//!    program, or it refuses to go on (unless the host passed
+//!    `--allow-unconfined` first, which it does only when told to by name,
+//!    for development; the host is told what is in force either way);
 //! 3. only then read the model: hash it, and load it if it is the file the
 //!    lock file names (and before that, check that this processor has the
 //!    instructions the runtime was compiled to use: a program that is
@@ -39,6 +40,11 @@ use tsubame_neural::wire::StartFailure;
 
 /// Most inference threads a host may ask for.
 pub const MAX_THREADS: usize = 64;
+
+/// The first argument, if the host lets the process go on without the
+/// restrictions the operating system could not give it
+/// ([`worker::lockdown_allowing_unconfined`]).
+pub const ALLOW_UNCONFINED: &str = "--allow-unconfined";
 
 /// How long the process may go on after its pipe has closed. The model
 /// stops within milliseconds; this is for one that does not.
@@ -86,11 +92,16 @@ pub fn run(args: Vec<String>) -> ExitCode {
         return ExitCode::from(2);
     };
     let channel = inherited.channel;
-    let restrictions = match worker::lockdown() {
+    // Looked at before anything else is: the lockdown comes first.
+    let (allow, args) = match args.split_first() {
+        Some((first, rest)) if first == ALLOW_UNCONFINED => (true, rest),
+        _ => (false, &args[..]),
+    };
+    let restrictions = match worker::lockdown_allowing_unconfined(allow) {
         Ok(bits) => bits,
         Err(_) => return refuse(&channel, StartFailure::Sandbox, 3),
     };
-    let Some(arguments) = parse(&args) else {
+    let Some(arguments) = parse(args) else {
         return refuse(&channel, StartFailure::Usage, 4);
     };
     serve_model(&channel, inherited.file, restrictions, &arguments)

@@ -53,7 +53,8 @@
 //!    standard input and the file as standard output. The worker opens
 //!    nothing by name; it needs no right to anything outside itself.
 //! 5. **A job object**, joined before the first instruction runs (the
-//!    process is created suspended): one process at most; no access to the
+//!    process is created suspended): one process at most, with at most
+//!    [`MEMORY_LIMIT`] of committed memory of its own; no access to the
 //!    clipboard, to other programs' window handles, to the desktop or to
 //!    global atoms; killed when the host exits or closes the job, and on an
 //!    unhandled exception without an error dialog.
@@ -115,13 +116,13 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_UILIMIT_DESKTOP,
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicLimitInformation,
-    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-    SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
@@ -138,7 +139,7 @@ use windows_sys::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-use super::{Inherited, LockdownError, Unconfinable, restriction};
+use super::{Inherited, LockdownError, MEMORY_LIMIT, Unconfinable, restriction};
 use crate::transport::Connection;
 use crate::transport::windows::{
     SecurityDescriptor, command_line, last_error, owned, private_pipe_pair, wide,
@@ -327,10 +328,12 @@ fn job() -> io::Result<OwnedHandle> {
         BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
             LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_PROCESS_MEMORY
                 | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
             ActiveProcessLimit: 1,
             ..Default::default()
         },
+        ProcessMemoryLimit: MEMORY_LIMIT as usize,
         ..Default::default()
     };
     let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
@@ -974,7 +977,7 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
     }
 
     let mut in_job = 0;
-    let mut limits = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // SAFETY: the pseudo handle of this process; a null job handle means
     // "any job" for the first call and "the job of this process" for the
     // second; `limits` is of the type the information class names and has
@@ -984,17 +987,23 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
             && in_job != 0
             && QueryInformationJobObject(
                 ptr::null_mut(),
-                JobObjectBasicLimitInformation,
+                JobObjectExtendedLimitInformation,
                 (&raw mut limits).cast(),
-                std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 ptr::null_mut(),
             ) != 0
     };
+    let basic = &limits.BasicLimitInformation;
     if !(confined
-        && limits.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0
-        && limits.ActiveProcessLimit == 1)
+        && basic.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0
+        && basic.ActiveProcessLimit == 1)
     {
         return Err(LockdownError("the process is not in a job of its own"));
+    }
+    if !(basic.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0
+        && limits.ProcessMemoryLimit as u64 <= MEMORY_LIMIT)
+    {
+        return Err(LockdownError("the process's memory is not limited"));
     }
     let mut bits = restriction::FILES | restriction::SOCKETS | restriction::PROCESSES;
     // SAFETY: the pseudo handle of this process.
