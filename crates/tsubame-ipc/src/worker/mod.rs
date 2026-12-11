@@ -27,14 +27,14 @@
 //!
 //! | | by the host, before the worker runs | by the worker, in [`lockdown`] |
 //! |---|---|---|
-//! | Windows | an AppContainer of its own with no capabilities (low integrity; only what is shared with every AppContainer can be opened, nothing that is the user's own or merely readable by every user; no network connection of any kind, loopback included), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, no remote or low-labelled images), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in an AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
+//! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no network connection of any kind, loopback included; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, no remote or low-labelled images), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in an AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
 //! | macOS | — | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started; lower priority; no core dump |
 //! | Linux | — | no new privileges, not dumpable; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`; lower priority; no core dump |
 //!
 //! What this does *not* do is listed in `docs/ipc-security.md`: on Windows
-//! the worker can still read what Windows shares with every AppContainer
-//! (the system's own files, `Program Files`), and a socket can be created
-//! there, though nothing can be reached with it.
+//! the worker can still read what Windows shares with every restricted
+//! AppContainer (the system's own files, among them), and a socket can be
+//! created there, though nothing can be reached with it.
 //!
 //! If the worker dies, hangs or lies, the host loses the model and nothing
 //! else; [`Worker::kill`] and dropping the [`Worker`] end the process.
@@ -50,6 +50,14 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+
+/// The start of the name of the AppContainer profile that the host
+/// registers for each worker and deletes before the worker runs (the
+/// host's process id and a count follow). For the uninstaller's and the
+/// tests' sake: a profile of this name that is left over was left by a
+/// host that was killed in between.
+#[cfg(windows)]
+pub const APP_CONTAINER_PROFILE_PREFIX: &str = sys::PROFILE_PREFIX;
 
 use std::ffi::OsString;
 use std::fmt;

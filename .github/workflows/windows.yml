@@ -511,6 +511,12 @@ jobs:
           }
           Write-Host $answer
           if (-not $ready) { Write-Host 'the neural lane did not become ready'; exit 1 }
+          # This host is the elevated programs' one: its inference process is
+          # in an AppContainer all the same.
+          if (-not $answer.Contains('taken away: no files, no sockets, no child processes, low priority')) {
+            Write-Host 'the inference process is not confined as it should be'
+            exit 1
+          }
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
           $model = (Get-ChildItem "$dir\models\*.gguf" | Select-Object -First 1).FullName
           & "$dir\tools\tsubame.exe" bench typing --through-host --dict "$dir\tsubame.dic" `
@@ -542,6 +548,18 @@ jobs:
           foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
             if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
           }
+      # The host registers an AppContainer profile for each start of the
+      # inference process and deletes it before that process runs: after the
+      # starts above, none is left, neither its folder nor its registration.
+      - name: No AppContainer profile of the inference process stays behind
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $folders = @(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'tsubame.inference.*' })
+          $mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+          $registered = @(Get-ChildItem $mappings -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' })
+          Write-Host "profile folders: $($folders.Count), registrations: $($registered.Count)"
+          if ($folders.Count -or $registered.Count) { exit 1 }
       - name: Neural lane as installed
         if: ${{ !cancelled() }}
         run: |
@@ -578,8 +596,27 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
+          # A profile of the inference process as a host killed between
+          # registering and deleting it would leave it behind; the
+          # uninstaller must remove it.
+          Add-Type -Namespace Tsubame -Name Profiles -MemberDefinition @'
+          [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+          public static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, int count, out IntPtr sid);
+          [DllImport("advapi32.dll")]
+          public static extern IntPtr FreeSid(IntPtr sid);
+          '@
+          $sid = [IntPtr]::Zero
+          $hr = [Tsubame.Profiles]::CreateAppContainerProfile('tsubame.inference.1.0', 'left behind', 'left behind', [IntPtr]::Zero, 0, [ref]$sid)
+          if ($hr -lt 0) { Write-Host ('could not make a profile to leave behind: 0x{0:x8}' -f $hr); exit 1 }
+          [void][Tsubame.Profiles]::FreeSid($sid)
+          $folder = "$env:LOCALAPPDATA\Packages\tsubame.inference.1.0"
+          $mappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+          function Registered { @(Get-ChildItem $mappings -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue('Moniker'))" -like 'tsubame.inference.*' }).Count }
+          Write-Host "left behind: folder $(Test-Path -LiteralPath $folder), registrations $(Registered)"
           & "$env:ProgramFiles\tsubame\uninstall.ps1"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $folder) { Write-Host 'the folder of a profile left behind is still there'; exit 1 }
+          if (Registered) { Write-Host 'a profile left behind is still registered'; exit 1 }
           # Through cmd: Windows PowerShell turns what a program writes to
           # its standard error into an error of its own, and here "not found"
           # is the answer hoped for.

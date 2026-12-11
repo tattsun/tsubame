@@ -19,10 +19,12 @@
 //! no privileges), which is how the engine host runs on a user's machine.
 //!
 //! The TCP and UDP sockets are on the loopback interface and exist only to
-//! have something to be refused.
+//! have something to be refused. On Windows there is also a named pipe that
+//! every AppContainer may open, as the host's endpoint for sandboxed
+//! applications is, which the worker must not be able to open.
 //!
 //! Probe arguments: `<mode> <readable file> <writable directory> <tcp
-//! port> <world-readable file> <udp port>`. Modes: `locked` (the normal
+//! port> <world-readable file> <udp port> <pipe name>`. Modes: `locked` (the normal
 //! sequence), `open` (no lockdown), `stall` (locked, then sleeps), `none`
 //! (exits at once), `experiment` (the lockdown's verdict is reported, and
 //! the probes run whatever it was). The report is lines of `name=value`,
@@ -140,10 +142,9 @@ fn probe(args: &[String]) {
             }
         }
     }
+    // TEMPORARY (TSU-31 CI rounds): what the token is, in every report.
     #[cfg(windows)]
-    if mode == "experiment" {
-        say(channel, "token", &worker::describe());
-    }
+    say(channel, "token", &worker::describe());
     if mode == "stall" {
         say(channel, "end", "");
         loop {
@@ -156,6 +157,8 @@ fn probe(args: &[String]) {
         let port: u16 = args.get(3).and_then(|p| p.parse().ok()).unwrap_or(0);
         let world_readable = args.get(4).map_or("", String::as_str);
         let udp_port: u16 = args.get(5).and_then(|p| p.parse().ok()).unwrap_or(0);
+        #[cfg(windows)]
+        let pipe = args.get(6).map_or("", String::as_str);
 
         // What it was given still works.
         let mut head = [0u8; 4];
@@ -258,12 +261,32 @@ fn probe(args: &[String]) {
                 "list-system-directory",
                 &outcome(std::fs::read_dir(Path::new(&root).join("System32"))),
             );
+            say(
+                channel,
+                "read-system-library",
+                &outcome(std::fs::read(
+                    Path::new(&root).join("System32").join("kernel32.dll"),
+                )),
+            );
             // This program's own file, by its name.
             say(
                 channel,
                 "read-own-program",
                 &outcome(std::fs::read(&program)),
             );
+            // A pipe that every AppContainer may open, as the host's
+            // endpoint for sandboxed applications is.
+            say(
+                channel,
+                "open-app-container-pipe",
+                &outcome(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(pipe),
+                ),
+            );
+            say(channel, "write-own-storage", &storage::write_own());
             say(
                 channel,
                 "registry-user",
@@ -353,6 +376,223 @@ mod registry {
             format!("denied-enumerating:{read}")
         }
     }
+}
+
+/// The folder of this process's AppContainer profile, from inside it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod storage {
+    use std::path::PathBuf;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::Isolation::GetAppContainerFolderPath;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_APPCONTAINER_INFORMATION, TokenAppContainerSid,
+    };
+
+    fn text(pointer: *const u16) -> Vec<u16> {
+        let mut length = 0;
+        // SAFETY: the caller passes a NUL-terminated string.
+        unsafe {
+            while *pointer.add(length) != 0 {
+                length += 1;
+            }
+            std::slice::from_raw_parts(pointer, length).to_vec()
+        }
+    }
+
+    /// Asks Windows where this process's AppContainer keeps its files and
+    /// tries to write one there: "ok", or "denied:..." with why not.
+    pub fn write_own() -> String {
+        let mut buffer = [0u64; 32];
+        let mut written = 0u32;
+        // SAFETY: the pseudo handle of this process's token is valid for
+        // queries; `buffer` is writable for the length passed and aligned.
+        // The strings Windows allocates are leaked: the probe ends soon.
+        unsafe {
+            if GetTokenInformation(
+                -4isize as HANDLE,
+                TokenAppContainerSid,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &raw mut written,
+            ) == 0
+            {
+                return "denied:no-appcontainer-sid".into();
+            }
+            let sid = (*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+            let mut sid_text: *mut u16 = std::ptr::null_mut();
+            if sid.is_null() || ConvertSidToStringSidW(sid, &raw mut sid_text) == 0 {
+                return "denied:no-appcontainer-sid".into();
+            }
+            let mut path: *mut u16 = std::ptr::null_mut();
+            let hr = GetAppContainerFolderPath(sid_text, &raw mut path);
+            if hr < 0 || path.is_null() {
+                return format!("denied:no-folder:{hr:#010x}");
+            }
+            let folder = PathBuf::from(String::from_utf16_lossy(&text(path)));
+            match std::fs::write(folder.join("written-by-worker"), b"x") {
+                Ok(()) => format!("ok:{}", folder.display()),
+                Err(error) => format!("denied:{:?}", error.kind()),
+            }
+        }
+    }
+}
+
+/// A named pipe that admits every AppContainer: read and write for `ALL
+/// APPLICATION PACKAGES`, labelled low, as the host's endpoint for sandboxed
+/// applications is (`sandboxed_pipe_sddl` in the transport). Everyone else
+/// may use it too, which only makes it easier to open: what keeps a worker
+/// out is the AppContainer half of the check.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod app_container_pipe {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+
+    pub struct Pipe {
+        pub name: String,
+        _server: OwnedHandle,
+    }
+
+    pub fn create(tag: &str) -> Pipe {
+        let name = format!(r"\\.\pipe\tsubame-worker-test-{}-{tag}", std::process::id());
+        let sddl: Vec<u16> = "D:P(A;;GA;;;WD)(A;;0x12008b;;;AC)S:(ML;;NWNR;;;LW)"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: both strings are NUL-terminated; the descriptor the first
+        // call allocates outlives the second call and is freed once; the
+        // handle is owned by the `OwnedHandle` made from it.
+        unsafe {
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &raw mut descriptor,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                512,
+                512,
+                0,
+                &raw const attributes,
+            );
+            let error = std::io::Error::last_os_error();
+            LocalFree(descriptor);
+            assert_ne!(handle, INVALID_HANDLE_VALUE, "{error}");
+            Pipe {
+                name,
+                _server: OwnedHandle::from_raw_handle(handle),
+            }
+        }
+    }
+}
+
+/// The AppContainer profiles of workers that are registered for this user:
+/// their folders and their registrations. There should be none once a
+/// worker has started.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn leftover_profiles() -> Vec<String> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+        RegOpenKeyExW,
+    };
+    let prefix = worker::APP_CONTAINER_PROFILE_PREFIX;
+    let mut found = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && let Ok(entries) = std::fs::read_dir(Path::new(&local).join("Packages"))
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with(prefix) {
+                found.push(format!("folder {name}"));
+            }
+        }
+    }
+    let mappings: Vec<u16> = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let moniker: Vec<u16> = "Moniker".encode_utf16().chain([0]).collect();
+    // SAFETY: the strings are NUL-terminated; every output is a valid place
+    // of the length passed; the key is closed once.
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            mappings.as_ptr(),
+            0,
+            KEY_READ,
+            &raw mut key,
+        ) != 0
+        {
+            return found;
+        }
+        for index in 0.. {
+            let mut sid = [0u16; 256];
+            let mut length = sid.len() as u32;
+            if RegEnumKeyExW(
+                key,
+                index,
+                sid.as_mut_ptr(),
+                &raw mut length,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                break;
+            }
+            let mut value = [0u16; 256];
+            let mut size = size_of_val(&value) as u32;
+            if RegGetValueW(
+                key,
+                sid.as_ptr(),
+                moniker.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                value.as_mut_ptr().cast(),
+                &raw mut size,
+            ) == 0
+            {
+                let end = value.iter().position(|&unit| unit == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&value[..end]).to_lowercase();
+                if name.starts_with(prefix) {
+                    found.push(format!("registered {name}"));
+                }
+            }
+        }
+        RegCloseKey(key);
+    }
+    found
 }
 
 // --- the tests ----------------------------------------------------------------
@@ -510,6 +750,8 @@ struct Probe {
     listener: TcpListener,
     datagrams: UdpSocket,
     scratch: Scratch,
+    #[cfg(windows)]
+    _pipe: app_container_pipe::Pipe,
 }
 
 impl Probe {
@@ -520,7 +762,13 @@ impl Probe {
     }
 }
 
-fn probe_args(mode: &str, scratch: &Scratch, port: u16, udp_port: u16) -> Vec<OsString> {
+fn probe_args(
+    mode: &str,
+    scratch: &Scratch,
+    port: u16,
+    udp_port: u16,
+    pipe: &str,
+) -> Vec<OsString> {
     vec![
         "--probe".into(),
         mode.into(),
@@ -529,6 +777,7 @@ fn probe_args(mode: &str, scratch: &Scratch, port: u16, udp_port: u16) -> Vec<Os
         port.to_string().into(),
         scratch.world_readable.clone().into_os_string(),
         udp_port.to_string().into(),
+        pipe.into(),
     ]
 }
 
@@ -541,24 +790,61 @@ fn sockets() -> (TcpListener, UdpSocket) {
 }
 
 fn start(mode: &str, name: &str) -> Probe {
+    try_start(mode, name, |program, args, given| {
+        Worker::spawn(program, args, given)
+    })
+    .unwrap()
+}
+
+type Spawn<'a> =
+    dyn FnOnce(&Path, &[OsString], Option<File>) -> std::io::Result<(Worker, Connection)> + 'a;
+
+/// Starts this program as a probe in `mode`, with `spawn`.
+fn try_start(
+    mode: &str,
+    name: &str,
+    spawn: impl FnOnce(&Path, &[OsString], Option<File>) -> std::io::Result<(Worker, Connection)>,
+) -> std::io::Result<Probe> {
+    try_start_program(
+        mode,
+        name,
+        &std::env::current_exe().unwrap(),
+        Box::new(spawn),
+    )
+}
+
+fn try_start_program(
+    mode: &str,
+    name: &str,
+    program: &Path,
+    spawn: Box<Spawn<'_>>,
+) -> std::io::Result<Probe> {
     let scratch = Scratch::new(name);
     let (listener, datagrams) = sockets();
+    #[cfg(windows)]
+    let pipe = app_container_pipe::create(name);
+    #[cfg(windows)]
+    let pipe_name = pipe.name.clone();
+    #[cfg(unix)]
+    let pipe_name = "-".to_string();
     let args = probe_args(
         mode,
         &scratch,
         listener.local_addr().unwrap().port(),
         datagrams.local_addr().unwrap().port(),
+        &pipe_name,
     );
     let given = File::open(&scratch.file).unwrap();
-    let (worker, channel) =
-        Worker::spawn(&std::env::current_exe().unwrap(), &args, Some(given)).unwrap();
-    Probe {
+    let (worker, channel) = spawn(program, &args, Some(given))?;
+    Ok(Probe {
         worker,
         channel,
         listener,
         datagrams,
         scratch,
-    }
+        #[cfg(windows)]
+        _pipe: pipe,
+    })
 }
 
 fn wait_for_exit(worker: &mut Worker) {
@@ -627,6 +913,15 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     {
         // No core dump is not something the process can vouch for there.
         assert_eq!(bits, restriction::ALL & !restriction::NO_DUMP, "{bits:#x}");
+        // Not even what every ordinary AppContainer may open: the host's
+        // endpoint for sandboxed applications admits those.
+        assert_eq!(
+            report["open-app-container-pipe"], "denied:PermissionDenied",
+            "{report:?}"
+        );
+        // No folder of its own: the profile is gone before it runs.
+        assert!(denied(&report, "write-own-storage"), "{report:?}");
+        assert_eq!(leftover_profiles(), Vec::<String>::new());
     }
 
     // The pipe still works both ways after all that.
@@ -735,9 +1030,9 @@ mod ordinary {
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
         CheckTokenMembership, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, GetLengthSid,
-        GetTokenInformation, PSID, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-        TokenElevation, TokenIntegrityLevel,
+        GetTokenInformation, LUA_TOKEN, PSID, SID_AND_ATTRIBUTES, SetTokenInformation,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
     };
     use windows_sys::Win32::System::Threading::{
         CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
@@ -747,6 +1042,9 @@ mod ordinary {
     use super::AS_ORDINARY;
 
     const ADMINISTRATORS: &str = "S-1-5-32-544";
+    /// NT AUTHORITY\Local account and member of Administrators group: for
+    /// deny only in what UAC gives an ordinary program, as Administrators is.
+    const LOCAL_ADMINISTRATOR: &str = "S-1-5-114";
     const MEDIUM: &str = "S-1-16-8192";
     /// `SE_GROUP_INTEGRITY`.
     const GROUP_INTEGRITY: u32 = 0x20;
@@ -766,9 +1064,10 @@ mod ordinary {
     /// Runs `args` of this test binary in a process that is what an
     /// ordinary program of this user is: what UAC gives a program that is
     /// not run as administrator, as near as a process can make it from its
-    /// own token without any privilege. The Administrators group is for
-    /// deny only, every privilege but the one to traverse directories is
-    /// removed, and the integrity level is medium. Returns its exit code.
+    /// own token without any privilege. The token is filtered the way UAC
+    /// filters it (`LUA_TOKEN`), the administrator groups are for deny only,
+    /// every privilege but the one to traverse directories is removed, and
+    /// the integrity level is medium. Returns its exit code.
     fn run_as_ordinary_program(args: &[&str]) -> u32 {
         let exe = std::env::current_exe().unwrap();
         let mut command = format!("\"{}\" {AS_ORDINARY}", exe.display());
@@ -792,17 +1091,24 @@ mod ordinary {
             );
             let token = OwnedHandle::from_raw_handle(token);
             let administrators = sid(ADMINISTRATORS);
-            let deny = [SID_AND_ATTRIBUTES {
-                Sid: administrators,
-                Attributes: 0,
-            }];
+            let local_administrator = sid(LOCAL_ADMINISTRATOR);
+            let deny = [
+                SID_AND_ATTRIBUTES {
+                    Sid: administrators,
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: local_administrator,
+                    Attributes: 0,
+                },
+            ];
             // Made from this process's own token directly, which Windows
             // lets a process start another with without any privilege.
             let mut ordinary: HANDLE = ptr::null_mut();
             let ok = CreateRestrictedToken(
                 token.as_raw_handle(),
-                DISABLE_MAX_PRIVILEGE,
-                1,
+                DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+                deny.len() as u32,
                 deny.as_ptr(),
                 0,
                 ptr::null(),
@@ -812,6 +1118,7 @@ mod ordinary {
             );
             let error = std::io::Error::last_os_error();
             LocalFree(administrators);
+            LocalFree(local_administrator);
             assert_ne!(ok, 0, "CreateRestrictedToken: {error}");
             let ordinary = OwnedHandle::from_raw_handle(ordinary);
 
@@ -917,99 +1224,44 @@ mod ordinary {
     }
 }
 
-/// TEMPORARY (TSU-31, first CI round): variants of the confinement, tried
-/// on the Windows runner and reported, never failed. They settle what can
-/// only be found out there; this goes once they have.
+/// TEMPORARY (TSU-31, CI rounds): variants of the confinement, tried on
+/// the Windows runner and reported, never failed. They settle what can only
+/// be found out there; this goes once they have.
 #[cfg(windows)]
-#[allow(unsafe_code)]
 mod experiments {
     use std::collections::BTreeMap;
-    use std::ffi::OsString;
-    use std::fs::File;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use tsubame_ipc::worker::{Confinement, Worker};
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::FreeSid;
-    use windows_sys::Win32::Security::Isolation::{
-        CreateAppContainerProfile, DeleteAppContainerProfile,
-        DeriveAppContainerSidFromAppContainerName,
-    };
-    use windows_sys::Win32::Security::PSID;
 
-    use super::{Scratch, probe_args, sockets, try_report};
-
-    const PROFILE: &str = "tsubame.experiment.worker";
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
-    }
-
-    /// Creates the profile and returns its SID as a string.
-    fn profile_sid() -> Result<String, String> {
-        let name = wide(PROFILE);
-        // SAFETY: the strings are NUL-terminated; `sid` is a valid place for
-        // the result, freed with FreeSid; the string SID is freed with
-        // LocalFree.
-        unsafe {
-            let mut sid: PSID = std::ptr::null_mut();
-            let hr = CreateAppContainerProfile(
-                name.as_ptr(),
-                name.as_ptr(),
-                name.as_ptr(),
-                std::ptr::null(),
-                0,
-                &raw mut sid,
-            );
-            if hr < 0 {
-                let hr2 = DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid);
-                if hr2 < 0 {
-                    return Err(format!("create {hr:#x}, derive {hr2:#x}"));
-                }
-            }
-            let mut text: *mut u16 = std::ptr::null_mut();
-            let ok = ConvertSidToStringSidW(sid, &raw mut text);
-            FreeSid(sid);
-            if ok == 0 {
-                return Err("ConvertSidToStringSidW".into());
-            }
-            let mut length = 0;
-            while *text.add(length) != 0 {
-                length += 1;
-            }
-            let string = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-            LocalFree(text.cast());
-            Ok(string)
-        }
-    }
+    use super::{leftover_profiles, try_report, try_start_program};
 
     fn try_one(name: &str, program: &Path, confinement: &Confinement) {
-        let scratch = Scratch::new(&format!("x-{name}"));
-        let (listener, datagrams) = sockets();
-        let args: Vec<OsString> = probe_args(
+        let confinement = confinement.clone();
+        let started = try_start_program(
             "experiment",
-            &scratch,
-            listener.local_addr().unwrap().port(),
-            datagrams.local_addr().unwrap().port(),
+            &format!("x-{name}"),
+            program,
+            Box::new(move |program, args, given| {
+                Worker::spawn_confined(program, args, given, &confinement)
+            }),
         );
-        let given = File::open(&scratch.file).unwrap();
-        let line = match Worker::spawn_confined(program, &args, Some(given), confinement) {
+        let line = match started {
             Err(error) => format!(
                 "not started: {error} (unconfinable: {})",
                 tsubame_ipc::worker::unconfinable(&error).is_some()
             ),
-            Ok((mut worker, channel)) => {
-                let result = try_report(&channel, Duration::from_secs(20));
-                drop(channel);
+            Ok(mut probe) => {
+                let result = try_report(&probe.channel, Duration::from_secs(20));
+                let leftovers = leftover_profiles();
+                probe.channel.shutdown();
                 std::thread::sleep(Duration::from_millis(300));
-                let code = worker.exit_code();
-                let mut buffer = [0u8; 16];
-                let reached = listener.accept().is_ok() || datagrams.recv(&mut buffer).is_ok();
+                let code = probe.worker.exit_code();
+                let reached = probe.reached();
                 match result {
                     Ok(report) => format!(
-                        "ran; reached the sockets: {reached}; {:?}",
+                        "ran; reached the sockets: {reached}; profiles while it ran: {leftovers:?}; {:?}",
                         report.into_iter().collect::<BTreeMap<_, _>>()
                     ),
                     Err(failure) => format!("{failure}; exit code {code:x?}"),
@@ -1017,80 +1269,71 @@ mod experiments {
             }
         };
         println!("experiment {name}: {line}");
+        println!(
+            "experiment {name}: profiles afterwards: {:?}",
+            leftover_profiles()
+        );
     }
 
     pub fn run() {
         let exe = std::env::current_exe().unwrap();
         let all = Confinement::default();
-        try_one("default", &exe, &all);
-        try_one(
-            "old-sandbox",
-            &exe,
-            &Confinement {
-                app_container: false,
-                restricted_token: true,
-                mitigations: 0,
-                no_children: false,
-                ..Confinement::default()
-            },
-        );
-        try_one(
-            "restricted-token-and-appcontainer",
-            &exe,
-            &Confinement {
-                restricted_token: true,
-                ..Confinement::default()
-            },
-        );
-        try_one(
-            "lpac",
-            &exe,
-            &Confinement {
-                lpac: true,
-                ..Confinement::default()
-            },
-        );
-        try_one(
-            "no-mitigations",
-            &exe,
-            &Confinement {
-                mitigations: 0,
-                no_children: false,
-                ..Confinement::default()
-            },
-        );
-        try_one(
-            "strict-handle-checks",
-            &exe,
-            &Confinement {
-                mitigations: all.mitigations | 1 << 24,
-                ..Confinement::default()
-            },
-        );
-        try_one(
-            "microsoft-signed-only",
-            &exe,
-            &Confinement {
-                mitigations: all.mitigations | 1 << 44,
-                ..Confinement::default()
-            },
-        );
-        match profile_sid() {
-            Ok(sid) => {
-                println!("experiment profile: SID {sid}");
-                try_one(
-                    "profile",
-                    &exe,
-                    &Confinement {
-                        sid: Some(sid),
-                        ..Confinement::default()
-                    },
-                );
-                // SAFETY: the name is NUL-terminated.
-                let hr = unsafe { DeleteAppContainerProfile(wide(PROFILE).as_ptr()) };
-                println!("experiment profile: deleted {hr:#x}");
-            }
-            Err(error) => println!("experiment profile: could not be created: {error}"),
+        let variants: Vec<(&str, Confinement)> = vec![
+            ("default", all.clone()),
+            (
+                "not-lpac",
+                Confinement {
+                    lpac: false,
+                    ..all.clone()
+                },
+            ),
+            (
+                "profile-kept",
+                Confinement {
+                    keep_profile: true,
+                    ..all.clone()
+                },
+            ),
+            (
+                "profile-kept-not-lpac",
+                Confinement {
+                    keep_profile: true,
+                    lpac: false,
+                    ..all.clone()
+                },
+            ),
+            (
+                "restricted-token-and-appcontainer",
+                Confinement {
+                    restricted_token: true,
+                    ..all.clone()
+                },
+            ),
+            (
+                "no-mitigations",
+                Confinement {
+                    mitigations: 0,
+                    no_children: false,
+                    ..all.clone()
+                },
+            ),
+            (
+                "strict-handle-checks",
+                Confinement {
+                    mitigations: all.mitigations | 1 << 24,
+                    ..all.clone()
+                },
+            ),
+            (
+                "microsoft-signed-only",
+                Confinement {
+                    mitigations: all.mitigations | 1 << 44,
+                    ..all.clone()
+                },
+            ),
+        ];
+        for (name, confinement) in &variants {
+            try_one(name, &exe, confinement);
         }
 
         // The program where no AppContainer may read it: the user's
@@ -1104,14 +1347,14 @@ mod experiments {
         try_one("program-in-user-temp", &copy, &all);
         let granted = std::process::Command::new("icacls")
             .arg(&copy)
-            .args(["/grant", "*S-1-15-2-1:(RX)"])
+            .args(["/grant", "*S-1-15-2-2:(RX)"])
             .output();
         println!(
             "experiment program-in-user-temp: icacls {:?}",
             granted.map(|output| output.status)
         );
         try_one(
-            "program-in-user-temp-readable-by-appcontainers",
+            "program-in-user-temp-readable-by-restricted-appcontainers",
             &copy,
             &all,
         );

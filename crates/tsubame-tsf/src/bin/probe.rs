@@ -107,7 +107,7 @@ mod probe {
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
         CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, FreeSid, GetLengthSid,
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LUA_TOKEN, PSID,
         SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
         TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
         TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
@@ -3327,19 +3327,30 @@ mod probe {
                 println!("probe: FAILED  could not open the process token");
                 return 1;
             }
+            // Administrators, and NT AUTHORITY\Local account and member of
+            // Administrators group: both for deny only, as UAC leaves them.
             let mut administrators: PSID = null_mut();
             ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut administrators);
-            let deny = [SID_AND_ATTRIBUTES {
-                Sid: administrators,
-                Attributes: 0,
-            }];
+            let mut local_administrator: PSID = null_mut();
+            ConvertStringSidToSidW(wide("S-1-5-114").as_ptr(), &mut local_administrator);
+            let deny = [
+                SID_AND_ATTRIBUTES {
+                    Sid: administrators,
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: local_administrator,
+                    Attributes: 0,
+                },
+            ];
             // Made from this process's own token directly, which Windows
-            // lets a process start another with without any privilege.
+            // lets a process start another with without any privilege, and
+            // filtered the way UAC filters it (LUA_TOKEN).
             let mut ordinary: HANDLE = null_mut();
             let made = CreateRestrictedToken(
                 token,
-                DISABLE_MAX_PRIVILEGE,
-                1,
+                DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+                deny.len() as u32,
                 deny.as_ptr(),
                 0,
                 null(),
@@ -3348,6 +3359,7 @@ mod probe {
                 &mut ordinary,
             );
             LocalFree(administrators);
+            LocalFree(local_administrator);
             CloseHandle(token);
             if made == 0 {
                 println!(
@@ -3381,9 +3393,18 @@ mod probe {
                 size_of::<TOKEN_ELEVATION>() as u32,
                 &mut used,
             );
-            if lowered == 0 || read == 0 || elevation.TokenIsElevated != 0 {
+            let problem = if lowered == 0 {
+                Some("its integrity level could not be lowered")
+            } else if read == 0 {
+                Some("its elevation could not be read")
+            } else if elevation.TokenIsElevated != 0 {
+                Some("Windows counts it as elevated")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
                 CloseHandle(ordinary);
-                println!("probe: FAILED  the token is not that of an ordinary program");
+                println!("probe: FAILED  the token is not that of an ordinary program: {problem}");
                 return 1;
             }
             let startup = STARTUPINFOW {

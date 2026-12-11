@@ -4,22 +4,36 @@
 //! instruction; a process cannot shed its own token's rights afterwards.
 //! [`Worker::spawn`] does, in this order:
 //!
-//! 1. **An AppContainer of its own, with no capabilities.** The worker is
-//!    created with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, which makes
-//!    Windows give it a *low-box* token: low integrity (nothing can be
-//!    written that is not explicitly labelled low; other processes of the
-//!    user cannot be read or written), almost no privileges, and a package
-//!    SID. Every access check of such a token must pass twice, once as the
-//!    user and once as the package (its SID, or *all application packages*);
-//!    so only what is explicitly shared with AppContainers can be opened,
-//!    and nothing that is the user's own (the profile, tsubame's data, the
-//!    host's pipes and process, files that every *user* may read). Without
-//!    the network capabilities, Windows' AppContainer network isolation
-//!    refuses every connection, loopback included, in both directions.
-//!    The package SID is made fresh for every worker (below) and is not
-//!    registered anywhere: there is no AppContainer profile, so nothing is
-//!    created in the user's profile or registry, and nothing is left to
-//!    remove when tsubame is uninstalled.
+//! 1. **An AppContainer of its own, with no capabilities, less privileged
+//!    than most.** The worker is created with
+//!    `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, which makes Windows give
+//!    it a *low-box* token: low integrity (nothing can be written that is not
+//!    explicitly labelled low; other processes of the user cannot be read or
+//!    written), almost no privileges, and a package SID. Every access check
+//!    of such a token must pass twice, once as the user and once as the
+//!    package; so only what is explicitly shared with AppContainers can be
+//!    opened, and nothing that is the user's own (the profile, tsubame's
+//!    data, the host's ordinary pipe and process, files that every *user*
+//!    may read). It is also a *less privileged* AppContainer
+//!    (`PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`): what is
+//!    shared with *all application packages* does not count for it, only
+//!    what is shared with *all restricted application packages* or with its
+//!    own SID, which nothing is. That keeps out of its reach, among others,
+//!    the host's endpoint for sandboxed applications, which admits every
+//!    ordinary AppContainer. Without the network capabilities, Windows'
+//!    AppContainer network isolation refuses every connection, loopback
+//!    included, in both directions.
+//!
+//!    Windows starts a process in an AppContainer only if the
+//!    AppContainer's profile is registered for the user. So the host
+//!    registers one for each start of a worker ([`Profile`]: named
+//!    `tsubame.inference.<host's process id>.<count>`, the SID derived from
+//!    the name), creates the worker suspended, and deletes the profile again
+//!    before the worker runs its first instruction. The token keeps the SID;
+//!    the folder and the registry key a profile comes with are gone, so the
+//!    worker has no place of its own to write to. Nothing stays registered;
+//!    a profile is left behind only if the host is killed between the two
+//!    calls, and the uninstaller removes those.
 //! 2. **Mitigation policies**, set at creation
 //!    (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`): no calls into `win32k`
 //!    (the kernel's window and graphics half, which a computing process does
@@ -46,13 +60,13 @@
 //! None of this needs a privilege, an administrator or the installer: it is
 //! the same for a host started by the user (medium integrity) and for the
 //! host of elevated applications (high integrity), whose worker is just as
-//! low. If Windows refuses to make the AppContainer, nothing is started and
-//! the error says so ([`super::Unconfinable`]); there is no weaker
-//! fallback.
+//! low. If Windows refuses to register the profile or to make the
+//! AppContainer, nothing is started and the error says so
+//! ([`super::Unconfinable`]); there is no weaker fallback.
 //!
 //! What is left open is said in `docs/ipc-security.md`: what Windows shares
-//! with every AppContainer (the system's own files, `Program Files`) can be
-//! read.
+//! with every restricted AppContainer (the system's own files, among them)
+//! can be read.
 //!
 //! Every `unsafe` block is a call into the Windows API; each says what
 //! makes it sound.
@@ -72,13 +86,16 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile,
+};
 use windows_sys::Win32::Security::{
-    AllocateAndInitializeSid, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
-    FreeSid, GetLengthSid, GetTokenInformation, PSID, SECURITY_APP_PACKAGE_AUTHORITY,
-    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenCapabilities,
-    TokenIntegrityLevel, TokenIsAppContainer, TokenPrimary, TokenRestrictedSids,
+    CLAIM_SECURITY_ATTRIBUTES_INFORMATION, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE,
+    DuplicateTokenEx, FreeSid, GetLengthSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenCapabilities, TokenIntegrityLevel,
+    TokenIsAppContainer, TokenPrimary, TokenRestrictedSids, TokenSecurityAttributes,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -127,11 +144,13 @@ const ADMINISTRATORS: &str = "S-1-5-32-544";
 /// restricted token (an experiment only, below).
 const RESTRICTING: [&str; 3] = ["S-1-5-32-545", "S-1-1-0", "S-1-5-12"];
 
-/// The first three sub-authorities of every worker's package SID, after
-/// `S-1-15-2`: a constant of tsubame's own, drawn at random once, so that
-/// the SID cannot be one that Windows derives for an installed package. The
-/// other four make it unique (see [`fresh_package_sid`]).
-const PACKAGE_TAG: [u32; 3] = [3_822_713_692, 4_150_063_347, 1_951_731_973];
+/// The start of the name of every worker's AppContainer profile; the
+/// host's process id and a count follow. The uninstaller removes the
+/// profiles of this name that a killed host left behind.
+pub(super) const PROFILE_PREFIX: &str = "tsubame.inference.";
+
+/// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
+const PROFILE_EXISTS: i32 = 0x8007_00B7_u32 as i32;
 
 /// Process mitigation policies, as `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`
 /// takes them (`PROCESS_CREATION_MITIGATION_POLICY_*_ALWAYS_ON` in the SDK's
@@ -163,21 +182,21 @@ const MITIGATIONS: u64 = mitigation::HEAP_TERMINATE
     | mitigation::IMAGE_LOAD_NO_LOW_LABEL
     | mitigation::IMAGE_LOAD_PREFER_SYSTEM32;
 
-/// TEMPORARY (TSU-31, first CI round): how a worker is confined, so that
-/// the tests can try variants on the Windows runner. Removed once the
-/// variants are settled; production code only ever uses the default.
+/// TEMPORARY (TSU-31, CI rounds): how a worker is confined, so that the
+/// tests can try variants on the Windows runner. Removed once the variants
+/// are settled; production code only ever uses the default.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct Confinement {
-    /// Start the worker in an AppContainer.
-    pub app_container: bool,
-    /// The AppContainer's SID, as a string; `None`: a fresh one.
-    pub sid: Option<String>,
-    /// Start it with the restricted token (as before TSU-31).
+    /// Start it with the restricted token (as before TSU-31), in the
+    /// AppContainer.
     pub restricted_token: bool,
     /// A less privileged AppContainer (`ALL APPLICATION PACKAGES` does not
     /// count for it).
     pub lpac: bool,
+    /// Keep the profile until the worker has ended, instead of deleting it
+    /// before the worker runs.
+    pub keep_profile: bool,
     /// Bits of [`mitigation`].
     pub mitigations: u64,
     /// The child-process policy.
@@ -187,10 +206,9 @@ pub struct Confinement {
 impl Default for Confinement {
     fn default() -> Self {
         Confinement {
-            app_container: true,
-            sid: None,
             restricted_token: false,
-            lpac: false,
+            lpac: true,
+            keep_profile: false,
             mitigations: MITIGATIONS,
             no_children: true,
         }
@@ -221,6 +239,10 @@ impl Sid {
     }
 }
 
+// SAFETY: a SID is plain memory that this object alone owns and frees, and
+// the functions that read or free it may be called on any thread.
+unsafe impl Send for Sid {}
+
 impl Drop for Sid {
     fn drop(&mut self) {
         // SAFETY: the pointer came from the function that `allocated` names
@@ -236,47 +258,99 @@ impl Drop for Sid {
     }
 }
 
-/// A package SID that no other process has: `S-1-15-2`, tsubame's tag, the
-/// host's process id, a count of the workers this host started, and the
-/// time. A package SID is an ordinary SID of the application package
-/// authority with eight sub-authorities, the first of them 2; Windows needs
-/// no registration to start a process with it.
-fn fresh_package_sid() -> io::Result<Sid> {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as u64);
-    // SAFETY: GetCurrentProcessId has no preconditions.
-    let pid = unsafe { GetCurrentProcessId() };
-    let mut sid: PSID = ptr::null_mut();
-    // SAFETY: the authority is a valid structure that outlives the call;
-    // eight sub-authorities are passed, as the count says; `sid` is a valid
-    // place for the result, which is freed with FreeSid in `drop`.
-    let ok = unsafe {
-        AllocateAndInitializeSid(
-            &SECURITY_APP_PACKAGE_AUTHORITY,
-            8,
-            2,
-            PACKAGE_TAG[0],
-            PACKAGE_TAG[1],
-            PACKAGE_TAG[2],
-            pid,
-            COUNT.fetch_add(1, Ordering::Relaxed),
-            nanos as u32,
-            (nanos >> 32) as u32,
-            &raw mut sid,
-        )
-    };
-    if ok == 0 {
-        return Err(unconfinable(
-            "no SID could be made for the AppContainer",
-            last_error(),
-        ));
+/// An HRESULT as an error: the Windows error code in it, where it has one.
+fn hresult_error(hr: i32) -> io::Error {
+    let code = hr as u32;
+    if code & 0xFFFF_0000 == 0x8007_0000 {
+        io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+    } else {
+        io::Error::other(format!("HRESULT {code:#010x}"))
     }
-    Ok(Sid {
-        sid,
-        allocated: true,
-    })
+}
+
+/// The AppContainer profile of one worker, registered for the user, and the
+/// SID Windows derived from its name. Deleted when dropped, if not before.
+struct Profile {
+    name: Vec<u16>,
+    sid: Sid,
+    registered: bool,
+}
+
+impl Profile {
+    fn register() -> io::Result<Profile> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        // SAFETY: GetCurrentProcessId has no preconditions.
+        let pid = unsafe { GetCurrentProcessId() };
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = wide(&format!("{PROFILE_PREFIX}{pid}.{count}"));
+        let display = wide("tsubame inference process");
+        let description = wide(
+            "Registered for one start of tsubame's inference process and deleted before it runs.",
+        );
+        let mut retried = false;
+        loop {
+            let mut sid: PSID = ptr::null_mut();
+            // SAFETY: the strings are NUL-terminated and outlive the call;
+            // no capabilities are passed (a null array of length 0); `sid`
+            // is a valid place for the result, which `Sid` frees with
+            // FreeSid, as the function's documentation asks.
+            let hr = unsafe {
+                CreateAppContainerProfile(
+                    name.as_ptr(),
+                    display.as_ptr(),
+                    description.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &raw mut sid,
+                )
+            };
+            if hr >= 0 {
+                return Ok(Profile {
+                    name,
+                    sid: Sid {
+                        sid,
+                        allocated: true,
+                    },
+                    registered: true,
+                });
+            }
+            if hr == PROFILE_EXISTS && !retried {
+                // Left behind by a host with the same process id that was
+                // killed between registering a profile and deleting it.
+                // SAFETY: `name` is NUL-terminated.
+                unsafe { DeleteAppContainerProfile(name.as_ptr()) };
+                retried = true;
+                continue;
+            }
+            return Err(unconfinable(
+                "Windows would not register an AppContainer profile",
+                hresult_error(hr),
+            ));
+        }
+    }
+
+    /// Deletes the profile: its registration, its folder and its registry
+    /// key. The SID stays valid in memory.
+    fn delete(&mut self) -> io::Result<()> {
+        if !self.registered {
+            return Ok(());
+        }
+        self.registered = false;
+        // SAFETY: `name` is NUL-terminated.
+        let hr = unsafe { DeleteAppContainerProfile(self.name.as_ptr()) };
+        if hr < 0 {
+            return Err(hresult_error(hr));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // Nothing more can be done about a failure here than in `spawn`,
+        // where it matters and is acted on.
+        let _ = self.delete();
+    }
 }
 
 /// The restricted token workers had before TSU-31 (experiments only).
@@ -492,16 +566,15 @@ struct Attributes {
 }
 
 impl Attributes {
-    /// `sid`: the AppContainer's package SID, if there is to be one; it
-    /// must outlive this object.
+    /// `sid`: the AppContainer's SID; it must outlive this object.
     fn new(
         handles: &[HANDLE],
-        sid: Option<&Sid>,
+        sid: &Sid,
         confinement: &Confinement,
     ) -> Result<Attributes, AttributeError> {
         let handles: Box<[HANDLE]> = handles.into();
         let capabilities = Box::new(SECURITY_CAPABILITIES {
-            AppContainerSid: sid.map_or(ptr::null_mut(), |sid| sid.sid),
+            AppContainerSid: sid.sid,
             Capabilities: ptr::null_mut(),
             CapabilityCount: 0,
             Reserved: 0,
@@ -509,11 +582,10 @@ impl Attributes {
         let mitigations = Box::new(confinement.mitigations);
         let children = Box::new(PROCESS_CREATION_CHILD_PROCESS_RESTRICTED);
         let lpac = Box::new(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT);
-        let count = 1
-            + u32::from(sid.is_some())
+        let count = 2
             + u32::from(confinement.mitigations != 0)
             + u32::from(confinement.no_children)
-            + u32::from(sid.is_some() && confinement.lpac);
+            + u32::from(confinement.lpac);
 
         let mut size = 0usize;
         // SAFETY: a null list with a valid `size` is the documented way to
@@ -540,27 +612,27 @@ impl Attributes {
         };
         let list = attributes.as_ptr();
         // (attribute, value, length, whether it confines the worker)
-        let mut wanted: Vec<(u32, *const c_void, usize, bool)> = vec![(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            attributes._handles.as_ptr().cast(),
-            std::mem::size_of_val(&*attributes._handles),
-            false,
-        )];
-        if sid.is_some() {
-            wanted.push((
+        let mut wanted: Vec<(u32, *const c_void, usize, bool)> = vec![
+            (
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                attributes._handles.as_ptr().cast(),
+                std::mem::size_of_val(&*attributes._handles),
+                false,
+            ),
+            (
                 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
                 (&raw const *attributes._capabilities).cast(),
                 std::mem::size_of::<SECURITY_CAPABILITIES>(),
                 true,
+            ),
+        ];
+        if confinement.lpac {
+            wanted.push((
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                (&raw const *attributes._lpac).cast(),
+                std::mem::size_of::<u32>(),
+                true,
             ));
-            if confinement.lpac {
-                wanted.push((
-                    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-                    (&raw const *attributes._lpac).cast(),
-                    std::mem::size_of::<u32>(),
-                    true,
-                ));
-            }
         }
         if confinement.mitigations != 0 {
             wanted.push((
@@ -668,6 +740,9 @@ pub(super) struct Worker {
     /// Closing it kills the process; kept for as long as the worker.
     _job: OwnedHandle,
     pid: u32,
+    /// TEMPORARY (TSU-31 experiments): a profile kept until the worker is
+    /// dropped.
+    _profile: Option<Profile>,
 }
 
 impl Worker {
@@ -677,13 +752,7 @@ impl Worker {
         file: Option<File>,
         confinement: &Confinement,
     ) -> io::Result<(Worker, Connection)> {
-        let sid = if !confinement.app_container {
-            None
-        } else if let Some(text) = &confinement.sid {
-            Some(Sid::parse(text)?)
-        } else {
-            Some(fresh_package_sid()?)
-        };
+        let mut profile = Profile::register()?;
         let (ours, theirs) = private_pipe_pair()?;
         let file = inheritable_file(file.as_ref())?;
         let token = if confinement.restricted_token {
@@ -694,7 +763,7 @@ impl Worker {
         let job = job()?;
         let mut attributes = Attributes::new(
             &[theirs.as_raw_handle(), file.as_raw_handle()],
-            sid.as_ref(),
+            &profile.sid,
             confinement,
         )
         .map_err(|error| match error {
@@ -804,6 +873,24 @@ impl Worker {
         }
         let process = owned(info.hProcess);
         let thread = owned(info.hThread);
+        // The profile was needed to make the worker's token, which exists
+        // now. Deleted before the worker runs anything, it leaves the worker
+        // no folder or registry key of its own to write to; a worker that
+        // would have one is not started.
+        let kept = if confinement.keep_profile {
+            Some(profile)
+        } else {
+            if let Err(error) = profile.delete() {
+                // SAFETY: `process` is a live process handle with the right
+                // to terminate; the process has run nothing yet.
+                unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+                return Err(unconfinable(
+                    "the AppContainer profile could not be deleted before the worker ran",
+                    error,
+                ));
+            }
+            None
+        };
         // Into the job before it runs anything, or not at all.
         // SAFETY: both are live handles this function owns; the process was
         // created suspended and has run nothing yet.
@@ -818,10 +905,8 @@ impl Worker {
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
             return Err(error);
         }
-        // The list and the SID are no longer referenced once the process
-        // exists.
+        // The list is no longer referenced once the process exists.
         drop(attributes);
-        drop(sid);
         // This process's copy of the worker's end goes now, so that the
         // pipe closes when the worker does.
         drop(theirs);
@@ -831,6 +916,7 @@ impl Worker {
                 process,
                 _job: job,
                 pid: info.dwProcessId,
+                _profile: kept,
             },
             channel,
         ))
@@ -1039,7 +1125,48 @@ pub(super) fn describe() -> String {
     .collect::<Vec<_>>()
     .join(",");
     format!(
-        "appcontainer:{app_container:?},capabilities:{capabilities:?},restricting:{restricted:?},integrity:{:?},{policies}",
-        integrity_rid()
+        "appcontainer:{app_container:?},capabilities:{capabilities:?},restricting:{restricted:?},integrity:{:?},{policies},claims:{:?}",
+        integrity_rid(),
+        claim_names()
     )
+}
+
+/// TEMPORARY (TSU-31 experiments): the names of this token's security
+/// attributes (a less privileged AppContainer is marked by one).
+fn claim_names() -> Option<Vec<String>> {
+    let mut buffer = vec![0u64; 1024];
+    let mut written = 0u32;
+    // SAFETY: `buffer` is writable for the length passed and aligned for
+    // any token structure; the pseudo handle is valid for queries.
+    let ok = unsafe {
+        GetTokenInformation(
+            CURRENT_PROCESS_TOKEN,
+            TokenSecurityAttributes,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * 8) as u32,
+            &raw mut written,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: on success the buffer starts with the structure, whose array
+    // of attributes and their NUL-terminated names point into the buffer.
+    unsafe {
+        let info = &*buffer
+            .as_ptr()
+            .cast::<CLAIM_SECURITY_ATTRIBUTES_INFORMATION>();
+        let mut names = Vec::new();
+        for index in 0..info.AttributeCount as usize {
+            let name = (*info.Attribute.pAttributeV1.add(index)).Name;
+            let mut length = 0;
+            while *name.add(length) != 0 {
+                length += 1;
+            }
+            names.push(String::from_utf16_lossy(std::slice::from_raw_parts(
+                name, length,
+            )));
+        }
+        Some(names)
+    }
 }

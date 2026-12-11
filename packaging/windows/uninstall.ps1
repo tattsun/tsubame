@@ -9,9 +9,12 @@
 # deletes the files, a downloaded model included. Files that running
 # programs still have loaded are deleted when Windows restarts.
 #
-# There is nothing to remove for the inference process's AppContainer: the
-# engine host makes a new one for each process it starts, registers it
-# nowhere, and Windows forgets it when the process ends.
+# The inference process's AppContainer leaves nothing behind as a rule: the
+# engine host registers a profile for each start of the inference process
+# and deletes it before that process runs. A profile is left only if the host
+# was killed in between; the script removes such profiles for every user of
+# the machine (their folders, and their registrations where the user's
+# registry is loaded: the user running the script, and users signed in).
 #
 # It is safe to run more than once, and on a machine where the installation
 # is incomplete.
@@ -99,6 +102,41 @@ Get-Process -Name 'tsubame-host', 'tsubame-infer' -ErrorAction SilentlyContinue 
     try { $_ | Stop-Process -Force; [void]$_.WaitForExit(5000) } catch { }
 }
 Start-Sleep -Milliseconds 300
+
+# AppContainer profiles that an engine host left behind (see the top). Named
+# "tsubame.inference.<the host's process id>.<count>"; a profile has a folder
+# under the user's AppData\Local\Packages and two registry keys in the
+# user's classes hive.
+$ProfilePrefix = 'tsubame.inference.'
+$removedProfiles = @{}
+$profileList = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+foreach ($entry in @(Get-ChildItem -LiteralPath $profileList -ErrorAction SilentlyContinue)) {
+    $profilePath = $entry.GetValue('ProfileImagePath')
+    if (-not $profilePath) { continue }
+    $packages = Join-Path ([Environment]::ExpandEnvironmentVariables($profilePath)) 'AppData\Local\Packages'
+    foreach ($folder in @(Get-ChildItem -LiteralPath $packages -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$ProfilePrefix*" })) {
+        Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $removedProfiles[$folder.Name.ToLowerInvariant()] = $true
+    }
+}
+$appContainers = 'Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer'
+foreach ($hive in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*_Classes' })) {
+    $root = "Registry::HKEY_USERS\$($hive.PSChildName)\$appContainers"
+    foreach ($mapping in @(Get-ChildItem -LiteralPath "$root\Mappings" -ErrorAction SilentlyContinue)) {
+        $moniker = $mapping.GetValue('Moniker')
+        if ($moniker -and $moniker.StartsWith($ProfilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $mapping.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+            $removedProfiles[$moniker.ToLowerInvariant()] = $true
+        }
+    }
+    foreach ($storage in @(Get-ChildItem -LiteralPath "$root\Storage" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "$ProfilePrefix*" })) {
+        Remove-Item -LiteralPath $storage.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+        $removedProfiles[$storage.PSChildName.ToLowerInvariant()] = $true
+    }
+}
+if ($removedProfiles.Count -gt 0) {
+    Write-Host "Removed $($removedProfiles.Count) AppContainer profile(s) of the inference process that an engine host had left behind"
+}
 
 if (Test-Path -LiteralPath $Dest) {
     Add-Type -Namespace Tsubame -Name Native -MemberDefinition @'
