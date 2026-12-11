@@ -206,7 +206,7 @@ CHECKS = {
             "kind": "min",
             "limit": 50,
             "unit": "%",
-            "recorded": "69.5 to 85.1% (main before TSU-32: 4.7 to 9.8%)",
+            "recorded": "78.3 to 98.0% (main before TSU-32: 4.7 to 11.5%)",
         },
         {
             "file": "host-typing.txt",
@@ -215,7 +215,7 @@ CHECKS = {
             "kind": "min",
             "limit": 97,
             "unit": "%",
-            "recorded": "99.5 to 100.7% (main before TSU-32: 96.1 to 97.6%)",
+            "recorded": "99.3 to 99.9% (main before TSU-32: 96.1 to 97.6%)",
         },
         accuracy("host-accuracy-ajimee.txt", "AJIMEE-Bench, through the host", 78, "86.5%"),
         accuracy("host-accuracy-dev.txt", "KNB corpus dev, through the host", 53, "57.4%"),

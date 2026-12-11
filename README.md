@@ -1091,7 +1091,11 @@ takes ([suggestions.md](docs/suggestions.md#speed-does-it-slow-a-key-press)).
 Conversions are also verified after
 463 to 646 ms: 264 to 407 ms of that is the SHA-256 of the 74 MB file, 7 to
 15 ms loading it, 87 to 103 ms one pass over a long sentence, which the
-inference process runs to tell the host how fast the machine is. The hash
+inference process runs to tell the host how fast the machine is. (Since
+TSU-32 it runs that sentence on each thread count it may use, to start on
+the fastest: the model is ready about 0.2 s later, 784 to 814 ms after the
+start on Linux and 917 to 1160 ms on Windows, against 606 to 628 and 704 to
+978 ms before on the same runners.) The hash
 is computed on every start and was left that way: it is off the path of any
 key, and a cache of "this file was fine" would be one more thing to get
 wrong. On the macOS runner (`Apple M1 (Virtual)`, three cores; three runs)
@@ -1141,32 +1145,83 @@ waits for the model.
 
 **When the processor is wanted elsewhere.** Sentences typed at one key
 every 120 ms, with busy threads of ordinary priority beside the lane, on
-four cores:
+runners with four logical cores. The busy threads count the work they get
+done, so the benchmark also shows what the lane takes from them: their work
+while a connection with the lane is typed on, as a share of their work
+while the same keys go to a connection without it (100%: nothing). The
+figures are from the runs of TSU-32 (`-f measure=contention`,
+[docs/ci.md](docs/ci.md#the-lane-beside-busy-threads)): before is `main`
+as it was (twelve runs per system), after is this version (eight). In
+four of the jobs both versions ran alternately on one runner, and the
+differences hold within each of them. Linux ran on `AMD EPYC 7763`,
+`9V45` and `9V74` and `Intel Xeon 6975P-C`, Windows on four kinds of `AMD`
+and `Intel` processor. Each cell is before; after.
 
-| Busy threads | Keys whose verified result arrived before the next key | Key to verified result, p50 / p95 | Keystroke path, p50 / p99 / max |
-| --- | --- | --- | --- |
-| 0 | 100% | 34.7 to 41.5 ms / 61.9 to 80.7 ms | 134 to 278 µs / 238 to 584 µs / 0.26 to 2.1 ms |
-| 2 | 93.2 to 98.3% | 55.5 to 70.6 ms / 107 to 137 ms | 119 to 137 µs / 0.35 to 2.3 ms / 2.0 to 3.8 ms |
-| 3 (four runs) | 3.7 to 7.1% | 203 to 211 ms / 334 to 503 ms | 123 to 130 µs / 3.0 to 3.2 ms / 3.2 to 4.0 ms |
-| 4 | 0% | none | 72 to 115 µs / 2.0 to 3.0 ms / 3.5 to 5.7 ms |
+| Busy threads | Linux: keys verified before the next key | Linux: busy threads' work | Windows: keys verified before the next key | Windows: busy threads' work |
+| --- | --- | --- | --- | --- |
+| 0 | 100%; 99.7 to 100% | | 100%; 99.7 to 100% | |
+| 2 | 93.9 to 100%; 99.0 to 100% | 99.4 to 99.7%; 98.9 to 99.8% | 54.2 to 100%; 80.3 to 96.9% | 81.5 to 99.0%; 93.4 to 99.4% |
+| 3 | 4.7 to 11.5%; **78.3 to 98.0%** | 96.1 to 97.6%; 99.3 to 99.9% | 44.7 to 94.2%; 60.0 to 85.4% | 80.0 to 92.1%; 92.8 to 98.1% |
+| 4 | 0 to 0.7%, the lane resting at the end of 11 of 12 runs; 3.4 to 13.6%, resting in none | 93.6 to 97.9%; 95.3 to 97.1% | 14.2 to 56.9%; 46.1 to 75.6% | 71.9 to 84.7%; 85.3 to 92.2% |
 
-The lane gives way completely, which is what lowering its priority asks
-for, and more abruptly than one would wish: as soon as there are more busy
-threads than free cores, the inference threads (nice 10 on Linux) get so
-little time that a 35 ms verification no longer fits between two keys.
-After a few verifications in a row that ran out of time the lane rests
-(`paused after repeated time-outs`) and tries again later. The keystroke
-path stays in the low milliseconds at worst. The longest verification in
-any run was 573 to 649 ms against the 500 ms it is given: the limit is
-enforced by telling the inference process to stop, and under this load it
-took up to 166 ms to do so. (The lane's first version had a 17.5 s outlier
-while a build was running.) On the other systems the picture is less
-clear. With four busy threads the macOS runner (three cores) verified
-every key of its short smoke run, all three times it ran. The Windows
-runners verified 30 to 42% of the keys typed through the installed package
-in four runs and 6% in a fifth, and in the smoke run 88%, 79%, 4% and 75%
-(four runs, 24 keys each): below-normal priority on Windows is sometimes as
-much of a cliff as nice 10 on Linux.
+Before, the lane gave way as a cliff, and not because of its priority
+alone. llama.cpp splits every step of a pass between its threads, and
+after each step every thread waits, spinning, for the others (several
+hundred steps per pass). When there were more busy threads than free
+cores, one of the two inference threads got little time, the other spun
+waiting for it, and a pass took several times as long as on one thread;
+every pass that the next key stopped also threw away what the model had
+cached, so the next one started from the beginning. Now the inference
+process times its own passes and computes with as many threads as are
+fast at the moment, down to one
+([`threads.rs`](crates/tsubame-infer/src/threads.rs)); a stopped pass keeps
+what was cached before it; a verification starts no pass that is expected
+to end after its time; and the rests after time-outs last seconds. The
+busy threads get more done beside the lane than before, not less.
+
+With every core busy, Linux still verifies few keys in time: the inference
+thread runs at nice 10 and gets about a tenth of a core, and a pass then
+takes longer than the 120 ms between keys. The results come when the
+typist pauses. Windows verifies more, probably because a thread there gets
+a short boost in priority when it wakes up, which nobody has checked. Doing better on Linux
+would mean taking more: an experiment with nice 5 instead of 10 verified
+4.7 to 31.5% of the keys instead of 1.4 to 7.8% with every core busy, and
+left the busy threads 92.9 to 93.9% of their work instead of 96.2 to
+97.3%, twice what the lane takes now; normal priority on Windows verified
+75.9 to 89.2% instead of 69.5 to 75.9%, for about one point of the busy
+threads' work (two runners each; the branch
+`experiment-lane-higher-priority-not-adopted` has the figures). Neither
+was adopted: the lane's priority says it should not compete with the
+user's programs, and nobody has measured what either costs on a laptop.
+Windows's efficiency mode (EcoQoS) was not tried: llama.cpp switches it
+off for its own threads, which a hint for the whole process would not
+change, and the runners have no cores of two kinds to measure it on.
+
+The longest verification in a run was 514 to 551 ms on Linux (before: 529
+to 610 ms) and 248 to 513 ms on Windows (373 to 582 ms), against the
+500 ms it is given; the longest wait for the inference process to stop for
+a newer reading 61 to 85 ms on Linux (91 to 138 ms) and 23 to 57 ms on
+Windows (67 to 185 ms). On Linux the rest of it is the time a thread at
+nice 10 waits for a core when every core is busy, which only a higher
+priority would shorten. The keystroke path is where it was: on Linux the
+slowest key with three or four busy threads took 2.0 to 7.7 ms before and
+3.3 to 7.2 ms after. On Windows, keys on the connection with the lane were
+slower under load, before and after (the slowest 25 to 37 ms before, 17 to
+32 ms after, per number of busy threads), than the same keys without the
+lane (at most 21 ms with every core busy, under 3 ms otherwise); what they
+wait for there is not known yet.
+
+**A start on a busy machine.** At the end of each run the host was started
+once more beside four busy threads, which stopped as soon as the lane had
+started. Before, when the pass at start-up took longer than a verification
+may (on Linux every time, 3.1 to 4.0 s; on one Windows runner, 0.62 to
+0.64 s), the host switched the lane off, and the first verified result came
+31.2 s after the machine had calmed down, when the host measured again. Now
+the lane rests for two seconds and tries again: the first verified result
+came 2.08 to 2.13 s after the busy threads stopped, and 96.3 to 96.6% of
+the keys typed in the next minute were verified in time. Where the
+start-up pass did fit (the other Windows runners), the lane was ready
+before and after.
 
 **Accuracy through the host** is the accuracy in one process:
 
