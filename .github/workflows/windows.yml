@@ -705,10 +705,13 @@ jobs:
             foreach ($label in 'off', 'on', 'on', 'off') {
               $n++
               $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
+              $log = New-Object IO.StreamWriter -ArgumentList $out -Property @{ AutoFlush = $true; NewLine = "`n" }
               & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label --live $label |
-                Out-File -Encoding utf8 -FilePath $out
-              if ($LASTEXITCODE) { Write-Host "run $n ($label) failed"; $failed++ }
-              Select-String -LiteralPath $out -Pattern '^timing: (setup|summary)|^probe: (FAILED|ok      timing/live)' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
+                ForEach-Object { $log.WriteLine($_) }
+              $code = $LASTEXITCODE
+              $log.Close()
+              if ($code) { Write-Host "run $n ($label) failed"; $failed++ }
+              Select-String -LiteralPath $out -Encoding UTF8 -Pattern '^timing: (setup|summary)|^probe: (FAILED|ok      timing/live)' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
             }
           }
           $started = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | Where-Object { $hosts -notcontains $_.Id })
