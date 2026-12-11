@@ -408,7 +408,8 @@ reverse lookup, which came later, is 3.3 MiB of it). The single kanji are
 entries of a new kind in the same table: a build from before them skips
 entries of a kind it does not know, so the file format did not change.
 `tsubame dict info` shows what a file contains. Licences and notices are in
-[`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (sections 1 and 7).
+[`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES) (the sections "Mozc open-source
+dictionary data" and "Japan Post postal code data").
 
 **Postal codes are in the default dictionary by the owner's decision**
 (Mozc ships the same data, 2.5 MiB does not matter, and a postal code that
