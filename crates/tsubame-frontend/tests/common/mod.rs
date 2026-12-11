@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use tsubame_core::{DictionarySource, MozcSource, build_to_file};
+use tsubame_core::{DictionarySource, MozcSource, build_to_file, build_to_file_with};
 use tsubame_frontend::{
     CandidatePage, Engine, EngineError, HostEngine, Key, KeyEvent, Machine, Outcome, Phase, Policy,
     Reach, SpanStyle, Surrounding,
@@ -18,7 +18,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
-    PhraseList, Reconversion, Segment, SettingValue, Update, UpdateSource, UserDataStatus, Want,
+    PhraseList, Reconversion, Segment, SettingValue, TextPage, Update, UpdateSource,
+    UserDataStatus, Want,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -37,6 +38,9 @@ pub enum Call {
     /// The phrases pinned: their lengths and, where given, their texts.
     Phrases(Vec<Pin>),
     PhraseCandidates(Vec<Pin>),
+    /// `PHRASE_PAGE` (protocol 8): the phrases pinned, and where the page
+    /// starts.
+    PhrasePage(Vec<Pin>, u16),
     UndoCommit,
     SetSecure(bool),
     /// `EDIT` (protocol 5), written out.
@@ -106,6 +110,9 @@ pub struct Spy {
     /// Pretend the host speaks version 1 of the protocol: it refuses what
     /// version 2 added.
     pub version_1: bool,
+    /// Pretend the host speaks version 7: it has no pages, and the engine
+    /// does not ask it for them.
+    pub version_7: bool,
     /// An update to hand out as if the host had pushed it on the current
     /// connection.
     pub pushed: Option<Update>,
@@ -230,6 +237,27 @@ impl Engine for Spy {
             texts.push(format!("候補{n}"));
         }
         Ok(texts)
+    }
+
+    fn phrase_page(
+        &mut self,
+        fixed: &[FixedPhrase],
+        start: u16,
+        count: u8,
+    ) -> Result<TextPage, EngineError> {
+        if self.version_1 || self.version_7 {
+            // As the real engine: an older host is not asked.
+            return Err(EngineError::Unsupported);
+        }
+        let mut page = self.intercept(Call::PhrasePage(pins(fixed), start), |e| {
+            e.phrase_page(fixed, start, count)
+        })?;
+        if page.start == 0 {
+            for n in 0..self.padding {
+                page.texts.push(format!("候補{n}"));
+            }
+        }
+        Ok(page)
     }
 
     fn undo_commit(&mut self) -> Result<(), EngineError> {
@@ -388,7 +416,7 @@ impl Rig {
     /// the endpoint for sandboxed processes, as the text service does in a
     /// Store application.
     pub fn sandboxed() -> Rig {
-        Rig::started(Rig::in_sandbox(Rig::without_host()))
+        Rig::started(Rig::without_host().in_sandbox())
     }
 
     /// [`Rig::new`] for a user who never chose whether to have live
@@ -407,15 +435,15 @@ impl Rig {
     pub fn sandboxed_fresh_user() -> Rig {
         let rig = Rig::without_host();
         rig.forget_settings();
-        Rig::started(Rig::in_sandbox(rig))
+        Rig::started(rig.in_sandbox())
     }
 
-    fn in_sandbox(mut rig: Rig) -> Rig {
-        rig.sandboxed = true;
-        let mut options = rig.link_options();
-        options.endpoint = rig.endpoint.clone().sandboxed();
-        rig.engine.inner = HostEngine::new(options);
-        rig
+    fn in_sandbox(mut self) -> Rig {
+        self.sandboxed = true;
+        let mut options = self.link_options();
+        options.endpoint = self.endpoint.clone().sandboxed();
+        self.engine.inner = HostEngine::new(options);
+        self
     }
 
     /// The user's directory, as the host keeps it.
@@ -429,6 +457,22 @@ impl Rig {
         Rig::user_dir(&self.dir)
             .remove("settings.tsv")
             .expect("the settings file goes");
+    }
+
+    /// [`Rig::new`] with a dictionary that has [`KANJI`] single kanji read
+    /// `ねこ` after its words: a list of more pages than one.
+    pub fn with_kanji() -> Rig {
+        Rig::started(Rig::without_host().with_kanji_table())
+    }
+
+    /// [`Rig::sandboxed`] with that dictionary.
+    pub fn sandboxed_with_kanji() -> Rig {
+        Rig::started(Rig::without_host().with_kanji_table().in_sandbox())
+    }
+
+    fn with_kanji_table(self) -> Rig {
+        build_dictionary_with_kanji(&self.dictionary, &self.dir.join("mozc"));
+        self
     }
 
     /// The same with a frontend that asked for suggestions.
@@ -483,6 +527,7 @@ impl Rig {
                 fail_next: None,
                 padding: 0,
                 version_1: false,
+                version_7: false,
                 pushed: None,
                 polls: 0,
                 revision: 0,
@@ -1018,6 +1063,32 @@ impl Rig {
     pub fn take_calls(&mut self) -> Vec<Call> {
         std::mem::take(&mut self.engine.calls)
     }
+
+    /// The whole list of the whole of `reading` as the host gives it, page
+    /// by page, to a client of its own (not the machine's connection).
+    pub fn host_list(&self, reading: &str) -> Vec<String> {
+        use tsubame_ipc::client::{Client, ClientOptions};
+        let client =
+            Client::connect(&self.endpoint, ClientOptions::default()).expect("the host answers");
+        client
+            .set_reading(reading, Want::NONE)
+            .expect("the host answers");
+        let fixed = [FixedPhrase {
+            chars: reading.chars().count() as u16,
+            text: None,
+        }];
+        let mut texts = Vec::new();
+        loop {
+            let page = client
+                .phrase_page(&fixed, texts.len() as u16, 64)
+                .expect("the host answers");
+            assert_eq!(usize::from(page.start), texts.len());
+            texts.extend(page.texts);
+            if !page.more {
+                return texts;
+            }
+        }
+    }
 }
 
 impl Drop for Rig {
@@ -1033,8 +1104,40 @@ impl Drop for Rig {
 }
 
 pub fn build_dictionary(path: &Path) {
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini");
-    let data = MozcSource::new(fixture).load().expect("the fixture loads");
+    let data = MozcSource::new(mini()).load().expect("the fixture loads");
     build_to_file(data, path).expect("the fixture compiles");
+}
+
+fn mini() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../tsubame-core/tests/fixtures/mozc-mini")
+}
+
+/// Single kanji read `ねこ` in the dictionary of [`Rig::with_kanji`]: more
+/// than two pages of 64.
+pub const KANJI: usize = 150;
+
+/// Those kanji, in the order of their table.
+pub fn kanji() -> Vec<String> {
+    (0..KANJI as u32)
+        .map(|n| char::from_u32(0x4e00 + n).expect("a kanji").to_string())
+        .collect()
+}
+
+/// The mini dictionary with a table of single kanji, built from a copy of
+/// its sources in `source`.
+fn build_dictionary_with_kanji(path: &Path, source: &Path) {
+    std::fs::create_dir_all(source).unwrap();
+    for entry in std::fs::read_dir(mini()).unwrap() {
+        let file = entry.unwrap().path();
+        std::fs::copy(&file, source.join(file.file_name().unwrap())).unwrap();
+    }
+    std::fs::write(
+        source.join("single_kanji.tsv"),
+        format!("ねこ\t{}\n", kanji().concat()),
+    )
+    .unwrap();
+    let mozc = MozcSource::new(source);
+    let data = mozc.load().expect("the fixture loads");
+    let extras = mozc.extras().expect("the kanji load");
+    build_to_file_with(data, &extras, path).expect("the fixture compiles");
 }

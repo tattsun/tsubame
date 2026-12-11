@@ -90,7 +90,7 @@ fn what_was_chosen_before_the_focus_stays_and_is_the_context() {
     assert_eq!(rig.preedit(), "ネコが|[肴]|を");
     assert_eq!(
         rig.take_calls(),
-        [Call::PhraseCandidates(vec![pin(3, "ネコが"), (3, None)])]
+        [Call::PhrasePage(vec![pin(3, "ネコが"), (3, None)], 0)]
     );
     rig.key(Key::Enter);
     assert_eq!(rig.document, "ネコが肴を");
@@ -121,8 +121,8 @@ fn a_spelling_the_engine_does_not_have_is_no_obstacle() {
     assert_eq!(
         rig.take_calls(),
         [
-            Call::PhraseCandidates(vec![pin(3, "ﾈｺｶﾞ"), (3, None)]),
-            Call::PhraseCandidates(vec![(3, None), (3, None)]),
+            Call::PhrasePage(vec![pin(3, "ﾈｺｶﾞ"), (3, None)], 0),
+            Call::PhrasePage(vec![(3, None), (3, None)], 0),
         ]
     );
     rig.key(Key::Enter);
@@ -163,8 +163,8 @@ fn each_phrase_is_asked_for_once_and_keeps_its_choice() {
     assert_eq!(
         rig.take_calls(),
         [
-            Call::PhraseCandidates(vec![(3, None)]),
-            Call::PhraseCandidates(vec![pin(3, "ネコが"), (4, None)]),
+            Call::PhrasePage(vec![(3, None)], 0),
+            Call::PhrasePage(vec![pin(3, "ネコが"), (4, None)], 0),
         ]
     );
     // Back and forth: nothing more to ask, nothing forgotten.

@@ -34,16 +34,16 @@ use tsubame_core::{AddedWord, Composer, EntryError, RomajiTable, Session, Sugges
 use tsubame_ipc::proto::codec::{
     DecodeError, ENTRY_LIST_OVERHEAD, LIST_OVERHEAD, PHRASE_LIST_OVERHEAD, RECONVERSION_OVERHEAD,
     UPDATE_OVERHEAD, composition_overhead, decode_request, display_len, encode_reply, entry_len,
-    fit_candidates, fit_texts, phrase_len,
+    fit_candidates, fit_page, fit_texts, phrase_len,
 };
 use tsubame_ipc::proto::frame::FrameBuffer;
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
-    ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_PHRASES,
-    MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
+    ErrorCode, FixedPhrase, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_FRAME_LEN, MAX_LISTED,
+    MAX_PHRASES, MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
     PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState, Reconversion, Reply, Request,
     Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
-    TextList, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::settings::{ROMAJI_TABLE, Suggest};
 use tsubame_ipc::transport::Connection;
@@ -89,6 +89,57 @@ fn suggestion_to_wire(suggestion: tsubame_core::Suggestion) -> Suggestion {
             tsubame_core::SuggestionSource::UserDictionary => SuggestionSource::UserDictionary,
             tsubame_core::SuggestionSource::Dictionary => SuggestionSource::Dictionary,
         },
+    }
+}
+
+/// Most bytes of text that the list a connection pages through holds
+/// (protocol 8): with its first page (64 KiB at most, a frame), the rest
+/// gets at least as much again. Only the list of a long phrase reaches it;
+/// that of `こう`, the longest of a single word, is under 3 KiB.
+pub(crate) const MAX_LIST_BYTES: usize = 128 * 1024;
+
+/// The list of a phrase that a connection pages through with
+/// [`Request::PhrasePage`]: one per connection, for one revision.
+///
+/// It holds what was sent first, and once a later page is asked for, the
+/// rest of the phrase's list after it: the texts the first page did not
+/// have, in the whole list's order, up to [`MAX_LISTED`] and
+/// [`MAX_LIST_BYTES`]. What the frontend shows never changes under it: a
+/// lesson learned on another connection in between moves nothing that was
+/// sent, and the rest comes from the state at the time it is asked for.
+struct Paged {
+    revision: u32,
+    /// The request's phrases, compared as they are.
+    fixed: Vec<FixedPhrase>,
+    /// How many the first page asked for: the whole list is searched at
+    /// least as widely, so that the two agree.
+    first: usize,
+    texts: Vec<String>,
+    /// `texts` is the whole list.
+    whole: bool,
+}
+
+impl Paged {
+    /// Adds the rest of the list, `all` of it as the session now has it,
+    /// after what is there: what is not there yet, in its order.
+    fn complete(&mut self, all: Vec<String>) {
+        let mut bytes: usize = self.texts.iter().map(String::len).sum();
+        let mut seen: std::collections::HashSet<String> = self.texts.iter().cloned().collect();
+        for text in all {
+            if self.texts.len() >= MAX_LISTED {
+                break;
+            }
+            if text.is_empty() || text.len() > MAX_TEXT_BYTES || seen.contains(&text) {
+                continue;
+            }
+            if bytes + text.len() > MAX_LIST_BYTES {
+                break;
+            }
+            bytes += text.len();
+            seen.insert(text.clone());
+            self.texts.push(text);
+        }
+        self.whole = true;
     }
 }
 
@@ -147,6 +198,9 @@ struct State {
     /// The composition is text of the document made a composition again
     /// (protocol 4), until the reading changes.
     reconverted: Option<Reconverted>,
+    /// The list being paged through (protocol 8), until the reading
+    /// changes.
+    paged: Option<Paged>,
 }
 
 /// A composition that [`Request::Reconvert`] made from text of the
@@ -258,6 +312,7 @@ impl Conn {
                 live: None,
                 after: String::new(),
                 reconverted: None,
+                paged: None,
             }),
             revision: AtomicU32::new(0),
             generation: AtomicU64::new(0),
@@ -721,8 +776,10 @@ impl State {
     /// Starts a new revision. What the neural lane found, or is finding,
     /// is not affected: that depends on [`State::touch`].
     fn renumber(&mut self, conn: &Conn) -> u32 {
-        // A reconversion lasts as long as the reading it made.
+        // A reconversion lasts as long as the reading it made, and so does
+        // a list being paged through.
         self.reconverted = None;
+        self.paged = None;
         self.revision = self.revision.wrapping_add(1);
         conn.revision.store(self.revision, Ordering::SeqCst);
         self.revision
@@ -1599,6 +1656,63 @@ impl State {
                     revision,
                     texts,
                     truncated,
+                }))
+            }
+            Request::PhrasePage {
+                fixed,
+                start,
+                count,
+            } => {
+                let revision = self.revision;
+                if let Err(code) = self.core(shared, conn) {
+                    return Outcome::error(code);
+                }
+                let count = usize::from(count);
+                let continued = start > 0
+                    && self
+                        .paged
+                        .as_ref()
+                        .is_some_and(|paged| paged.revision == revision && paged.fixed == fixed);
+                let core = self.core.as_mut().expect("the core was just created");
+                if !continued {
+                    // A first page, of a new list: what PHRASE_CANDIDATES
+                    // gives, at its cost.
+                    let mut texts = core.session.phrase_candidates(&fixed_of(&fixed), count);
+                    let full = texts.len() >= count;
+                    texts.retain(|text| !text.is_empty() && text.len() <= MAX_TEXT_BYTES);
+                    let sent = fit_page(&texts);
+                    let more = sent > 0 && (full || sent < texts.len());
+                    texts.truncate(sent);
+                    self.paged = Some(Paged {
+                        revision,
+                        fixed,
+                        first: count,
+                        texts: texts.clone(),
+                        whole: !more,
+                    });
+                    return Outcome::reply(Reply::TextPage(TextPage {
+                        revision,
+                        start: 0,
+                        texts,
+                        more,
+                    }));
+                }
+                let paged = self.paged.as_mut().expect("checked above");
+                if !paged.whole {
+                    paged.complete(core.session.phrase_list(
+                        &fixed_of(&paged.fixed),
+                        paged.first,
+                        MAX_LISTED,
+                    ));
+                }
+                let from = usize::from(start).min(paged.texts.len());
+                let to = (from + count).min(paged.texts.len());
+                let to = from + fit_page(&paged.texts[from..to]);
+                Outcome::reply(Reply::TextPage(TextPage {
+                    revision,
+                    start,
+                    texts: paged.texts[from..to].to_vec(),
+                    more: to < paged.texts.len(),
                 }))
             }
             Request::UserData => {

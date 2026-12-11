@@ -58,18 +58,18 @@ use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase,
     MIN_PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion, Reply, Request, Setting,
-    SettingValue, Status, TextList, Update, UserDataStatus, Want,
+    SettingValue, Status, TextList, TextPage, Update, UserDataStatus, Want,
 };
 use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
 /// 4: reconversion; version 5: the user's settings; version 6:
-/// suggestions; version 7: live conversion) are answered with
-/// [`ErrorCode::Unsupported`] and the connection stays usable;
-/// [`InlineClient::protocol_version`] says which it is. Version 3 added
-/// nothing a frontend sends.
-const MAX_VERSION: u16 = 7;
+/// suggestions; version 7: live conversion; version 8: lists paged
+/// through) are answered with [`ErrorCode::Unsupported`] and the
+/// connection stays usable; [`InlineClient::protocol_version`] says which
+/// it is. Version 3 added nothing a frontend sends.
+const MAX_VERSION: u16 = 8;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -351,6 +351,33 @@ impl InlineClient {
         }
     }
 
+    /// One page of the ways to write the last phrase of `fixed`, from the
+    /// `start`th on (protocol 8; see [`Request::PhrasePage`]). The page
+    /// starts at `start`, or at 0 if the host began a new list, and has at
+    /// most `count` texts; any other reply ends the connection.
+    pub fn phrase_page(
+        &mut self,
+        fixed: &[FixedPhrase],
+        start: u16,
+        count: u8,
+    ) -> Result<TextPage, ClientError> {
+        let request = Request::PhrasePage {
+            fixed: fixed.to_vec(),
+            start,
+            count,
+        };
+        match self.call(&request)? {
+            Reply::TextPage(page)
+                if (page.start == start || page.start == 0)
+                    && page.texts.len() <= usize::from(count) =>
+            {
+                self.engine = EngineState::Ready;
+                Ok(page)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a phrase page request")),
+        }
+    }
+
     /// Tells the host whether this connection is in a place whose text must
     /// not be kept (a private window). While it is, nothing committed here
     /// is learned from or kept.
@@ -618,6 +645,7 @@ impl InlineClient {
                 Reply::Update(_) => return Err("the host sent an update as a reply"),
                 Reply::Phrases(list) => self.revision = Some(list.revision),
                 Reply::Texts(list) => self.revision = Some(list.revision),
+                Reply::TextPage(page) => self.revision = Some(page.revision),
                 Reply::Display(display) => self.revision = Some(display.revision),
                 Reply::LiveStatus(_) => {}
                 Reply::Reconversion(reconversion) => self.revision = Some(reconversion.revision),

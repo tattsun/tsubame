@@ -144,9 +144,12 @@ pub enum Counter {
     /// application's message loop does not deliver it, or keys kept
     /// coming): a key drew it itself.
     ListsLate,
+    /// A page of a candidate list after its first brought candidates: the
+    /// user moved past the last there was (protocol 8).
+    CandidatePages,
 }
 
-const COUNTERS: usize = Counter::ListsLate as usize + 1;
+const COUNTERS: usize = Counter::CandidatePages as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -196,6 +199,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "list_timers",
     "lists_repainted",
     "lists_late",
+    "candidate_pages",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

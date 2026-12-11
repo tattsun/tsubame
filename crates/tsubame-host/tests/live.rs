@@ -17,8 +17,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
 use tsubame_ipc::proto::{
-    Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PieceState, Setting,
-    SuggestionSource, Want,
+    Display, Edit, ErrorCode, FixedPhrase, MAX_READING_BYTES, PROTOCOL_VERSION, PieceState,
+    Setting, SuggestionSource, Want,
 };
 use tsubame_ipc::settings::{PRIVATE, ROMAJI_TABLE};
 
@@ -457,7 +457,7 @@ fn a_frontend_without_threads_gets_the_pushed_display_by_polling() {
         },
     )
     .unwrap();
-    assert_eq!(inline.protocol_version(), 7);
+    assert_eq!(inline.protocol_version(), PROTOCOL_VERSION);
     let mut display = None;
     for key in "nekoga".chars() {
         display = Some(inline.edit(Edit::Insert(key.to_string())).unwrap());

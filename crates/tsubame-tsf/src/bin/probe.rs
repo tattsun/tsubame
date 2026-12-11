@@ -96,6 +96,7 @@ mod probe {
     use core::ffi::c_void;
     use core::ptr::{null, null_mut};
     use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -209,6 +210,7 @@ mod probe {
     /// IMM32.
     const VK_PROCESSKEY: WPARAM = 0xE5;
     const VK_SPACE: u16 = 0x20;
+    const VK_NEXT: u16 = 0x22;
     const VK_END: u16 = 0x23;
     const VK_HOME: u16 = 0x24;
     const VK_LEFT: u16 = 0x25;
@@ -2213,6 +2215,50 @@ mod probe {
                 &format!("{kind}/candidate-window-closes"),
                 hidden,
                 format!("hidden={hidden}"),
+            );
+            self.candidate_pages(kind, control);
+        }
+
+        /// A list longer than one request brings (protocol 8): こう has
+        /// more candidates than 64, every kanji read so after its words.
+        /// Moving past the last candidate there is brings the next page,
+        /// with ↓ and with PageDown, and a digit picks from the window page
+        /// shown, far down the list.
+        fn candidate_pages(&mut self, kind: &str, control: HWND) {
+            self.clear(control);
+            type_text("kou");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let pages = counter("candidate_pages");
+            // Window pages of nine: seven on from the first is the one
+            // with the 64th candidate, the last of the first page.
+            for _ in 0..7 {
+                press(VK_NEXT);
+            }
+            let within = counter("candidate_pages") - pages;
+            // Past it with ↓: the second page, and the 65th selected.
+            press(VK_DOWN);
+            let by_arrow = counter("candidate_pages") - pages;
+            // Seven window pages on is the one with the 127th and 128th,
+            // the last of the second page; one more is past it: the third.
+            for _ in 0..8 {
+                press(VK_NEXT);
+            }
+            let by_page = counter("candidate_pages") - pages;
+            // The second of the window page shown: the 137th.
+            type_text("2");
+            press(VK_RETURN);
+            let committed = wait_for(TEXT_TIMEOUT, || !text_of(control).is_empty());
+            let got = text_of(control);
+            let kana = ["こう", "コウ", "ｺｳ"].contains(&got.as_str());
+            self.check(
+                &format!("{kind}/candidate-pages"),
+                within == 0 && by_arrow == 1 && by_page == 2 && committed && !kana,
+                format!(
+                    "pages brought within the first: {within}, after ↓ past its end: {by_arrow}, \
+                     after PageDown past the second's: {by_page}; the control has {}",
+                    code_points(&got)
+                ),
             );
         }
 
@@ -7142,6 +7188,27 @@ mod probe {
         found
     }
 
+    /// The whole list of the whole of `reading`, page by page (protocol 8),
+    /// as the candidate window asks for it.
+    fn list_pages(client: &Client, reading: &str) -> Result<Vec<String>, ClientError> {
+        let fixed = [FixedPhrase {
+            chars: reading.chars().count() as u16,
+            text: None,
+        }];
+        client.set_reading(reading, Want::NONE)?;
+        let mut texts = Vec::new();
+        // The protocol's limit on a list, in pages of 64, and one more.
+        for _ in 0..=tsubame_ipc::proto::MAX_LISTED / 64 {
+            let page = client.phrase_page(&fixed, texts.len() as u16, 64)?;
+            texts.extend(page.texts);
+            if !page.more {
+                break;
+            }
+        }
+        let _ = client.cancel();
+        Ok(texts)
+    }
+
     /// The `userenv.dll` functions that make and remove AppContainer
     /// profiles, looked up when needed: the package's import check allows
     /// only a short list of system DLLs, and only this test tool needs them.
@@ -7650,6 +7717,42 @@ mod probe {
                     ),
                 );
 
+                // The pages of a long list come through this endpoint
+                // too, each text once, the first as the list in one piece.
+                let pages = list_pages(&client, "こう");
+                let first = client
+                    .set_reading("こう", Want::NONE)
+                    .and_then(|_| {
+                        client.phrase_candidates(
+                            &[FixedPhrase {
+                                chars: 2,
+                                text: None,
+                            }],
+                            64,
+                        )
+                    })
+                    .map(|list| list.texts);
+                let _ = client.cancel();
+                let distinct = pages
+                    .as_ref()
+                    .is_ok_and(|texts| texts.iter().collect::<HashSet<_>>().len() == texts.len());
+                let consistent = match (&pages, &first) {
+                    (Ok(texts), Ok(first)) => texts.starts_with(first),
+                    _ => false,
+                };
+                probe.check(
+                    &format!("{prefix}/pages"),
+                    pages.as_ref().is_ok_and(|texts| texts.len() > 64) && distinct && consistent,
+                    match &pages {
+                        Ok(texts) => format!(
+                            "こう's list in pages of 64: {} candidates; each once: {distinct}; \
+                             starting with the 64 in one piece: {consistent}",
+                            texts.len()
+                        ),
+                        Err(error) => format!("refused: {error}"),
+                    },
+                );
+
                 let entry = UserEntry {
                     reading: reading.clone(),
                     word: "X".to_string(),
@@ -7817,6 +7920,9 @@ mod probe {
                 press(VK_SPACE);
                 press(VK_RETURN);
                 probe.expect_text(&format!("{prefix}/not-live-commit"), rich, "日本語");
+
+                // Paging through a long list, as outside a sandbox.
+                probe.candidate_pages(&prefix, rich);
 
                 let shown = counter("suggestions_shown");
                 probe.check(

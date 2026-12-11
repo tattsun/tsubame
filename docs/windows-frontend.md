@@ -345,13 +345,28 @@ keep the keyboard), topmost, without an owner window.
 
 Space asks the host for the best conversion **in phrases** (`PHRASES`). The
 state machine keeps the phrases; ← → move the focus between them, the
-candidates of the focused phrase come from `PHRASE_CANDIDATES` (which always
-includes the phrase in hiragana and katakana), and Shift+← → ask for the
+candidates of the focused phrase come from `PHRASE_PAGE` (protocol version
+8; its first page is what `PHRASE_CANDIDATES` gives, which always includes
+the phrase in hiragana and katakana), and Shift+← → ask for the
 conversion again with the focused phrase one character shorter or longer and
 everything before it as the user left it. None of these requests changes the
 reading on the connection, so the first milestone's detour (set the reading
 to one segment, ask, set it back) is gone, and with it the frontend's own
 guess at where phrases end.
+
+**A list longer than 64.** The window opens on the first 64 candidates of
+the phrase's list. When the user moves past the last one there is, with
+Space, ↓ or PageDown (on the window page that has it), the state machine
+asks for the next 64 and goes on into them; the footer says `64/64+`
+while the list may go on. Going back (↑, PageUp, from the first to the
+last) never asks: what was received stays, at the place it was shown, and
+a page only adds after it what is not there yet. Digits pick from the
+window page shown, wherever it is in the list. A host restarted in between
+answers with the list's first page again (it has no list for the new
+connection); nothing of it is new, so the state machine asks once more
+and gets the page after. Against a host of version 7 or older the list is
+the 64 of `PHRASE_CANDIDATES`, as before. Up to 1,024 candidates; `こう`,
+with the most, has 505.
 
 What the user ends up with is committed as one text (`COMMIT`); the host
 compares it with its own first choice and learns from the difference, so a

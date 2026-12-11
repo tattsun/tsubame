@@ -13,7 +13,7 @@
 //! | --- | --- | --- |
 //! | [`Kind::Number`] | a candidate that writes a number | `100円` → `１００円`, `百円` |
 //! | [`Kind::Calculation`] | an expression ending in `=` | `1+1=` → `2` |
-//! | [`Kind::Postal`] | a postal code with its hyphen | `100-0001` → `東京都千代田区千代田` |
+//! | [`Kind::Postal`] | a postal code, with its hyphen or as seven digits | `100-0001` → `東京都千代田区千代田` |
 //! | [`Kind::Date`] | a reading that stands for a date or time | `きょう` → `2026/12/10` |
 //! | [`Kind::Era`] | a year, Western or by era | `へいせい20ねん` → `2008年` |
 //! | [`Kind::Symbol`] | the reading of a symbol | `やじるし` → `→` |
@@ -52,7 +52,8 @@
 //!    more words before the first date, `やじるし` gives `矢印` and then
 //!    `→`, because the next ordinary candidate there is no longer a word but
 //!    a guess at a phrase. A calculation or a postal address comes directly
-//!    after the first candidate. Emoji come after [`EMOJI_FLOOR`] ordinary
+//!    after the first candidate; the address of seven digits without a
+//!    hyphen (`1000001`) comes after the number's common forms instead. Emoji come after [`EMOJI_FLOOR`] ordinary
 //!    candidates, because their readings are everyday words (`ねこ`).
 //! 7. **At most [`PROMOTED`] candidates of one kind stand at the kind's
 //!    place.** A reading with more (`きごう`, `かおもじ`, a postal code that
@@ -435,7 +436,7 @@ impl Rewriter {
                 vec![value.clone(), format!("{expression}{value}")],
             ));
         }
-        if let Some(code) = postal_code(reading) {
+        if let Some(code) = postal_code(reading).or_else(|| bare_postal_code(reading)) {
             // The addresses, then each with its code in front.
             let addresses = dict.postal_addresses(code);
             let mut texts = addresses.clone();
@@ -877,7 +878,14 @@ impl Rewriter {
             }
             (position, offers)
         };
-        insertions.push(of_kinds(&[Kind::Calculation, Kind::Postal], 1));
+        // An address for seven bare digits waits for the number's forms.
+        let bare_code = bare_postal_code(&trigger).is_some();
+        let at_once: &[Kind] = if bare_code {
+            &[Kind::Calculation]
+        } else {
+            &[Kind::Calculation, Kind::Postal]
+        };
+        insertions.push(of_kinds(at_once, 1));
         insertions.push((1, registered_words(scene.chars, drafts, start, end)));
 
         // Rule 8: what the user chose before for this reading, the one
@@ -914,14 +922,23 @@ impl Rewriter {
         if let Some((index, forms)) = base {
             let below = (index + 1).max(FLOOR.min(drafts.len()));
             let (near, far): (Vec<_>, Vec<_>) = forms.into_iter().partition(|(_, common)| *common);
-            for (position, forms) in [(index + 1, near), (below, far)] {
+            let placed = |position: usize, forms: Vec<(Offer, bool)>| {
                 let cost = drafts[position - 1].cost;
                 let forms = forms
                     .into_iter()
                     .map(|(form, _)| Offer { cost, ..form })
                     .collect();
-                insertions.push((position, forms));
+                (position, forms)
+            };
+            insertions.push(placed(index + 1, near));
+            if bare_code {
+                // The address of seven digits: after the common forms, before
+                // the rare ones (`壱百万壱`, `0xF4241`).
+                insertions.push(of_kinds(&[Kind::Postal], below));
             }
+            insertions.push(placed(below, far));
+        } else if bare_code {
+            insertions.push(of_kinds(&[Kind::Postal], floor));
         }
 
         insertions.push(of_kinds(
@@ -1179,12 +1196,8 @@ fn collect(chars: &[char]) -> String {
 /// The postal code that `reading` is: three digits, a hyphen (or the `ー`
 /// that the romaji table makes of one), four digits.
 ///
-/// Seven digits without the hyphen are a number, not a postal code: one
-/// million is typed far more often than the code of 千代田区, and an address
-/// directly after it would be in the way. Mozc's postal entries have the
-/// hyphen in their reading too, so Google Japanese Input behaves the same;
-/// what Microsoft IME does without a hyphen could not be confirmed (see
-/// `docs/special-conversions.md`).
+/// Seven digits without the hyphen are [`bare_postal_code`]: they offer the
+/// address too, but further down the list, since they are usually a number.
 pub fn postal_code(reading: &str) -> Option<u32> {
     let mut code: u32 = 0;
     let mut length = 0;
@@ -1197,6 +1210,29 @@ pub fn postal_code(reading: &str) -> Option<u32> {
         }
     }
     (length == 8).then_some(code)
+}
+
+/// The postal code that `reading` may be: exactly seven digits, half-width
+/// or full-width, without a hyphen (`1000001`).
+///
+/// One million is typed far more often than the code of 千代田区, so the
+/// addresses of such a reading come after the number and its common forms
+/// (rule 6), not directly after the first candidate as with the hyphen.
+/// Mozc's postal entries have the hyphen in their reading, so Google
+/// Japanese Input offers nothing here; the project's owner chose to offer
+/// it, whatever Microsoft IME does (see `docs/special-conversions.md`).
+pub fn bare_postal_code(reading: &str) -> Option<u32> {
+    let mut code: u32 = 0;
+    let mut length = 0;
+    for c in reading.chars() {
+        let digit = number::ascii_digit(c)?;
+        code = code * 10 + (digit as u32 - '0' as u32);
+        length += 1;
+        if length > 7 {
+            return None;
+        }
+    }
+    (length == 7).then_some(code)
 }
 
 /// Longest reading that names a year: an era, a spelled-out number, `ねんど`.
@@ -1352,6 +1388,22 @@ mod tests {
         assert_eq!(postal_code("100-00-01"), None);
         assert_eq!(postal_code("きょう"), None);
         assert_eq!(postal_code(""), None);
+        assert_eq!(bare_postal_code("1000001"), Some(1_000_001));
+        assert_eq!(bare_postal_code("１０００００１"), Some(1_000_001));
+        assert_eq!(bare_postal_code("0600000"), Some(600_000));
+        assert_eq!(bare_postal_code("100０001"), Some(1_000_001));
+        for not in [
+            "100-0001",
+            "100000",
+            "10000011",
+            "1000001は",
+            "1,000,001",
+            "１００万１",
+            "",
+            "ー1000001",
+        ] {
+            assert_eq!(bare_postal_code(not), None, "{not}");
+        }
     }
 
     #[test]

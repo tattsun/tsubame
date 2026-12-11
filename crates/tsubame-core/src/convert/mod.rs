@@ -157,6 +157,23 @@ pub struct CommitReport {
     pub learned: usize,
 }
 
+/// Ordinary candidates that the search behind a whole list of a phrase
+/// ([`Session::phrase_list`]) looks for at most. With this many, every
+/// single kanji of every reading in Mozc's table is in the list: rule 9 of
+/// the rewriting stage puts them before the first ordinary candidate far
+/// behind the first, or after the last one there is. The longest such list
+/// (`こう`) is 505 long.
+pub const LIST_ORDINARY: usize = 256;
+
+/// Characters of ordinary candidates that the search behind a whole list
+/// looks for at most: [`LIST_ORDINARY`] of a phrase of up to 32
+/// characters, fewer of a longer one, never fewer than its first page has.
+/// The search's work grows with the number of candidates times their
+/// length; so bounded, the search behind a whole list looks for at most
+/// four times the candidates of a first page of 64, and for a phrase of
+/// 128 characters or more for as many as that first page.
+pub const LIST_WORK_CHARS: usize = 8192;
+
 /// Longest reading, in characters, that a [`Session`] converts.
 ///
 /// Compositions are a sentence or two; this bound only keeps time and memory
@@ -1707,6 +1724,48 @@ impl Session {
     /// Empty under the conditions for which [`Session::phrases`] returns
     /// `None`.
     pub fn phrase_candidates(&mut self, fixed: &[FixedPhrase<'_>], n: usize) -> Vec<String> {
+        self.phrase_texts(fixed, n, n, n)
+    }
+
+    /// The whole list of ways to write the last phrase of `fixed`, of which
+    /// [`Session::phrase_candidates`] with `first` (or fewer) gives the
+    /// start: at most `max` long, from a search for at least `first`
+    /// ordinary candidates, and for up to [`LIST_ORDINARY`] of a short
+    /// phrase ([`LIST_WORK_CHARS`]). This is what a list paged through goes
+    /// on with after its first page.
+    ///
+    /// Without the reading in hiragana and in katakana, the first page is
+    /// the start of this list: the rules of the rewriting stage place the
+    /// candidates by the ordinary candidates in front of them, which a
+    /// longer search does not change. Rule 10, which puts a registered word
+    /// second, takes only those the first page's search finds: one that
+    /// only the longer search reaches keeps its place by cost, after the
+    /// first page, instead of moving in front of it. The two forms of the
+    /// reading come last here, unless the search found them earlier.
+    pub fn phrase_list(
+        &mut self,
+        fixed: &[FixedPhrase<'_>],
+        first: usize,
+        max: usize,
+    ) -> Vec<String> {
+        let chars = fixed.last().map_or(1, |phrase| phrase.chars.max(1));
+        let ordinary = (LIST_WORK_CHARS / chars)
+            .min(LIST_ORDINARY)
+            .max(first)
+            .min(max);
+        self.phrase_texts(fixed, max, first, ordinary)
+    }
+
+    /// Up to `n` ways to write the last phrase of `fixed`, from a search for
+    /// up to `ordinary` ordinary candidates, of which those that a search
+    /// for `first` finds may be moved up as registered words (rule 10).
+    fn phrase_texts(
+        &mut self,
+        fixed: &[FixedPhrase<'_>],
+        n: usize,
+        first: usize,
+        ordinary: usize,
+    ) -> Vec<String> {
         let Some((last, earlier)) = fixed.split_last() else {
             return Vec::new();
         };
@@ -1743,13 +1802,27 @@ impl Session {
         );
         // As many as the rules of the rewriting stage look at, so that the
         // list does not depend on how many were asked for.
-        let wanted = if self.rewriter.is_on() {
-            n.max(rewrite::LOOKAHEAD)
-        } else {
-            n
+        let wanted_of = |count: usize| {
+            if self.rewriter.is_on() {
+                count.max(rewrite::LOOKAHEAD)
+            } else {
+                count
+            }
         };
-        let mut budget = wanted.saturating_mul(64).saturating_add(256);
+        let budget_of = |wanted: usize| wanted.saturating_mul(64).saturating_add(256);
+        let wanted = wanted_of(ordinary);
+        let mut budget = budget_of(wanted);
+        // Where a search for the first page would have stopped: the paths
+        // come in the same order however many are wanted.
+        let first_wanted = wanted_of(first.min(ordinary));
+        let first_budget = budget_of(first_wanted);
+        let mut first_found = None;
+        let mut paths = 0;
         while found.len() < wanted && budget > 0 {
+            if first_found.is_none() && (found.len() >= first_wanted || paths >= first_budget) {
+                first_found = Some(found.len());
+            }
+            paths += 1;
             budget -= 1;
             let Some((cost, path)) = search.next_path() else {
                 break;
@@ -1768,6 +1841,16 @@ impl Session {
             if !patchwork && !seen.contains(&text) {
                 seen.push(text);
                 found.push(self.draft(cost, &words));
+            }
+        }
+        // Rule 10 puts a registered word second wherever the search found
+        // it. A whole list moves only those the first page's search found,
+        // so that it goes on from that page: one found later is listed by
+        // its cost, once.
+        let first_found = first_found.unwrap_or(found.len());
+        for draft in found.iter_mut().skip(first_found) {
+            for piece in &mut draft.pieces {
+                piece.registered = false;
             }
         }
         // The first is the search's; other forms of a number, a date or a
