@@ -1,0 +1,171 @@
+name: MSIX experiment
+
+# Can tsubame's text service be delivered as an MSIX package, and with what
+# limits? Started by hand only:
+#
+#     gh workflow run msix-experiment.yml --ref <branch> [-f package-run=<run id>]
+#
+# It takes the package (artifact `tsubame-windows`) of a successful run of
+# the Windows frontend workflow on main, or of the run given, packs it as an
+# MSIX with a test certificate made in this job and trusted on this runner
+# only, installs it and records what Windows does with it, step by step
+# (scripts/msix-experiment.ps1). docs/msix.md has the question and the
+# answers. Nothing it builds is uploaded: the packages contain the language
+# model, and the certificate never leaves the job. Only the observations
+# and the probe's logs are.
+on:
+  workflow_dispatch:
+    inputs:
+      package-run:
+        description: "The run of the Windows frontend workflow whose package to use; empty for the newest successful one on main"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  # To download the package from another run of this repository.
+  actions: read
+
+concurrency:
+  group: msix-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  msix:
+    name: MSIX experiment (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the package of a run on main
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.package-run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$RUN" ]; then
+            RUN="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow windows.yml --branch main \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name tsubame-windows --dir pkg
+          echo "the package of run $RUN:"
+          cat pkg/BUILD-INFO.txt
+          if find pkg -iname '*.gguf' | grep -q .; then
+            echo "::error::the package has a model file in it"
+            exit 1
+          fi
+      # The model goes into the test packages (which are not uploaded), so
+      # that the inference program runs from the package's folder. The
+      # Windows frontend workflow keeps it in this cache; the package's own
+      # script fetches it when the cache is empty and checks its SHA-256
+      # either way.
+      - name: Restore the model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/models-windows
+          key: model-windows-${{ hashFiles('crates/tsubame-neural/models.lock') }}
+      - name: Fetch the model if it was not cached
+        run: |
+          New-Item -ItemType Directory -Force -Path data\models-windows | Out-Null
+          & .\pkg\fetch-model.ps1 -Destination "$PWD\data\models-windows"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Pack two versions as MSIX and sign them with a test certificate
+        id: prepare
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step prepare -Package "$PWD\pkg" -Model "$PWD\data\models-windows"
+          exit $LASTEXITCODE
+      - name: Install; where the files and the declared COM class go
+        id: install
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step install -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Registering from inside the package and without elevation
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step register-inside -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Registering as install.ps1 does, pointed at the package's files
+        id: classic
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step register-classic -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Type through it, loaded from the package (ordinary, AppContainer, low, elevated 64 and 32-bit)
+        if: ${{ !cancelled() && steps.classic.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step probes -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: The processes, the user's data and the inference program
+        if: ${{ !cancelled() && steps.classic.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step after-probes -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: The engine host started with the package's identity
+        if: ${{ !cancelled() && steps.classic.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step identity-host -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Only the package's own declaration of the COM class
+        if: ${{ !cancelled() && steps.classic.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step com-only -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Only a registration of the current user's (HKCU)
+        if: ${{ !cancelled() && steps.classic.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step user-only -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Update while a program has the DLL loaded
+        id: update
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step update -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Uninstall, and what is left
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step uninstall -Package "$PWD\pkg"
+          exit $LASTEXITCODE
+      - name: Remove the test certificate
+        if: ${{ always() && steps.prepare.outcome != 'skipped' }}
+        run: |
+          & .\scripts\msix-experiment.ps1 -Step cleanup -Package "$PWD\pkg"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\msix"
+          exit $LASTEXITCODE
+
+      - name: Observations
+        if: ${{ !cancelled() && hashFiles('evidence/msix/results.txt') != '' }}
+        shell: bash
+        run: |
+          {
+            echo '### MSIX experiment: what was seen'
+            echo '```'
+            cat evidence/msix/results.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Screenshots as PNG
+        if: ${{ !cancelled() }}
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem evidence\msix\*.bmp -ErrorAction SilentlyContinue | ForEach-Object {
+            $image = [System.Drawing.Image]::FromFile($_.FullName)
+            $image.Save(($_.FullName -replace '\.bmp$', '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $image.Dispose()
+            Remove-Item $_.FullName
+          }
+      - name: Upload the observations
+        if: ${{ !cancelled() && hashFiles('evidence/msix/*') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msix-experiment
+          path: evidence/msix
+          retention-days: 30
