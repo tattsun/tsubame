@@ -20,12 +20,15 @@
 //!   ([`ThreadPlan::calibrated`]); the count that took the least time in all
 //!   is the first choice. At a busy moment (signing in) that may already be
 //!   fewer threads.
-//! * A pass on `k` threads that is clearly slower than the next count down
-//!   has ever been on a pass of about its length, or a pass that is
-//!   interrupted after already taking that long, moves the plan one count
-//!   down. ("Clearly": by a fifth. Threads that cannot all run make a pass
-//!   several times slower; a pass that is a little slow now and then is
-//!   noise.)
+//! * Two passes in a row on `k` threads that are clearly slower than the
+//!   next count down has ever been on a pass of about their length (a pass
+//!   that is interrupted after already taking that long counts as one) move
+//!   the plan one count down. ("Clearly": by a fifth. Threads that cannot
+//!   all run make every pass several times slower; one slow pass among fast
+//!   ones is a thread that was held up for a moment, and on a machine with
+//!   cores to spare going down for it cost more than it saved: on the
+//!   runners with two busy threads beside four cores, it cost 6 to 12 points
+//!   of keys verified in time.)
 //! * On fewer threads than configured, once a pass has run about as fast as
 //!   that count ever did on such a pass (so there is processor time to
 //!   spare) and some time has gone by, one pass tries the next count up. If
@@ -100,6 +103,8 @@ pub struct ThreadPlan {
     /// No try before this.
     probe_after: Option<Instant>,
     hold: Duration,
+    /// The last pass on the current count was clearly too slow.
+    slow_once: bool,
 }
 
 /// One pass's time per token-equivalent, in seconds.
@@ -126,6 +131,7 @@ impl ThreadPlan {
             probing: false,
             probe_after: None,
             hold: FIRST_HOLD,
+            slow_once: false,
         }
     }
 
@@ -217,6 +223,7 @@ impl ThreadPlan {
                     self.note_best(up, tokens, took);
                     if bar.is_some_and(|bar| cost < bar) {
                         self.current = up;
+                        self.slow_once = false;
                         self.hold = FIRST_HOLD;
                         self.probe_after = None;
                         return;
@@ -235,15 +242,22 @@ impl ThreadPlan {
         if outcome == Outcome::Finished {
             self.note_best(rung, tokens, took);
         }
-        // Clearly slower than one count down at its best: go down.
-        if rung + 1 < self.rungs.len()
+        // Clearly slower than one count down at its best, twice in a row:
+        // go down.
+        let slow = rung + 1 < self.rungs.len()
             && self
                 .best_or_guess(rung + 1, class)
-                .is_some_and(|below| cost > below * CLEARLY_SLOWER)
-        {
+                .is_some_and(|below| cost > below * CLEARLY_SLOWER);
+        if slow && std::mem::replace(&mut self.slow_once, true) {
             self.current = rung + 1;
+            self.slow_once = false;
             self.probe_after = Some(now + self.hold);
             return;
+        }
+        // A pass that ended in time, or was stopped before it could tell,
+        // clears the first slow one only if it finished.
+        if !slow && outcome == Outcome::Finished {
+            self.slow_once = false;
         }
         // Below the configured count, and this count ran at full speed:
         // there may be room for more threads.
@@ -312,11 +326,13 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_pass_moves_down_and_a_try_moves_back_up() {
+    fn slow_passes_move_down_and_a_try_moves_back_up() {
         let start = Instant::now();
         let at = |ms: u32| start + MS * ms;
         let mut plan = ThreadPlan::calibrated(2, &[(2, 16, MS * 20), (1, 16, MS * 36)]);
-        // Contention: two threads take 150 ms.
+        // Contention: two threads take 150 ms, twice.
+        assert_eq!(pass(&mut plan, 150, Outcome::Finished, at(0)), 2);
+        assert_eq!(plan.threads(), 2);
         assert_eq!(pass(&mut plan, 150, Outcome::Finished, at(0)), 2);
         assert_eq!(plan.threads(), 1);
         // One thread at full speed, but within a second: no try yet.
@@ -347,6 +363,7 @@ mod tests {
         assert_eq!(plan.threads(), 2);
         // And the wait before a try is back to one second.
         assert_eq!(pass(&mut plan, 150, Outcome::Finished, at(30_000)), 2);
+        assert_eq!(pass(&mut plan, 150, Outcome::Finished, at(30_000)), 2);
         assert_eq!(pass(&mut plan, 36, Outcome::Finished, at(31_100)), 1);
         assert_eq!(pass(&mut plan, 21, Outcome::Finished, at(31_200)), 2);
         assert_eq!(plan.threads(), 2);
@@ -357,6 +374,7 @@ mod tests {
         let start = Instant::now();
         let at = |ms: u32| start + MS * ms;
         let mut plan = ThreadPlan::calibrated(2, &[(2, 16, MS * 20), (1, 16, MS * 36)]);
+        pass(&mut plan, 150, Outcome::Finished, at(0));
         pass(&mut plan, 150, Outcome::Finished, at(0));
         pass(&mut plan, 36, Outcome::Finished, at(1100));
         // The try is stopped early by a newer request: nothing learned.
@@ -377,15 +395,36 @@ mod tests {
         // Stopped by the next key after 30 ms: could still have been fine.
         assert_eq!(pass(&mut plan, 30, Outcome::Stopped, start), 2);
         assert_eq!(plan.threads(), 2);
-        // Stopped after 120 ms: already slower than one thread.
+        // Stopped after 120 ms: already slower than one thread, which
+        // counts as a slow pass; another such moves down.
         assert_eq!(pass(&mut plan, 120, Outcome::Stopped, start + MS * 120), 2);
+        assert_eq!(plan.threads(), 2);
+        // A pass stopped early in between tells nothing either way.
+        assert_eq!(pass(&mut plan, 10, Outcome::Stopped, start + MS * 130), 2);
+        assert_eq!(pass(&mut plan, 120, Outcome::Stopped, start + MS * 250), 2);
         assert_eq!(plan.threads(), 1);
+    }
+
+    #[test]
+    fn one_slow_pass_among_fast_ones_is_not_a_reason_to_go_down() {
+        let start = Instant::now();
+        let mut plan = ThreadPlan::calibrated(2, &[(2, 16, MS * 20), (1, 16, MS * 36)]);
+        // A thread held up for a moment, now and then, on a machine with
+        // cores to spare.
+        for i in 0..30u32 {
+            let took = if i % 4 == 3 { 150 } else { 21 };
+            assert_eq!(
+                pass(&mut plan, took, Outcome::Finished, start + MS * 120 * i),
+                2
+            );
+        }
     }
 
     #[test]
     fn no_try_while_even_one_thread_is_slow() {
         let start = Instant::now();
         let mut plan = ThreadPlan::calibrated(2, &[(2, 16, MS * 20), (1, 16, MS * 36)]);
+        pass(&mut plan, 300, Outcome::Finished, start);
         pass(&mut plan, 300, Outcome::Finished, start);
         assert_eq!(plan.threads(), 1);
         // Every processor busy: one thread gets a tenth of one.
@@ -416,6 +455,7 @@ mod tests {
         let mut plan =
             ThreadPlan::calibrated(4, &[(4, 16, MS * 14), (2, 16, MS * 20), (1, 16, MS * 36)]);
         assert_eq!(plan.threads(), 4);
+        pass(&mut plan, 100, Outcome::Finished, start);
         pass(&mut plan, 100, Outcome::Finished, start);
         assert_eq!(plan.threads(), 2);
         pass(&mut plan, 20, Outcome::Finished, start + MS * 100);
@@ -469,9 +509,11 @@ mod tests {
             assert_eq!(threads, 2);
         }
         // Busy: short passes on two threads take far longer than on one.
-        let threads = plan.choose();
-        plan.record(2, MS * 40, Outcome::Finished, at(5000));
-        assert_eq!((threads, plan.threads()), (2, 1));
+        for _ in 0..2 {
+            assert_eq!(plan.choose(), 2);
+            plan.record(2, MS * 40, Outcome::Finished, at(5000));
+        }
+        assert_eq!(plan.threads(), 1);
         // Short passes on one thread at its usual speed: after a second, a
         // try of two, which wins once the other work is gone.
         plan.choose();
@@ -511,6 +553,8 @@ mod tests {
         // Two threads at 20 ms; one thread never timed, guessed at 40 ms.
         pass(&mut plan, 20, Outcome::Finished, start);
         pass(&mut plan, 45, Outcome::Finished, start);
+        assert_eq!(plan.threads(), 2);
+        pass(&mut plan, 50, Outcome::Finished, start);
         assert_eq!(plan.threads(), 2);
         pass(&mut plan, 50, Outcome::Finished, start);
         assert_eq!(plan.threads(), 1);
