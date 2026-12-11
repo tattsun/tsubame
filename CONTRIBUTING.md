@@ -45,6 +45,7 @@ shows as skipped there.
 | The display policy (live conversion) or the typing simulation | `gh workflow run live-study.yml --ref <branch>` | 25 min |
 | A decoder or parser: either IPC format, the neural lane's wire format, the host as a sandboxed application meets it, dictionary import | `gh workflow run fuzz.yml --ref <branch> -f targets="<targets>"` (the targets are in [fuzz/README.md](fuzz/README.md); ten minutes each unless `-f seconds=N`) | 13 min |
 | How the Windows text service handles a key (`crates/tsubame-tsf`: the edit sessions, the candidate window, the list of suggestions, the timers) | `gh workflow run windows.yml --ref <branch> -f compare=main`: the whole Windows job, then keys timed through `main`'s DLL and the branch's, alternately on one runner ([docs/ci.md](docs/ci.md#key-handling-in-the-windows-text-service)) | 25 min |
+| What live conversion costs a key on Windows (its default, the policy's work in the host, the DLL's live path) | `gh workflow run windows.yml --ref <branch> -f compare-live=true`: the same, through the branch's DLL with live conversion off and on | 25 min |
 
 Changes to documentation or to CI alone need none of these.
 

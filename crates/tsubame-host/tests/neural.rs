@@ -138,6 +138,14 @@ fn main() {
             "a_live_composition_shows_what_the_model_read",
             a_live_composition_shows_what_the_model_read,
         ),
+        (
+            "live_conversion_by_default_asks_the_model_but_not_in_private_mode",
+            live_conversion_by_default_asks_the_model_but_not_in_private_mode,
+        ),
+        (
+            "live_conversion_by_default_without_a_model_shows_the_dictionary",
+            live_conversion_by_default_without_a_model_shows_the_dictionary,
+        ),
     ];
     // Arguments that are not options select tests by substring, as with
     // the standard harness.
@@ -1506,4 +1514,74 @@ fn a_live_composition_shows_what_the_model_read() {
         "the model was asked nothing"
     );
     settings.set_setting("private", "off").unwrap();
+}
+
+/// A user who never chose has live conversion (the default, `steady`): the
+/// word typed waits for the model once the user pauses. Private mode keeps
+/// its rule: the policy runs, and the model is asked nothing.
+fn live_conversion_by_default_asks_the_model_but_not_in_private_mode() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_learning(false).unwrap();
+    let live = client.setting("live").unwrap();
+    assert_eq!((live.value.as_str(), live.user_set), ("on", false));
+
+    let before = status(&client);
+    for key in ["n", "e", "k", "o"] {
+        let display = client.edit(Edit::Insert(key.to_string())).unwrap();
+        assert!(display.live);
+    }
+    let shown = pushed_display(&client, |display| display.text() == "ネコ");
+    assert_eq!(shown.pieces[0].state, PieceState::Verified);
+    status_after(&client, before.verified + 1);
+    client.commit("ネコ").unwrap();
+
+    let settings = fixture.client();
+    settings.set_setting("private", "on").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let before = status(&client);
+    for key in ["n", "e", "k", "o"] {
+        let display = client.edit(Edit::Insert(key.to_string())).unwrap();
+        assert!(display.live);
+    }
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    std::thread::sleep(Duration::from_millis(200));
+    let after = status(&client);
+    assert_eq!(
+        (after.verified, after.abandoned, after.timeouts),
+        (before.verified, before.abandoned, before.timeouts),
+        "the model was asked nothing"
+    );
+    settings.set_setting("private", "off").unwrap();
+}
+
+/// No model installed (every build until the installer bundles one): a
+/// user who never chose has live conversion from the dictionary alone. The
+/// policy waits for nothing, no inference process is started, and what
+/// shows is the dictionary's conversion, a draft.
+fn live_conversion_by_default_without_a_model_shows_the_dictionary() {
+    let fixture = Fixture::new();
+    let lane = lane(&fixture, "normal");
+    std::fs::remove_file(model_path(&fixture)).unwrap();
+    let _host = learning_host(&fixture, lane);
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::NoModel);
+    let live = client.live_status().unwrap();
+    assert!(live.enabled);
+    assert_eq!(live.policy, "steady");
+    assert_eq!(live.patience_millis, 0);
+
+    for key in ["n", "e", "k", "o"] {
+        let display = client.edit(Edit::Insert(key.to_string())).unwrap();
+        assert!(display.live);
+    }
+    let shown = pushed_display(&client, |display| display.text() != "ねこ");
+    assert_eq!(shown.text(), "猫");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    client.commit("猫").unwrap();
+    assert_eq!(status(&client).starts, 0);
 }

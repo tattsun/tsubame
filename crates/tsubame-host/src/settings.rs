@@ -369,6 +369,43 @@ mod tests {
     }
 
     #[test]
+    fn live_conversion_is_on_until_switched_off_and_an_off_is_kept() {
+        use tsubame_ipc::settings::LIVE;
+
+        // A new installation, and a user who never chose: on.
+        let (_temp, dir) = dir();
+        let settings = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(settings.get(LIVE), Some(("on".to_string(), false, 1)));
+        // Switched off: kept, and written.
+        settings.set(LIVE, "off").unwrap();
+        assert_eq!(settings.get(LIVE), Some(("off".to_string(), true, 2)));
+        save(&settings, &dir);
+        let written = String::from_utf8(dir.read(SETTINGS_FILE, 1024).unwrap().unwrap()).unwrap();
+        assert!(written.contains("live\toff\n"), "{written}");
+        // The next host, of this version or a later one, has it off.
+        let again = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(again.get(LIVE), Some(("off".to_string(), true, 1)));
+        // On again is the default again: nothing is kept.
+        again.set(LIVE, "on").unwrap();
+        assert_eq!(again.get(LIVE), Some(("on".to_string(), false, 2)));
+        save(&again, &dir);
+        assert_eq!(dir.read(SETTINGS_FILE, 1024).unwrap(), None);
+
+        // An off written into the file by hand counts as the user's, as
+        // does one written by this version.
+        dir.write(SETTINGS_FILE, b"keys.preset\tatok\nlive\toff\n")
+            .unwrap();
+        let by_hand = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(by_hand.get(LIVE), Some(("off".to_string(), true, 1)));
+        // What an earlier version wrote for a user who switched it on and
+        // then off again: nothing about it. That user cannot be told from
+        // one who never chose, and gets the default (docs/user-data.md).
+        dir.write(SETTINGS_FILE, b"keys.preset\tatok\n").unwrap();
+        let earlier = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        assert_eq!(earlier.get(LIVE), Some(("on".to_string(), false, 1)));
+    }
+
+    #[test]
     fn what_cannot_be_used_is_ignored_and_reported() {
         let (_temp, dir) = dir();
         dir.write(

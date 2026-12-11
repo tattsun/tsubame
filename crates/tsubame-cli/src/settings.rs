@@ -86,7 +86,7 @@ pub fn settings(raw: &[String]) -> Result<(), String> {
             {
                 println!(
                     "\n(the running tsubame-host keeps no user data: these are the defaults, \
-                     and they cannot be changed there)"
+                     with live conversion off, and they cannot be changed there)"
                 );
             }
             Ok(())
@@ -154,7 +154,14 @@ fn shown(spec: &Spec, value: &str) -> String {
 
 /// What `settings list` prints for one setting.
 fn describe(spec: &Spec, user_set: bool, value: &str) -> String {
-    let origin = if user_set { "" } else { " (the default)" };
+    let origin = if user_set {
+        ""
+    } else if value == spec.default {
+        " (the default)"
+    } else {
+        // A host that keeps no user data has live conversion off.
+        " (not set)"
+    };
     let mut out = format!(
         "{} = {}{origin}\n    {}\n",
         spec.name,
@@ -580,6 +587,11 @@ mod tests {
             describe(table, true, "a\tb\tc\nd\te\tf\n")
                 .starts_with("keys.table = a table of 2 lines (12 bytes)\n")
         );
+        // Live conversion in a host that keeps no user data.
+        let live = settings::spec(settings::LIVE).unwrap();
+        assert!(describe(live, false, "on").starts_with("live = on (the default)\n"));
+        assert!(describe(live, false, "off").starts_with("live = off (not set)\n"));
+        assert!(describe(live, true, "off").starts_with("live = off\n"));
         assert_eq!(normalize(preset, " ATOK "), "atok");
         assert_eq!(normalize(table, " x "), " x ");
     }

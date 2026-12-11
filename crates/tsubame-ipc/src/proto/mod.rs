@@ -1489,7 +1489,8 @@ pub struct SettingValue {
     /// the same number in two replies means nothing changed in between.
     /// 0 from a host that keeps no user data.
     pub generation: u32,
-    /// Whether the user set it. If not, `value` is the default.
+    /// Whether the user set it. If not, `value` is the default (from a host
+    /// that keeps no user data, `Spec::without_user_data`).
     pub user_set: bool,
     /// The value.
     pub value: String,

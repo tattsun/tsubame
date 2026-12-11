@@ -390,7 +390,7 @@ What they do:
   while it is `on`, every connection is served as if it had secure input
   on (below), whatever it set itself, and a connection follows a change
   made on another one from its next request on. A host that keeps no user data answers
-  `GET_SETTING` with the default (generation 0) and refuses `SET_SETTING`
+  `GET_SETTING` with the default, `off` for `live` (generation 0), and refuses `SET_SETTING`
   with `UserDataUnavailable`; one that is still reading the user's data
   answers both with `NotReady`. Unlike `CONFIGURE`, these are the user's
   choices, not the connection's: the text service reads them, the
@@ -443,7 +443,7 @@ starts. A change applies from the next composition.
 
 | Setting | Values | Default | Meaning |
 |---|---|---|---|
-| `live` | `off`, `on` | `off` | Live conversion. |
+| `live` | `off`, `on` | `on` (`off` before TSU-51) | Live conversion. A host that keeps no user data answers `off`. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | The display policy, by name. |
 | `live.policy` | a line of printable ASCII, up to 512 bytes | empty | A display policy in the text form of [live-conversion.md](live-conversion.md#settings-and-presets) (`calm,pause=500`); if set, it is used instead of `live.preset`. `SET_SETTING` refuses one that does not parse with `InvalidSetting`. |
 | `live.enter` | `shown`, `convert`, `twice` | `shown` | What Enter does while part of the text is still kana: commit as shown; convert and commit; convert, and commit on a second Enter. The host does not act on it; the frontend does. |
@@ -599,7 +599,9 @@ suggestion  = text:string reading:string source:u8
   was learned.
 
 * `SETTING`: flag bit 0 (`user_set`) says that the user set the value; if
-  not, `value` is the default. `generation` counts the changes to any of
+  not, `value` is the default (from a host that keeps no user data, `off`
+  for `live`). A value equal to the default is not kept as the user's.
+  `generation` counts the changes to any of
   the user's settings since the host started, from 1; the same generation
   in two replies means that nothing changed in between. It is 0 from a
   host that keeps no user data, whose settings never change. A new
