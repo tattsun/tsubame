@@ -595,7 +595,9 @@ sentences. Over the run it makes:
   deleting and retyping, then returning to the end;
 * about 20 candidate choices: where a word before the caret is shown wrong,
   it decides the sentence's words up to there and goes on typing with them
-  kept (the policy's `decide`; `DECIDE` through the host).
+  kept (the policy's `decide`; `DECIDE` through the host). The Windows
+  frontend does not do this yet: there a choice is committed when the user
+  types on ([windows-frontend.md](windows-frontend.md#live-conversion)).
 
 The measures follow the edits:
 
@@ -712,7 +714,10 @@ from the request until its reply:
 * Live conversion on costs about 10 µs per key at the median and 26 µs at
   the 95th percentile: the policy, and a reply that carries the display
   instead of one candidate.
-* Off, it costs nothing: the requests are the ones from before.
+* Off, it costs nothing: the requests are the ones from before. The Windows
+  frontend asks whether live conversion is on when a key is released or
+  the focus changes, never while a key is pressed
+  ([windows-frontend.md](windows-frontend.md#live-conversion)).
 * Through the host in real time, with the model computing on the same
   4-core runner, a key took 174 µs at the median with live conversion off
   and 166–182 µs with it on (95th percentile 246 and 280–321 µs, 348 to 380
@@ -1257,6 +1262,13 @@ in short:
   the reply: it is what the reply carries. It costs microseconds; `bench
   ipc` times a key with live conversion on and off, and the policy alone
   ([measured below](#with-edits-and-through-the-host)).
+* **The Windows frontend** uses all of this when the setting is on: keys as
+  `EDIT`, the display as the host says, pushed displays from its timer,
+  Space as `CONVERTING` and `PHRASES`, Enter as the setting says
+  ([windows-frontend.md](windows-frontend.md#live-conversion)). A
+  candidate the user chose after Space is committed when they type on, so
+  nothing the host does afterwards can replace it; `DECIDE` is not used
+  there yet.
 
 ## Reproducing
 

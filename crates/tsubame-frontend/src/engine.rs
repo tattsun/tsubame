@@ -2,20 +2,21 @@
 //! talks to the engine host.
 //!
 //! [`Engine`] is the handful of requests of the IPC protocol (version 2,
-//! with fallbacks for a host that only has version 1, reconversion from
-//! version 4 and suggestions from version 6) the state machine uses. Every
-//! call is expected to return quickly whether or not
-//! the host is there: [`HostEngine`] makes them with the thread-free client
-//! of `tsubame-ipc`, whose calls have short deadlines and which never waits
-//! for a host that is absent.
+//! with fallbacks for a host that only has version 1; reconversion from
+//! version 4, the user's settings from version 5, suggestions from version
+//! 6 and live conversion from version 7, where the host has them) the
+//! state machine uses. Every call is expected to return quickly whether or
+//! not the host is there: [`HostEngine`] makes them with the thread-free
+//! client of `tsubame-ipc`, whose calls have short deadlines and which
+//! never waits for a host that is absent.
 
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::client::{ClientError, LinkState};
 use tsubame_ipc::inline::{InlineClient, Link, LinkOptions};
 use tsubame_ipc::proto::{
-    CandidateList, Composition, EngineState, ErrorCode, FixedPhrase, PhraseList, Reconversion,
-    Setting, Update, Want,
+    CandidateList, Composition, Display, Edit, EngineState, ErrorCode, FixedPhrase, PhraseList,
+    Reconversion, Setting, SettingValue, Update, Want,
 };
 
 /// Why the engine did not do what it was asked.
@@ -29,7 +30,9 @@ pub enum EngineError {
     /// Its state is unchanged.
     Refused,
     /// The engine is there and does not know this request: a host that
-    /// speaks an older version of the protocol. Its state is unchanged.
+    /// speaks an older version of the protocol, or one that does not serve
+    /// it to this connection (a sandboxed process; `NotPermitted`). Its
+    /// state is unchanged.
     Unsupported,
 }
 
@@ -114,6 +117,42 @@ pub trait Engine {
     /// if one has arrived, with the connection it arrived on (as
     /// [`Engine::connection`] numbers them). Never waits, never connects.
     fn poll_update(&mut self) -> Option<(u64, Update)>;
+
+    /// Whether the engine serves this process as a sandboxed one (an
+    /// AppContainer or low integrity): conversions, but no live conversion
+    /// and nothing of the user's data ([`tsubame_ipc::transport::Endpoint::sandboxed`]).
+    /// Known without asking.
+    fn sandboxed(&self) -> bool {
+        false
+    }
+
+    /// `GET_SETTING` (protocol 5): one of the user's settings
+    /// ([`tsubame_ipc::settings`]). An engine without settings, or without
+    /// this one, answers [`EngineError::Unsupported`].
+    fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
+        let _ = name;
+        Err(EngineError::Unsupported)
+    }
+
+    /// `EDIT` (protocol 7): changes the composition at the caret.
+    fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
+        let _ = edit;
+        Err(EngineError::Unsupported)
+    }
+
+    /// `CONVERTING` (protocol 7): the candidate list of a live composition
+    /// opened or closed.
+    fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
+        let _ = on;
+        Err(EngineError::Unsupported)
+    }
+
+    /// A pushed display for the live composition as the last reply
+    /// described it, with the connection it arrived on. Never waits, never
+    /// connects.
+    fn poll_display(&mut self) -> Option<(u64, Display)> {
+        None
+    }
 }
 
 /// The engine host, reached through a [`Link`].
@@ -183,7 +222,9 @@ impl HostEngine {
                 ClientError::Host(ErrorCode::NotReady | ErrorCode::EngineUnavailable) => {
                     EngineError::Unavailable
                 }
-                ClientError::Host(ErrorCode::Unsupported) => EngineError::Unsupported,
+                ClientError::Host(ErrorCode::Unsupported | ErrorCode::NotPermitted) => {
+                    EngineError::Unsupported
+                }
                 ClientError::InvalidRequest(_) => EngineError::Refused,
                 error if error.is_fatal() => EngineError::Unavailable,
                 _ => EngineError::Refused,
@@ -291,5 +332,27 @@ impl Engine for HostEngine {
         let connection = self.link.generation();
         let update = self.link.client()?.poll_update()?;
         Some((connection, update))
+    }
+
+    fn sandboxed(&self) -> bool {
+        self.link.endpoint().is_sandboxed()
+    }
+
+    fn setting(&mut self, name: &str) -> Result<SettingValue, EngineError> {
+        self.call(|client| client.setting(name))
+    }
+
+    fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
+        self.call(|client| client.edit(edit))
+    }
+
+    fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
+        self.call(|client| client.converting(on))
+    }
+
+    fn poll_display(&mut self) -> Option<(u64, Display)> {
+        let connection = self.link.generation();
+        let display = self.link.client()?.poll_display()?;
+        Some((connection, display))
     }
 }

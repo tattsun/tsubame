@@ -144,7 +144,9 @@ const WARM_UP_AFTER_MS: u32 = 200;
 
 /// How long after the conversion it keeps looking. A better answer that
 /// comes later than this would replace text the user has been reading for
-/// a while; it is dropped instead.
+/// a while; it is dropped instead. In a live composition: after the last
+/// key or change (the longest pause the host adapts to is 1.2 s); what the
+/// host pushes later is shown with the next key.
 const POLL_FOR: Duration = Duration::from_millis(1500);
 
 /// How long it keeps looking for a host that is on its way, while a
@@ -885,6 +887,12 @@ impl State {
         }
         if now.suggestions_forgotten != before.suggestions_forgotten {
             trace::count(Counter::SuggestionsForgotten);
+        }
+        if now.displays != before.displays {
+            trace::count(Counter::LiveDisplays);
+        }
+        if now.left_live != before.left_live {
+            trace::count(Counter::LeftLive);
         }
     }
 }
@@ -1834,18 +1842,30 @@ impl Core {
         // A conversion the host may still improve, or a composition that
         // waits for a host on its way: look for that for a while. Whatever
         // the key was, a machine that is no longer waiting stops the timer
-        // at its next tick.
+        // at its next tick. A live composition is looked at for a while
+        // after every key and every change: the host converts on a pause
+        // after the last key. One that lost its host, and goes on as a
+        // composition that waits for it, is given the wait's bound.
         if state.machine.wants_poll() {
-            if state.polling_until.is_none()
-                && let Some(ticker) = &state.ticker
-            {
-                ticker.start(POLL_INTERVAL_MS);
-                let bound = if state.machine.waits_for_engine() {
-                    WAIT_FOR_HOST
-                } else {
-                    POLL_FOR
-                };
-                state.polling_until = Some(Instant::now() + bound);
+            if let Some(ticker) = &state.ticker {
+                let now = Instant::now();
+                let waits = state.machine.waits_for_engine();
+                match state.polling_until {
+                    None => {
+                        ticker.start(POLL_INTERVAL_MS);
+                        let bound = if waits { WAIT_FOR_HOST } else { POLL_FOR };
+                        state.polling_until = Some(now + bound);
+                    }
+                    Some(_) if state.machine.is_live() => {
+                        state.polling_until = Some(now + POLL_FOR);
+                    }
+                    // Set for a live composition or a conversion, not for
+                    // the wait.
+                    Some(until) if waits && until < now + POLL_FOR => {
+                        state.polling_until = Some(now + WAIT_FOR_HOST);
+                    }
+                    Some(_) => {}
+                }
             }
         } else if state.polling_until.take().is_some()
             && let Some(ticker) = &state.ticker
