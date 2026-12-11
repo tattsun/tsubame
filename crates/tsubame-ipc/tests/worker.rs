@@ -55,10 +55,15 @@ fn main() {
         probe(&args[1..]);
         return;
     }
+    // An ordinary host serves the endpoint for sandboxed applications, and
+    // lets every AppContainer identify it for that (it changes the access
+    // lists of its own process and token); the copy does the same before
+    // it starts workers, as the host does.
     #[cfg(windows)]
-    if args.iter().any(|arg| arg == AS_ORDINARY) {
+    let _sandboxed_endpoint = args.iter().any(|arg| arg == AS_ORDINARY).then(|| {
         ordinary::check_this_process();
-    }
+        ordinary::serve_sandboxed_endpoint()
+    });
     let tests: &[(&str, fn())] = &[
         (
             "a_locked_down_worker_has_only_what_it_was_given",
@@ -1177,6 +1182,89 @@ mod ordinary {
             GetExitCodeProcess(process.as_raw_handle(), &raw mut code);
             code
         }
+    }
+
+    /// In the copy: listens at an endpoint for sandboxed applications of a
+    /// test instance, as an ordinary engine host does.
+    pub fn serve_sandboxed_endpoint() -> tsubame_ipc::transport::Listener {
+        let endpoint = tsubame_ipc::transport::Endpoint::new()
+            .with_instance(&format!("worker-test-{}", std::process::id()))
+            .unwrap()
+            .sandboxed();
+        print_own_security("before serving the sandboxed endpoint");
+        let listener = tsubame_ipc::transport::Listener::bind(&endpoint)
+            .unwrap_or_else(|error| panic!("the sandboxed endpoint: {error}"));
+        println!("serving the sandboxed endpoint, as an ordinary host does");
+        print_own_security("after");
+        listener
+    }
+
+    /// TEMPORARY (TSU-31): the owner and access list of this process and
+    /// of its token, in SDDL.
+    fn print_own_security(when: &str) {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+            SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+        use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+        let describe = |handle: HANDLE| -> String {
+            let info = DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION;
+            let mut descriptor: *mut core::ffi::c_void = ptr::null_mut();
+            let mut dacl: *mut windows_sys::Win32::Security::ACL = ptr::null_mut();
+            // SAFETY: a live handle with READ_CONTROL; the outputs are valid
+            // places; the descriptor and the string are freed once.
+            unsafe {
+                let status = GetSecurityInfo(
+                    handle,
+                    SE_KERNEL_OBJECT,
+                    info,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &raw mut dacl,
+                    ptr::null_mut(),
+                    &raw mut descriptor,
+                );
+                if status != 0 {
+                    return format!("GetSecurityInfo: {status}");
+                }
+                let mut text: *mut u16 = ptr::null_mut();
+                let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    info,
+                    &raw mut text,
+                    ptr::null_mut(),
+                );
+                let null = dacl.is_null();
+                LocalFree(descriptor);
+                if ok == 0 {
+                    return "no SDDL".to_string();
+                }
+                let mut length = 0;
+                while *text.add(length) != 0 {
+                    length += 1;
+                }
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+                LocalFree(text.cast());
+                format!("{sddl} (null DACL: {null})")
+            }
+        };
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: the pseudo handle is valid; `token` is a valid place.
+        let token_text = if unsafe {
+            OpenProcessToken(GetCurrentProcess(), READ_CONTROL, &raw mut token)
+        } != 0
+        {
+            // SAFETY: just opened, owned from here.
+            let token = unsafe { OwnedHandle::from_raw_handle(token) };
+            describe(token.as_raw_handle())
+        } else {
+            format!("not opened: {}", std::io::Error::last_os_error())
+        };
+        // SAFETY: GetCurrentProcess has no preconditions.
+        let process_text = describe(unsafe { GetCurrentProcess() });
+        println!("TEMPORARY {when}: process {process_text}; token {token_text}");
     }
 
     /// In the copy: fails unless this process is an ordinary program.
