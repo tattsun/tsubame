@@ -1237,7 +1237,8 @@ pub fn paint_nav_item(
             } else {
                 p.accent
             };
-            canvas.round_rect([0.0, top, 3.0 * s, top + pill], 1.5 * s, pill_color);
+            // Inside the focus ring, which takes the item's outer edge.
+            canvas.round_rect([3.0 * s, top, 6.0 * s, top + pill], 1.5 * s, pill_color);
         }
         if focus {
             paint.focus_ring_inside(&mut canvas, shape, r);

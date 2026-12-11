@@ -355,7 +355,8 @@ pub fn add_footer(
 /// Windows. Its sizes are WinUI's, grown by the user's text size.
 pub struct Metrics {
     faces: Faces,
-    fonts: Fonts,
+    /// The fonts at each of [`MEASURED`]: text is measured at all of them.
+    fonts: Vec<(u32, Fonts)>,
     /// The template's font: the message font's face, without its
     /// terminating zero, and its size in points.
     face: Vec<u16>,
@@ -450,7 +451,10 @@ impl Metrics {
             )
         };
         let faces = Faces::new(&face, pixels);
-        let fonts = Fonts::new(96, &faces);
+        let fonts = MEASURED
+            .iter()
+            .map(|&dpi| (dpi, Fonts::new(dpi, &faces)))
+            .collect();
         Metrics {
             faces,
             fonts,
@@ -465,12 +469,28 @@ impl Metrics {
         &self.faces
     }
 
+    /// The largest of a size measured at each of [`MEASURED`], in pixels
+    /// at 96 DPI (rounded up). Text does not grow in proportion to the
+    /// scale: at 175 % a line of the caption font is a few per cent taller
+    /// than 1.75 times its height at 100 %, and a text measured only at
+    /// 100 % lost its last line there.
+    fn largest(&self, measure: impl Fn(u32, &Fonts) -> i32) -> i32 {
+        self.fonts
+            .iter()
+            .map(|(dpi, fonts)| {
+                let dpi = *dpi as i32;
+                (measure(dpi as u32, fonts) * 96 + dpi - 1) / dpi
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The width of a one-line text, in pixels at 96 DPI, with room to
     /// spare. `&` marks an access key and takes no room.
     pub fn width(&self, kind: TextKind, text: &str) -> i32 {
-        let (width, _) = text_size(self.fonts.of(kind), text, 10_000, DT_SINGLELINE);
-        // About 8 % more, and two pixels: what grows faster than the font
-        // between 100 % and 200 % stays inside.
+        let width =
+            self.largest(|_, fonts| text_size(fonts.of(kind), text, 1_000_000, DT_SINGLELINE).0);
+        // About 8 % more, and two pixels.
         width + width / 12 + 2
     }
 
@@ -478,26 +498,28 @@ impl Metrics {
     pub fn height(&self, kind: TextKind, text: &str, width: i32) -> i32 {
         // Wrapped a little narrower than it will be, so that it never needs
         // a line more than was counted here.
-        let (_, height) = text_size(
-            self.fonts.of(kind),
-            text,
-            width * 92 / 100,
-            DT_WORDBREAK | DT_NOPREFIX,
-        );
+        let height = self.largest(|dpi, fonts| {
+            let width = scale(width * 92 / 100, dpi);
+            text_size(fonts.of(kind), text, width, DT_WORDBREAK | DT_NOPREFIX).1
+        });
         let height = height.max(self.line(kind));
         height + height / 16
     }
 
     /// The height of one line.
     pub fn line(&self, kind: TextKind) -> i32 {
-        text_size(self.fonts.of(kind), "Ag", 1000, DT_SINGLELINE).1
+        self.largest(|_, fonts| text_size(fonts.of(kind), "Ag", 1_000_000, DT_SINGLELINE).1)
     }
 
     /// The height of a button, a field or a drop-down list.
     pub fn control_height(&self) -> i32 {
-        CONTROL_HEIGHT.max(self.fonts.line + 12)
+        CONTROL_HEIGHT.max(self.line(TextKind::Body) + 12)
     }
 }
+
+/// The DPIs text is measured at for a template: 100 % to 200 %. Above,
+/// text is laid out as at 200 %.
+const MEASURED: [u32; 5] = [96, 120, 144, 168, 192];
 
 /// What a dialog does with its messages. Every method has a default that
 /// does nothing.

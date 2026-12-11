@@ -195,7 +195,12 @@ mod check {
     }
 
     /// Polls `condition` until it holds or `timeout` has passed.
-    fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    fn wait_for(timeout: Duration, condition: impl FnMut() -> bool) -> bool {
+        wait_every(Duration::from_millis(100), timeout, condition)
+    }
+
+    /// `wait_for`, polling every `step`.
+    fn wait_every(step: Duration, timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
         let until = Instant::now() + timeout;
         loop {
             if condition() {
@@ -204,7 +209,7 @@ mod check {
             if Instant::now() >= until {
                 return false;
             }
-            sleep(Duration::from_millis(100));
+            sleep(step);
         }
     }
 
@@ -1078,7 +1083,8 @@ mod check {
             };
             let pid = child.id();
             let mut window = None;
-            let shown = wait_for(Duration::from_secs(30), || {
+            // Every 10 ms, so that the time it took is told to about that.
+            let shown = wait_every(Duration::from_millis(10), Duration::from_secs(30), || {
                 window = window_of(pid, title);
                 window.is_some()
             });
