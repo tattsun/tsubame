@@ -419,12 +419,44 @@ impl Rig {
         Rig::started(Rig::without_host().in_sandbox())
     }
 
+    /// [`Rig::new`] for a user who never chose whether to have live
+    /// conversion: they have it, as the default. Every other rig is for a
+    /// user who switched it off (written into their settings before a host
+    /// starts): the tests of this crate were written when live conversion
+    /// was off unless switched on, and check that path; the tests of live
+    /// conversion switch it on themselves.
+    pub fn fresh_user() -> Rig {
+        let rig = Rig::without_host();
+        rig.forget_settings();
+        Rig::started(rig)
+    }
+
+    /// [`Rig::sandboxed`] for a user who never chose.
+    pub fn sandboxed_fresh_user() -> Rig {
+        let rig = Rig::without_host();
+        rig.forget_settings();
+        Rig::started(rig.in_sandbox())
+    }
+
     fn in_sandbox(mut self) -> Rig {
         self.sandboxed = true;
         let mut options = self.link_options();
         options.endpoint = self.endpoint.clone().sandboxed();
         self.engine.inner = HostEngine::new(options);
         self
+    }
+
+    /// The user's directory, as the host keeps it.
+    fn user_dir(dir: &Path) -> tsubame_ipc::store::PrivateDir {
+        tsubame_ipc::store::PrivateDir::open(dir.join("user")).expect("the user's directory")
+    }
+
+    /// Takes away the user's settings: the user never chose anything.
+    fn forget_settings(&self) {
+        assert!(self.host.is_none());
+        Rig::user_dir(&self.dir)
+            .remove("settings.tsv")
+            .expect("the settings file goes");
     }
 
     /// [`Rig::new`] with a dictionary that has [`KANJI`] single kanji read
@@ -467,6 +499,10 @@ impl Rig {
         // Short, because Unix socket paths are limited to about 100 bytes.
         let dir = std::env::temp_dir().join(format!("tsf{pid}x{n}"));
         std::fs::create_dir_all(&dir).unwrap();
+        // The user switched live conversion off ([`Rig::fresh_user`]).
+        Rig::user_dir(&dir)
+            .write("settings.tsv", b"live\toff\n")
+            .expect("the user's settings are written");
         let endpoint = Endpoint::new()
             .with_instance(&format!("f{pid}x{n}"))
             .unwrap()

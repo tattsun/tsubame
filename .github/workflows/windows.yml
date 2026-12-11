@@ -2,7 +2,9 @@ name: Windows frontend
 
 # Started by hand with `-f compare=<ref>` (gh workflow run windows.yml --ref
 # <branch> -f compare=main), it also builds the text service of <ref> and
-# times keys through both versions, alternately on this runner (docs/ci.md).
+# times keys through both versions, alternately on this runner; with
+# `-f compare-live=true`, through this version with live conversion off and
+# on (docs/ci.md).
 on:
   push:
     branches: [main]
@@ -13,6 +15,10 @@ on:
         description: "A ref (such as main) whose text service to time keys against, alternately with this one; empty for none"
         type: string
         default: ""
+      compare-live:
+        description: "Time keys through this version with live conversion off and on, alternately"
+        type: boolean
+        default: false
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -734,6 +740,47 @@ jobs:
         if: ${{ !cancelled() && inputs.compare != '' && hashFiles('evidence/keys/*.txt') != '' }}
         run: |
           python -I scripts/key-timing.py evidence/keys/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      # On demand (`compare-live`): the same, through this version only,
+      # with live conversion switched off (`off`) and on (`on`) for each
+      # run by the probe (`timing --live`), in the order off, on, on, off,
+      # three times. What it costs a user who never opens the settings,
+      # since it is on by default. Before a model is installed, as on every
+      # user's machine until the installer brings one.
+      - name: Time keys with live conversion off and on, alternately
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.compare-live }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          $work = "$PWD\evidence\keys-live"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $n = 0
+          $failed = 0
+          $hosts = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+          foreach ($round in 1..3) {
+            foreach ($label in 'off', 'on', 'on', 'off') {
+              $n++
+              $out = "$work\run-$('{0:d2}' -f $n)-$label.txt"
+              $log = New-Object IO.StreamWriter -ArgumentList $out -Property @{ AutoFlush = $true; NewLine = "`n" }
+              & "$dir\tools\tsubame-tsf-probe.exe" timing --integrity medium --host "$dir\tsubame-host.exe" --label $label --live $label |
+                ForEach-Object { $log.WriteLine($_) }
+              $code = $LASTEXITCODE
+              $log.Close()
+              if ($code) { Write-Host "run $n ($label) failed"; $failed++ }
+              Select-String -LiteralPath $out -Encoding UTF8 -Pattern '^timing: (setup|summary)|^probe: (FAILED|ok      timing/live)' | ForEach-Object { Write-Host "$n ${label}: $($_.Line)" }
+            }
+          }
+          $started = @(Get-Process -Name 'tsubame-host' -ErrorAction SilentlyContinue | Where-Object { $hosts -notcontains $_.Id })
+          foreach ($process in $started) {
+            Write-Host "stopping the engine host the runs started: pid $($process.Id)"
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            $process.WaitForExit(10000) | Out-Null
+          }
+          if ($failed) { exit 1 }
+      - name: Key timing, live conversion off and on
+        if: ${{ !cancelled() && inputs.compare-live && hashFiles('evidence/keys-live/*.txt') != '' }}
+        run: |
+          python -I scripts/key-timing.py --baseline off evidence/keys-live/*.txt | tee -a "$GITHUB_STEP_SUMMARY"
       # The neural lane as installed: no model at first (checked above), then
       # the model fetched by the script a tester runs, then typing through
       # the installed host, which starts the installed inference program

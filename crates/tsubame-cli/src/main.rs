@@ -136,7 +136,8 @@ userdict, learning, suggest, live: the user's own words, what commits have
   suggest forget      Remove one entry, as Ctrl+Delete on it does
   live status         Whether text converts while it is typed, and how
                       (docs/live-conversion.md); what the host has measured
-  live on|off         Switch live conversion on or off [default: off]
+  live on|off         Switch live conversion on or off [default: on; off
+                      in elevated programs, and not in sandboxed ones]
   live preset <NAME>  steady (the default), eager, calm; or held, raw
   live enter <MODE>   What Enter does while part of the text is still kana:
                       shown (commit what is on screen; the default),

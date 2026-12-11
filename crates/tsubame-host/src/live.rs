@@ -8,8 +8,10 @@
 //!
 //! * **The settings** (`Chosen`): the user's settings `live`,
 //!   `live.preset` and `live.policy` (`tsubame_ipc::settings`), read from
-//!   the user's data when a composition starts. A host that keeps no user
-//!   data has the defaults: live conversion off.
+//!   the user's data when a composition starts. Live conversion is on
+//!   unless the user switched it off; a host that keeps no user data has
+//!   it off (`Spec::without_user_data`), and the other two at their
+//!   defaults.
 //! * **The timer.** The policy asks to be woken ("show the held word if no
 //!   key comes within 350 ms"); one thread, `tsubame-live`, wakes the
 //!   compositions that asked, and pushes their display to the frontend when
@@ -52,13 +54,13 @@ pub(crate) struct Chosen {
 }
 
 impl Chosen {
-    /// From the user's settings; `None`: the defaults (a host without user
-    /// data).
+    /// From the user's settings; `None`: a host without user data, where
+    /// live conversion is off.
     pub(crate) fn of(settings: Option<&Settings>) -> Chosen {
         let get = |name: &str| match settings.and_then(|settings| settings.get(name)) {
             Some((value, _, _)) => value,
             None => settings::spec(name)
-                .map_or("", |spec| spec.default)
+                .map_or("", |spec| spec.without_user_data())
                 .to_string(),
         };
         let policy = get(LIVE_POLICY);
@@ -299,6 +301,31 @@ impl Composing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_user_who_never_chose_has_live_conversion_with_steady() {
+        let temp = std::env::temp_dir().join(format!("tsubame-live-chosen-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let dir = tsubame_ipc::store::PrivateDir::open(temp.join("data")).unwrap();
+        let settings = Settings::load(&dir, |_| panic!("nothing to ignore"));
+        let chosen = Chosen::of(Some(&settings));
+        assert_eq!(
+            chosen,
+            Chosen {
+                enabled: true,
+                policy: "steady".to_string(),
+            }
+        );
+        let hub = LiveHub::new();
+        assert_eq!(
+            hub.config_for_new_composition(&chosen),
+            Some(Config::steady())
+        );
+        // Switched off, it is off.
+        settings.set(LIVE, "off").unwrap();
+        assert!(!Chosen::of(Some(&settings)).enabled);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 
     #[test]
     fn without_user_data_live_conversion_is_off() {

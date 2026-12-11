@@ -404,7 +404,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
         }
     }
     call(
-        "switching live conversion off",
+        "putting live conversion back to its default",
         client.set_setting(LIVE, ""),
     )?;
     call("forgetting the policy", client.set_setting(LIVE_POLICY, ""))?;
