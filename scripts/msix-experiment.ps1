@@ -402,36 +402,46 @@ function Find-SdkTool([string]$Tool) {
     return $found[0].FullName
 }
 
-# The installed experiment package, as an object with InstallLocation,
-# PackageFullName, PackageFamilyName and Version, or $null. Through the
-# Windows Runtime's package manager (which the Appx cmdlets wrap): on the
-# runner, Windows PowerShell 5.1's Get-AppxPackage returned objects without
-# InstallLocation.
-function Get-ExperimentPackage {
+# Looks the installed experiment package up and keeps what is known of it
+# in the state files (location, full, family, version); returns whether it
+# is installed. Through the Windows Runtime's package manager, which the
+# Appx cmdlets wrap: on the runner, objects returned from Get-AppxPackage
+# (and a function returning such an object) arrived without the property
+# InstallLocation, so nothing here passes package objects around.
+function Find-ExperimentPackage {
+    foreach ($key in 'location', 'full', 'family', 'version') { Set-State $key '' }
     try {
-        [void][Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
+        $null = [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
         $manager = New-Object Windows.Management.Deployment.PackageManager
-        $winrt = @($manager.FindPackagesForUser('') | Where-Object { $_.Id.Name -eq $Name }) | Select-Object -First 1
-        if (-not $winrt) { return $null }
-        $version = $winrt.Id.Version
-        return (New-Object PSObject -Property @{
-            InstallLocation = $winrt.InstalledLocation.Path
-            PackageFullName = $winrt.Id.FullName
-            PackageFamilyName = $winrt.Id.FamilyName
-            Version = "$($version.Major).$($version.Minor).$($version.Build).$($version.Revision)"
-        })
+        foreach ($candidate in $manager.FindPackagesForUser('')) {
+            if ($candidate.Id.Name -ne $Name) { continue }
+            $version = $candidate.Id.Version
+            Set-State 'location' ([string]$candidate.InstalledLocation.Path)
+            Set-State 'full' ([string]$candidate.Id.FullName)
+            Set-State 'family' ([string]$candidate.Id.FamilyName)
+            Set-State 'version' "$($version.Major).$($version.Minor).$($version.Build).$($version.Revision)"
+            return $true
+        }
+        Write-Host 'PackageManager.FindPackagesForUser: not among the packages of this user'
     } catch {
         Write-Host "PackageManager.FindPackagesForUser failed: $($_.Exception.Message)"
     }
     try {
-        $found = @(Get-AppxPackage -Name $Name -ErrorAction Stop) | Select-Object -First 1
-        if ($found) {
-            Write-Host "Get-AppxPackage gave a $($found.GetType().FullName): $(($found | Get-Member -MemberType Properties | ForEach-Object { $_.Name }) -join ', ')"
+        foreach ($candidate in @(Get-AppxPackage -Name $Name -ErrorAction Stop)) {
+            Write-Host "Get-AppxPackage: a $($candidate.GetType().FullName): '$candidate'"
+            $location = [string]$candidate.InstallLocation
+            if ($location) {
+                Set-State 'location' $location
+                Set-State 'full' ([string]$candidate.PackageFullName)
+                Set-State 'family' ([string]$candidate.PackageFamilyName)
+                Set-State 'version' ([string]$candidate.Version)
+                return $true
+            }
         }
     } catch {
         Write-Host "Get-AppxPackage failed: $($_.Exception.Message)"
     }
-    return $null
+    return $false
 }
 
 switch ($Step) {
@@ -551,23 +561,14 @@ switch ($Step) {
             Note 'install' "Add-AppxPackage 1.0.0.0 failed: $($_.Exception.Message)"
             exit 1
         }
-        $package = Get-ExperimentPackage
-        if (-not $package) {
-            Note 'install' 'installed, but Get-AppxPackage does not list it: nothing below can be observed'
+        $found = @(Find-ExperimentPackage)
+        Write-Host "the lookup's output: $(($found | ForEach-Object { "[$($_.GetType().Name)] $_" }) -join ' / ')"
+        if (-not (Get-State 'location')) {
+            Note 'install' 'installed, but neither the package manager nor Get-AppxPackage lists it: nothing below can be observed'
             exit 1
         }
-        $kinds = @($package | ForEach-Object { if ($null -eq $_) { 'null' } else { $_.GetType().FullName } }) -join ', '
-        Write-Host "the package lookup gave: $kinds"
-        $package = @($package | Where-Object { $_ -and $_.PSObject.Properties['InstallLocation'] }) | Select-Object -First 1
-        if (-not $package) {
-            Note 'install' "installed, but the lookup gave no object with an install location ($kinds)"
-            exit 1
-        }
-        Set-State 'location' $package.InstallLocation
-        Set-State 'family' $package.PackageFamilyName
-        Set-State 'full' $package.PackageFullName
-        Note 'install' "location $($package.InstallLocation); family $($package.PackageFamilyName)"
-        $location = $package.InstallLocation
+        Note 'install' "location $(Get-State 'location'); family $(Get-State 'family'); version $(Get-State 'version')"
+        $location = Get-State 'location'
         Note 'acl/folder' (Get-AclText $location)
         Note 'acl/x64-dll' (Get-AclText (Join-Path $location 'x64\tsubame_tsf.dll'))
         Note 'acl/x86-dll' (Get-AclText (Join-Path $location 'x86\tsubame_tsf.dll'))
@@ -799,11 +800,9 @@ switch ($Step) {
                 Note 'update/install' "Add-AppxPackage 1.0.1.0 -ForceApplicationShutdown failed: $($_.Exception.Message -replace '\s*\r?\n\s*', ' | ')"
             }
         }
-        $package = Get-ExperimentPackage
-        $new = $package.InstallLocation
-        Set-State 'location' $new
-        Set-State 'full' $package.PackageFullName
-        Note 'update/after' "installed version $($package.Version) at $new"
+        [void](Find-ExperimentPackage)
+        $new = Get-State 'location'
+        Note 'update/after' "installed version $(Get-State 'version') at $new"
         Note 'update/after' "the old folder is still there: $(Test-Path -LiteralPath $old); the holder is alive: $(-not $holder.HasExited)"
         Note 'update/after' "registered: $(Get-Registration); the file the registration names exists: $(Test-Path -LiteralPath $dll)"
         $catalog = "$(cmd /c "reg query HKCR\PackagedCom /s /f $($Clsid.Trim('{}')) 2>&1" | Out-String)".Trim() -replace '\s*\r?\n\s*', ' | '
@@ -841,7 +840,8 @@ switch ($Step) {
             Note 'uninstall' "Remove-AppxPackage failed: $($_.Exception.Message -replace '\s*\r?\n\s*', ' | ')"
         }
         Note 'uninstall' "the host started from the package is still running: $(-not $hostProcess.HasExited)"
-        Note 'uninstall' "the package is still listed: $([bool](Get-ExperimentPackage))"
+        [void](Find-ExperimentPackage)
+        Note 'uninstall' "the package is still listed: $([bool](Get-State 'full'))"
         Note 'uninstall/left' "install folder $location there: $(Test-Path -LiteralPath $location); the older version's folder there: $(if ($old) { Test-Path -LiteralPath $old } else { 'n/a' })"
         Note 'uninstall/left' "registration (made by regsvr32, outside the package): $(Get-Registration)"
         $catalog = "$(cmd /c "reg query HKCR\PackagedCom /s /f $($Clsid.Trim('{}')) 2>&1" | Out-String)".Trim() -replace '\s*\r?\n\s*', ' | '
@@ -867,8 +867,8 @@ switch ($Step) {
             Get-ChildItem $store | Where-Object { $_.Subject -eq $Publisher }
         })
         Write-Host "test certificates left in the stores: $($left.Count)"
-        $package = Get-ExperimentPackage
-        if ($package) { try { Remove-AppxPackage -Package $package.PackageFullName } catch { } }
+        [void](Find-ExperimentPackage)
+        if (Get-State 'full') { try { Remove-AppxPackage -Package (Get-State 'full') } catch { } }
         Clear-Registration
         exit 0
     }
