@@ -894,7 +894,7 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
         &keymap,
         "status\tkey\tcommand\r\n\
          Composition\tCtrl k\tCommit\r\n\
-         Prediction\tTab\tCommit\r\n",
+         ZeroQuerySuggestion\tTab\tCommitFirstSuggestion\r\n",
     )
     .unwrap();
     let keymap = keymap.to_string_lossy().into_owned();
@@ -907,12 +907,12 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     );
     let problems = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
-        problems.contains("line 3: tsubame has no `Prediction` stage"),
+        problems.contains("line 3: tsubame has no `ZeroQuerySuggestion` stage"),
         "{problems}"
     );
     assert_eq!(
         stdout(&run(&["keys", "export"])),
-        "status\tkey\tcommand\nComposition\tCtrl k\tCommit\nPrediction\tTab\tCommit\n"
+        "status\tkey\tcommand\nComposition\tCtrl k\tCommit\nZeroQuerySuggestion\tTab\tCommitFirstSuggestion\n"
     );
     let shown = stdout(&run(&["keys", "show"]));
     assert!(shown.contains("\nComposition\tCtrl k\tCommit\n"), "{shown}");
@@ -951,4 +951,52 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert_eq!(stdout(&run(&["keys", "export"])), "");
     assert!(!run(&["keys", "preset", "emacs"]).status.success());
     assert!(!run(&["keys"]).status.success());
+    // The suggestion settings: settings like the others, shown and
+    // changed, kept in the directory.
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("suggest.show        on"), "{status}");
+    assert!(status.contains("suggest.count       5"), "{status}");
+    assert!(status.contains("history entries     0"), "{status}");
+    assert!(stdout(&run(&["suggest", "off"])).contains("suggestions are off"));
+    for (name, value) in [
+        ("suggest.count", "3"),
+        ("suggest.min-chars", "2"),
+        ("suggest.dictionary", "off"),
+    ] {
+        assert!(run(&["settings", "set", name, value]).status.success());
+    }
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("suggest.show        off"), "{status}");
+    assert!(status.contains("suggest.count       3"), "{status}");
+    assert!(status.contains("suggest.dictionary  off"), "{status}");
+    assert!(!status.contains("private mode"), "{status}");
+    assert!(run(&["settings", "set", "private", "on"]).status.success());
+    let status = stdout(&run(&["suggest", "status"]));
+    assert!(status.contains("private mode is on"), "{status}");
+    assert!(run(&["settings", "set", "private", "off"]).status.success());
+    let listed = stdout(&run(&["settings"]));
+    assert!(listed.contains("suggest.min-chars"), "{listed}");
+    for bad in [
+        &["settings", "set", "suggest.count", "10"][..],
+        &["settings", "set", "suggest.count", "0"],
+        &["settings", "set", "suggest.history", "maybe"],
+        &["suggest", "set", "--count", "3"],
+        &["suggest", "forget", "ひとつだけ"],
+        &["suggest"],
+    ] {
+        assert!(!run(bad).status.success(), "{bad:?}");
+    }
+    assert!(stdout(&run(&["suggest", "forget", "つばめ", "燕"])).contains("removed 0"));
+    assert!(stdout(&run(&["suggest", "clear"])).contains("forgot 0 entries"));
+    let saved = user_dir.join("settings.tsv");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !std::fs::read_to_string(&saved).is_ok_and(|text| {
+        text.contains("suggest.dictionary\toff") && text.contains("suggest.show\toff")
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the settings were not saved"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

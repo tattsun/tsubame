@@ -187,6 +187,11 @@ and it may not be the user's own writing at all:
   reconversion unchanged teaches nothing, and neither does cancelling it.
 * **Where the user changed something**, only the stretches they changed
   teach, each as if it had been typed and corrected on its own.
+* **The input history** that suggestions come from
+  ([suggestions.md](suggestions.md#the-input-history)) follows the same
+  rule. An unchanged or cancelled reconversion records nothing. A changed
+  one records only the phrases (文節) the user changed. Once the user types
+  into it, it is their composition and is recorded like any commit.
 * **The text before the selection** is used as left context, as for typed
   text.
 * **After a cancel**, the original text is in the document again, and the
@@ -204,9 +209,11 @@ and it may not be the user's own writing at all:
 * **If the connection to the host is lost** during a reconversion, the
   frontend tells the new host to cancel rather than commit, so nothing is
   learned from it.
-* **The text is not logged and not written to disk.** It travels to the
-  host over the same local channel as typed text, and the host holds the
-  original only while the reconversion lasts.
+* **The text is not logged, and not written to disk** except as the
+  phrases the user changed, in the learning data and the input history
+  (above). It travels to the host over the same local channel as typed
+  text, and the host holds the original only while the reconversion
+  lasts.
 * **What is printed for debugging** shows sizes, never the text: the
   request, the reply, the frontend's structures, the Windows layer's.
 

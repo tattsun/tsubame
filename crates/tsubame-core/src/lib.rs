@@ -13,8 +13,9 @@
 //!   commits, and phrase-by-phrase editing of a conversion;
 //! * [`rewrite`]: the stage after the search that adds the candidates no
 //!   dictionary can hold (forms of a number, dates, symbols, emoji);
-//! * [`user`]: the user's own dictionary and what is learned from their
-//!   commits;
+//! * [`user`]: the user's own dictionary, what is learned from their
+//!   commits, and the input history that suggestions while typing come
+//!   from (with [`Session::suggest`]);
 //! * [`reverse`]: reverse lookup, from written text back to its reading,
 //!   for reconversion ([`Session::reconvert`]).
 //!
@@ -38,6 +39,7 @@ pub mod romaji;
 mod testutil;
 pub mod user;
 
+pub use convert::suggest::{SuggestOptions, Suggestion, SuggestionSource};
 pub use convert::{
     AddedWord, Candidate, CommitReport, FixedPhrase, MAX_READING_CHARS, Phrase, Position,
     Reconversion, Request, Segment, Session, convert,

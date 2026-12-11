@@ -452,7 +452,7 @@ jobs:
             Write-Host 'diagnose.ps1 raised an error'
             exit 1
           }
-          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on',
+          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on', 'suggestions: on',
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
               'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
               'tsubame-infer.exe: the DLLs it needs are here',

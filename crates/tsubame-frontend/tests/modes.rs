@@ -304,3 +304,73 @@ fn a_mode_chosen_from_outside_switches_on_and_off() {
         tsubame_frontend::Outcome::default()
     );
 }
+
+#[test]
+fn the_ime_on_and_off_keys_with_modifiers_follow_microsofts_template() {
+    let alt = |key: Key| KeyEvent {
+        alt: true,
+        ..KeyEvent::plain(key)
+    };
+    let mut rig = Rig::new();
+    // Shift+あ: full-width katakana, from direct input too.
+    rig.key(Key::ModeOff);
+    let out = rig.press(shifted(Key::ModeOn));
+    assert!(out.eaten && out.mode_changed);
+    assert!(rig.machine.is_open());
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    // あ alone: hiragana, from any mode.
+    rig.key(Key::ModeOn);
+    assert_eq!(rig.machine.input_mode(), InputMode::Hiragana);
+    // Ctrl+A with nothing typed: the kana modes in turn, as 無変換.
+    rig.press(ctrl(Key::ModeOff));
+    assert_eq!(rig.machine.input_mode(), InputMode::FullKatakana);
+    rig.press(ctrl(Key::ModeOff));
+    assert_eq!(rig.machine.input_mode(), InputMode::HalfKatakana);
+    rig.key(Key::ModeOn);
+    // While typing, Ctrl+A changes the kana type of what is typed, and
+    // Shift+A writes it in full-width letters, as F9.
+    rig.type_keys("neko");
+    rig.press(ctrl(Key::ModeOff));
+    assert_eq!(rig.preedit(), "[ネコ]");
+    rig.key(Key::Escape);
+    rig.press(shifted(Key::ModeOff));
+    assert_eq!(rig.preedit(), "[ｎｅｋｏ]");
+    rig.press(shifted(Key::ModeOff));
+    assert_eq!(rig.preedit(), "[ＮＥＫＯ]");
+    // Ctrl+あ while typing does nothing; the key stays ours.
+    let before = rig.preedit();
+    let out = rig.press(ctrl(Key::ModeOn));
+    assert!(out.eaten && !out.changed);
+    assert_eq!(rig.preedit(), before);
+    // A modifier combination no line names: the key alone.
+    let out = rig.press(KeyEvent {
+        ctrl: true,
+        ..shifted(Key::ModeOff)
+    });
+    assert!(out.eaten && !rig.machine.is_open());
+    assert_eq!(rig.document, "ＮＥＫＯ");
+    // Alt+あ: kana input, and back.
+    let out = rig.press(alt(Key::ModeOn));
+    assert!(out.eaten && out.kana_input_changed && out.mode_changed);
+    assert!(rig.machine.kana_input());
+    assert!(!rig.machine.is_open(), "the mode is not changed");
+    rig.press(alt(Key::ModeOn));
+    assert!(!rig.machine.kana_input());
+}
+
+#[test]
+fn a_table_that_names_no_modifier_with_the_on_and_off_keys_gets_the_keys_alone() {
+    // Kotoeri's table from Google Japanese Input binds the keys alone.
+    let mut rig = Rig::new();
+    rig.machine.set_keymap(Preset::Kotoeri.keymap());
+    rig.press(shifted(Key::ModeOff));
+    assert!(!rig.machine.is_open());
+    rig.press(ctrl(Key::ModeOn));
+    assert!(rig.machine.is_open());
+    // Nothing for Alt+あ either: no switch to kana input.
+    rig.press(KeyEvent {
+        alt: true,
+        ..KeyEvent::plain(Key::ModeOn)
+    });
+    assert!(!rig.machine.kana_input());
+}

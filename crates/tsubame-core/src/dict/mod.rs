@@ -59,6 +59,7 @@
 //! so each reading's entries are one contiguous run grouped by left id.
 
 pub mod builder;
+pub mod predict;
 pub mod source;
 pub mod special;
 pub mod special_source;
@@ -69,6 +70,7 @@ use std::fmt;
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Magic bytes at the start of a compiled dictionary.
 pub const MAGIC: &[u8; 8] = b"TSUBAME\0";
@@ -200,6 +202,8 @@ pub struct Dictionary {
     eos_left_id: u16,
     unknown_id: u16,
     checksum: u64,
+    /// For prefix search; built on first use (see [`predict`]).
+    predict: OnceLock<predict::Index>,
 }
 
 impl fmt::Debug for Dictionary {
@@ -441,6 +445,7 @@ impl Dictionary {
             eos_left_id,
             unknown_id,
             checksum,
+            predict: OnceLock::new(),
         })
     }
 
@@ -725,6 +730,20 @@ impl Dictionary {
             }
         }
         None
+    }
+
+    /// The children of `node`: a contiguous range of node ids, sorted by
+    /// label.
+    #[inline]
+    pub(crate) fn children(&self, node: u32) -> Range<u32> {
+        let children = self.section(&self.children);
+        read_u32(children, node as usize)..read_u32(children, node as usize + 1)
+    }
+
+    /// The label (UTF-16 code unit) on the edge into `node`.
+    #[inline]
+    pub(crate) fn label(&self, node: u32) -> u16 {
+        read_u16(self.section(&self.labels), node as usize)
     }
 
     /// Follows the edges for one character (two edges for characters outside

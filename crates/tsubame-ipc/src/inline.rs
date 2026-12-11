@@ -64,11 +64,12 @@ use crate::transport::{Connection, Endpoint, TransportError};
 
 /// The newest protocol version this client speaks. Against an older host
 /// the requests it lacks (version 2: phrases, undo, secure input; version
-/// 4: reconversion; version 5: the user's settings) are answered with
+/// 4: reconversion; version 5: the user's settings; version 6:
+/// suggestions) are answered with
 /// [`ErrorCode::Unsupported`] and the connection stays usable;
 /// [`InlineClient::protocol_version`] says which it is. Version 3 added
 /// nothing a frontend sends.
-const MAX_VERSION: u16 = 5;
+const MAX_VERSION: u16 = 6;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread
@@ -353,6 +354,20 @@ impl InlineClient {
         self.configure(Setting::SecureInput(on))
     }
 
+    /// Protocol 6. Removes `text` for `reading` from the user's input
+    /// history: Ctrl+Delete on a suggestion. Returns how many entries went,
+    /// 0 or 1.
+    pub fn forget_suggestion(&mut self, reading: &str, text: &str) -> Result<u32, ClientError> {
+        let request = Request::ForgetSuggestion {
+            reading: reading.to_string(),
+            text: text.to_string(),
+        };
+        match self.call(&request)? {
+            Reply::Count { count } => Ok(count),
+            _ => Err(self.protocol_error("unexpected reply to a forget request")),
+        }
+    }
+
     /// What the host keeps for the user (counts only), and whether this
     /// connection is in secure input.
     pub fn user_data(&mut self) -> Result<UserDataStatus, ClientError> {
@@ -373,6 +388,16 @@ impl InlineClient {
             Reply::Setting(setting) => Ok(setting),
             _ => Err(self.protocol_error("unexpected reply to a setting request")),
         }
+    }
+
+    /// Changes a setting of the user's, for every connection of the host
+    /// (protocol 5). A frontend does when a key switches something the
+    /// user would otherwise set with the command-line tool (kana input).
+    pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), ClientError> {
+        self.ack(&Request::SetSetting {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
     }
 
     /// Changes how long the calls made from now on wait for their reply.
@@ -543,11 +568,14 @@ impl InlineClient {
                 | Reply::Error(_)
                 | Reply::UserData(_) => {}
                 Reply::Setting(_) => {}
-                // The user dictionary and the state of the neural lane are
-                // not a frontend's business: this client asks for none of
-                // them, and the call that receives one refuses it as
-                // unexpected.
-                Reply::Count { .. } | Reply::Entries(_) | Reply::NeuralStatus(_) => {}
+                // The user dictionary, the state of the neural lane and the
+                // user's suggestion settings are not a frontend's business:
+                // this client asks for none of them, and the call that
+                // receives one refuses it as unexpected.
+                Reply::Count { .. }
+                | Reply::Entries(_)
+                | Reply::NeuralStatus(_)
+                | Reply::Suggestions(_) => {}
             }
             return Ok(Some(reply));
         }
@@ -657,7 +685,9 @@ pub struct LinkOptions {
     pub endpoint: Endpoint,
     /// Options for each connection.
     pub client: InlineOptions,
-    /// Settings applied to every new connection, in order.
+    /// Settings applied to every new connection, in order. A setting that
+    /// is newer than the host's protocol is left out, and so is one the host
+    /// refuses to this connection with [`ErrorCode::NotPermitted`].
     pub settings: Vec<Setting>,
     /// Shortest pause between attempts to connect.
     pub retry_min: Duration,
@@ -846,7 +876,15 @@ impl Link {
         let attempt =
             InlineClient::connect(&self.options.endpoint, options).and_then(|mut client| {
                 for setting in &self.options.settings {
-                    client.configure(setting.clone())?;
+                    // A host older than the setting goes without it, and so does a
+                    // connection the host does not permit it (a sandboxed one).
+                    let request = Request::Configure(setting.clone());
+                    if request.min_version() <= client.protocol_version() {
+                        match client.configure(setting.clone()) {
+                            Err(ClientError::Host(ErrorCode::NotPermitted)) => {}
+                            result => result?,
+                        }
+                    }
                 }
                 Ok(client)
             });
