@@ -177,6 +177,24 @@ pub fn parse_mozc_connection(text: &str, path: &Path) -> Result<(usize, Vec<i16>
     Ok((count, matrix))
 }
 
+/// What identifies a dictionary's word classes: a hash of `id.def`'s lines,
+/// which give each class id its name. Two dictionaries with the same value
+/// mean the same by every class id, so a class id the user's learning file
+/// recorded with one can be used with the other (see
+/// [`super::Dictionary::class_table`]).
+pub fn class_table_id(id_def: &str) -> String {
+    let mut lines = String::with_capacity(id_def.len());
+    for line in id_def
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    format!("{:016x}", super::fnv1a64(lines.as_bytes()))
+}
+
 /// Finds the BOS/EOS id and the unknown-word id in Mozc's `id.def`.
 ///
 /// Unknown words get the first id whose name starts with `名詞,サ変接続,`
@@ -507,6 +525,7 @@ impl DictionarySource for MozcSource {
 
         let mut description = String::from("source=mozc-oss\n");
         description.push_str(&self.extra_description);
+        description.push_str(&format!("classes={}\n", class_table_id(&id_text)));
         description.push_str(&pos_lines);
         description.push_str(&conjugation_lines);
         Ok(SourceData {

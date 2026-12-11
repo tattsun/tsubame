@@ -49,7 +49,7 @@ The directory holds:
 | File | Contents |
 | --- | --- |
 | `user-dictionary.tsv` | The user dictionary, as text (format below). |
-| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
+| `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight, and for a learned word its word class (as ids of the dictionary's classes, [learning.md](learning.md)). **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
@@ -277,6 +277,11 @@ system dictionary.
 * `learning.tsv` ends in a line with a count and a checksum. A file that is
   cut short, altered or not a learning file is moved aside to
   `learning.tsv.damaged` and learning starts empty. Nothing is half-used.
+  A file that keeps the class of a learned word is version 2 of the
+  format. A build from before classes were kept does not read it and sets
+  it aside the same way, so going back to such a build loses what was
+  learned (the set-aside file still has it). A file with nothing to keep a
+  class for stays version 1.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
 * `user-dictionary.tsv` is read line by line, and lines that are not an

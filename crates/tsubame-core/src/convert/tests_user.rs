@@ -913,6 +913,70 @@ fn a_word_added_to_a_reading_outlives_a_change_of_user_data() {
     assert!(!session.best().unwrap().text.contains("天機"));
 }
 
+/// The class of the learned word `surface` of `reading`, as the converter
+/// sees it.
+fn learned_class(user: &UserData, reading: &str, surface: &str) -> Option<(u16, u16)> {
+    let inner = user.read();
+    let id = inner.overlay.find(reading)?;
+    inner
+        .overlay
+        .node(id)
+        .words
+        .iter()
+        .find(|word| &*word.surface == surface)
+        .map(|word| (word.left_id, word.right_id))
+}
+
+#[test]
+fn a_learned_word_keeps_its_class_with_the_same_dictionary() {
+    let dict = mini_dict();
+    let user = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&user));
+    // Something proposes a word with a noun's class, and the user takes it.
+    session.set_reading("てんき");
+    assert!(session.add_word(0, 3, "天機", noun_class(9000)));
+    session.commit("天機");
+    assert_eq!(learned_class(&user, "てんき", "天機"), Some((NOUN, NOUN)));
+    let file = user.learning_file();
+    assert!(
+        file.starts_with("#tsubame-learning\t2\n") && file.contains("\n#classes\ttest-classes\n"),
+        "{file}"
+    );
+    assert!(file.contains(&format!("\tw\t{NOUN},{NOUN}\n")), "{file}");
+
+    // Read back for the same dictionary: the same class.
+    let same = UserData::with_params(Arc::clone(&dict), no_fading());
+    same.load_learning(&file).unwrap();
+    assert_eq!(learned_class(&same, "てんき", "天機"), Some((NOUN, NOUN)));
+
+    // For a dictionary whose classes are others, the ids would mean other
+    // classes: the word is still learned, with an unknown word's class.
+    let mut source = crate::testutil::mini_source();
+    source.description = source
+        .description
+        .replace("classes=test-classes", "classes=other-classes");
+    let (bytes, _) = crate::dict::builder::compile(source).unwrap();
+    let other = Arc::new(Dictionary::from_bytes(bytes).unwrap());
+    let elsewhere = UserData::with_params(other, no_fading());
+    elsewhere.load_learning(&file).unwrap();
+    assert_eq!(
+        learned_class(&elsewhere, "てんき", "天機"),
+        Some((UNKNOWN, UNKNOWN))
+    );
+
+    // A word spelled out in kana has no class of its own: nothing to keep,
+    // and the file stays in the format every build reads.
+    let kana = UserData::with_params(Arc::clone(&dict), no_fading());
+    let mut session = Session::with_user_data(Arc::clone(&kana));
+    session.set_reading("つばめ");
+    session.commit("ツバメ");
+    assert_eq!(
+        learned_class(&kana, "つばめ", "ツバメ"),
+        Some((UNKNOWN, UNKNOWN))
+    );
+    assert!(kana.learning_file().starts_with("#tsubame-learning\t1\n"));
+}
+
 #[test]
 fn a_committed_word_that_was_added_to_the_reading_is_learned() {
     let dict = mini_dict();
