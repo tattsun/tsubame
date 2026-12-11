@@ -115,7 +115,7 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, NORMAL_PRIORITY_CLASS, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetCurrentProcessId, GetPriorityClass, GetProcessMitigationPolicy,
     InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
@@ -642,7 +642,7 @@ impl Worker {
             | CREATE_SUSPENDED
             | CREATE_UNICODE_ENVIRONMENT
             | DETACHED_PROCESS
-            | BELOW_NORMAL_PRIORITY_CLASS;
+            | NORMAL_PRIORITY_CLASS;
         // SAFETY: every string is NUL-terminated and outlives the call; the
         // command line is a mutable buffer as the API requires; the
         // environment block is UTF-16 and doubly NUL-terminated, as the flag

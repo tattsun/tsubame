@@ -112,7 +112,7 @@ fn close_other_descriptors() {
 /// starts from now on.
 fn lower_priority() -> bool {
     // SAFETY: setpriority takes three integers; `0` names the caller.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0 }
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 5) == 0 }
 }
 
 /// No core file: a dump of this process would hold text that was typed.
