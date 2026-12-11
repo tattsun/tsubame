@@ -581,17 +581,17 @@ jobs:
       # On an endpoint of its own, beside the host the text service uses.
       # Higher than on Linux: starting a process and reading a mapped file
       # cost more here. Until December 2026 the reference ran on one thread:
-      # then another process that took about two of the runner's four
-      # logical processors slowed the start by a third and the reference not
-      # at all, and the step failed on changes that did not touch the host
-      # (docs/ci.md, "The host's start-up"). Over the limit, the step fails
-      # on pushes to main and in runs started by hand; on a pull request it
-      # only warns. Do not raise the limit. The step prints what else used
-      # the processor while the host started (with the services in each
-      # service host), whether the antivirus service ran, and the free
-      # memory; the benchmark prints each start's own parts, the ratio
-      # against one thread alone, and where a host that verified the parts
-      # one after the other would be.
+      # then Windows Update, busy on about two of the runner's four logical
+      # processors in some runs, slowed the start by a third and the
+      # reference by a few percent, and the step failed on changes that did
+      # not touch the host (docs/ci.md, "The host's start-up"). Over the
+      # limit, the step fails on pushes to main and in runs started by hand;
+      # on a pull request it only warns. Do not raise the limit. The step
+      # prints what else used the processor while the host started (with the
+      # services in each service host), whether the antivirus service ran,
+      # and the free memory; the benchmark prints each start's own parts, the
+      # ratio against one thread alone, and where a host that verified the
+      # parts one after the other would be.
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -647,17 +647,6 @@ jobs:
               } | Format-Table -AutoSize -Wrap | Out-String -Width 160 | Write-Host
             }
           } catch { Write-Host "what ran beside the benchmark could not be read: $_" }
-          # Started by hand: the same measurement with threads kept busy
-          # beside it, as another program would (not judged).
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            foreach ($load in 1, 2) {
-              Write-Host "with $load busy thread(s) beside the references and the starts (not judged):"
-              & "$dir\tools\tsubame.exe" bench ipc --dict "$dir\tsubame.dic" --host "$dir\tsubame-host.exe" `
-                  --rounds 1 --starts 5 --start-limit 1.5 --start-load $load |
-                Where-Object { $_ -match '^  (\d |reference|fastest start|one thread alone|the parts one)' } |
-                ForEach-Object { Write-Host $_ }
-            }
-          }
           if ($code) {
             # The limit is the benchmark's last check: if it says OVER and
             # got to its last line, nothing else failed.
