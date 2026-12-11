@@ -75,7 +75,10 @@ policy ([`tsubame_core::live`](crates/tsubame-core/src/live/mod.rs)): by
 default a word is converted when the next one is begun, and appears as the
 model read it, so that what has been shown rarely changes again.
 [`docs/live-conversion.md`](docs/live-conversion.md) has the rules, the
-presets and the measurements. It is not wired into the engine host yet.
+presets and the measurements. The engine host runs it for a frontend that
+asks (protocol version 7) when the user has switched it on
+(`tsubame live on`; off by default); the Windows frontend does not use it
+yet.
 
 In the engine host the async lane is split in two once more: the loop and
 the lattice stay in the host, and the model answers its questions from a
@@ -294,7 +297,9 @@ background shows nothing; its output appears when redirected, for example
   the state of that lane; version 4 reconversion of text in the document;
   version 5 the user's settings, kept by the host
   ([user-data.md](docs/user-data.md#settings)); version 6 suggestions while
-  typing ([suggestions.md](docs/suggestions.md)).
+  typing ([suggestions.md](docs/suggestions.md)); version 7 live conversion,
+  in which the host runs the display policy and says what to show
+  ([live-conversion.md](docs/live-conversion.md#in-the-engine-host)).
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer
@@ -1314,9 +1319,9 @@ checks for it); no GPU backend is built (the model's
 process may only compute, see `docs/ipc-security.md`); words are
 admitted only for voiced compounds; when the loop runs out of
 passes the tail of the result has not been read by the model; the display
-policy ([`docs/live-conversion.md`](docs/live-conversion.md)) exists in the
-core and is measured by simulated typing, but the engine host and the
-frontends do not use it yet.
+policy ([`docs/live-conversion.md`](docs/live-conversion.md)) is measured
+by simulated typing and by typing through the engine host, which runs it,
+but nobody has typed with it, and the frontends do not use it yet.
 
 ## Dependencies and supply chain
 
@@ -1464,7 +1469,8 @@ No code was taken from other input methods.
   displayed draft. Also: the user dictionary with import, learning from
   commits, phrase editing, secure input in the protocol; the lane inside
   the engine host, with the model in a process of its own; the display
-  policy of live conversion, in the core and measured, not yet wired in;
+  policy of live conversion, measured and run by the engine host
+  (protocol version 7), not yet used by a frontend;
   reconversion of committed text (reverse lookup, protocol version 4, the
   Windows frontend).
 * **M3:** macOS frontend (Swift + InputMethodKit).

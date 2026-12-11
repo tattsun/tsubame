@@ -14,9 +14,9 @@
 //!   refused with `NotPermitted`, the connection staying usable: the user
 //!   dictionary and the learning data can be neither read as lists nor
 //!   changed, learning cannot be switched or cleared, no setting can be
-//!   changed and no romaji table set, the neural lane's status is not told.
-//!   A request or a setting added later is refused until it is added here,
-//!   with a test.
+//!   changed and no romaji table set, the neural lane's status is not told,
+//!   and there is no live conversion. A request or a setting added later is
+//!   refused until it is added here, with a test.
 //! * **No teaching.** A sandboxed connection's commits teach nothing and
 //!   renew nothing (see `docs/learning.md`); its left context is kept, for
 //!   that connection only.
@@ -62,6 +62,17 @@ use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 /// it would be another list than the one the user knows from every other
 /// application, so there is none. `SuggestionStatus` tells the history's
 /// size; `ForgetSuggestion` and `ClearHistory` change it.
+///
+/// Live conversion (protocol 7: `LiveStatus`, `Edit`, `Decide`,
+/// `Converting`) is refused: a sandboxed text service types as with live
+/// conversion off, converting on Space. Its display policy would run
+/// partly on the host's one live thread, which wakes compositions and
+/// pushes their displays for every connection: work there is not charged
+/// to the connection's [`Budget`], and a push to a client that does not
+/// read holds that thread for up to the push deadline. Its key gaps would
+/// also adapt the policy of every other connection. `LiveStatus` would
+/// tell the measured answer times and key gaps of the user's typing
+/// elsewhere, as the connection count would.
 pub(crate) fn may(request: &Request) -> bool {
     if let Request::GetSetting { name } = request {
         return READABLE_SETTINGS.contains(&name.as_str());
@@ -90,7 +101,9 @@ pub(crate) fn may(request: &Request) -> bool {
 /// treat keys as it does in every other application. What they tell is
 /// which keys do what for this user. A setting added later is not readable
 /// from a sandbox until it is named here, with a test. No setting can be
-/// changed from a sandbox: a change holds for every application.
+/// changed from a sandbox: a change holds for every application. Live
+/// conversion's settings are not readable: there is no live conversion in
+/// a sandbox, and a sandboxed text service does not ask.
 pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE, INPUT_METHOD];
 
 /// Most sandboxed connections open at once, in addition to the ordinary
@@ -222,10 +235,10 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsubame_ipc::proto::{FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::proto::{Edit, FixedPhrase, UserEntry, Want};
     use tsubame_ipc::settings::{
-        PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
-        SUGGEST_SHOW,
+        LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY,
+        SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
     };
     use tsubame_ipc::transport::PeerInfo;
 
@@ -359,6 +372,26 @@ mod tests {
             ),
             (Request::SuggestionStatus, false),
             (Request::ClearHistory, false),
+            (Request::LiveStatus, false),
+            (Request::Edit(Edit::Insert("a".into())), false),
+            (
+                Request::Decide {
+                    fixed: vec![FixedPhrase {
+                        chars: 1,
+                        text: Some("亜".into()),
+                    }],
+                },
+                false,
+            ),
+            (Request::Converting { on: true }, false),
+            (Request::GetSetting { name: LIVE.into() }, false),
+            (
+                Request::SetSetting {
+                    name: LIVE.into(),
+                    value: "on".into(),
+                },
+                false,
+            ),
         ]
     }
 
@@ -399,9 +432,13 @@ mod tests {
             Request::ForgetSuggestion { .. } => 26,
             Request::SuggestionStatus => 27,
             Request::ClearHistory => 28,
+            Request::LiveStatus => 29,
+            Request::Edit(_) => 30,
+            Request::Decide { .. } => 31,
+            Request::Converting { .. } => 32,
         }
     }
-    const KINDS: usize = 29;
+    const KINDS: usize = 33;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
@@ -420,7 +457,8 @@ mod tests {
     ///
     /// `private` is not readable: whether the user has private mode on is
     /// nothing an application needs, and a sandboxed connection keeps
-    /// nothing either way.
+    /// nothing either way. Nor are live conversion's: there is none in a
+    /// sandbox.
     ///
     /// The user's romaji table is not readable: the host types with it for
     /// every connection, sandboxed ones included, and no text service
@@ -438,6 +476,10 @@ mod tests {
         (SUGGEST_MIN_CHARS, false),
         (SUGGEST_HISTORY, false),
         (SUGGEST_DICTIONARY, false),
+        (LIVE, false),
+        (LIVE_PRESET, false),
+        (LIVE_POLICY, false),
+        (LIVE_ENTER, false),
     ];
 
     #[test]

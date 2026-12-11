@@ -52,7 +52,7 @@ The directory holds:
 | `learning.tsv` | The learning data, as text: one line per reading and spelling with a weight. **It shows which words the user has corrected**, though not what they wrote with them. |
 | `learning.off` | Empty. Present while learning is switched off. |
 | `input-history.tsv` | The input history, as text: one line per reading and text with a weight, ending in a checksum. **This is what the user wrote**: whole commits and their phrases, up to 10,000 pairs. Never dates, calculated answers, addresses, or numbers of more than eight digits ([suggestions.md](suggestions.md#the-input-history)). Not there while it is empty. |
-| `settings.tsv` | The settings that are a choice, one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). |
+| `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `romaji.tsv` | The user's own romaji table, if they have one ([Settings](#settings)). |
 | `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
@@ -130,6 +130,28 @@ of the files to exist.
 If the user deletes or retypes what they have just committed, the frontend
 tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
 
+## Live conversion
+
+Whether text converts while it is typed, and how
+([live-conversion.md](live-conversion.md)), is four of the user's
+[settings](#settings) (`live`, `live.preset`, `live.policy`,
+`live.enter`), kept by the host for every application. `tsubame live` is a
+shorter way to change them, and says what the host does with them:
+
+```sh
+tsubame live status             # on or off, the policy, and what the host measured
+tsubame live on                 # off by default
+tsubame live preset calm        # steady (the default), eager, calm; or held, raw
+tsubame live enter twice        # what Enter does while part of the text is still kana
+tsubame live policy calm,pause=500   # a preset with settings changed
+tsubame live off
+```
+
+`tsubame settings set live on` and the others do the same. A change applies
+from the next composition. What the host measures to adapt the policy (how
+long the model takes to answer, the gaps between keys) is kept in memory
+only and is lost when the host stops; it contains no text.
+
 ## Secure input
 
 A frontend that knows the user is in a place whose text must not be kept (a
@@ -190,10 +212,12 @@ that is not saved: it is never written to `settings.tsv`, and a line for
 it there is ignored. While it is on, every
 connection is served as if it had secure input on: nothing is learned,
 no context is kept, nothing typed reaches the disk, and the neural lane
-is not asked. No suggestions are shown and nothing is recorded in the
-input history ([suggestions.md](suggestions.md#what-tsubame-does)); the
-history kept before is offered again once private mode is off. Conversions still use the user dictionary and what was
-learned before, and the user dictionary can still be edited.
+is not asked (live conversion goes on, from the dictionary alone). No
+suggestions are shown and nothing is recorded in the input history
+([suggestions.md](suggestions.md#what-tsubame-does)); the history kept
+before is offered again once private mode is off. Conversions still use
+the user dictionary and what was learned before, and the user dictionary
+can still be edited.
 
 It is kept in the host's memory only and is off when the host starts: a
 restart of the host, or signing out, ends it. That is deliberate (a switch
@@ -214,6 +238,8 @@ clear it, and their commits teach nothing ([learning.md](learning.md)).
 They are shown no suggestions, cannot read or change the input history,
 and nothing committed there is recorded in it
 ([suggestions.md](suggestions.md#sandboxed-applications)).
+Of the settings they read the key table's and the input method; there is no live conversion
+in them, whatever `live` says, and the text converts on Space.
 Details are in [ipc-security.md](ipc-security.md#sandboxed-processes).
 
 ## Never logged
@@ -286,6 +312,10 @@ user's own key table only on the command line).
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
 | `suggest.history` | `on`, `off` | `on` | Suggest what the user typed before, and their own words. Off, the input history is still kept (`tsubame suggest clear` forgets it). |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary. |
+| `live` | `off`, `on` | `off` | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
+| `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
+| `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
+| `live.enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of a live conversion is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter. |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes
@@ -366,7 +396,8 @@ that is not a setting with a value it takes is skipped, and a `keys.tsv` or
 `romaji.tsv` that is too long, not UTF-8 or has control characters in it
 is not used:
 the setting has its default, and the host's log says which file (not what
-is in it). Changes are written by the same thread, at the same moments, as
+is in it). A `live.policy` written there that does not parse is kept but
+not used: live conversion runs `live.preset`. Changes are written by the same thread, at the same moments, as
 the rest of the user's data ([Saving](#saving)).
 
 A host that keeps no user data (the elevated one on Windows, a host started

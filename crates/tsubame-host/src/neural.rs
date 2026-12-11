@@ -207,6 +207,24 @@ pub(crate) struct NeuralRequest {
     pub reading: String,
     /// What is before the cursor, as the connection's session knows it.
     pub position: Position,
+    /// Set when the display policy of a live composition asked for this
+    /// (its `Order`): the result goes to the policy, as far as it still
+    /// applies, instead of being dropped when the reading has moved on.
+    pub live: Option<LiveOrder>,
+}
+
+/// What the display policy of a live composition asks of the lane.
+pub(crate) struct LiveOrder {
+    /// The policy's revision of the reading; echoed in the result.
+    pub revision: u64,
+    /// Text the result must start with: what is decided or frozen.
+    pub locked: String,
+    /// Whether to stop a verification of this connection that is running.
+    /// Without, the running one finishes and is used as far as it applies,
+    /// and this one waits (replacing any other that waits).
+    pub interrupt: bool,
+    /// How long this one may take.
+    pub budget: Option<Duration>,
 }
 
 /// The lane's own lattice of a connection's reading, as the verification
@@ -412,9 +430,24 @@ impl NeuralLane {
         status
     }
 
+    /// Whether the lane can verify right now, so that a live composition
+    /// should wait for it.
+    pub(crate) fn is_ready(&self) -> bool {
+        match lock(&self.inner).phase {
+            Phase::Ready => true,
+            Phase::Paused(until) => Instant::now() >= until,
+            _ => false,
+        }
+    }
+
     /// Called by a connection whose state changed: whatever is being done
     /// for its previous state is abandoned, and `request`, if there is one,
     /// takes its place in the queue.
+    ///
+    /// A request of a live composition ([`NeuralRequest::live`]) for the
+    /// same `generation` only replaces what waits: the verification that
+    /// runs is finished and its result used as far as it still applies,
+    /// unless the request says to interrupt it.
     pub(crate) fn submit(
         &self,
         shared: &Shared,
@@ -425,9 +458,13 @@ impl NeuralLane {
         let mut resumed = false;
         {
             let mut inner = lock(&self.inner);
+            let interrupt = request
+                .as_ref()
+                .and_then(|request| request.live.as_ref())
+                .is_some_and(|order| order.interrupt);
             if let Some((id, running)) = inner.running
                 && id == conn.id
-                && running != generation
+                && (running != generation || interrupt)
                 && let Some(interrupter) = &inner.interrupter
             {
                 interrupter.interrupt();
@@ -795,14 +832,24 @@ impl NeuralLane {
                 session.set_reading("");
                 last_conn = Some(job.conn.id);
             }
-            let request = VerifyRequest {
-                revision: job.generation,
-                left_context: job.request.position.left_context().to_string(),
-                reading: job.request.reading,
-                // Nothing is locked and the request brings no budget of
-                // its own: both belong to the display policy, which the
-                // host does not run yet. The verifier's budget applies.
-                ..VerifyRequest::default()
+            let live = job.request.live;
+            let request = match &live {
+                // The policy's revision, what it has locked and its budget.
+                Some(order) => VerifyRequest {
+                    revision: order.revision,
+                    left_context: job.request.position.left_context().to_string(),
+                    reading: job.request.reading,
+                    locked: order.locked.clone(),
+                    time_budget: order.budget,
+                },
+                // Nothing is locked and the request brings no budget of its
+                // own; the verifier's budget applies.
+                None => VerifyRequest {
+                    revision: job.generation,
+                    left_context: job.request.position.left_context().to_string(),
+                    reading: job.request.reading,
+                    ..VerifyRequest::default()
+                },
             };
             let began = Instant::now();
             verifier
@@ -844,15 +891,19 @@ impl NeuralLane {
                     pause = self.options.pause;
                     served = true;
                     let changed = verified.changed();
-                    let delivered = verified.candidate.is_some_and(|candidate| {
-                        job.conn.deliver_verified(
-                            shared,
-                            job.generation,
-                            &request.reading,
-                            candidate,
-                            &session.added_words(),
-                        )
-                    });
+                    let delivered = if live.is_some() {
+                        job.conn.deliver_live(shared, job.generation, &verified)
+                    } else {
+                        verified.candidate.is_some_and(|candidate| {
+                            job.conn.deliver_verified(
+                                shared,
+                                job.generation,
+                                &request.reading,
+                                candidate,
+                                &session.added_words(),
+                            )
+                        })
+                    };
                     let mut inner = lock(&self.inner);
                     let status = &mut inner.status;
                     status.last_micros = took;

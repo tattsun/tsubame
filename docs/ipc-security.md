@@ -403,9 +403,11 @@ connection stays usable: `USER_DATA`, `LIST_ENTRIES`, `ADD_ENTRY`,
 user has private mode on, among them), `CONFIGURE` romaji
 table (the user's own table, `romaji.table`, is applied by the host to
 every connection, sandboxed ones included; it is not sent from inside a
-sandbox, and a sandbox cannot read it), and everything of
+sandbox, and a sandbox cannot read it), everything of
 suggestions (protocol version 6): `CONFIGURE` suggestions,
-`SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`. **A request or a setting
+`SUGGESTION_STATUS`, `FORGET_SUGGESTION` and `CLEAR_HISTORY`, and live
+conversion's `LIVE_STATUS`, `EDIT`, `DECIDE` and `CONVERTING` (protocol
+version 7; below). **A request or a setting
 added later is refused** until someone adds it to the list, with a test:
 the list names what is allowed, not what is forbidden. The host's unit
 tests classify every request by a `match` without a catch-all, and every
@@ -442,6 +444,38 @@ core's reconversion commit did not ask whether its session may teach until
 this change); and the reading a reconversion finds is held to the
 sandboxed reading limit, so a long text cannot put a longer reading into
 the session than typing could. A reconversion reaches no other process.
+
+**No live conversion.** A sandboxed text service types as with live
+conversion off, whatever the user's setting: the text converts on Space
+([live-conversion.md](live-conversion.md)). Live conversion's requests
+are refused, and its settings (`live`, `live.preset`, `live.policy`,
+`live.enter`) are not readable, so a text service in a sandbox does not
+ask for them. Allowing it was not cheap to make safe:
+
+* part of the display policy runs on the host's one live thread, which
+  wakes the compositions of every connection when their pauses end and
+  pushes their displays. Its work is not charged to the connection's time
+  budget, so sandboxed connections could keep it busy and delay live
+  conversion everywhere else;
+* a push goes to a client that may not read it: until the push deadline
+  (250 ms) passes, the live thread waits for that one connection;
+* the pauses adapt to the key gaps the host measures across all
+  connections, so a sandbox could set the pace of everybody's live
+  conversion;
+* `LIVE_STATUS` tells those measurements (how fast the user types
+  elsewhere), which is why `STATUS` hides the connection count.
+
+Running the policy only on the key's own request, with no timer and no
+push, would avoid all four, but it is not the same policy: the word at
+the caret would never convert by a pause, so Enter would commit it as
+kana. Letting sandboxed compositions use the live thread needs their time
+charged to their budget and pushes that never wait; until then, a
+sandboxed application has the conversion of every other application with
+live conversion off. Tested by the host (`a_sandboxed_client_has_no_live_conversion`,
+the allow-list's exhaustive tests, and the `sandboxed_session` fuzz
+target, which runs with the user's live conversion on) and by the
+frontend (a text service on the sandboxed endpoint does not ask, and
+types as with live conversion off).
 
 **Commits teach nothing.** What the user taught elsewhere decides the
 conversions, but a commit from a sandboxed connection changes nothing that
