@@ -13,7 +13,9 @@ Microsoft Store listing would be that MSI, which the Store does not update
 
 How each claim below is known is marked: **run** (observed on the runner,
 in the run linked at the end) or **read** (Microsoft's documentation, with
-the date of the page as shown on 2026-12-11).
+the date of the page as shown on 2026-12-11). The experiment was written,
+and its output and the documentation were read, by an AI model, not by a
+person; the run's artifact has the raw observations for checking.
 
 ## The experiment
 

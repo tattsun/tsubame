@@ -664,7 +664,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | UI-less mode (games, full-screen programs): implement `ITfTextInputProcessorEx` and show UI through `ITfUIElementMgr`. | required to work there | ◐ the first is implemented, the second is not | P-uiless (2025-03-11); R-source `tsubame-tsf/src/service.rs` |
 | Register with `ITfInputProcessorProfileMgr::RegisterProfile`, not by writing the registry. To be usable at once, enable it for the user with `InstallLayoutOrTip`. Do not set the default keyboard through the registry. | required / recommended | ✅ registers through the API. Enabling is done by a PowerShell command in the install script, not `InstallLayoutOrTip` | P-ime-requirements, P-installlayoutortip (2022-03-18); R-source `register.rs`, `packaging/windows/install.ps1` |
 | Install both the 64-bit and the 32-bit text service; do not install into `%WINDIR%\IME`. | required | ✅ | P-64-bit (2025-03-11, content from the Vista era); R-windows-frontend |
-| Packaging: an MSIX package may not contain modules that are loaded into processes outside the package. Applied to a text service this rules MSIX out; no Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | inference from a general rule | no installer yet | P-msix (2025-06-10), P-distribution-path (2026-10-07) |
+| Packaging: an MSIX package may not contain modules that are loaded into processes outside the package; the access list of a package's folder keeps its DLLs from loading anywhere else, and packaged COM does not serve components found through the registry. No Microsoft page says so about input methods specifically. The Microsoft Store also accepts EXE and MSI installers. | general rule; for tsubame, verified on the CI runner | ✅ not an MSIX package: the experiment found that no process outside the package could load the text service, and nothing registered it | P-msix (2025-06-10), P-com4 (2026-06-17), P-distribution-path (2026-10-07); R-msix |
 | Smart App Control: in enforcement mode, code runs only if Microsoft's service recognises it or it is signed with a certificate from the Trusted Root Program; unknown unsigned code is blocked. | stated behaviour | ❌ tsubame does not load there | P-smart-app-control (2026-10-06) |
 | SmartScreen reputation is earned per signing identity and per file; unsigned files start again with every release. An EV certificate no longer gives reputation at once (changed in 2024). | stated behaviour | no identity yet | P-smartscreen (2026-08-17, 2026-08-24) |
 | Microsoft's signing service (Artifact Signing, formerly Trusted Signing): public-trust certificates for organisations in a list of countries that includes Japan; "individual developers must be located in the United States or Canada". | eligibility | a decision for the owner: an organisation in Japan qualifies, an individual in Japan does not | P-artifact-signing (2026-11-20) |
@@ -948,10 +948,10 @@ organisations.
 **Platform rules.** Whether Windows 11 still keeps an input method without
 *immersive support* out of Store applications and what the user gets
 instead; what the *input mode compartment* category changes; whether a text
-service can be registered per user without administrator rights; an
-explicit statement that a text service cannot be an MSIX package; which
-applications load only Microsoft-signed code and how an input method fails
-there; any guidance on consoles, Remote Desktop, dark mode or high
+service can be registered per user without administrator rights (in the
+MSIX experiment, one registered only under `HKCU` could not be activated);
+which applications load only Microsoft-signed code and how an input method
+fails there; any guidance on consoles, Remote Desktop, dark mode or high
 contrast; on macOS, whether logging out is required after installation,
 whether InputMethodKit input methods need a privacy permission, and how
 they are treated in password fields.
@@ -1058,6 +1058,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | P-arm64x | [Arm64X PE files](https://learn.microsoft.com/en-us/windows/arm/arm64x-pe), [building Arm64X](https://learn.microsoft.com/en-us/windows/arm/arm64x-build), [x86 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation); [Arm64EC](https://learn.microsoft.com/en-us/windows/arm/arm64ec) | 2025-11-07; 2026-03-25 |
 | P-artifact-signing | [Artifact Signing quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) | 2026-11-20 |
 | P-category-values | [Predefined category values](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-category-values) | 2025-07-02 |
+| P-com4 | [com4:Extension](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-com4-extension) | 2026-06-17 |
 | P-distribution-path | [Choose a distribution path](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path) | 2026-10-07 |
 | P-ime-requirements | [Input Method Editor (IME) requirements](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements) | 2026-10-02; Windows 8-era content |
 | P-imes | [Input Method Editors (IME)](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editors) | 2026-10-02; Windows 8-era content |
@@ -1095,6 +1096,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R-ipc-security | [ipc-security.md](ipc-security.md) |
 | R-learning | [learning.md](learning.md) |
 | R-live-conversion | [live-conversion.md](live-conversion.md) |
+| R-msix | [msix.md](msix.md): an experiment on the CI runner on 2026-12-11, written and read by an AI model |
 | R-readme | [README](../README.md) |
 | R-reconversion | [reconversion.md](reconversion.md) |
 | R-source | Source files under `crates/` and `packaging/`, named in the cell |

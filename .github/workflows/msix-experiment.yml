@@ -14,11 +14,6 @@ name: MSIX experiment
 # model, and the certificate never leaves the job. Only the observations
 # and the probe's logs are.
 on:
-  # TEMPORARY, until GitHub knows the workflow and it can be dispatched: a
-  # push of the experiment to its own branch runs it.
-  push:
-    branches: [installer-msix]
-    paths: [scripts/msix-experiment.ps1, .github/workflows/msix-experiment.yml]
   workflow_dispatch:
     inputs:
       package-run:
