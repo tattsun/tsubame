@@ -1,6 +1,6 @@
 # Prints the state of a tsubame installation. Needs no elevation:
 #
-#     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\diagnose.ps1"
+#     powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"
 #
 # It also works where tsubame is not installed, or only partly: run the copy
 # in the extracted package after an installation that failed, and it says

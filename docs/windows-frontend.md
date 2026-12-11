@@ -673,10 +673,15 @@ service decides whether it may read a place (when the focus arrives, for
 "add a word" from the selection, and for a reconversion the application
 asks for); and the cheap ones (read-only, keyboard disabled, empty
 context, the password style) are checked again at every key, so a field
-that closes without the focus moving is disabled from its next key. The
-input scopes are read when the focus arrives. Before the second security
-review three of those paths looked at the input scopes alone, and the
-decision held until the focus moved.
+that closes without the focus moving is disabled from its next key, and a
+place disabled only because it was closed to input, whether found so when
+the focus arrived or at a key, is decided again as a whole (scopes, secure
+mode and all) at the first key after it opens. A place disabled by its
+input scopes or by secure mode stays so until the focus moves; the input
+scopes are read when the focus arrives. Before the second security review
+three of those paths looked at the input scopes alone, and the decision
+held until the focus moved. The decision at a key is
+`crates/tsubame-tsf/src/closing.rs`, with tests that run on any platform.
 
 The last point was a defect of the first milestone: looking at a field needs
 a read lock on the document, which was requested when the focus arrived and
@@ -1273,7 +1278,11 @@ program never writes the host's files.
 One window of a kind: asking for the settings or the dictionary tool while
 one is open brings that one forward (a named mutex, and the window's
 title), since two dictionary tools would each show a list the other one
-changes. Word registration may be open several times, each with its own
+changes. The window brought forward must belong to a process running the
+same program file at no lower integrity level; a window of another
+program with the same title is passed over, and so is one whose process
+cannot be read. If no such window appears within two seconds, the
+program opens its own window. Word registration may be open several times, each with its own
 selection.
 
 **Private mode** is one of the user's settings, `private`, which the window
@@ -2386,10 +2395,15 @@ Stated plainly, for whoever reviews this:
   host is running the program starts one and waits up to five seconds for
   it, with the window not yet shown or not answering. An import runs in
   steps of 200 words from a timer, so the window answers between steps.
-* **A window found by its title.** A second request for the settings or the
-  dictionary tool brings the open one forward by looking for its title;
-  another program's window with the same title could be brought forward
-  instead. Word registration opens a new window each time.
+* **A window found by its title, and a name anyone can take.** A second
+  request for the settings or the dictionary tool looks for the open
+  window by its title and brings it forward only if it is this program's,
+  at no lower integrity level (before the second security review another
+  program's window with the same title could be brought forward instead).
+  The name that says one is open is a mutex any program of the user can
+  make first, so such a program can make every request wait two seconds
+  and open a window of its own, two dictionary tools possibly among them.
+  Word registration opens a new window each time.
 * **Dark mode uses names Windows does not document** (`DarkMode_Explorer`,
   `DarkMode_ItemsView`, `DarkMode_CFD`); a Windows that drops them shows
   light scroll bars, a light list header and light file dialogs in a dark

@@ -1,7 +1,7 @@
 # Installs tsubame on this machine. Run from an elevated Windows PowerShell,
 # in the directory this script is in:
 #
-#     powershell -ExecutionPolicy Bypass -File .\install.ps1
+#     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 #
 # What it does:
 #   1. checks that Windows can load tsubame's DLLs and start its host on this

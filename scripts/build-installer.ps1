@@ -2,7 +2,7 @@
 # package directory (dist\tsubame-windows, as CI stages it) and the custom
 # actions DLL (packaging/windows/setup). See docs/installer.md.
 #
-#     powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 `
+#     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 `
 #         -Package dist\tsubame-windows `
 #         -SetupDll target\x86_64-pc-windows-msvc\release\tsubame_setup.dll `
 #         -Output dist\tsubame.msi

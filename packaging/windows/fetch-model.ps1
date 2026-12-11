@@ -5,7 +5,7 @@
 # Run from an elevated Windows PowerShell (the model is installed next to
 # the programs, where only administrators can write):
 #
-#     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\fetch-model.ps1"
+#     powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\fetch-model.ps1"
 #
 # This script is the only part of tsubame that uses the network, and only
 # when you run it. The programs never download anything.

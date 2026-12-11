@@ -3,10 +3,11 @@ name: Release (Windows)
 # Builds a release of tsubame for Windows: the installer with the language
 # model, its checksums, a software bill of materials, and build provenance.
 # Started only by a tag `v<version>` (the version in Cargo.toml) or by hand
-# (`gh workflow run release.yml --ref <branch or tag>`); never by a pull
-# request or a push to a branch. docs/release.md describes it.
+# (`gh workflow run release.yml --ref <main or a tag>`); never by a pull
+# request or a push to a branch. Either way the commit must be on main: the
+# first job stops anything else (docs/release.md).
 #
-# What is released is what was tested: the first job is windows.yml itself,
+# What is released is what was tested: the next job is windows.yml itself,
 # on the same commit, and the installer is built from the package that job
 # built and tested. No job of a release restores a cache: windows.yml runs
 # here with `without-caches`, so llama.cpp, the dictionary data and the
@@ -49,8 +50,33 @@ env:
   # With signing on, it must be set and match the certificate.
 
 jobs:
+  # Only a commit that a review merged is released: a tag on any other
+  # commit, or a run started by hand from another branch, stops here,
+  # before anything is built (second security review).
+  on-main:
+    name: the commit is on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The commit is main or an ancestor of it
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_SHA ($GITHUB_REF) is not on main: only what is on main is released"
+            exit 1
+          fi
+          echo "$GITHUB_SHA ($GITHUB_REF) is on main"
+
   test:
     name: build and test (windows.yml)
+    needs: on-main
     uses: ./.github/workflows/windows.yml
     with:
       without-caches: true
