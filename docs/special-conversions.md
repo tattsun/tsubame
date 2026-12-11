@@ -141,14 +141,27 @@ dictionary contains the codes (see [Data](#data)); in one built with
 ```text
 100-0001    100-0001  東京都千代田区千代田  〒100-0001 東京都千代田区千代田
 452-0961    452-0961  愛知県清須市春日明河原  愛知県清須市春日一番割  …
-1000001     1000001  １０００００１  1,000,001  …
+1000001     1000001  １０００００１  1,000,001  １，０００，００１  百万一  100万1
+            東京都千代田区千代田  〒100-0001 東京都千代田区千代田  一〇〇〇〇〇一  壱百万壱  0xF4241  …
 ```
 
-**Seven digits without a hyphen are a number**, and get a number's forms and
-no address. That is what Google Japanese Input does: Mozc's dictionary build
-writes each code's reading as `XXX-XXXX`
+**Seven digits without a hyphen offer the address too, after the number.**
+Exactly seven digits, half-width or full-width (`1000001`, `１０００００１`),
+that are a code in the table; a trailing particle is left out as for every
+trigger (`1000001は`). Such a reading is usually a number, so its first
+candidate stays the number (rule 1), and the addresses come after the
+number's common forms (`１０００００１`, `1,000,001`, `百万一`, `100万1`) and
+before its rare ones (`一〇〇〇〇〇一`, `壱百万壱`, other bases): seventh and
+eighth for `1000001`, on the first page of the candidate window. A code
+that covers many towns has the first eight there and the rest at the end
+(rule 7). Six or eight digits, or seven that are not a code, get no
+address.
+
+This was the project owner's decision (2026-12-11), made knowing that
+Google Japanese Input does not do it and that what Microsoft IME does is not
+confirmed. Mozc's dictionary build writes each code's reading as `XXX-XXXX`
 (`src/dictionary/gen_zip_code_seed.py`), so only the hyphenated code
-converts. For Microsoft IME no statement by Microsoft was found. Two PC
+converts there. For Microsoft IME no statement by Microsoft was found. Two PC
 makers' support pages only say "type the postal code"
 ([HP](https://jp.ext.hp.com/v-ivr/common/os-howto/faq/116/),
 [Fujitsu](https://www.fmworld.net/cs/azbyclub/qanavi/jsp/qacontents.jsp?PID=4003-8683));
@@ -156,10 +169,10 @@ a 2026 [article](https://digital-dive.com/column/4351/) says to type the
 hyphen and that `1000001` "may not be converted to an address"; another
 [2026 article](https://way2se.ringtrees.com/20260114-01/) says to try both.
 An AI model read these pages; nobody on this project has typed a postal code
-into Microsoft IME. So the rule matches Google Japanese Input for certain and
-Microsoft IME as far as those pages go, and it means that a price or a count
-of seven digits is not followed by an address that happens to have that
-code, which mattered more once the codes were in everybody's dictionary.
+into Microsoft IME. Before that decision tsubame offered no address for seven
+digits, so that a price or a count was never followed by an address that
+happens to have its code; placing the address after the number's common
+forms keeps it out of the way of someone who typed a number.
 
 A code that covers several towns offers each. Japan Post's notes in the town
 column (`以下に掲載がない場合`, `（次のビルを除く）`, ranges of 地割) are left
@@ -230,15 +243,38 @@ added, after the words (rule 9 below):
 きた   きた  来た  北  着た  キタ  喜多  ⬆️  …  木多  来  阿  鍛  來  釟  期他  …
 ```
 
-**A list stops at 64 candidates** (the protocol's limit for one list).
-Readings with many words in the dictionary fill most of it before rule 9's
-place: `こう` and `しょう` get none of the added kanji (for `こう` that
-leaves out `交`, `構`, `硬`, `降`, among 258), `かん` gets 16 of its 134
-and `き` 26 of 172. Of the 3,724 readings, 661 had all their kanji in the
-list already, 2,732 now get some or all of the missing ones within the
-64, and 331 get none; of the 18,785 kanji the lists lacked, 13,879 now
-come within the 64. Longer lists are a change of the protocol, which
-this stage does not make.
+**A list goes on in pages** (protocol 8). One reply carries at most 64
+candidates, and readings with many words in the dictionary fill the first
+64 before rule 9's place: on the first page `こう` and `しょう` get none of
+the added kanji (for `こう` that leaves out `交`, `構`, `硬`, `降`, among
+259), `かん` gets 15 of its 133 and `き` 24 of 171. The candidate window
+asks for the next 64 when the user moves past the last candidate it has
+([ipc-protocol.md](ipc-protocol.md), `PHRASE_PAGE`), so the rest come on
+the pages after: with them, every kanji of every one of the 3,724 readings
+is in its list (none is left without, against 333 that get none within the
+first 64; all 18,765 kanji the lists lacked, against 13,829 within it).
+The longest list is that of `こう`, 505 candidates, its last kanji at
+place 333; a list may hold 1,024.
+
+The pages after the first are one list with it, as one longer reply would
+have it, rewritten by the same rules (rule 9 places the kanji in the whole
+list). For that the search behind the rest of a list goes further than
+the first page's: up to 256 drafts of the phrase instead of the 64 asked
+for, fewer for a long phrase (8,192 characters of drafts at most, never
+fewer than the first page asked for); `tsubame bench ipc` times the
+pages through the host. The longer search does not
+reorder what the shorter one found: the whole list starts with the 64 a
+single request gets, in their order (checked on all 3,724 readings; the
+reading in hiragana and katakana, which a first page always has, are the
+exception and stay where the first page put them). The host sends the
+first page as a single request would and keeps it; the pages after it are
+the rest of the whole list without what the first page had, so no text
+comes twice and none is skipped. Rule 10 below is the one rule that
+looks at every ordinary candidate the search found, so in a whole list it
+moves only the registered words that the first page's search found too:
+those are second on the first page and in the whole list, and one that
+only the longer search reaches stays where its cost puts it, after the
+first page, rather than in front of what the window already shows.
 
 Microsoft IME has single kanji as a separate system dictionary, off by
 default; Google Japanese Input appends them to every phrase's list, as here
@@ -600,13 +636,11 @@ change it knows where it is thin.
 | Dates anywhere but as a whole reading or phrase (`きょうのよてい` in one list) | Rule 5, for the same reason as rule 4. |
 | Superscript and subscript digits, Roman numerals above 12, circled numbers above 50 | Rare; the characters for some do not exist. |
 | The codes of large offices (大口事業所個別番号) | Japan Post publishes that file in Shift_JIS only; reading it needs a decoder the project does not have. |
-| Seven digits without a hyphen as a postal code (`1000001`) | Deliberate: see [Postal codes](#postal-codes). Google Japanese Input does not convert them either. |
 | The first three or five digits of a code giving the municipality | A [2008 article](https://atmarkit.itmedia.co.jp/fwin2k/win2ktips/1043imezipdic/imezipdic.html) says Microsoft IME's postal dictionary converts three, five and seven digits, and a [2016 question](https://learn.microsoft.com/ja-jp/answers/questions/4928991/ime) on Microsoft's forum describes three digits giving the city. Not checked on a current version, and not written: Japan Post's file has no rows for shorter codes, so they would have to be derived. |
 | Address → postal code | Not written. |
 | Bringing a newer edition of the postal codes to an installed tsubame | No update mechanism exists for any of tsubame's data. See [Data](#data). |
 | Emoji newer than Emoji 16.0; skin tones; an `えもじ` list of all emoji | See [Emoji](#emoji). A list of two thousand candidates is not a usable picker. |
 | Notes beside candidates (`大字`, `令和`, the name of a symbol, `単漢字` and a kanji's readings) | A candidate has no field for a note; the candidate window would need one too. |
-| The added single kanji beyond the 64th candidate (all of them for `こう` and `しょう`) | The protocol's limit of 64 candidates per list. See [Single kanji](#single-kanji). |
 | A setting to switch single kanji off (Microsoft IME has them off by default) | No setting yet. |
 | Katakana word → English spelling, variant kanji, おみくじ, dice, version string | Other rows of [parity.md](parity.md) §2 and §4; none shares this stage's triggers. |
 | Full-width digits in the reading (`１００えん`) | They get forms, but the search itself reads them worse than half-width digits (`１００園` first). Frontends send half-width digits. |

@@ -419,6 +419,13 @@ number (CONTRIBUTING.md, "Shared files"). -->
    being typed.)
 1. **Esc, three times** from an open candidate list: list closes, back to
    kana, gone.
+1. **A long list.** `kou` Space Space, then hold ↓ (or press PageDown) past
+   the 64th candidate: the list should go on without a pause you notice,
+   with the single kanji (`交`, `構`, `硬`, …) after the words, and the
+   footer should end in `+` while there is more. Go back with ↑ and
+   PageUp, and forward again: nothing should move or appear twice. Pick a
+   kanji far down with its digit and press Enter: what you saw is what is
+   typed. Try `shou`, `kan` and `ki` too.
 1. **The space bar with nothing typed**: a full-width space. Shift+Space: an
    ordinary one. Tell us if you want the ordinary one by default.
 1. **Learning.** Convert something, pick the second or third candidate,

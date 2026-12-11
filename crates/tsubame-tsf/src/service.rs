@@ -973,6 +973,9 @@ impl State {
         if now.left_live != before.left_live {
             trace::count(Counter::LeftLive);
         }
+        if now.pages != before.pages {
+            trace::count(Counter::CandidatePages);
+        }
     }
 }
 

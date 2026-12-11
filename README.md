@@ -305,7 +305,9 @@ background shows nothing; its output appears when redirected, for example
   ([user-data.md](docs/user-data.md#settings)); version 6 suggestions while
   typing ([suggestions.md](docs/suggestions.md)); version 7 live conversion,
   in which the host runs the display policy and says what to show
-  ([live-conversion.md](docs/live-conversion.md#in-the-engine-host)).
+  ([live-conversion.md](docs/live-conversion.md#in-the-engine-host));
+  version 8 a phrase's candidate list in pages, so that a list goes on
+  past the 64 one reply carries.
   Specification: [`docs/ipc-protocol.md`](docs/ipc-protocol.md).
 * **Who may connect.** Only processes of the same user in the same login
   session, checked by both ends: a private directory plus kernel peer
@@ -812,6 +814,18 @@ all of it the round trip itself (compare the empty round trip). That is more
 than ten times the conversion it carries, and about fifty times below the
 2 ms goal.
 
+A phrase's candidate list comes in pages of up to 64 (protocol version 8).
+`tsubame bench ipc` also times the pages of the four longest lists (こう,
+しょう, かん, き; こう's runs to 505 candidates). From the CI run of the pull
+request that brought paging (benchmark line `AMD EPYC 9V74 80-Core Processor
+| 4 logical cores`, 4,080 calls of each kind), at p50 / p95 / p99: the
+whole list as one reply of 64, as before, 341.6 µs / 959.8 µs / 1.26 ms;
+the first page 329.6 µs / 950.8 µs / 1.24 ms; the second page, which makes
+the rest of the list once, 1.15 / 2.19 / 2.75 ms; every later page 32.1 /
+48.9 / 176.0 µs, as the host keeps the list it made. The first page costs
+what the one reply cost, and a user waits for the second only after moving
+past the 64th candidate.
+
 The transport differs by operating system, so CI also measures it on macOS
 (nightly, see [below](#dependencies-and-supply-chain)) and Windows runners.
 Those jobs use the 13-entry fixture dictionary, which
@@ -1263,9 +1277,10 @@ ways to write a number (`100円`, `１００円`, `百円`, `壱百円`), today'
 the time (`きょう`, `あした`, `いま`, `げつようび`; the core is handed a clock
 and never asks the operating system itself), era years, the answer to a
 calculation, symbols, 顔文字 and emoji by reading, and the address for a
-postal code typed with its hyphen (`100-0001`). The stage never changes the first
-candidate and never reorders or drops what the search found; it only decides
-between which two ordinary candidates each addition goes. So that such a
+postal code (`100-0001`, or `1000001` after the number's common forms). The
+stage never changes the first candidate and never drops what the search
+found; apart from moving a user's registered word up to second place, it
+only decides between which two ordinary candidates each addition goes. So that such a
 candidate can be committed and learned like any other, the stage can also
 describe it as words that only a search *for a given text* may use; the
 unconstrained search never sees them. Every trigger, the placement rules and

@@ -17,14 +17,14 @@ use super::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
     ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, LiveStatus, MAX_CANDIDATES,
     MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES,
-    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_MODEL_NAME_BYTES, MAX_PHRASES,
-    MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES, MAX_RECONVERT_BYTES,
-    MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES, MAX_SEGMENTS,
-    MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS,
-    MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, PieceState,
-    Reconversion, Reply, Request, Segment, Setting, SettingValue, Status, Suggestion,
-    SuggestionSource, SuggestionStatus, TextList, Update, UpdateSource, UserDataStatus, UserEntry,
-    Want,
+    MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_MODEL_NAME_BYTES,
+    MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
+    MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
+    MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES,
+    MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase,
+    PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting, SettingValue, Status,
+    Suggestion, SuggestionSource, SuggestionStatus, TextList, TextPage, Update, UpdateSource,
+    UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -42,6 +42,9 @@ const T_CONFIGURE: u8 = 0x17;
 const T_UNDO_COMMIT: u8 = 0x18;
 const T_PHRASES: u8 = 0x19;
 const T_PHRASE_CANDIDATES: u8 = 0x1a;
+// Protocol 8, next to the request it pages; its reply is its type with the
+// high bit set.
+const T_PHRASE_PAGE: u8 = 0x1b;
 const T_USER_DATA: u8 = 0x20;
 const T_SET_LEARNING: u8 = 0x21;
 const T_CLEAR_LEARNING: u8 = 0x22;
@@ -89,6 +92,8 @@ const T_NEURAL_STATUS_REPLY: u8 = 0x98;
 // Protocol 7.
 const T_LIVE_STATUS_REPLY: u8 = 0x99;
 const T_DISPLAY: u8 = 0x9a;
+// Protocol 8.
+const T_TEXT_PAGE: u8 = 0x9b;
 const T_UPDATE: u8 = 0xa0;
 // Protocol 4.
 const T_RECONVERSION: u8 = 0xb0;
@@ -119,6 +124,7 @@ const FLAG_CHANGED: u8 = 0x01;
 const FLAG_MORE: u8 = 0x02;
 const FLAG_LIVE: u8 = 0x04;
 const FLAG_SETTLED: u8 = 0x01;
+const FLAG_PAGE_MORE: u8 = 0x01;
 
 // Edit operations.
 const E_INSERT: u8 = 1;
@@ -537,6 +543,24 @@ pub fn encode_request(seq: u32, request: &Request, out: &mut Vec<u8>) -> Result<
         }),
         Request::SuggestionStatus => framed(out, T_SUGGESTION_STATUS_REQUEST, seq, |_| Ok(())),
         Request::ClearHistory => framed(out, T_CLEAR_HISTORY, seq, |_| Ok(())),
+        Request::PhrasePage {
+            fixed,
+            start,
+            count,
+        } => framed(out, T_PHRASE_PAGE, seq, |w| {
+            if usize::from(*count) > MAX_CANDIDATES {
+                return Err(EncodeError::FieldTooLong("count"));
+            }
+            if *count == 0 {
+                return Err(EncodeError::InvalidValue("count"));
+            }
+            if usize::from(*start) >= MAX_LISTED {
+                return Err(EncodeError::InvalidValue("start"));
+            }
+            w.u16(*start);
+            w.u8(*count);
+            w.fixed(fixed)
+        }),
     }
 }
 
@@ -753,6 +777,25 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             w.u8(if setting.user_set { FLAG_USER_SET } else { 0 });
             w.string("value", &setting.value, MAX_SETTING_VALUE_BYTES)
         }),
+        Reply::TextPage(page) => framed(out, T_TEXT_PAGE, seq, |w| {
+            if page.texts.len() > MAX_CANDIDATES {
+                return Err(EncodeError::FieldTooLong("texts"));
+            }
+            if !is_page_shape(page.start, page.texts.len(), page.more) {
+                return Err(EncodeError::InvalidValue("page"));
+            }
+            w.u32(page.revision);
+            w.u8(if page.more { FLAG_PAGE_MORE } else { 0 });
+            w.u16(page.start);
+            w.u8(page.texts.len() as u8);
+            for text in &page.texts {
+                if text.is_empty() {
+                    return Err(EncodeError::InvalidValue("text"));
+                }
+                w.string("text", text, MAX_TEXT_BYTES)?;
+            }
+            Ok(())
+        }),
         Reply::Error(code) => framed(out, T_ERROR, seq, |w| {
             w.u16(code.to_wire());
             Ok(())
@@ -808,6 +851,14 @@ pub fn is_reconvert_range(text: &str, start: u16, end: u16) -> bool {
     chars > 0 && chars <= MAX_RECONVERT_CHARS && start <= end && usize::from(end) <= chars
 }
 
+/// Whether a [`Reply::TextPage`] from `start` with `count` texts lies within
+/// [`MAX_LISTED`], and says `more` only with texts and room after them: a
+/// page that promises more always moves the reader on.
+fn is_page_shape(start: u16, count: usize, more: bool) -> bool {
+    let end = usize::from(start) + count;
+    end <= MAX_LISTED && (!more || (count > 0 && end < MAX_LISTED))
+}
+
 /// A [`Reply::Reconversion`] either found something (a non-empty range
 /// and at least one phrase) or is all zero.
 fn is_reconversion_shape(reconversion: &Reconversion) -> bool {
@@ -836,6 +887,26 @@ pub const TEXT_LIST_OVERHEAD: usize = 5 + 4 + 1 + 1;
 /// Encoded size of one phrase of a [`Reply::Phrases`].
 pub fn phrase_len(phrase: &Phrase) -> usize {
     4 + phrase.reading.len() + phrase.text.len()
+}
+
+/// Body bytes of a [`Reply::TextPage`] besides its texts.
+pub const TEXT_PAGE_OVERHEAD: usize = 5 + 4 + 1 + 2 + 1;
+
+/// How many of the leading `texts` one [`Reply::TextPage`] can carry: at
+/// most [`MAX_CANDIDATES`], as many as fit in a frame, up to the first that
+/// no page can carry (empty, or longer than [`MAX_TEXT_BYTES`]).
+pub fn fit_page(texts: &[String]) -> usize {
+    let mut used = TEXT_PAGE_OVERHEAD;
+    let mut keep = 0;
+    for text in texts.iter().take(MAX_CANDIDATES) {
+        let len = 2 + text.len();
+        if text.is_empty() || text.len() > MAX_TEXT_BYTES || used + len > MAX_FRAME_LEN {
+            break;
+        }
+        used += len;
+        keep += 1;
+    }
+    keep
 }
 
 /// Shortens `texts` so that a [`Reply::Texts`] holding them fits in a frame,
@@ -1332,6 +1403,21 @@ pub fn decode_request(body: &[u8]) -> Result<(u32, Request), DecodeError> {
         }
         T_SUGGESTION_STATUS_REQUEST => Request::SuggestionStatus,
         T_CLEAR_HISTORY => Request::ClearHistory,
+        T_PHRASE_PAGE => {
+            let start = r.u16()?;
+            let count = r.u8()?;
+            if usize::from(count) > MAX_CANDIDATES {
+                return Err(DecodeError::TooLong);
+            }
+            if count == 0 || usize::from(start) >= MAX_LISTED {
+                return Err(DecodeError::InvalidValue);
+            }
+            Request::PhrasePage {
+                fixed: r.fixed()?,
+                start,
+                count,
+            }
+        }
         _ => return Err(DecodeError::UnknownType { message_type, seq }),
     };
     r.finish()?;
@@ -1422,6 +1508,35 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
                 revision,
                 texts,
                 truncated,
+            })
+        }
+        T_TEXT_PAGE => {
+            let revision = r.u32()?;
+            let more = r.flags(FLAG_PAGE_MORE)? & FLAG_PAGE_MORE != 0;
+            let start = r.u16()?;
+            let count = usize::from(r.u8()?);
+            if count > MAX_CANDIDATES {
+                return Err(DecodeError::TooLong);
+            }
+            if usize::from(start) + count > MAX_LISTED {
+                return Err(DecodeError::TooLong);
+            }
+            if !is_page_shape(start, count, more) {
+                return Err(DecodeError::InvalidValue);
+            }
+            let mut texts = Vec::with_capacity(count);
+            for _ in 0..count {
+                let text = r.string(MAX_TEXT_BYTES)?;
+                if text.is_empty() {
+                    return Err(DecodeError::InvalidValue);
+                }
+                texts.push(text);
+            }
+            Reply::TextPage(TextPage {
+                revision,
+                start,
+                texts,
+                more,
             })
         }
         T_COUNT => Reply::Count { count: r.u32()? },
@@ -1697,6 +1812,28 @@ mod tests {
                 }],
                 count: 64,
             },
+            Request::PhrasePage {
+                fixed: vec![FixedPhrase {
+                    chars: 2,
+                    text: None,
+                }],
+                start: 0,
+                count: 64,
+            },
+            Request::PhrasePage {
+                fixed: vec![
+                    FixedPhrase {
+                        chars: 4,
+                        text: Some("今日は".to_string()),
+                    },
+                    FixedPhrase {
+                        chars: 2,
+                        text: None,
+                    },
+                ],
+                start: (MAX_LISTED - 1) as u16,
+                count: 1,
+            },
             Request::UserData,
             Request::NeuralStatus,
             Request::GetSetting {
@@ -1856,6 +1993,30 @@ mod tests {
                 truncated: true,
             }),
             Reply::Texts(TextList::default()),
+            Reply::TextPage(TextPage {
+                revision: 3,
+                start: 0,
+                texts: vec!["高".to_string(), "公".to_string(), "こう".to_string()],
+                more: true,
+            }),
+            Reply::TextPage(TextPage {
+                revision: 4,
+                start: 64,
+                texts: vec!["交".to_string(), "構".to_string()],
+                more: false,
+            }),
+            Reply::TextPage(TextPage {
+                revision: 4,
+                start: 128,
+                texts: Vec::new(),
+                more: false,
+            }),
+            Reply::TextPage(TextPage {
+                revision: 5,
+                start: (MAX_LISTED - 1) as u16,
+                texts: vec!["鴻".to_string()],
+                more: false,
+            }),
             Reply::Count { count: 0 },
             Reply::Count { count: u32::MAX },
             Reply::Entries(EntryList {
@@ -2124,6 +2285,135 @@ mod tests {
             decode_request(&[T_BACKSPACE, 1, 0, 0, 0, 1, 2]),
             Err(DecodeError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn pages_stay_within_the_list() {
+        let page = |fixed: Vec<FixedPhrase>, start: u16, count: u8| Request::PhrasePage {
+            fixed,
+            start,
+            count,
+        };
+        let one = || {
+            vec![FixedPhrase {
+                chars: 2,
+                text: None,
+            }]
+        };
+        let mut out = vec![0xaa];
+        assert_eq!(
+            encode_request(1, &page(one(), 0, 65), &mut out),
+            Err(EncodeError::FieldTooLong("count"))
+        );
+        assert_eq!(
+            encode_request(1, &page(one(), 0, 0), &mut out),
+            Err(EncodeError::InvalidValue("count"))
+        );
+        assert_eq!(
+            encode_request(1, &page(one(), MAX_LISTED as u16, 1), &mut out),
+            Err(EncodeError::InvalidValue("start"))
+        );
+        assert_eq!(out, [0xaa]);
+        // The same, hand-encoded: start (u16), count, then `fixed`.
+        let request = |start: u16, count: u8| {
+            let mut body = vec![T_PHRASE_PAGE, 1, 0, 0, 0];
+            body.extend_from_slice(&start.to_le_bytes());
+            body.extend_from_slice(&[count, 1, 0, 2, 0, 0]);
+            body
+        };
+        assert!(decode_request(&request(64, 64)).is_ok());
+        assert_eq!(decode_request(&request(0, 65)), Err(DecodeError::TooLong));
+        assert_eq!(
+            decode_request(&request(0, 0)),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_request(&request(MAX_LISTED as u16, 1)),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_request(&request(u16::MAX, 1)),
+            Err(DecodeError::InvalidValue)
+        );
+        // A fixed phrase of no characters, as everywhere.
+        let mut zero = request(0, 1);
+        zero[10] = 0;
+        assert_eq!(decode_request(&zero), Err(DecodeError::InvalidValue));
+
+        // Replies: revision, flags, start, count, texts.
+        let reply = |flags: u8, start: u16, texts: &[&str]| {
+            let mut body = vec![T_TEXT_PAGE, 0, 0, 0, 0, 7, 0, 0, 0, flags];
+            body.extend_from_slice(&start.to_le_bytes());
+            body.push(texts.len() as u8);
+            for text in texts {
+                body.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                body.extend_from_slice(text.as_bytes());
+            }
+            body
+        };
+        assert!(decode_reply(&reply(1, 0, &["高"])).is_ok());
+        assert!(decode_reply(&reply(0, 0, &[])).is_ok());
+        // More promised with nothing in the page, or past the list's end.
+        assert_eq!(
+            decode_reply(&reply(1, 0, &[])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_reply(&reply(1, MAX_LISTED as u16 - 1, &["高"])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert!(decode_reply(&reply(0, MAX_LISTED as u16 - 1, &["高"])).is_ok());
+        // A page beyond the list.
+        assert_eq!(
+            decode_reply(&reply(0, MAX_LISTED as u16, &["高"])),
+            Err(DecodeError::TooLong)
+        );
+        assert_eq!(
+            decode_reply(&reply(0, u16::MAX, &[])),
+            Err(DecodeError::TooLong)
+        );
+        // An empty text, an unknown flag, 65 texts.
+        assert_eq!(
+            decode_reply(&reply(0, 0, &["高", ""])),
+            Err(DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            decode_reply(&reply(2, 0, &["高"])),
+            Err(DecodeError::InvalidValue)
+        );
+        let many: Vec<&str> = vec!["高"; 65];
+        assert_eq!(decode_reply(&reply(0, 0, &many)), Err(DecodeError::TooLong));
+        // The encoder refuses the same.
+        let text_page = |start: u16, texts: &[&str], more: bool| {
+            Reply::TextPage(TextPage {
+                revision: 1,
+                start,
+                texts: texts.iter().map(|t| t.to_string()).collect(),
+                more,
+            })
+        };
+        for (bad, why) in [
+            (text_page(0, &[], true), EncodeError::InvalidValue("page")),
+            (
+                text_page(MAX_LISTED as u16 - 1, &["高"], true),
+                EncodeError::InvalidValue("page"),
+            ),
+            (
+                text_page(MAX_LISTED as u16, &["高"], false),
+                EncodeError::InvalidValue("page"),
+            ),
+            (
+                text_page(0, &[""], false),
+                EncodeError::InvalidValue("text"),
+            ),
+            (
+                text_page(0, &many, false),
+                EncodeError::FieldTooLong("texts"),
+            ),
+        ] {
+            assert_eq!(encode_reply(1, &bad, &mut out), Err(why), "{bad:?}");
+            assert_eq!(out, [0xaa]);
+        }
     }
 
     #[test]
@@ -2781,6 +3071,27 @@ mod tests {
         assert_eq!(decode_reply(body(&frame)).unwrap().1, list);
         let mut few = vec!["a".to_string()];
         assert!(!fit_texts(&mut few));
+
+        // A page carries what fits, up to the first text no page can carry.
+        let texts: Vec<String> = (0..10).map(|_| big.clone()).collect();
+        let fits = fit_page(&texts);
+        assert_eq!(fits, 4);
+        let page = Reply::TextPage(TextPage {
+            revision: 1,
+            start: 0,
+            texts: texts[..fits].to_vec(),
+            more: true,
+        });
+        let mut frame = Vec::new();
+        encode_reply(1, &page, &mut frame).unwrap();
+        let size: usize = texts[..fits].iter().map(|t| 2 + t.len()).sum();
+        assert_eq!(body(&frame).len(), TEXT_PAGE_OVERHEAD + size);
+        let small: Vec<String> = (0..70).map(|n| n.to_string()).collect();
+        assert_eq!(fit_page(&small), MAX_CANDIDATES);
+        let blocked = vec!["a".to_string(), String::new(), "b".to_string()];
+        assert_eq!(fit_page(&blocked), 1);
+        let huge = vec!["a".repeat(MAX_TEXT_BYTES + 1)];
+        assert_eq!(fit_page(&huge), 0);
 
         // The sizes the host budgets with are the sizes on the wire.
         let entries = vec![

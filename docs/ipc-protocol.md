@@ -1,4 +1,4 @@
-# The tsubame IPC protocol, versions 1 to 6
+# The tsubame IPC protocol, versions 1 to 8
 
 This is the protocol between a *frontend* (the part of tsubame that lives
 inside an application: a TSF text service on Windows, an InputMethodKit
@@ -71,7 +71,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 6. A later version may add message
+This document describes versions 1 to 8. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -147,6 +147,16 @@ before, whether live conversion is on or off.
 `DISPLAY` carries the composition's suggestions of version 6 too, so a
 live composition keeps its list.
 
+**Version 8** adds one request, `PHRASE_PAGE`, with its reply
+`TEXT_PAGE`, marked (8) below: a phrase's list of candidates in pages, so
+that a candidate window can go past the 64 that one reply carries. The
+first page is exactly what `PHRASE_CANDIDATES` gives, at the same cost;
+the host keeps that list for the connection and answers the pages after it
+from the rest of the phrase's list, up to 1024 candidates. On an older
+connection it is refused with `Unsupported` and the connection stays open;
+a frontend then asks with `PHRASE_CANDIDATES` as before, and its list ends
+at 64. Nothing existing was renumbered or changed.
+
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
 the host knows or not, is answered with `ERROR HandshakeRequired` and the
@@ -192,6 +202,7 @@ just typing.
 | 0x18 | `UNDO_COMMIT` (2) | none | `ACK` |
 | 0x19 | `PHRASES` (2) | `fixed` | `PHRASE_LIST` |
 | 0x1a | `PHRASE_CANDIDATES` (2) | `count`: u8, 0 to 64; `fixed` | `TEXT_LIST` |
+| 0x1b | `PHRASE_PAGE` (8) | `start`: u16, 0 to 1023; `count`: u8, 1 to 64; `fixed` | `TEXT_PAGE` |
 | 0x20 | `USER_DATA` (2) | none | `USER_DATA_STATUS` |
 | 0x21 | `SET_LEARNING` (2) | `on`: u8, 0 or 1 | `ACK` |
 | 0x22 | `CLEAR_LEARNING` (2) | none | `ACK` |
@@ -285,6 +296,38 @@ What they do:
 * **`PHRASE_CANDIDATES`** (2) lists what else the *last* phrase of `fixed`
   could be: up to `count` spellings, best first, always including the
   reading in hiragana and in katakana. The phrases before it are context.
+* **`PHRASE_PAGE`** (8) is the same list in pages: up to `count` texts of
+  the list of the last phrase of `fixed`, from index `start`. The list is
+  one long list, as if one request could carry it all: its first page is
+  what `PHRASE_CANDIDATES` gives for `count`, and the pages after it hold
+  the rest of the phrase's list in its order (the same ranking, the same
+  rewriting rules; a registered word that only the longer search behind
+  the rest finds is not moved in front of the first page), each text once,
+  none of the first page again. It ends after at most 1024 texts (the host
+  also stops at 128 KiB of text, which only the list of a long phrase
+  reaches). A frontend asks for `start` 0 when the window
+  opens and, when the user moves past the last candidate it has, for
+  `start` equal to the number of texts it has received; it never needs to
+  ask for a page it has had.
+
+  The host keeps one such list per connection: the one of the latest
+  `start` 0, for its `fixed`, until the reading changes (a new
+  revision). A page with `start` above 0 continues it if the revision and
+  `fixed` (byte for byte) are those it was made for; otherwise the request
+  is answered as a first page, of a new list, with `start` 0 in the reply.
+  That happens when another phrase's list was asked for in between, the
+  reading changed, or the host is not the one that sent the first page (it
+  was restarted, and this is a new connection). A frontend that gets
+  `start` 0 for a later page adds what it does not have yet after what it
+  shows, and asks on.
+
+  What was sent never changes under the frontend. The first page is kept
+  as it was sent; the rest of the list is made when the first page after
+  it is asked for, from the state of that moment, and leaves out what the
+  first page had. A lesson learned in between (on another connection)
+  therefore moves nothing the frontend has; a text it moved up from the
+  rest is found once, where the rest has it. What the window shows is
+  what the frontend holds, and a commit is of that text.
 * **`USER_DATA`** (2) asks what the host keeps for the user.
 * **`SET_LEARNING`** (2) switches learning on or off for the user (not just
   for this connection). Off means that nothing is learned *and* that
@@ -480,6 +523,7 @@ CANDIDATE_LIST  0x91   revision:u32 flags:u8 candidates
 ACK             0x92   revision:u32
 PHRASE_LIST     0x93   revision:u32 flags:u8 count:u16 (reading:string text:string)*   (2)
 TEXT_LIST       0x94   revision:u32 flags:u8 count:u8 text:string*                     (2)
+TEXT_PAGE       0x9B   revision:u32 flags:u8 start:u16 count:u8 text:string*           (8)
 COUNT           0x95   count:u32                                                       (2)
 ENTRY_LIST      0x96   total:u32 start:u32 count:u16 entry*                            (2)
 USER_DATA_STATUS 0x97  flags:u8 entries:u32 lessons:u32                                (2)
@@ -525,6 +569,14 @@ suggestion  = text:string reading:string source:u8
   readings of the phrases, in order, are the whole reading. A reading with
   more phrases than fit in a frame is answered with `LimitExceeded`.
 * `TEXT_LIST`: flag bit 0 is `truncated`, as for candidates.
+* `TEXT_PAGE` (8): flag bit 0 (`more`) says that the list may go on after
+  this page; other bits must be 0. `start` is the index of the first text
+  sent: the request's, or 0 for the first page of a new list (above). At
+  most 64 texts, none empty, as many as fit in a frame; `start` plus
+  `count` is at most 1024, and a page with `more` has at least one text and
+  ends before 1024. On a first page `more` means that the page is full: the
+  next may be empty. On a later page it is exact. A page that starts at or
+  after the end of the list is empty, without `more`.
 * `ENTRY_LIST`: `total` is the size of the user dictionary and `start` the
   index of the first entry sent (`total`, with no entries, if the request
   asked for more than there is).
@@ -855,13 +907,13 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 6. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 8. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
 `GET_SETTING` of version 5; of version 6 the suggestions setting and
-`FORGET_SUGGESTION`; and of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
-the pushed `DISPLAY` (the user dictionary, the learning switches, changing
+`FORGET_SUGGESTION`; of version 7 `EDIT`, `DECIDE`, `CONVERTING` and
+the pushed `DISPLAY`; and `PHRASE_PAGE` of version 8 (the user dictionary, the learning switches, changing
 a setting, the input history as a whole and `LIVE_STATUS` are the
 command-line tool's business and stay with `Client`, and so does
 `NEURAL_STATUS` of version 3, which a frontend does not need). An older
@@ -870,7 +922,7 @@ usable, and the frontend falls back to what that version can do (without
 version 4, 変換 with nothing composed does nothing; without version 5, the
 settings are their defaults; without version 6, no list of suggestions
 appears; without version 7, the text stays kana until Space whatever the
-settings).
+settings; without version 8, a phrase's list ends at 64 candidates).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up
@@ -910,7 +962,7 @@ is the same, every version included; what differs is what the host does:
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
   `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
   `GET_SETTING` (version 5) for `keys.preset`, `keys.table` and
-  `input.method` only, and
+  `input.method` only, `PHRASE_PAGE` (version 8), and
   `CONFIGURE` with late updates or secure input. Any other request,
   including any added in a later version (live conversion's, version 7,
   among them), and `GET_SETTING` for any other name, including a setting
@@ -926,7 +978,9 @@ is the same, every version included; what differs is what the host does:
   own document, which the user is editing: it is part of typing, and its
   reply tells no more than a conversion of the reading it finds would.
   The key table's settings are readable so that a text service in a
-  sandbox treats keys as it does everywhere else.
+  sandbox treats keys as it does everywhere else. `PHRASE_PAGE` is allowed
+  because its pages are the rest of the list `PHRASE_CANDIDATES` begins,
+  of the connection's own reading: a longer answer to the same question.
 * **Learning.** Conversions use the user dictionary and what was learned,
   as on any connection. Commits teach nothing, renew nothing and are not
   recorded in the input history, a commit after `RECONVERT` included; the left context they leave is the
@@ -1003,6 +1057,23 @@ and thinks better of it (version 2):
 <- ACK        seq=14 revision=7
 ```
 
+A long list in pages (version 8): the user types `kou`, opens the window
+and moves past its 64th candidate, then further:
+
+```
+-> SET_READING seq=15 want={1} reading="こう"
+<- COMPOSITION seq=15 revision=8 ... [こう]
+-> PHRASE_PAGE seq=16 start=0 count=64 fixed=[{chars=2}]
+<- TEXT_PAGE  seq=16 revision=8 start=0 more [...]                        64 texts
+-> PHRASE_PAGE seq=17 start=64 count=64 fixed=[{chars=2}]
+<- TEXT_PAGE  seq=17 revision=8 start=64 more [...]                       64 more
+-> PHRASE_PAGE seq=18 start=128 count=64 fixed=[{chars=2}]
+<- TEXT_PAGE  seq=18 revision=8 start=128 more [...]
+```
+
+The window shows them in pages of its own (nine, say); a page of the
+protocol is only how many the frontend has.
+
 ## What is not in the protocol
 
 * A rule for what to display when an update arrives. See
@@ -1010,8 +1081,10 @@ and thinks better of it (version 2):
 * A way for a commit to say which candidate the user was looking at.
 * A state machine for the candidate window. The host answers questions
   about the current reading (`CANDIDATES`, `PHRASES`,
-  `PHRASE_CANDIDATES`); which phrase has the focus and what is highlighted
-  is the frontend's business, and nothing of it is kept on the host.
+  `PHRASE_CANDIDATES`, `PHRASE_PAGE`); which phrase has the focus and what
+  is highlighted is the frontend's business, and nothing of it is kept on
+  the host. The host keeps the list a frontend pages through (version 8),
+  not where in it the user is.
 * A way for the host to read the application's document. A reconversion
   is given the text the frontend chose to send, a stretch of one line;
   the host never asks for more.

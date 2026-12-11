@@ -41,7 +41,7 @@ use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
     LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList,
     Reconversion, Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList,
-    Update, UserDataStatus, UserEntry, Want,
+    TextPage, Update, UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -460,6 +460,32 @@ impl Client {
         }
     }
 
+    /// One page of the ways to write the last phrase of `fixed`, from the
+    /// `start`th on (protocol 8; see [`Request::PhrasePage`]). The page
+    /// starts at `start`, or at 0 if the host began a new list, and has at
+    /// most `count` texts; any other reply ends the connection.
+    pub fn phrase_page(
+        &self,
+        fixed: &[FixedPhrase],
+        start: u16,
+        count: u8,
+    ) -> Result<TextPage, ClientError> {
+        let request = Request::PhrasePage {
+            fixed: fixed.to_vec(),
+            start,
+            count,
+        };
+        match self.call(&request)? {
+            Reply::TextPage(page)
+                if (page.start == start || page.start == 0)
+                    && page.texts.len() <= usize::from(count) =>
+            {
+                Ok(page)
+            }
+            _ => Err(self.protocol_error("unexpected reply to a phrase page request")),
+        }
+    }
+
     /// What the host keeps for the user, and whether this connection is in
     /// secure input.
     pub fn user_data(&self) -> Result<UserDataStatus, ClientError> {
@@ -858,6 +884,7 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         Reply::Update(_) => return Err("the host sent an update as a reply"),
         Reply::Phrases(list) => state.revision = Some(list.revision),
         Reply::Texts(list) => state.revision = Some(list.revision),
+        Reply::TextPage(page) => state.revision = Some(page.revision),
         Reply::Display(display) => state.revision = Some(display.revision),
         Reply::Reconversion(reconversion) => state.revision = Some(reconversion.revision),
         Reply::HelloAck { .. }

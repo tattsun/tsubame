@@ -89,8 +89,11 @@ pub struct CandidatePage {
     pub selected: usize,
     /// Position of the selected candidate among all of them, from 1.
     pub position: usize,
-    /// Number of candidates on all pages.
+    /// Number of candidates on all pages the machine has.
     pub total: usize,
+    /// The list goes on after those: moving past the last asks the engine
+    /// for more (protocol 8).
+    pub more: bool,
 }
 
 impl fmt::Debug for CandidatePage {
@@ -100,6 +103,7 @@ impl fmt::Debug for CandidatePage {
             .field("selected", &self.selected)
             .field("position", &self.position)
             .field("total", &self.total)
+            .field("more", &self.more)
             .finish()
     }
 }
@@ -188,6 +192,7 @@ mod tests {
             selected: 0,
             position: 1,
             total: 1,
+            more: false,
         };
         let list = SuggestionList {
             items: vec!["秘密基地".to_string()],
