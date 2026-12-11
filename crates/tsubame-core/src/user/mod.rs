@@ -312,10 +312,15 @@ impl UserData {
                     continue;
                 }
             };
+            let base = if entry.conjugation().is_some() {
+                self.params.user_verb_cost
+            } else {
+                self.params.user_word_cost
+            };
             add_word(UserWord {
                 left_id: class,
                 right_id: class,
-                cost: self.params.user_word_cost + weight_of(&entry.word),
+                cost: base + weight_of(&entry.word),
                 surface: entry.word.as_str().into(),
             });
         }
@@ -323,7 +328,7 @@ impl UserData {
             add_word(UserWord {
                 left_id: *class,
                 right_id: *class,
-                cost: self.params.user_word_cost + weight_of(word),
+                cost: self.params.user_verb_cost + weight_of(word),
                 surface: word.clone(),
             });
         }
@@ -812,6 +817,51 @@ impl UserData {
         })
     }
 
+    /// Whether `surface` for `reading` is one of the user's registered words
+    /// or a form of one (`映え` of `映える`), whatever the search took it from.
+    /// Learned words are not registered, nor are entries that are not
+    /// offered (`抑制単語`, `サジェストのみ`).
+    pub(crate) fn registers(&self, reading: &str, surface: &str) -> bool {
+        let inner = self.read();
+        inner
+            .overlay
+            .find(reading)
+            .is_some_and(|id| registered_in(inner.overlay.node(id), surface))
+    }
+
+    /// The registered words and forms ([`UserData::registers`]) whose
+    /// readings start `chars`: (length of the reading, surface), shortest
+    /// reading first.
+    pub(crate) fn registered_prefixes(&self, chars: &[char]) -> Vec<(usize, String)> {
+        let inner = self.read();
+        let mut out = Vec::new();
+        let mut node = index::OVERLAY_ROOT;
+        for (at, &ch) in chars.iter().enumerate() {
+            let Some(next) = inner.overlay.child(node, ch) else {
+                break;
+            };
+            node = next;
+            let words = inner.overlay.node(node);
+            let mut add = |surface: &str| {
+                if !out
+                    .iter()
+                    .any(|(len, s): &(usize, String)| *len == at + 1 && s == surface)
+                {
+                    out.push((at + 1, surface.to_string()));
+                }
+            };
+            for entry in &words.entries {
+                if offered(entry) {
+                    add(&entry.word);
+                }
+            }
+            for (form, _) in &words.inflected {
+                add(form);
+            }
+        }
+        out
+    }
+
     /// The spellings of `reading` that commits have made cheaper, other than
     /// learned words, with their cost changes (all negative). The
     /// candidate-rewriting stage looks its candidates up here: a symbol the
@@ -1182,6 +1232,19 @@ impl UserData {
         }
         self.changed(changed);
     }
+}
+
+/// Whether the user dictionary offers this entry as a word.
+fn offered(entry: &UserEntry) -> bool {
+    matches!(entry.kind(), PosKind::Class(_) | PosKind::Unknown)
+}
+
+/// Whether `surface` is a registered word or form of `node`'s reading.
+fn registered_in(node: &index::Node, surface: &str) -> bool {
+    node.entries
+        .iter()
+        .any(|entry| entry.word == surface && offered(entry))
+        || node.inflected.iter().any(|(form, _)| &**form == surface)
 }
 
 /// Whether `surface` is a number and nothing else: digits of either width

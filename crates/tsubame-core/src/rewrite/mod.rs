@@ -59,8 +59,9 @@
 //!    covers many towns) has the others after the last ordinary candidate,
 //!    where they can be reached and are in nobody's way.
 //! 8. **The user's own data comes first.** A user-dictionary word is an
-//!    ordinary candidate and ranks by cost like any other, and a word the
-//!    user suppressed is not offered by this stage either. A form of a
+//!    ordinary candidate and ranks by cost (rule 10 moves it up when it is
+//!    the whole of what was typed), and a word the user suppressed is not
+//!    offered by this stage either. A form of a
 //!    number that the user chose becomes a learned word, which the search
 //!    then finds and ranks by itself. A symbol, 顔文字 or emoji that the
 //!    user chose for a reading comes directly after the first candidate for
@@ -73,6 +74,17 @@
 //!    `かん`). All of them stand there, in the order of the data, which
 //!    puts the common kanji first; rule 7 does not limit them, since the
 //!    whole list is what a user looks for there.
+//! 10. **A registered word comes second.** An ordinary candidate that is one
+//!     of the user's registered words, or a form of one, over the start of
+//!     the reading, followed by nothing but particles and auxiliaries
+//!     (`映え|ない`, `乞う|た`, `木多|に`), is put directly after the first
+//!     candidate, as Mozc's `UserDictionaryRewriter` puts user-dictionary
+//!     candidates; several keep their order. The first candidate stays the
+//!     search's (rule 1), and a registered word inside a longer reading
+//!     moves nothing (`えきにいった` is not about `逝っ`). The session also
+//!     searches for such a candidate when the search's best few do not
+//!     include it (`乞うた` for `こうた`; see
+//!     [`Session::candidates`](crate::Session::candidates)).
 //!
 //! # Committing a special candidate
 //!
@@ -251,6 +263,9 @@ pub(crate) struct Piece {
     pub function: bool,
     /// A word of the system dictionary or of the user's.
     pub listed: bool,
+    /// One of the user's registered words or a form of one (whichever
+    /// dictionary the search took it from), not a learned word.
+    pub registered: bool,
     /// A phrase (文節) starts with this word, the first one aside.
     pub starts_phrase: bool,
 }
@@ -863,6 +878,7 @@ impl Rewriter {
             (position, offers)
         };
         insertions.push(of_kinds(&[Kind::Calculation, Kind::Postal], 1));
+        insertions.push((1, registered_words(scene.chars, drafts, start, end)));
 
         // Rule 8: what the user chose before for this reading, the one
         // chosen most first.
@@ -1115,6 +1131,47 @@ fn add_specials<'t>(
     }
 }
 
+/// Rule 10: the ordinary candidates after the first that are one registered
+/// word (or form of one) at `start`, followed by nothing but particles and
+/// auxiliaries up to `end`, in their order, to stand directly after the
+/// first candidate. Rule 3 then drops each from the place it had.
+fn registered_words(chars: &[char], drafts: &[Draft], start: usize, end: usize) -> Vec<Offer> {
+    drafts
+        .iter()
+        .skip(1)
+        .filter(|draft| is_registered_word(chars, draft, start, end))
+        .map(|draft| Offer {
+            text: draft.text(),
+            cost: draft.cost,
+            words: draft
+                .pieces
+                .iter()
+                .map(|p| (p.start, p.end, p.surface.clone(), p.listed))
+                .collect(),
+            kind: None,
+        })
+        .collect()
+}
+
+/// Whether rule 10 applies to `draft` over `start..end` of `chars`: one
+/// registered word at `start`, then particles and auxiliaries only, written
+/// as they are typed (`映え|ない`, not `映え|無い`; `筑羽根|で`, not
+/// `筑羽根|デ`).
+pub(crate) fn is_registered_word(chars: &[char], draft: &Draft, start: usize, end: usize) -> bool {
+    draft.pieces.split_first().is_some_and(|(word, rest)| {
+        word.registered
+            && word.start == start
+            && rest.iter().all(|piece| {
+                piece.function
+                    && piece
+                        .surface
+                        .chars()
+                        .eq(chars[piece.start..piece.end].iter().copied())
+            })
+            && draft.pieces.last().is_some_and(|last| last.end == end)
+    })
+}
+
 fn collect(chars: &[char]) -> String {
     chars.iter().collect()
 }
@@ -1295,6 +1352,54 @@ mod tests {
         assert_eq!(postal_code("100-00-01"), None);
         assert_eq!(postal_code("きょう"), None);
         assert_eq!(postal_code(""), None);
+    }
+
+    #[test]
+    fn rule_10_takes_one_registered_word_and_kana_endings() {
+        let chars: Vec<char> = "ばえない".chars().collect();
+        let piece =
+            |start: usize, end: usize, surface: &str, function: bool, registered: bool| Piece {
+                start,
+                end,
+                surface: surface.to_string(),
+                number: false,
+                function,
+                listed: true,
+                registered,
+                starts_phrase: false,
+            };
+        let draft = |pieces: Vec<Piece>| Draft { cost: 0, pieces };
+        let yes = draft(vec![
+            piece(0, 2, "映え", false, true),
+            piece(2, 4, "ない", true, false),
+        ]);
+        assert!(is_registered_word(&chars, &yes, 0, 4));
+        // The word alone, over the whole reading.
+        let alone = draft(vec![piece(0, 4, "映えない", false, true)]);
+        assert!(is_registered_word(&chars, &alone, 0, 4));
+        // An ending written otherwise than typed.
+        let kanji = draft(vec![
+            piece(0, 2, "映え", false, true),
+            piece(2, 4, "無い", true, false),
+        ]);
+        assert!(!is_registered_word(&chars, &kanji, 0, 4));
+        // Something that is no particle or auxiliary after it.
+        let word = draft(vec![
+            piece(0, 2, "映え", false, true),
+            piece(2, 4, "内", false, false),
+        ]);
+        assert!(!is_registered_word(&chars, &word, 0, 4));
+        // Not registered, or not at the start.
+        let other = draft(vec![
+            piece(0, 2, "映え", false, false),
+            piece(2, 4, "ない", true, false),
+        ]);
+        assert!(!is_registered_word(&chars, &other, 0, 4));
+        let later = draft(vec![
+            piece(0, 1, "ば", true, false),
+            piece(1, 4, "えない", false, true),
+        ]);
+        assert!(!is_registered_word(&chars, &later, 0, 4));
     }
 
     #[test]

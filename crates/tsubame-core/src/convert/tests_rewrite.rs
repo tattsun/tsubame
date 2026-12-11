@@ -668,6 +668,75 @@ fn rule_9_the_kanji_stand_before_the_first_far_guess() {
 }
 
 #[test]
+fn rule_10_a_registered_word_comes_second() {
+    let dict = dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut session = with_user(&user);
+    let mut off = Session::with_user_data(Arc::clone(&user));
+    off.set_rewriter(Rewriter::off());
+    user.add_entry(entry("はし", "嘴", "名詞")).unwrap();
+    // By cost, after the system's three words for the reading.
+    let by_cost = list(&mut off, "はしを", 8);
+    assert!(position(&by_cost, "嘴を") > 2, "{by_cost:?}");
+    // Directly after the first; the others keep their order.
+    let on = list(&mut session, "はしを", 8);
+    assert_eq!(on[0], by_cost[0]);
+    assert_eq!(on[1], "嘴を", "{on:?}");
+    let rest: Vec<&String> = by_cost[1..].iter().filter(|t| *t != "嘴を").collect();
+    assert_eq!(on[2..].iter().collect::<Vec<_>>(), rest[..on.len() - 2]);
+    // Inside a longer reading it moves nothing.
+    assert_eq!(
+        list(&mut session, "はしをわたる", 8),
+        list(&mut off, "はしをわたる", 8)
+    );
+    // Removed, it is gone.
+    user.remove_entry("はし", "嘴");
+    assert!(!list(&mut session, "はしを", 8).contains(&"嘴を".to_string()));
+}
+
+#[test]
+fn rule_10_a_registered_word_far_behind_is_searched_for() {
+    // A reading with more words in the system dictionary than the stage
+    // looks at, all cheaper than a user's word.
+    let mut source = source();
+    for (n, surface) in [
+        "土師", "波止", "把詞", "巴氏", "馬歯", "覇氏", "播師", "芭氏",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.entries.push(RawEntry {
+            reading: "はし".to_string(),
+            surface: surface.to_string(),
+            left_id: NOUN,
+            right_id: NOUN,
+            cost: 4000 + 100 * n as i16,
+        });
+    }
+    let (bytes, _) = compile_with(source, &extras()).expect("the test dictionary compiles");
+    let dict = Arc::new(Dictionary::from_bytes(bytes).expect("the test dictionary loads"));
+    let user = UserData::new(Arc::clone(&dict));
+    user.add_entry(entry("はし", "嘴", "名詞")).unwrap();
+    let mut off = Session::with_user_data(Arc::clone(&user));
+    off.set_rewriter(Rewriter::off());
+    let by_cost = list(&mut off, "はしを", 30);
+    assert!(
+        position(&by_cost, "嘴を") >= crate::rewrite::LOOKAHEAD,
+        "{by_cost:?}"
+    );
+    let mut session = with_user(&user);
+    for n in [2, 5, 30] {
+        let on = list(&mut session, "はしを", n);
+        assert_eq!(on[0], by_cost[0]);
+        assert_eq!(on[1], "嘴を", "{n}: {on:?}");
+        assert_eq!(on.iter().filter(|t| *t == "嘴を").count(), 1);
+    }
+    // It can be committed, as any conversion of the reading.
+    session.set_reading("はしを");
+    assert!(session.commit("嘴を").recognized);
+}
+
+#[test]
 fn a_chosen_kanji_is_remembered_for_its_reading_only() {
     let dict = dict();
     let user = UserData::new(Arc::clone(&dict));
