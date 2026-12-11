@@ -177,7 +177,9 @@ jobs:
       # set the runners measured 1.00 to 1.02 (docs/ci.md, "The host's
       # start-up"); the host of the release before, which checked the parts
       # one after the other, would be at about 1.7. Checked again by
-      # "Thresholds" below.
+      # "Thresholds" below. If it fails on a change that does not touch the
+      # host's start and passes on a re-run, do not raise the limit: see
+      # docs/ci.md, "If it trips on an unrelated change".
       - name: Host start-up
         run: |
           target/release/tsubame bench ipc --rounds 2 --starts 5 --start-limit 1.3 \

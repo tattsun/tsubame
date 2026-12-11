@@ -138,6 +138,13 @@ benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in
 starts of the host with the full dictionary, which the job has built anyway,
 and took about a second in the runs below.
 
+**If it trips on an unrelated change.** If either step fails on a change
+that does not touch the host's start, and passes when the job is run again,
+do not raise the limit: record the run on TSU-39 and move both steps to the
+runs on pushes to `main` and every night, where the other measurements are.
+A timing check that fails pull requests for nothing costs more than it
+finds.
+
 Each step first times one pass of FNV-1a over 64 MiB in memory, the fastest
 of five, in its own process (`tsubame bench ipc`), then starts the host five
 times, one after the other, and divides the fastest time from launch until

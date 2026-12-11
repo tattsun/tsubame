@@ -503,7 +503,9 @@ jobs:
       # than on Linux: starting a process and reading a mapped file cost
       # more here. When the limit was set the runners measured 1.19 to 1.24
       # (docs/ci.md, "The host's start-up"); a host that checked the parts
-      # one after the other, about 2.1.
+      # one after the other, about 2.1. If it fails on a change that does
+      # not touch the host's start and passes on a re-run, do not raise the
+      # limit: see docs/ci.md, "If it trips on an unrelated change".
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
