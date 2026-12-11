@@ -485,6 +485,9 @@ pub struct Child {
     pub card: Option<usize>,
     /// Stays where it is when the dialog scrolls.
     pub pinned: bool,
+    /// The control whose access key this label shows
+    /// ([`Control::cue_of`](super::dialog::Control::cue_of)).
+    pub cue_of: Option<HWND>,
 }
 
 /// A card the dialog draws, with the controls of one setting on it.

@@ -30,7 +30,7 @@
 //! [`Handler`].
 
 use core::ptr::{null, null_mut};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -55,7 +55,9 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetDialogControlDpiChangeBehavior, SetDialogDpiChangeBehavior,
     SystemParametersInfoForDpi,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_LBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BS_AUTOCHECKBOX, BS_CHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_TYPEMASK,
     CB_GETDROPPEDSTATE, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_HASSTRINGS,
@@ -64,18 +66,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_MULTILINE, EndDialog, FLASHW_TIMERNOFG, FLASHW_TRAY,
     FLASHWINFO, FlashWindowEx, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
     GWLP_WNDPROC, GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetScrollInfo, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IDCANCEL, IsDialogMessageW, IsWindow,
-    LB_SETITEMHEIGHT, MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
-    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE,
-    SIF_POS, SIF_RANGE, SIF_TRACKPOS, SPI_GETNONCLIENTMETRICS, SPI_GETWHEELSCROLLLINES,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ENABLE, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_INITDIALOG, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_TIMER,
-    WM_UPDATEUISTATE, WM_VSCROLL, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_THICKFRAME,
-    WS_VISIBLE,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IDCANCEL, IsChild, IsDialogMessageW,
+    IsWindow, KillTimer, LB_SETITEMHEIGHT, MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM,
+    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
+    SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SPI_GETNONCLIENTMETRICS,
+    SPI_GETWHEELSCROLLLINES, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER,
+    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ENABLE,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_INITDIALOG, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MEASUREITEM,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTEXT, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::Ui;
@@ -135,6 +137,11 @@ pub struct Control {
     pub card: Option<usize>,
     /// Stays where it is when the dialog scrolls.
     pub pinned: bool,
+    /// For a label without an access key of its own (`SS_NOPREFIX`): the
+    /// control whose access key it shows, underlined as that control's own
+    /// text would be. A switch shows only オン or オフ, so its setting's
+    /// name, beside it, shows the key that switches it.
+    pub cue_of: Option<u16>,
 }
 
 /// A card under the controls of one setting.
@@ -201,6 +208,7 @@ impl Template {
             look: Look::Plain,
             card: None,
             pinned: false,
+            cue_of: None,
         });
         self.controls.len() - 1
     }
@@ -535,7 +543,13 @@ struct Context<'a> {
     modeless: bool,
     /// What is drawn; made in WM_INITDIALOG.
     scene: RefCell<Option<Scene>>,
+    /// The handler's `init` has run: it may be told of a new size.
+    ready: Cell<bool>,
 }
+
+/// The timer that lays a dialog out again once its handler is free: after
+/// a change of DPI while the handler had a dialog of its own open.
+const RELAYOUT_TIMER: usize = 0x7453;
 
 /// Shows `template` as a modal dialog owned by `owner` (null: none) and
 /// returns what `EndDialog` was given; -1 if the dialog could not be
@@ -548,6 +562,7 @@ pub fn run(ui: &Ui, template: &Template, owner: HWND, handler: &mut dyn Handler)
         handler: RefCell::new(handler),
         modeless: false,
         scene: RefCell::new(None),
+        ready: Cell::new(false),
     };
     // SAFETY: the template is a well-formed DLGTEMPLATEEX, aligned, and
     // outlives the call, which returns only when the dialog has ended; so
@@ -575,6 +590,7 @@ pub fn run_modeless(ui: &Ui, template: &Template, handler: &mut dyn Handler) {
         handler: RefCell::new(handler),
         modeless: true,
         scene: RefCell::new(None),
+        ready: Cell::new(false),
     };
     // SAFETY: as in `run`; the message loop below runs until the window is
     // gone, so the template's and the context's lifetimes cover it.
@@ -720,6 +736,7 @@ fn handle(
                 Ok(mut handler) => isize::from(handler.init(ui, dialog)),
                 Err(_) => 1,
             };
+            context.ready.set(true);
             update_scroll(context, dialog);
             focus
         }
@@ -801,6 +818,10 @@ fn handle(
                 None => 0,
             }
         }
+        WM_TIMER if wparam == RELAYOUT_TIMER => {
+            relayout(context, dialog);
+            1
+        }
         WM_TIMER => {
             if let Ok(mut handler) = context.handler.try_borrow_mut() {
                 handler.timer(ui, dialog, wparam);
@@ -817,7 +838,10 @@ fn handle(
         }
         WM_SIZE => {
             update_scroll(context, dialog);
-            if let Ok(mut handler) = context.handler.try_borrow_mut() {
+            // Not before `init`: `prepare` sizes the dialog first.
+            if context.ready.get()
+                && let Ok(mut handler) = context.handler.try_borrow_mut()
+            {
                 handler.resized(ui, dialog);
             }
             0
@@ -999,9 +1023,18 @@ fn prepare(context: &Context<'_>, dialog: HWND) {
             frame: RECT::default(),
             card: control.card,
             pinned: control.pinned || !template.scrolls,
+            cue_of: None,
         });
         // SAFETY: as above.
         window = unsafe { GetWindow(window, GW_HWNDNEXT) };
+    }
+    for (index, control) in template.controls.iter().enumerate() {
+        if let Some(id) = control.cue_of {
+            let target = children.iter().find(|c| c.id == id).map(|c| c.window);
+            if let Some(child) = children.get_mut(index) {
+                child.cue_of = target;
+            }
+        }
     }
     let cards = template
         .cards
@@ -1265,11 +1298,28 @@ fn dpi_changed(context: &Context<'_>, dialog: HWND, dpi: u32, suggested: RECT) {
     fit_window(context, dialog, dpi, Some(suggested));
     update_scroll(context, dialog);
     // A dialog that lays itself out does so again at the new DPI, even if
-    // its size in pixels happens to be the same.
-    if let Ok(mut handler) = context.handler.try_borrow_mut() {
-        handler.resized(context.ui, dialog);
+    // its size in pixels happens to be the same; if its handler is busy
+    // (a dialog of its own is open), as soon as it is free.
+    if context.ready.get() {
+        match context.handler.try_borrow_mut() {
+            Ok(mut handler) => handler.resized(context.ui, dialog),
+            // SAFETY: a timer of this dialog, on this thread.
+            Err(_) => unsafe {
+                SetTimer(dialog, RELAYOUT_TIMER, 250, None);
+            },
+        }
     }
     redraw(dialog);
+}
+
+/// The relayout that waited for a busy handler.
+fn relayout(context: &Context<'_>, dialog: HWND) {
+    if let Ok(mut handler) = context.handler.try_borrow_mut() {
+        // SAFETY: the timer `dpi_changed` set.
+        unsafe { KillTimer(dialog, RELAYOUT_TIMER) };
+        handler.resized(context.ui, dialog);
+        redraw(dialog);
+    }
 }
 
 /// Places a control of a dialog that lays itself out (in `resized`):
@@ -1557,15 +1607,20 @@ fn paint_child(context: &Context<'_>, dialog: HWND, window: HWND, dc: HDC) {
         ..State::default()
     };
     match child.kind {
-        Kind::Text { .. } => {
+        Kind::Text { kind, wrap, .. } => {
             state.enabled &= child.card.is_none_or(|card| scene.card_enabled(card));
-            look::paint_text(
-                &paint,
-                &mut surface,
-                child.kind,
-                &window_text(window),
-                state,
-            );
+            let (text, kind) = match child.cue_of {
+                Some(other) => (
+                    window_text(other),
+                    Kind::Text {
+                        kind,
+                        prefix: true,
+                        wrap,
+                    },
+                ),
+                None => (window_text(window), child.kind),
+            };
+            look::paint_text(&paint, &mut surface, kind, &text, state);
         }
         Kind::Combo => {
             // SAFETY: a query of the control.
@@ -1856,7 +1911,19 @@ fn child_message(
     };
     match message {
         WM_SETFOCUS | WM_KILLFOCUS => {
-            if message == WM_SETFOCUS {
+            // Scrolled into view when the focus moved within the dialog by
+            // the keyboard: not on a click (the control would move from
+            // under the pointer and the click be lost), and not when the
+            // dialog is activated again (the page stays where the user
+            // left it).
+            let from = wparam as HWND;
+            // SAFETY: plain queries.
+            let by_keyboard = unsafe {
+                !from.is_null()
+                    && IsChild(dialog, from) != 0
+                    && GetKeyState(i32::from(VK_LBUTTON)) >= 0
+            };
+            if message == WM_SETFOCUS && by_keyboard {
                 ensure_visible(context, dialog, window);
             }
             if kind.framed() {

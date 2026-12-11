@@ -486,6 +486,11 @@ mod check {
         }
     }
 
+    /// Where the program writes how it died, if it does.
+    fn crash_note() -> PathBuf {
+        std::env::temp_dir().join("tsubame-settings-crash.txt")
+    }
+
     /// Writes a made-up file for a window to read; its path.
     fn made_up_file(name: &str, text: &str) -> std::io::Result<PathBuf> {
         let path = std::env::temp_dir().join(name);
@@ -1032,9 +1037,11 @@ mod check {
         }
 
         fn start(&self, args: &[&str], stdin: Option<&str>) -> std::io::Result<Child> {
+            let _ = std::fs::remove_file(crash_note());
             let mut command = Command::new(&self.program);
             command
                 .args(args)
+                .env("TSUBAME_SETTINGS_CRASH_NOTE", crash_note())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             command.stdin(if stdin.is_some() {
@@ -1214,6 +1221,19 @@ mod check {
             );
             if !ended {
                 let _ = opened.child.kill();
+            }
+            self.crash_note(name);
+        }
+
+        /// What the program wrote about an exception or a panic, if it
+        /// did (see `src/win/crash.rs`).
+        fn crash_note(&self, name: &str) {
+            let note = crash_note();
+            if let Ok(text) = std::fs::read_to_string(&note) {
+                for line in text.lines().take(200) {
+                    self.note(&format!("{name}/crash"), line);
+                }
+                let _ = std::fs::remove_file(&note);
             }
         }
 

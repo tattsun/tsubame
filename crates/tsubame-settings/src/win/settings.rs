@@ -505,6 +505,10 @@ impl Window {
             );
             t.controls[at].look = Look::Switch;
             control = Some(at);
+            // The name above shows the switch's access key.
+            if let Some(&(name, _)) = texts.first() {
+                t.controls[name].cue_of = Some(id);
+            }
         }
         let gap = 2;
         let field_height = field.map_or(0, |_| 8 + control_height);

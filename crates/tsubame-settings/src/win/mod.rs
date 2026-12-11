@@ -13,6 +13,7 @@
 //! and labels carry access keys. Only the drawing is this program's, and
 //! in high contrast it uses the user's colours.
 
+mod crash;
 mod dialog;
 mod dictionary;
 mod import;
@@ -127,6 +128,7 @@ fn parse(args: &[OsString]) -> (Command, Option<bool>) {
 }
 
 pub fn main() -> i32 {
+    crash::install();
     // SAFETY: called before any window exists; the manifest asks for the
     // same, so this normally fails harmlessly with "already set".
     unsafe {
