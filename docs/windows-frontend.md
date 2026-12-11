@@ -102,11 +102,13 @@ been verified and by whom. For installing and trying a build, see
   back; applications can ask through the framework's reconversion
   function. See [Reconversion](#reconversion) and
   [reconversion.md](reconversion.md).
-* **Live conversion**, off unless the user switches it on (`tsubame live
-  on`): the text converts while it is typed, as the engine host's display
-  policy decides; Space converts what is on screen phrase by phrase; what
-  the user chose is never replaced. See [Live conversion](#live-conversion).
-  Nobody has typed with it on a real machine yet.
+* **Live conversion**, on unless the user switches it off (`tsubame live
+  off`, or the settings window), and never in sandboxed or elevated
+  programs: the text converts while it is typed, as the engine host's
+  display policy decides; Space converts what is on screen phrase by
+  phrase; what the user chose is never replaced. See
+  [Live conversion](#live-conversion). Nobody has typed with it on a real
+  machine yet.
 * **Suggestions while typing** (protocol version 6): a list under the
   composition, without Space, from the user's input history and the
   dictionaries. Its keys are in the key table; with Microsoft IME's: Tab
@@ -550,9 +552,13 @@ a better answer for the same reading some time after it has answered
 ### Live conversion
 
 Settings of the user, kept by the engine host with the key table's and
-read the same way (`live`, **off by default**, and `live.enter`;
-[user-data.md](user-data.md#settings)). Off, nothing in this
-document changes: the requests are the ones of protocol 2, and the tests
+read the same way (`live`, **on by default**, and `live.enter`;
+[user-data.md](user-data.md#settings)). It was off by default until
+TSU-51; a user who switched it off with an earlier build left nothing on
+disk to say so and has it on again after updating
+([user-data.md](user-data.md#live-conversion)). The elevated host, which
+keeps no user data, answers off: the user's choice cannot be read there.
+Switched off, nothing in this document changes: the requests are the ones of protocol 2, and the tests
 of that path are the same as before live conversion existed. On, the engine
 host runs the display policy ([live-conversion.md](live-conversion.md)) and
 the DLL shows what it says:
@@ -1160,7 +1166,8 @@ program never writes the host's files.
   button for the user's romaji table, and private mode. キー操作 has the
   key preset (Microsoft IME, ATOK, Kotoeri or none, the setting
   `keys.preset`) and a button for the user's own key table. 入力 has live conversion: the switch
-  (`live`), when it converts (`live.preset`: steady, eager, calm, and the
+  (`live`, on by default; its help says so, and that it is not available
+  in sandboxed or elevated programs), when it converts (`live.preset`: steady, eager, calm, and the
   two baselines held and raw, named as such) and what Enter does with
   kana left (`live.enter`). Choosing a preset there drops a policy in full
   (`live.policy`), as `tsubame live preset` does; the policy itself is
@@ -1876,6 +1883,23 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   end the composition. A host that pushes a second answer 400 ms late
   replaces an untouched conversion and does not replace one the user has
   moved in.
+* *Live conversion's default*, before anything else is typed: where the
+  host keeps the user's data (the medium-integrity run, a new user on the
+  runner) the setting `live` is `on` and not set by the user, and
+  `nihongo` typed at the probe's pace, a pause, and Enter without Space
+  commit `日本語` in both controls (`live-default`; the plain edit
+  control shows the composition outside its text, so what Enter commits
+  is what tells); then the probe types
+  `kyouhaiitenkidesune` at 120 ms a key and prints what was on screen and
+  what Enter committed, with Enter at once and after a second's pause
+  (`live-default/first-sentence-*`, notes). Then it switches live
+  conversion off as the user would, for the checks below, which were
+  written for it off (`setup/live-off`), and puts it back at the end
+  (`cleanup/live`). After `host-held` and `host-death` have replaced the
+  host, the new host still has it off and Enter commits `nihongo` as
+  `にほんご` (`live-off-kept`): an explicit off survives the host. In the
+  two elevated runs the host keeps no user data: it says off, and Enter
+  commits `にほんご` in both controls (`live-default-off`).
 * *Live conversion*, in the rich edit control: the probe switches it on
   through the protocol, moves the focus away and back, and checks that
   `nihongo` shows as `日本語` before Enter (preset `eager`) and is committed
@@ -1889,7 +1913,8 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches
-the user's host one conversion and switches live conversion on (`eager`),
+the user's host one conversion and switches live conversion on (`eager`;
+on is also the default),
 then starts itself in an AppContainer of
 its own (a profile it creates and deletes) and, in the second run, at low
 integrity. Inside, it checks that it is where it should be (integrity
@@ -2058,8 +2083,11 @@ forgotten staying gone when the host pushes, none in a Latin word or a
 private field), kana input with sound marks, a host
 that dies mid-composition, a host without protocol 7, the setting taking
 effect from the next composition, and the setting never being asked for
-while a key is pressed. The tests of everything else were not changed by
-it: with live conversion off they pass as before.
+while a key is pressed; for a user who never chose, live typing in an
+ordinary process and none in a sandboxed one. The tests of everything else
+were not changed by it: they run for a user who switched it off (the rig
+writes that into the user's settings before a host starts) and pass as
+before.
 
 **Only compiled.** The ARM64 DLL. Everything about the DLL that the probe
 does not reach: `TS_E_NOLAYOUT` handling (unless the probe's log shows
@@ -2205,8 +2233,12 @@ Stated plainly, for whoever reviews this:
   committing one phrase), so ATOK's ↓ and Tab do something else or
   nothing. Microsoft's own ATOK template lists only the
   mode keys; the rest of the ATOK preset is Google's idea of ATOK.
-* **Elevated programs always have Microsoft IME's keys**, since their host
-  keeps no user data; a user of the ATOK preset gets other keys there.
+* **Elevated programs always have Microsoft IME's keys, and no live
+  conversion**, since their host keeps no user data; a user of the ATOK
+  preset gets other keys there, and a user who never switched live
+  conversion off types differently there than everywhere else. (Live
+  conversion's default, on, is not used there: a user who switched it off
+  must not get it where their choice cannot be read.)
 * **The mode indicator's menu has no modes and no private mode, and tsubame
   has no icon of its own**; that the indicator and its menu show up on a
   real taskbar, in all the places Windows has one, is unverified (the probe
