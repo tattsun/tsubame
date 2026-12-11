@@ -20,9 +20,10 @@
 //!    what is shared with *all restricted application packages* or with its
 //!    own SID, which nothing is. That keeps out of its reach, among others,
 //!    the host's endpoint for sandboxed applications, which admits every
-//!    ordinary AppContainer. Without the network capabilities, Windows'
-//!    AppContainer network isolation refuses every connection, loopback
-//!    included, in both directions.
+//!    ordinary AppContainer. Without capabilities, such an AppContainer
+//!    cannot even start Windows' sockets library (`WSAStartup` fails), so
+//!    no socket can be made; an ordinary AppContainer could make sockets,
+//!    and only network isolation would stop its connections.
 //!
 //!    Windows starts a process in an AppContainer only if the
 //!    AppContainer's profile is registered for the user. So the host

@@ -3875,9 +3875,17 @@ mod probe {
         // last use.
         unsafe {
             let mut token: HANDLE = null_mut();
+            // The rights to the access list and the owner go over to the
+            // token made from this one (see `make_token_the_users`).
             if OpenProcessToken(
                 GetCurrentProcess(),
-                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                TOKEN_DUPLICATE
+                    | TOKEN_QUERY
+                    | TOKEN_ADJUST_DEFAULT
+                    | TOKEN_ASSIGN_PRIMARY
+                    | windows_sys::Win32::Storage::FileSystem::READ_CONTROL
+                    | windows_sys::Win32::Storage::FileSystem::WRITE_DAC
+                    | windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
                 &mut token,
             ) == 0
             {
@@ -3950,8 +3958,12 @@ mod probe {
                 size_of::<TOKEN_ELEVATION>() as u32,
                 &mut used,
             );
+            let owned = make_token_the_users(ordinary);
             let problem = if lowered == 0 {
                 Some("its integrity level could not be lowered")
+            } else if let Err(problem) = &owned {
+                println!("probe: (making the token its user's: {problem})");
+                Some("it could not be made its user's")
             } else if read == 0 {
                 Some("its elevation could not be read")
             } else if elevation.TokenIsElevated != 0 {
@@ -3963,6 +3975,10 @@ mod probe {
                 CloseHandle(ordinary);
                 println!("probe: FAILED  the token is not that of an ordinary program: {problem}");
                 return 1;
+            }
+            // TEMPORARY (TSU-31): what the token's own access list was.
+            if let Ok(before) = &owned {
+                println!("probe: (the token's access list was {before})");
             }
             let startup = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
@@ -4001,6 +4017,125 @@ mod probe {
             CloseHandle(info.hThread);
             CloseHandle(info.hProcess);
             code as i32
+        }
+    }
+
+    /// Makes the token `token` its user's, as the token of a program that
+    /// UAC started is: the user owns it and may open it, and what the
+    /// program creates is the user's (the default DACL). A token made from
+    /// an elevated program's keeps that program's, which on the CI runner
+    /// only Administrators (for deny only in the new token) and SYSTEM may
+    /// open; Windows then cannot make an AppContainer process from it on the
+    /// program's behalf, which an ordinary program can. `token` must be open
+    /// with READ_CONTROL, WRITE_DAC, WRITE_OWNER, TOKEN_QUERY and
+    /// TOKEN_ADJUST_DEFAULT. Returns the access list it had, in SDDL.
+    ///
+    /// # Safety
+    ///
+    /// `token` is a live token handle.
+    unsafe fn make_token_the_users(token: HANDLE) -> Result<String, String> {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorDacl,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+            TOKEN_DEFAULT_DACL, TOKEN_USER, TokenDefaultDacl, TokenUser,
+        };
+        let text = |pointer: *mut u16| -> String {
+            let mut length = 0;
+            // SAFETY: the caller passes a NUL-terminated string.
+            unsafe {
+                while *pointer.add(length) != 0 {
+                    length += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length))
+            }
+        };
+        let which = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        // SAFETY (the block): every pointer passed points to a live local
+        // of the right type and size; what the system allocates is freed
+        // once, after its last use.
+        unsafe {
+            let mut buffer = [0u64; 64];
+            let mut used = 0u32;
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &mut used,
+            ) == 0
+            {
+                return Err(format!("its user: {}", std::io::Error::last_os_error()));
+            }
+            let user = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut string: *mut u16 = null_mut();
+            if ConvertSidToStringSidW(user, &mut string) == 0 {
+                return Err(format!("its user: {}", std::io::Error::last_os_error()));
+            }
+            let user = text(string);
+            LocalFree(string.cast());
+
+            let mut before = String::from("?");
+            let mut held = [0u64; 128];
+            if GetKernelObjectSecurity(
+                token,
+                which,
+                held.as_mut_ptr().cast(),
+                size_of_val(&held) as u32,
+                &mut used,
+            ) != 0
+            {
+                let mut string: *mut u16 = null_mut();
+                if ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    held.as_mut_ptr().cast(),
+                    SDDL_REVISION_1,
+                    which,
+                    &mut string,
+                    null_mut(),
+                ) != 0
+                {
+                    before = text(string);
+                    LocalFree(string.cast());
+                }
+            }
+
+            let sddl = wide(&format!("O:{user}D:(A;;GA;;;{user})(A;;GA;;;SY)"));
+            let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ) == 0
+            {
+                return Err(format!(
+                    "its new access list: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut present = 0;
+            let mut defaulted = 0;
+            let mut dacl: *mut ACL = null_mut();
+            let found =
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) != 0;
+            let default = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+            let made = found
+                && SetTokenInformation(
+                    token,
+                    TokenDefaultDacl,
+                    (&raw const default).cast(),
+                    size_of::<TOKEN_DEFAULT_DACL>() as u32,
+                ) != 0
+                && SetKernelObjectSecurity(token, which, descriptor) != 0;
+            let error = std::io::Error::last_os_error();
+            LocalFree(descriptor);
+            if !made {
+                return Err(error.to_string());
+            }
+            Ok(before)
         }
     }
 

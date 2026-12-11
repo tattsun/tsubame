@@ -613,14 +613,6 @@ fn grant_to_app_containers(handle: HANDLE, access: u32) -> io::Result<()> {
             ptr::null_mut(),
             &raw mut descriptor,
         );
-        // A null DACL admits everyone, AppContainers included. Merging an
-        // entry into it would make an access list of that one entry and
-        // shut out everyone else, this process's own user among them.
-        if status == ERROR_SUCCESS && dacl.is_null() {
-            LocalFree(descriptor);
-            LocalFree(sid);
-            return Ok(());
-        }
         if status == ERROR_SUCCESS {
             let entry = EXPLICIT_ACCESS_W {
                 grfAccessPermissions: access,

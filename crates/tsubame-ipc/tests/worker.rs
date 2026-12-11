@@ -283,8 +283,8 @@ fn probe(args: &[String]) {
             "environment",
             &std::env::vars_os().count().to_string(),
         );
-        // Last, because on Windows the first attempt is where a confined
-        // process can fail in ways that end more than the attempt.
+        // Last: in a less privileged AppContainer, Windows will not start
+        // its sockets library, and the standard library panics on that.
         network(channel, port, udp_port);
     }
     say(channel, "end", "");
@@ -922,16 +922,29 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
         );
         // No folder of its own: the profile is gone before it runs.
         assert!(denied(&report, "write-own-storage"), "{report:?}");
-        // Not its own program by name, nor the user's part of the registry.
+        // Not its own program by name, nor the registry: the user's part
+        // or the machine's (one key of each that ordinary AppContainers
+        // may read).
         for what in [
             "read-own-program",
             "registry-user",
             "registry-user-environment",
+            "registry-machine",
         ] {
             assert!(denied(&report, what), "{what}: {report:?}");
         }
-        // What it loads, it can read.
-        assert_eq!(report["read-system-library"], "ok", "{report:?}");
+        // Windows does not even start its sockets library for it.
+        assert!(denied(&report, "winsock"), "{report:?}");
+        // What is not taken away: what Windows shares with every less
+        // privileged AppContainer, its own files among it (and the DLLs
+        // the worker loads must be readable).
+        for what in [
+            "read-system-file",
+            "list-system-directory",
+            "read-system-library",
+        ] {
+            assert_eq!(report[what], "ok", "{what}: {report:?}");
+        }
         assert_eq!(leftover_profiles(), Vec::<String>::new());
     }
 
@@ -1045,6 +1058,7 @@ mod ordinary {
         TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
         TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
     };
+    use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC, WRITE_OWNER};
     use windows_sys::Win32::System::Threading::{
         CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
         PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
@@ -1092,10 +1106,18 @@ mod ordinary {
         // after their last use.
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
+            // The rights to the access list and the owner go over to the
+            // token made from this one (see `make_token_the_users`).
             assert_ne!(
                 OpenProcessToken(
                     GetCurrentProcess(),
-                    TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+                    TOKEN_DUPLICATE
+                        | TOKEN_QUERY
+                        | TOKEN_ADJUST_DEFAULT
+                        | TOKEN_ASSIGN_PRIMARY
+                        | READ_CONTROL
+                        | WRITE_DAC
+                        | WRITE_OWNER,
                     &raw mut token,
                 ),
                 0
@@ -1149,6 +1171,7 @@ mod ordinary {
             let error = std::io::Error::last_os_error();
             LocalFree(medium);
             assert_ne!(set, 0, "SetTokenInformation: {error}");
+            make_token_the_users(ordinary.as_raw_handle());
 
             let startup = STARTUPINFOW {
                 cb: size_of::<STARTUPINFOW>() as u32,
@@ -1184,6 +1207,97 @@ mod ordinary {
         }
     }
 
+    /// Makes the token `token` its user's, as the token of a program that
+    /// UAC started is: the user owns it and may open it, and what the
+    /// program creates is the user's (the default DACL). A token made from
+    /// an elevated program's keeps that program's, which, depending on how
+    /// that program was started, only Administrators (for deny only in the
+    /// new token) and SYSTEM may open; Windows then cannot make an
+    /// AppContainer process from it on the program's behalf, which an
+    /// ordinary program can.
+    ///
+    /// # Safety
+    ///
+    /// `token` is a live token handle with READ_CONTROL, WRITE_DAC,
+    /// WRITE_OWNER, TOKEN_QUERY and TOKEN_ADJUST_DEFAULT.
+    unsafe fn make_token_the_users(token: HANDLE) {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, SetKernelObjectSecurity, TOKEN_DEFAULT_DACL, TOKEN_USER,
+            TokenDefaultDacl, TokenUser,
+        };
+        // SAFETY (the block): every pointer passed points to a live local
+        // of the right type and size; what the system allocates is freed
+        // once, after its last use.
+        unsafe {
+            let mut buffer = [0u64; 64];
+            let mut used = 0u32;
+            assert_ne!(
+                GetTokenInformation(
+                    token,
+                    TokenUser,
+                    buffer.as_mut_ptr().cast(),
+                    size_of_val(&buffer) as u32,
+                    &raw mut used,
+                ),
+                0
+            );
+            let user = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut string: *mut u16 = ptr::null_mut();
+            assert_ne!(ConvertSidToStringSidW(user, &raw mut string), 0);
+            let mut length = 0;
+            while *string.add(length) != 0 {
+                length += 1;
+            }
+            let user = String::from_utf16_lossy(std::slice::from_raw_parts(string, length));
+            LocalFree(string.cast());
+
+            let sddl: Vec<u16> = format!("O:{user}D:(A;;GA;;;{user})(A;;GA;;;SY)")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &raw mut descriptor,
+                    ptr::null_mut(),
+                ),
+                0
+            );
+            let mut present = 0;
+            let mut defaulted = 0;
+            let mut dacl: *mut ACL = ptr::null_mut();
+            let found = GetSecurityDescriptorDacl(
+                descriptor,
+                &raw mut present,
+                &raw mut dacl,
+                &raw mut defaulted,
+            ) != 0;
+            let default = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+            let made = found
+                && SetTokenInformation(
+                    token,
+                    TokenDefaultDacl,
+                    (&raw const default).cast(),
+                    size_of::<TOKEN_DEFAULT_DACL>() as u32,
+                ) != 0
+                && SetKernelObjectSecurity(
+                    token,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    descriptor,
+                ) != 0;
+            let error = std::io::Error::last_os_error();
+            LocalFree(descriptor);
+            assert!(made, "making the token its user's: {error}");
+        }
+    }
+
     /// In the copy: listens at an endpoint for sandboxed applications of a
     /// test instance, as an ordinary engine host does.
     pub fn serve_sandboxed_endpoint() -> tsubame_ipc::transport::Listener {
@@ -1191,80 +1305,10 @@ mod ordinary {
             .with_instance(&format!("worker-test-{}", std::process::id()))
             .unwrap()
             .sandboxed();
-        print_own_security("before serving the sandboxed endpoint");
         let listener = tsubame_ipc::transport::Listener::bind(&endpoint)
             .unwrap_or_else(|error| panic!("the sandboxed endpoint: {error}"));
         println!("serving the sandboxed endpoint, as an ordinary host does");
-        print_own_security("after");
         listener
-    }
-
-    /// TEMPORARY (TSU-31): the owner and access list of this process and
-    /// of its token, in SDDL.
-    fn print_own_security(when: &str) {
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-            SE_KERNEL_OBJECT,
-        };
-        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
-        use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
-        let describe = |handle: HANDLE| -> String {
-            let info = DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION;
-            let mut descriptor: *mut core::ffi::c_void = ptr::null_mut();
-            let mut dacl: *mut windows_sys::Win32::Security::ACL = ptr::null_mut();
-            // SAFETY: a live handle with READ_CONTROL; the outputs are valid
-            // places; the descriptor and the string are freed once.
-            unsafe {
-                let status = GetSecurityInfo(
-                    handle,
-                    SE_KERNEL_OBJECT,
-                    info,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    &raw mut dacl,
-                    ptr::null_mut(),
-                    &raw mut descriptor,
-                );
-                if status != 0 {
-                    return format!("GetSecurityInfo: {status}");
-                }
-                let mut text: *mut u16 = ptr::null_mut();
-                let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor,
-                    SDDL_REVISION_1,
-                    info,
-                    &raw mut text,
-                    ptr::null_mut(),
-                );
-                let null = dacl.is_null();
-                LocalFree(descriptor);
-                if ok == 0 {
-                    return "no SDDL".to_string();
-                }
-                let mut length = 0;
-                while *text.add(length) != 0 {
-                    length += 1;
-                }
-                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-                LocalFree(text.cast());
-                format!("{sddl} (null DACL: {null})")
-            }
-        };
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: the pseudo handle is valid; `token` is a valid place.
-        let token_text = if unsafe {
-            OpenProcessToken(GetCurrentProcess(), READ_CONTROL, &raw mut token)
-        } != 0
-        {
-            // SAFETY: just opened, owned from here.
-            let token = unsafe { OwnedHandle::from_raw_handle(token) };
-            describe(token.as_raw_handle())
-        } else {
-            format!("not opened: {}", std::io::Error::last_os_error())
-        };
-        // SAFETY: GetCurrentProcess has no preconditions.
-        let process_text = describe(unsafe { GetCurrentProcess() });
-        println!("TEMPORARY {when}: process {process_text}; token {token_text}");
     }
 
     /// In the copy: fails unless this process is an ordinary program.

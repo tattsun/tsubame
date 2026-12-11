@@ -29,14 +29,13 @@
 //!
 //! | | by the host, before the worker runs | by the worker, in [`lockdown`] |
 //! |---|---|---|
-//! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no network connection of any kind, loopback included; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, no remote or low-labelled images), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in an AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
+//! | Windows | an AppContainer of its own with no capabilities, less privileged than most (low integrity; only what is shared with every *restricted* AppContainer can be opened, nothing that is the user's own or merely readable by every user, nor what is shared with ordinary AppContainers only; no socket at all, since Windows will not start its sockets library for it; its profile deleted before it runs, so no place of its own to write to), mitigation policies (no win32k calls, no dynamic code, no child processes, no legacy extension points, only images Microsoft signed and none remote or low-labelled, strict handle checks), job object (no child processes, no clipboard or other desktop access, killed when the host exits), below-normal priority | checks that it is in a less privileged AppContainer without capabilities, at low integrity, under those policies and in a job, and refuses to run otherwise |
 //! | macOS | — | `sandbox_init` with the system's pure-computation profile: no file can be opened, no socket created, no process started; lower priority; no core dump |
 //! | Linux | — | no new privileges, not dumpable; Landlock: no file can be opened, no TCP, no signals or abstract sockets outside the process; seccomp: no sockets, no `open`, no `exec`, no `fork`, no `ptrace`; lower priority; no core dump |
 //!
 //! What this does *not* do is listed in `docs/ipc-security.md`: on Windows
 //! the worker can still read what Windows shares with every restricted
-//! AppContainer (the system's own files, among them), and a socket can be
-//! created there, though nothing can be reached with it.
+//! AppContainer (the system's own files, among them).
 //!
 //! If the worker dies, hangs or lies, the host loses the model and nothing
 //! else; [`Worker::kill`] and dropping the [`Worker`] end the process.
@@ -72,12 +71,12 @@ use crate::transport::Connection;
 /// What [`lockdown`] reports as being in force, as bits. The exact meaning
 /// per operating system is in the module documentation.
 pub mod restriction {
-    /// Files cannot be opened (Windows: only what is shared with every
-    /// AppContainer can be, and nothing can be written).
+    /// Files cannot be opened (Windows: only what is shared with every less
+    /// privileged AppContainer can be, and nothing can be written).
     pub const FILES: u16 = 1 << 0;
-    /// Sockets cannot be used to reach anything: they cannot be created
-    /// (macOS, Linux), or nothing can be connected to or accept a
-    /// connection (Windows: an AppContainer without network capabilities).
+    /// No socket can be created (Windows: a less privileged AppContainer
+    /// without capabilities, for which Windows does not start its sockets
+    /// library).
     pub const SOCKETS: u16 = 1 << 1;
     /// Other processes cannot be started or inspected.
     pub const PROCESSES: u16 = 1 << 2;
