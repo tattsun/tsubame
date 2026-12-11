@@ -232,19 +232,20 @@ while kana are being typed (dotted underline), "converting" after Space
 | Key | Nothing being typed | Typing | Converting |
 |---|---|---|---|
 | small letters | start typing | romaji → kana | commit the conversion and start typing again |
-| digits | start typing | the digit, shown full-width (`１`) | 1–9 pick from the list when it is open; otherwise as letters do |
+| digits | start typing | the digit, shown full-width (`１`); in the suggestion list, 1–9 commit that suggestion | 1–9 pick from the list when it is open; otherwise as letters do |
 | symbols (`?` `!` `(` …) | start typing | the full-width symbol (`？`); `-` `,` `.` `[` `]` `/` `~` give `ー` `、` `。` `「` `」` `・` `〜` | as letters do |
 | a capital letter (Shift) | start a Latin word | start a Latin word: from here on keys are typed as they are (`Windows11`), until the text is committed or the cursor moves; after two capitals or more (`PC`) a small letter is kana again | as letters do |
-| Space | a full-width space (Shift+Space: an ordinary one) | convert | next candidate (Shift+Space: previous); the second press opens the list |
+| Space | a full-width space (Shift+Space: an ordinary one) | convert; in the suggestion list, the next suggestion | next candidate (Shift+Space: previous); the second press opens the list |
 | 変換 | reconvert (再変換): the selection, or with nothing selected the phrase at the cursor, becomes a conversion again | convert | next candidate |
-| Tab, Shift+Tab | | | next, previous candidate |
-| ↑ ↓, PageUp, PageDown | | | move in the candidate list, a page at a time |
+| Tab, Shift+Tab | | enter the suggestion list at the first, the last suggestion; in it, next, previous | next, previous candidate |
+| ↑ ↓, PageUp, PageDown | | ↓ and ↑ as Tab and Shift+Tab | move in the candidate list, a page at a time |
 | ← →, Home, End | | move the cursor inside what was typed | move to another phrase |
 | Delete | | delete what is behind the cursor | |
 | Shift+←, Shift+→ | | | make the focused phrase shorter, longer |
-| Enter (Ctrl+M) | | commit what is shown | commit what is shown |
-| Esc | | discard | close the list; again: back to kana; again: discard (after a reconversion: the original text is back) |
-| Backspace (Ctrl+H) | | delete what is in front of the cursor | back to kana |
+| Enter (Ctrl+M) | | commit what is shown (in the suggestion list: the selected suggestion) | commit what is shown |
+| Esc | | discard; in the suggestion list, leave it | close the list; again: back to kana; again: discard (after a reconversion: the original text is back) |
+| Backspace (Ctrl+H) | | delete what is in front of the cursor; in the suggestion list, leave it | back to kana |
+| Ctrl+Delete | | in the suggestion list: forget the selected suggestion, if it came from what you typed before | |
 | Ctrl+Backspace, right after Enter | what was just committed is back as it was before Enter, to choose again | | |
 | F6, F7, F8 (Ctrl+U, I, O) | | hiragana, katakana, half-width katakana | the same, for the focused phrase |
 | F9, F10 (Ctrl+P, T) | | the keys you typed as full-width letters, as letters | the same, for the focused phrase |
@@ -447,7 +448,10 @@ milestone; nobody has seen any of it on a real machine.
     `nihongo` Space Enter (→ 日本語), convert a word you added to your user
     dictionary, and look at **where the candidate window appears** (Space
     twice), whether it is above the application, and whether the mode icon
-    next to the clock follows Alt+\` there. If tsubame is not offered or
+    next to the clock follows Alt+\` there. No list of suggestions should
+    appear while you type there, even for a phrase that an ordinary
+    application suggests ([why](suggestions.md#sandboxed-applications)).
+    If tsubame is not offered or
     nothing converts, run `diagnose.ps1` from an ordinary PowerShell and
     look for `immersive support: declared`, `readable by sandboxed
     applications: yes` and `pipe: present (for sandboxed programs)`.
@@ -547,10 +551,50 @@ it with `--theme dark` or `--theme light`, e.g.
 The Start menu has the settings, the dictionary tool and word registration
 under *tsubame*.
 
+**Suggestions while typing** (new; [suggestions.md](suggestions.md) says how
+they work and how they differ from Microsoft IME's)
+
+48. **The list.** In Notepad, type `arigatou` without pressing Space. A
+    list should appear under the text. Is it in the right place, readable,
+    and out of the way of what you type? Microsoft IME shows its list from
+    the first character, with five entries: does tsubame's feel the same?
+49. **Taking a suggestion.** Tab or ↓, then Enter. A digit. Tab, then type
+    on: the suggestion should be committed and the new letter start the
+    next word. Shift+Tab or ↑ to start from the bottom. Space inside the
+    list. Esc and Backspace inside the list: you should be back to what you
+    typed. Which of these differ from what your hands expect?
+50. **Your own phrases.** Commit a phrase you often type, say
+    お世話になっております. Then type `osewa`: it should be the first
+    suggestion, in every program. Ctrl+Delete on it in the list should remove it until
+    you type it again.
+51. **Switching them off.** Run `tools\tsubame.exe suggest off`: from the
+    next key there should be no list, in every program. `suggest on`
+    brings it back. Also try `settings set suggest.count 3`, `settings set
+    suggest.min-chars 2`, and `suggest status`.
+52. **Private places.** In an InPrivate window, nothing should be suggested
+    at all. What you commit there should not be suggested anywhere else
+    later. A password field should show no list. With private mode on (the
+    settings window, or `settings set private on`) no list should appear in
+    any program, and nothing you commit then should be suggested after you
+    switch it off.
+53. **Learning off and cleared.** After `learning off`, your own phrases
+    should no longer be suggested, though dictionary words still are.
+    After `learning clear`, `suggest status` should show an empty history.
+54. **Speed.** Type fast with suggestions on, then with `suggest off`. Do
+    you feel any difference?
+55. **Other key tables and the list.** With `keys preset atok`: ↓ or Tab
+    enters the list, ↓ and ↑ walk it, Shift+Enter or Ctrl+Enter commits the
+    first suggestion without entering the list, Ctrl+Delete removes an
+    entry. With `keys preset kotoeri`: ↓, Tab or Ctrl+N enters it, and
+    Shift+Enter commits the first suggestion. Is that what ATOK, Kotoeri or
+    Google Japanese Input with that keymap does for you?
+
 Not in the build yet, so not worth reporting: the conversion appearing while
 you type (live conversion), thumb-shift input, modes and private mode in
 the indicator's menu, a key for private mode, clicking in the candidate
-window.
+window or the suggestion list, an × button on a suggestion, the suggestion
+list growing past its setting when entered, the suggestion settings in the
+settings window (they are on the command line).
 
 ### Other key tables
 
@@ -570,8 +614,9 @@ the command line. With tsubame installed, in a PowerShell window:
 `keymap.txt` is a keymap exported from Google Japanese Input (the export
 command of the key settings editor in its properties; the exact menu names
 were not checked), or lines you write yourself, one per key, separated by tabs: the stage (`DirectInput`,
-`Precomposition`, `Composition`, `Conversion`), the key (`Ctrl Shift
-Henkan`) and the command (`ConvertToHiragana`; `None` takes a key away).
+`Precomposition`, `Composition`, `Conversion`, and for the list of
+suggestions `Suggestion` and `Prediction`), the key (`Ctrl Shift Henkan`)
+and the command (`ConvertToHiragana`; `None` takes a key away).
 An exported keymap says every key: import it with `--complete` so that
 nothing of tsubame's preset is left under it. A program you are typing in
 takes the new keys within about a second; one that is open in the
@@ -713,9 +758,9 @@ contain any: they are states, counts and timings.
   state), registration, your keyboard list, whether the host runs
   and what it answers (the state of the neural lane included: counts and
   times), whether a model is installed and which, whether the firewall
-  rules for the inference program are there, and how large your user
-  dictionary and the learning data are (sizes and numbers of entries, never
-  the entries). No elevation
+  rules for the inference program are there, how large your user
+  dictionary, the learning data and the input history are (sizes and
+  numbers of entries, never the entries), and whether suggestions are on. No elevation
   needed, and run it without: an elevated PowerShell sees the host of
   elevated programs. Read the output before posting it: it contains the
   language tags of your language list. It also runs from the extracted

@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const DEFAULT_TABLE: &str = include_str!("romaji_default.tsv");
 
@@ -61,6 +61,12 @@ pub struct RomajiTable {
     /// Every proper prefix of every rule input.
     prefixes: HashSet<String>,
     next_order: usize,
+    /// The rule inputs in order, each with the first character of its
+    /// output: what [`RomajiTable::next_kana`] searches, so that its cost
+    /// grows with the rules that match and not with the table (a user's
+    /// may have 10,000). Made when first needed, or by
+    /// [`RomajiTable::map_keys`], and again after a change.
+    starts: OnceLock<Vec<(String, Option<char>)>>,
 }
 
 impl RomajiTable {
@@ -128,6 +134,7 @@ impl RomajiTable {
         for (at, _) in input.char_indices().skip(1) {
             self.prefixes.insert(input[..at].to_string());
         }
+        self.starts = OnceLock::new();
         let order = self.next_order;
         self.next_order += 1;
         self.rules.insert(
@@ -271,7 +278,40 @@ impl RomajiTable {
             // Characters for characters: the rule stays as valid as it was.
             let _ = mapped.insert(&input, &rule.output, &pending);
         }
+        // Made here rather than at the first key that needs it.
+        mapped.starts();
         mapped
+    }
+
+    fn starts(&self) -> &[(String, Option<char>)] {
+        self.starts.get_or_init(|| {
+            let mut starts: Vec<(String, Option<char>)> = self
+                .rules
+                .iter()
+                .map(|(input, rule)| (input.clone(), rule.output.chars().next()))
+                .collect();
+            starts.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            starts
+        })
+    }
+
+    /// The kana that keys not yet a kana can still become: the first
+    /// character of every rule that begins with `pending` (`k` → か, き, く,
+    /// け, こ, っ, …), sorted. Empty if no rule does, as for a Latin letter
+    /// that no rule starts with.
+    pub fn next_kana(&self, pending: &str) -> Vec<char> {
+        // The inputs that begin with `pending` are next to each other in
+        // order, from the first one that is not smaller than it.
+        let starts = self.starts();
+        let from = starts.partition_point(|(input, _)| input.as_str() < pending);
+        let mut next: Vec<char> = starts[from..]
+            .iter()
+            .take_while(|(input, _)| input.starts_with(pending))
+            .filter_map(|(_, first)| *first)
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        next
     }
 }
 
@@ -547,6 +587,73 @@ mod tests {
         assert_eq!(kana("sitituhuzi"), "しちつふじ");
         assert_eq!(kana("kyoutoshi"), "きょうとし");
         assert_eq!(kana("jagyuuzyo"), "じゃぎゅうじょ");
+    }
+
+    #[test]
+    fn next_kana_of_pending_keys() {
+        let table = RomajiTable::default_table();
+        let k = table.next_kana("k");
+        for kana in ['か', 'き', 'く', 'け', 'こ'] {
+            assert!(k.contains(&kana), "{kana} after k");
+        }
+        assert!(!k.contains(&'さ'));
+        assert!(
+            k.windows(2).all(|pair| pair[0] < pair[1]),
+            "sorted, once each"
+        );
+        let ky = table.next_kana("ky");
+        assert!(ky.contains(&'き') && !ky.contains(&'か'));
+        assert!(table.next_kana("q!").is_empty());
+    }
+
+    /// What `next_kana` was before it had an index: every rule looked at.
+    fn next_kana_by_scan(table: &RomajiTable, pending: &str) -> Vec<char> {
+        let mut next: Vec<char> = table
+            .rules()
+            .filter(|(input, _, _)| input.starts_with(pending))
+            .filter_map(|(_, output, _)| output.chars().next())
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        next
+    }
+
+    #[test]
+    fn next_kana_finds_what_a_scan_of_every_rule_finds() {
+        let mut table = RomajiTable::default_table();
+        let check = |table: &RomajiTable| {
+            let inputs: Vec<String> = table.rules().map(|(input, _, _)| input.into()).collect();
+            for input in &inputs {
+                for (end, _) in input.char_indices().skip(1).chain([(input.len(), ' ')]) {
+                    let pending = &input[..end];
+                    assert_eq!(
+                        table.next_kana(pending),
+                        next_kana_by_scan(table, pending),
+                        "after {pending:?}"
+                    );
+                }
+            }
+            for pending in ["q!", "\u{10FFFF}", "zz", "~"] {
+                assert_eq!(table.next_kana(pending), next_kana_by_scan(table, pending));
+            }
+        };
+        check(&table);
+        // A rule added after the index was made is found, and one replaced
+        // is found with its new output.
+        table.insert("kq", "ぽ", "").unwrap();
+        table.insert("ka", "カ", "").unwrap();
+        assert!(table.next_kana("k").contains(&'ぽ'));
+        assert!(table.next_kana("ka").contains(&'カ'));
+        assert!(!table.next_kana("ka").contains(&'か'));
+        check(&table);
+        // A rule with an empty output has no next kana.
+        table.insert("vvv", "", "").unwrap();
+        check(&table);
+        // And the same for a table whose keys were mapped.
+        let mapped = table.map_keys(|key| key.to_ascii_uppercase());
+        assert!(mapped.next_kana("K").contains(&'ぽ'));
+        assert!(mapped.next_kana("k").is_empty());
+        check(&mapped);
     }
 
     #[test]

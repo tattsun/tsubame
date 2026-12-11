@@ -69,7 +69,9 @@ in the tables):
    `Wいんどws`).
 3. A typing mistake in the middle of a composition cannot be fixed without
    deleting back to it, and a wrongly split phrase cannot be resized.
-4. No suggestions appear while typing.
+4. Suggestions appear while typing, but only automation has seen them.
+   The list stays at five where Microsoft IME reportedly grows to nine,
+   there is no × button on an entry, and dates are not suggested.
 5. Committed text cannot be converted again. (Now built for Windows, as
    far as automation can tell: [reconversion.md](reconversion.md).)
 6. ~~`きょう` does not offer the date, `やじるし` does not offer `→`, a spelled
@@ -113,7 +115,7 @@ On macOS there is nothing to switch to yet.
 | Switching between Japanese and direct input: 半角/全角, Alt+\` | ✅ | ✅ | — (英数 and かな keys) | ✅ Win, registered with Windows as preserved keys; 変換 switches on from direct input | — | M1; Z `data/keymap/ms-ime.tsv`; R2, R3 |
 | Mode keys: 英数, カタカナひらがな, 無変換 cycling kana types, Shift+無変換 | ✅ the "Microsoft IME" key template | ✅ | ✅ Control+Shift+J/K/L/; and Option+Shift shortcuts, 英数, かな | ✅ Win, Microsoft IME preset: ひらがな, Shift+ひらがな (katakana), 英数 (hiragana or direct input), 無変換 with nothing typed (the three kana modes in turn), Shift+無変換 (full- or half-width alphanumeric), Ctrl+Caps Lock (hiragana), as Microsoft documents its template. Caps Lock was not toggled under Ctrl+Caps Lock with the Japanese keyboard layout of the CI runner; ❓ other layouts | — | M1; Z `data/keymap/ms-ime.tsv`; A2; R3, R8 `tsubame-frontend/src/keymap/ms-ime.tsv` |
 | 変換/無変換 as "IME on"/"IME off"; ImeOn/ImeOff keys | ✅ four keys can be reassigned (無変換, 変換, Ctrl+Space, Shift+Space); dedicated ImeOn/ImeOff keys | ✅ an overlay keymap for 変換/無変換 | — (英数/かな do this) | ◐ ImeOn/ImeOff virtual keys work with Microsoft's template's modifiers (Microsoft IME and ATOK presets): ImeOn hiragana, Shift katakana, Ctrl reconversion, Alt kana/romaji input; ImeOff direct input, Ctrl the kana types as 無変換, Shift full-width letters as F9. Sent by CI as virtual keys; nobody has pressed them. 変換 and 無変換 become on/off keys with two lines of the user's key table (`tsubame keys import`); there is no switch for it | P3 | M1, M5, M7; m6; Z `data/keymap/overlay_henkan_muhenkan_to_ime_on_off.tsv`; R2, R4, R8 `key.rs`, `keymap/ms-ime.tsv` |
-| Key-binding presets | ◐ two templates: Microsoft IME, ATOK | ✅ ATOK, MS-IME, Kotoeri, custom | ◐ one switch, "Windows-like shortcuts" | ✅ Win: Microsoft IME (the default), ATOK and Kotoeri (Google Japanese Input's tables, the ATOK one with the mode keys of Microsoft's ATOK template), and none; `tsubame keys preset` or the settings window. Reconversion is in each (変換, ATOK's Shift+変換, Kotoeri's Ctrl+Shift+R). Lines whose command tsubame lacks (prediction, committing one phrase, ...) are left out and listed in each table | — | M1; Z `data/keymap/`; A1, A4; R4, R8 `tsubame-frontend/src/keymap/` |
+| Key-binding presets | ◐ two templates: Microsoft IME, ATOK | ✅ ATOK, MS-IME, Kotoeri, custom | ◐ one switch, "Windows-like shortcuts" | ✅ Win: Microsoft IME (the default), ATOK and Kotoeri (Google Japanese Input's tables, the ATOK one with the mode keys of Microsoft's ATOK template), and none; `tsubame keys preset` or the settings window. Reconversion is in each (変換, ATOK's Shift+変換, Kotoeri's Ctrl+Shift+R), and so are the keys of the suggestion list, as Google's tables have them. Lines whose command tsubame lacks (committing one phrase, conversion without the history, ...) are left out and listed in each table | — | M1; Z `data/keymap/`; A1, A4; R4, R8, R12 `tsubame-frontend/src/keymap/` |
 | Customising individual keys | ◐ the four keys above only | ✅ a keymap editor with import and export | ❌ none documented | ◐ Win: the user's own key table, in the format Google Japanese Input exports, laid over the preset; imported, checked and exported with the command-line tool (`tsubame keys`), taken by an application within a second while it is typed in, or when it next gets the focus. No editor window | P2 | M7; Z `gui/config_dialog/keymap_editor.cc`; A1; R4 |
 | Customising the romaji table | ❓ no editor found in the current IME; sec.: the previous version has one | ✅ an editor with import and export | ❌ a fixed table | ◐ host, every frontend: the `romaji.table` setting, a whole table in Google Japanese Input's export format, imported, checked and exported with `tsubame romaji` (refused with the line and reason if a rule could hang a key; at most 48 KB and 10,000 rules); symbol keys in it work as pressed (`;`, `t'i`); taken at the next word. No editor window (the settings window does not show it yet); a rule with a capital letter is never used (a capital starts a Latin word). Tried by automation only | P2 | M11, m5; Z `gui/config_dialog/roman_table_editor.cc`, `generic_table_editor.cc`; A14; R4, R8 `tsubame-core/src/romaji.rs`, `tsubame-host/src/romaji.rs` |
 | Punctuation style (`、。` or `，．`) | ✅ sec.: four combinations | ✅ four combinations | ✅ a choice of pairs | ◐ only with a romaji table of the user's (`tsubame romaji import`) | P2 | m1, M2; Z `protocol/config.proto`; A1 |
@@ -171,20 +173,22 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Suggestions while typing, before Space | ✅ sec.: from the first character by default | ✅ three by default | ✅ "Predictive candidates" | ❌ none; an imported `サジェストのみ` entry is kept but unused | **P1** | M1, m5, m7; Z `protocol/config.proto`; A1; R4 |
-| ... from what the user typed before | ✅ | ✅ the last 10,000 entries | ✅ | ❌ learning only reorders conversions | **P1** | M1, M3; Z `prediction/user_history_storage.cc`; A3; R7 |
-| ... from the system dictionary | ✅ | ✅ | ❓ | ❌ | **P1** | M1; Z `protocol/config.proto` |
-| Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ❌ Tab does nothing | **P1** | M1; Z `data/keymap/ms-ime.tsv` |
-| Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ❌ | P2 | M1; Z `data/keymap/ms-ime.tsv`; G1 (166771) |
-| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ❌ | P3 | m5, m6; G1 (166768); A1 |
+| Suggestions while typing, before Space | ✅ sec.: from the first character by default; five, up to nine once the list is entered | ✅ three by default | ✅ "Predictive candidates" | ✅ engine and Win: from the first kana, five by default (1–9), in a list under the composition; an imported `サジェストのみ` entry is offered here only. The list stays at five when entered. None in sandboxed applications (Store applications, the Start menu's search box), where the list would show a sandbox what the user typed elsewhere; whether the other two show it there is not checked. Seen by automation only | P3 | M1, m5, m7; Z `protocol/config.proto`; A1; R4, R12 |
+| ... from what the user typed before | ✅ | ✅ the last 10,000 entries | ✅ | ✅ engine and Win: whole commits and their phrases, the last 10,000, ranked by use and recency | — | M1, M3; Z `prediction/user_history_storage.cc`; A3; R7, R12 |
+| ... from the system dictionary | ✅ | ✅ from the third character | ❓ | ✅ engine and Win, from the second kana | — | M1; Z `protocol/config.proto`, `prediction/dictionary_decoder.cc`; R12 |
+| Picking a suggestion with Tab or ↓ | ✅ | ✅ | ❓ which key | ✅ Win: Tab, ↓, Shift+Tab, ↑; Space, digits and Enter in the list; typing on commits the selected entry. The keys are in the key table, in Google Japanese Input's `Suggestion` and `Prediction` stages: the ATOK and Kotoeri presets bind them as Google's tables do (Shift+Enter commits the first suggestion there) | — | M1; Z `data/keymap/ms-ime.tsv`, `atok.tsv`, `kotoeri.tsv`; R12 |
+| Forgetting one suggestion (Ctrl+Delete) | ✅ also an × button | ✅ in the source; the help page says it cannot be done | ❓ | ◐ Win: Ctrl+Delete on an entry from the history, never tried by a person; no × button | P3 | M1; Z `data/keymap/ms-ime.tsv`; G1 (166771); R12 |
+| Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ◐ all of them, settings of the user's like the key table (`suggest.*`, `tsubame settings`); no screen | P3 | m5, m6; G1 (166768); A1; R12 |
 | Suggesting the next word after a commit | ❓ | ❌ on desktop | ❓ | ❌ | P3 | Z `protocol/commands.proto` |
 | English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A19 |
 | Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M1, M3, m5; Z `protocol/config.proto`; R1 |
 | Web search for a suggestion (Ctrl+B) | ✅ | ❌ | ❌ | ❌ deliberately | — | M1 |
 
-Why the top tier: all three products show suggestions by default, and for
-many people Tab on a suggestion is how most recurring phrases (greetings,
-names, addresses) get typed. Its absence is felt in every sentence.
+All three products show suggestions by default, and for many people Tab
+on a suggestion is how most recurring phrases (greetings, names,
+addresses) get typed. tsubame now has the list; what keeps the first row
+from "—" is that no person has typed with it.
+[suggestions.md](suggestions.md) gives the design and its measurements.
 
 ## 4. Special conversions
 
@@ -248,11 +252,11 @@ dictionary has to come along in one step.
 | Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M1; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A1; R1, R7 |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M1; G1 (166765); A1; R2, R4 |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine and command line; no screen for it | P2 | M3; G1 (166765); A1; R4 |
-| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ❌ what was learned cannot be listed (the file is plain text) | P3 | M1, m5; Z `data/keymap/ms-ime.tsv`; R5 |
-| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ a setting of the whole engine host (`private`, protocol version 5), kept in memory only, in the settings window and on the command line (`tsubame settings set private on`); off again when the host restarts; no key and not in the indicator's menu. Per connection, "secure input" (protocol version 2) for fields that declare themselves private | P2 | M1; Z `protocol/config.proto`; G2; A10; R2, R4, R5 |
-| Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ Win: a field with the private input scope teaches nothing. Compiled, never exercised | — | M9; Z `win32/tip/tip_input_mode_manager.cc`; R2 |
+| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ Ctrl+Delete removes a phrase from the input history; what was learned for conversion cannot be listed (the file is plain text) | P3 | M1, m5; Z `data/keymap/ms-ime.tsv`; R5, R12 |
+| A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ a setting of the whole engine host (`private`, protocol version 5), kept in memory only, in the settings window and on the command line (`tsubame settings set private on`); off again when the host restarts; while it is on, no suggestions are shown and nothing is recorded in the input history, as in secure input; no key and not in the indicator's menu. Per connection, "secure input" (protocol version 2) for fields that declare themselves private | P2 | M1; Z `protocol/config.proto`; G2; A10; R2, R4, R5, R12 |
+| Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ Win: a field with the private input scope teaches nothing, records nothing in the input history and shows no suggestions. Tested by automation in a test window that declares the scope, never in a browser | — | M9; Z `win32/tip/tip_input_mode_manager.cc`; R2, R12 |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R2 |
-| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | — no suggestions yet | P3 | Z `protocol/config.proto` |
+| Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (`tsubame suggest off`) | P3 | Z `protocol/config.proto`; R12 |
 | What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code | — | M1, M2, M4; G1 (173713), G2; Z `docs/about_branding.md`; R1 |
 
 ## 7. Environments on Windows
@@ -261,7 +265,7 @@ dictionary has to come along in one step.
 |---|---|---|---|---|---|
 | Used by a person in real applications (Notepad, browsers, Office, Electron applications, terminals) | ✅ | ✅ | ❌ **nobody has**. Automation typed into two edit controls on a Windows Server 2025 runner | **P1** | R2, R3 |
 | 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R2 |
-| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion, the user's key table and kana input, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else, until its inference process runs in an AppContainer of its own (TSU-31). Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
+| Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ claims *immersive support*; the user's host serves sandboxed processes through a second pipe: conversions with the user dictionary and lessons, reconversion, the user's key table and kana input, but their commits teach nothing and they cannot list or edit the user's data or change a setting (Mozc learns from them). No suggestions there: the list would show the input history. **Gap against the requirement of the same conversions: the language model does not check conversions there**, as it does everywhere else, until its inference process runs in an AppContainer of its own (TSU-31). Automation typed through it in an AppContainer of its own on the CI runner; **nobody has tried a real Store application, the Start menu or Settings**, and where the candidate window appears there is unknown | **P1** | M19; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R2, R6 |
 | Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ the same second pipe, under the same rules; automation typed through it at low integrity on the CI runner, nobody in a real sandboxed program | P2 | Z `base/win32/win_sandbox.cc`; R6 |
 | Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M21, M10; Z `base/run_level.cc`; R2, R4 |
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M10; Z `win32/base/tsf_registrar.cc`; G1 (2796482); R2 |
@@ -462,11 +466,19 @@ window and has not been tried on a real machine.)
    what the host and the protocol need for it), and the model on the
    machine. *Depends on:* how the 74 MB model is delivered (*decision*:
    today a script the user runs).
-6. **Suggestions while typing**, from the user's history and the
-   dictionary, picked with Tab, forgotten with Ctrl+Delete. *Depends on:* a
-   prefix search and a history store in the engine, a protocol addition,
-   and an update to [user-data.md](user-data.md), since this stores phrases
-   the user typed.
+6. **Suggestions while typing: what is left.** The list is built: from
+   the input history, the user dictionary and the system dictionary,
+   picked with Tab, forgotten with Ctrl+Delete. It has been seen by
+   automation only ([suggestions.md](suggestions.md)). What remains:
+   * a person types with it (item 1);
+   * the list grows to nine when it is entered, as Microsoft IME
+     reportedly does;
+   * an × button on an entry;
+   * dates and times as suggestions, from the rewriting stage of item 8;
+   * the settings on the settings screen (item 9);
+   * continuations from the neural model.
+
+   *Depends on:* item 1 for the first; the rest are small.
 7. **Re-conversion of committed text** (変換 key, Windows key + /). Built
    in the engine, protocol version 4 and the Windows frontend
    ([reconversion.md](reconversion.md)). What remains: a person trying it
@@ -559,7 +571,10 @@ an official statement about ARM64; which Group Policy settings act on the
 current version and which only on the previous one; what kana input does
 on a US keyboard layout, and what F9 and F10 write in kana input. That no AI feature
 exists inside Microsoft IME is an absence of evidence, not a statement by
-Microsoft.
+Microsoft. For suggestions: how many it shows and whether that can be set;
+what Enter, Esc and Shift+Enter do before the list is entered; whether
+Ctrl+Delete removes dictionary suggestions; the size and ranking of its
+history; what private mode shows (two secondary sources disagree).
 
 **Google Japanese Input.** The release date of the current version and any
 official release notes; whether the shipped Windows build runs natively on
@@ -736,6 +751,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R10 | [special-conversions.md](special-conversions.md) |
 | R10 | [live-conversion.md](live-conversion.md) |
 | R11 | [reconversion.md](reconversion.md) |
+| R12 | [suggestions.md](suggestions.md) |
 
 ## Keeping this document true
 

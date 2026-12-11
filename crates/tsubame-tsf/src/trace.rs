@@ -118,9 +118,15 @@ pub enum Counter {
     SettingsWritten,
     /// A key typed a kana (kana input).
     KanaKeys,
+    /// The list of suggestions was shown or moved.
+    SuggestionsShown,
+    /// A suggestion was committed.
+    SuggestionsCommitted,
+    /// A suggestion was removed from the input history (Ctrl+Delete).
+    SuggestionsForgotten,
 }
 
-const COUNTERS: usize = Counter::KanaKeys as usize + 1;
+const COUNTERS: usize = Counter::SuggestionsForgotten as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -161,6 +167,9 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "key_tables",
     "settings_written",
     "kana_keys",
+    "suggestions_shown",
+    "suggestions_committed",
+    "suggestions_forgotten",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

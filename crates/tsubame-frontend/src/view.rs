@@ -1,5 +1,5 @@
-//! What a frontend shows: the composition text with its styling, and the
-//! candidate window.
+//! What a frontend shows: the composition text with its styling, the
+//! candidate window, and the list of suggestions while typing.
 //!
 //! These are plain descriptions. Drawing them, and putting the text into the
 //! application's document, is the platform layer's job.
@@ -104,6 +104,30 @@ impl fmt::Debug for CandidatePage {
     }
 }
 
+/// What the user may be about to type, offered under the composition while
+/// they type it: a list of its own, apart from the candidate window and
+/// from the composition.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SuggestionList {
+    /// The suggestions, best first; at most [`crate::machine::PAGE_SIZE`].
+    pub items: Vec<String>,
+    /// Which one is selected, once the user has entered the list (Tab, or
+    /// Down); `None` while it is only shown.
+    pub selected: Option<usize>,
+    /// For each item, whether Ctrl+Delete can remove it: it comes from what
+    /// the user typed before, not from a dictionary.
+    pub removable: Vec<bool>,
+}
+
+impl fmt::Debug for SuggestionList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SuggestionList")
+            .field("items", &self.items.len())
+            .field("selected", &self.selected)
+            .finish()
+    }
+}
+
 /// Prints the length of a string instead of its contents.
 pub(crate) struct Size<'a>(pub &'a str);
 
@@ -165,7 +189,12 @@ mod tests {
             position: 1,
             total: 1,
         };
-        let printed = format!("{preedit:?}{page:?}");
+        let list = SuggestionList {
+            items: vec!["秘密基地".to_string()],
+            selected: None,
+            removable: vec![true],
+        };
+        let printed = format!("{preedit:?}{page:?}{list:?}");
         assert!(!printed.contains("ひみつ") && !printed.contains("秘密"));
         assert!(printed.contains("<9 bytes>"));
     }

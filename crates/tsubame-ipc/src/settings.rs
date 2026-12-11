@@ -35,6 +35,21 @@ pub const INPUT_METHOD: &str = "input.method";
 pub const ROMAJI_TABLE: &str = "romaji.table";
 /// Longest romaji table, in bytes: what `CONFIGURE` takes too.
 pub const MAX_ROMAJI_TABLE_BYTES: usize = crate::proto::MAX_ROMAJI_TABLE_BYTES;
+/// Name of the setting that shows or hides suggestions while typing.
+pub const SUGGEST_SHOW: &str = "suggest.show";
+/// Name of the setting for how many suggestions are shown at most.
+pub const SUGGEST_COUNT: &str = "suggest.count";
+/// Name of the setting for how many kana are typed before suggestions
+/// appear.
+pub const SUGGEST_MIN_CHARS: &str = "suggest.min-chars";
+/// Name of the setting that suggests from the input history and the user
+/// dictionary.
+pub const SUGGEST_HISTORY: &str = "suggest.history";
+/// Name of the setting that suggests from the system dictionary.
+pub const SUGGEST_DICTIONARY: &str = "suggest.dictionary";
+
+const ON_OFF: &[&str] = &["on", "off"];
+const ONE_TO_NINE: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 /// Name of the setting that switches private mode on (`on`) and off: while
 /// it is on, the host serves every connection as if it were in secure
 /// input, whatever the connection says.
@@ -116,7 +131,86 @@ pub const ALL: &[Spec] = &[
         summary: "private mode: nothing typed anywhere is learned or kept, until it is switched off or the host restarts",
         saved: false,
     },
+    Spec {
+        name: SUGGEST_SHOW,
+        kind: Kind::Choice(ON_OFF),
+        default: "on",
+        summary: "whether suggestions are shown under what is typed",
+        saved: true,
+    },
+    Spec {
+        name: SUGGEST_COUNT,
+        kind: Kind::Choice(ONE_TO_NINE),
+        default: "5",
+        summary: "how many suggestions are shown at most",
+        saved: true,
+    },
+    Spec {
+        name: SUGGEST_MIN_CHARS,
+        kind: Kind::Choice(ONE_TO_NINE),
+        default: "1",
+        summary: "how many kana are typed before suggestions appear",
+        saved: true,
+    },
+    Spec {
+        name: SUGGEST_HISTORY,
+        kind: Kind::Choice(ON_OFF),
+        default: "on",
+        summary: "suggest what the user typed before, and their own words",
+        saved: true,
+    },
+    Spec {
+        name: SUGGEST_DICTIONARY,
+        kind: Kind::Choice(ON_OFF),
+        default: "on",
+        summary: "suggest words of the system dictionary",
+        saved: true,
+    },
 ];
+
+/// The suggestion settings as values, read together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Suggest {
+    /// [`SUGGEST_SHOW`].
+    pub show: bool,
+    /// [`SUGGEST_COUNT`]: 1 to 9.
+    pub count: u8,
+    /// [`SUGGEST_MIN_CHARS`]: 1 to 9.
+    pub min_chars: u8,
+    /// [`SUGGEST_HISTORY`].
+    pub history: bool,
+    /// [`SUGGEST_DICTIONARY`].
+    pub dictionary: bool,
+}
+
+impl Default for Suggest {
+    /// The defaults of the settings: as Microsoft IME starts, on from the
+    /// first kana, five at a time, from every source.
+    fn default() -> Self {
+        Suggest::read(|_| None)
+    }
+}
+
+impl Suggest {
+    /// The settings from the value of each (`None` for one the user did
+    /// not set). A value the setting does not take counts as its default.
+    pub fn read(value: impl Fn(&'static str) -> Option<String>) -> Suggest {
+        let word = |name: &'static str| -> String {
+            let spec = spec(name).expect("a suggestion setting");
+            value(name)
+                .filter(|v| spec.check(v).is_ok())
+                .unwrap_or_else(|| spec.default.to_string())
+        };
+        let number = |name| word(name).parse().unwrap_or(1);
+        Suggest {
+            show: word(SUGGEST_SHOW) == "on",
+            count: number(SUGGEST_COUNT),
+            min_chars: number(SUGGEST_MIN_CHARS),
+            history: word(SUGGEST_HISTORY) == "on",
+            dictionary: word(SUGGEST_DICTIONARY) == "on",
+        }
+    }
+}
 
 /// The setting with this name.
 pub fn spec(name: &str) -> Option<&'static Spec> {
@@ -202,6 +296,38 @@ mod tests {
         assert!(
             ALL.iter()
                 .all(|spec| spec.saved || matches!(spec.kind, Kind::Choice(_)))
+        );
+    }
+
+    #[test]
+    fn the_suggestion_settings_read_as_values() {
+        assert_eq!(
+            Suggest::default(),
+            Suggest {
+                show: true,
+                count: 5,
+                min_chars: 1,
+                history: true,
+                dictionary: true,
+            }
+        );
+        let set = |name: &'static str| match name {
+            SUGGEST_SHOW => Some("off".to_string()),
+            SUGGEST_COUNT => Some("9".to_string()),
+            SUGGEST_MIN_CHARS => Some("10".to_string()),
+            SUGGEST_DICTIONARY => Some("off".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            Suggest::read(set),
+            Suggest {
+                show: false,
+                count: 9,
+                // Not a value it takes: the default.
+                min_chars: 1,
+                history: true,
+                dictionary: false,
+            }
         );
     }
 

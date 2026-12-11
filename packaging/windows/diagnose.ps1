@@ -10,9 +10,9 @@
 # no clipboard and no keyboard state, and tsubame keeps no log of input. It
 # does contain the Windows version, the file hashes of the installation, the
 # language tags and keyboard identifiers of your language list, process
-# identifiers of the engine host, and how many entries your user dictionary
-# and the learning data have (never the entries). Read it before you post it
-# anywhere.
+# identifiers of the engine host, and how many entries your user dictionary,
+# the learning data and the input history have (never the entries). Read it
+# before you post it anywhere.
 #
 #     -Trace On | Off    (elevated) switch the text service's debug output
 #                        on or off; it carries fixed messages and numbers
@@ -232,13 +232,14 @@ if (Test-Path -LiteralPath $hostExe) {
 }
 
 Section 'User data'
-# Sizes and counts only. These files hold the user's own words and which
-# conversions they corrected; nothing of their content is printed.
+# Sizes and counts only. These files hold the user's own words, which
+# conversions they corrected and the phrases they committed; nothing of
+# their content is printed.
 $data = $null
 if ($env:LOCALAPPDATA) { $data = Join-Path $env:LOCALAPPDATA 'tsubame' }
 if ($data -and (Test-Path -LiteralPath $data)) {
     Write-Output 'directory: %LOCALAPPDATA%\tsubame (present)'
-    foreach ($file in @('user-dictionary.tsv', 'learning.tsv')) {
+    foreach ($file in @('user-dictionary.tsv', 'learning.tsv', 'input-history.tsv')) {
         $path = Join-Path $data $file
         if (Test-Path -LiteralPath $path) {
             try {
@@ -256,6 +257,15 @@ if ($data -and (Test-Path -LiteralPath $data)) {
         Write-Output 'learning: switched off'
     } else {
         Write-Output 'learning: on'
+    }
+    # The settings hold nothing typed; only whether suggestions are on is
+    # shown.
+    $settings = Join-Path $data 'settings.tsv'
+    if ((Test-Path -LiteralPath $settings) -and
+        (Select-String -LiteralPath $settings -Pattern '^suggest\.show\toff\s*$' -Quiet)) {
+        Write-Output 'suggestions: switched off'
+    } else {
+        Write-Output 'suggestions: on'
     }
     $aside = @(Get-ChildItem -LiteralPath $data -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -like '*.damaged' -or $_.Name -like '*.before-repair' }).Count

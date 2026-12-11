@@ -590,9 +590,13 @@ fn warm_up(shared: &Shared, path: &std::path::Path, user_data: Option<PathBuf>) 
         let started = Instant::now();
         dictionary.verify()?;
         let verify = started.elapsed();
+        // The index of the search by beginning of reading, which suggestions
+        // use: built here, once, rather than at the first keystroke.
+        dictionary.prepare_predictions();
         let dictionary = Arc::new(dictionary);
         let mut session = Session::new(Arc::clone(&dictionary));
         std::hint::black_box(session.convert(&Request::new("にほんご").n_best(2)));
+        std::hint::black_box(dictionary.predict("にほ", None, 5));
         Ok::<_, tsubame_core::DictError>((dictionary, open, verify))
     }));
     let (engine, event) = match result {

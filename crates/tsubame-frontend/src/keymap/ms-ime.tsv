@@ -210,3 +210,17 @@ Conversion	Shift Backspace	Cancel
 Conversion	Ctrl Backspace	Cancel
 Conversion	Ctrl Shift Backspace	Cancel
 Conversion	Ctrl h	Cancel
+# The list of suggestions under the composition. Microsoft documents that
+# Tab, Shift+Tab, Down and Up select from it and Ctrl+Delete removes an
+# entry; Google Japanese Input's Microsoft IME keymap binds Tab and Down
+# the same way. With an entry selected, a key without a line here does
+# what it does while converting (Space, Tab and Down: the next entry; Enter:
+# commit it; ESC and Backspace: back to what was typed).
+# Shift+Enter commits what was typed, as without suggestions: Microsoft does
+# not document it, and Google's keymap has it commit the first suggestion
+# (CommitFirstSuggestion, which a table of the user's can bind).
+Composition	Tab	PredictAndConvert
+Composition	Shift Tab	PredictAndConvertPrev
+Suggestion	Down	PredictAndConvert
+Suggestion	Up	PredictAndConvertPrev
+Prediction	Ctrl Delete	DeleteSelectedCandidate

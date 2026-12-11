@@ -25,6 +25,7 @@
 mod lattice;
 mod nbest;
 mod reconvert;
+pub mod suggest;
 mod tableau;
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,7 @@ use std::sync::Arc;
 use crate::dict::{Dictionary, Entry, class};
 use crate::kana::{char_to_hiragana, is_hiragana};
 use crate::rewrite::{self, Draft, Kind, Lesson, Offer, Piece, Rewriter, Scene};
+use crate::user::history::Recorded;
 use crate::user::learning::Change;
 use crate::user::{Feature, UserData};
 use lattice::{
@@ -190,6 +192,37 @@ struct Word {
     right_id: u16,
 }
 
+/// A phrase of a commit, as the input history sees it.
+struct HistoryPhrase {
+    /// Where it is in the reading, in characters.
+    span: std::ops::Range<usize>,
+    reading: String,
+    text: String,
+    /// It has a word that is not a particle or an auxiliary, a reading of
+    /// two characters or more, and no date, calculated answer, address or
+    /// long number.
+    worth_suggesting: bool,
+}
+
+/// Whether `text` has a run of more digits than a number that is learned
+/// ([`rewrite::MAX_LEARNED_DIGITS`]): more likely a telephone or account
+/// number than something to suggest again. Such text is kept out of the
+/// input history, as it is out of the learning data.
+fn long_number(text: &str) -> bool {
+    let mut run = 0;
+    for c in text.chars() {
+        if rewrite::number::ascii_digit(c).is_some() {
+            run += 1;
+            if run > rewrite::MAX_LEARNED_DIGITS {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 /// The class of the word before the cursor, known because this session
 /// committed that word.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +289,8 @@ impl std::fmt::Debug for AddedWord {
 #[derive(Clone)]
 struct LastCommit {
     changes: Vec<Change>,
+    /// What the commit added to the input history.
+    recorded: Vec<Recorded>,
     /// The left context and the class before the commit.
     left_context: String,
     context: Option<Context>,
@@ -736,6 +771,17 @@ impl Session {
             && self.lattice.extra[(word.id - EXTRA_BASE) as usize].special
     }
 
+    /// Whether `word` is a special word that teaches nothing: a date, the
+    /// answer to a calculation, an address ([`Lesson::Nothing`]). Such a
+    /// word is not kept for suggestions either: the first two would be wrong
+    /// tomorrow, and the last would put an address on disk.
+    fn is_fleeting(&self, word: &Word) -> bool {
+        self.is_special(word) && {
+            let extra = &self.lattice.extra[(word.id - EXTRA_BASE) as usize];
+            !extra.learned && !extra.preferred
+        }
+    }
+
     /// Adds to the lattice the special words that `wanted` could be spelled
     /// with (see [`Rewriter::words`]), so that a search for that text can
     /// find a path. Returns whether there were any.
@@ -1207,6 +1253,7 @@ impl Session {
     pub fn commit_shown(&mut self, text: &str, shown: Option<&str>) -> CommitReport {
         let before = LastCommit {
             changes: Vec::new(),
+            recorded: Vec::new(),
             left_context: self.left_context.clone(),
             context: self.context.clone(),
             after: String::new(),
@@ -1223,6 +1270,12 @@ impl Session {
         let report = CommitReport {
             recognized: words.is_some(),
             learned: changes.len(),
+        };
+        // What was committed, for suggestions: by the same rules as
+        // learning (on, with user data, not private).
+        let recorded = match (&learner, &words) {
+            (Some(user), Some(words)) => user.record_history(&self.history_pairs(text, words)),
+            _ => Vec::new(),
         };
 
         // After the end of a sentence the next word begins one, whatever
@@ -1251,6 +1304,7 @@ impl Session {
             }
             self.last_commit = Some(LastCommit {
                 changes,
+                recorded,
                 after: self.left_context.clone(),
                 ..before
             });
@@ -1276,12 +1330,73 @@ impl Session {
         };
         if let Some(user) = &self.user {
             user.revert(&last.changes);
+            user.revert_history(&last.recorded);
         }
         if self.left_context == last.after {
             self.left_context = last.left_context;
             self.set_context(last.context);
         }
         true
+    }
+
+    /// What a commit of `text`, spelled by `words`, puts into the input
+    /// history: the whole commit, and each of its phrases (文節) if it has
+    /// more than one. Phrases of one character, and phrases of nothing but
+    /// particles and auxiliaries (`は`, `ですね`), are not worth suggesting;
+    /// nor is anything with a date, a calculated answer, an address or a
+    /// long number in it.
+    fn history_pairs(&self, text: &str, words: &[Word]) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let reading: String = self.lattice.chars.iter().collect();
+        if reading.chars().count() >= 2
+            && !words.iter().any(|word| self.is_fleeting(word))
+            && !long_number(&reading)
+            && !long_number(text)
+        {
+            pairs.push((reading, text.to_string()));
+        }
+        let phrases = self.history_phrases(words);
+        if phrases.len() > 1 {
+            for phrase in phrases {
+                if phrase.worth_suggesting
+                    && !pairs
+                        .iter()
+                        .any(|(r, t)| *r == phrase.reading && *t == phrase.text)
+                {
+                    pairs.push((phrase.reading, phrase.text));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// The phrases (文節) of a path through the reading, for the input
+    /// history.
+    fn history_phrases(&self, words: &[Word]) -> Vec<HistoryPhrase> {
+        let mut phrases = Vec::new();
+        let mut start = 0;
+        for index in 1..=words.len() {
+            if index == words.len() || self.starts_phrase(&words[index - 1], &words[index]) {
+                let group = &words[start..index];
+                let content = group.iter().any(|word| {
+                    is_fallback(word.id)
+                        || self.dict.class_flags(word.left_id) & class::FUNCTION == 0
+                });
+                let reading: String = group.iter().map(|word| self.reading_of(word)).collect();
+                let text: String = group.iter().map(|word| self.surface_of(word)).collect();
+                let fleeting = group.iter().any(|word| self.is_fleeting(word))
+                    || long_number(&reading)
+                    || long_number(&text);
+                phrases.push(HistoryPhrase {
+                    span: group[0].start..group[group.len() - 1].end,
+                    worth_suggesting: content && !fleeting && reading.chars().count() >= 2,
+                    reading,
+                    text,
+                });
+                start = index;
+            }
+        }
+        phrases
     }
 
     // ----- phrases -----------------------------------------------------------

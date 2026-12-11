@@ -1,0 +1,395 @@
+//! Suggestions while typing: what the user may be about to type, offered
+//! before they ask for a conversion.
+//!
+//! Three sources, in this order, each only for what it adds:
+//!
+//! 1. **the input history** ([`crate::user::history`]): what this user
+//!    committed before whose reading begins with what they have typed,
+//!    heaviest (most used, most recently) first;
+//! 2. **the user dictionary**: their own words that begin with it, among
+//!    them the words marked to be suggested only (`サジェストのみ`);
+//! 3. **the system dictionary** ([`crate::dict::predict`]): the best words
+//!    whose reading begins with it and is longer.
+//!
+//! History first is what Mozc does, and what makes suggestions personal: a
+//! phrase the user types every day comes before a word the dictionary
+//! thinks likely. A text offered by two sources is offered once.
+//!
+//! Nothing comes from the history or the user's words in a private
+//! session ([`Session::set_private`]) or with learning off; with
+//! `private`, nothing comes at all (see [`Session::suggest`]).
+
+use std::fmt;
+
+use super::Session;
+
+/// Where a suggestion comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionSource {
+    /// What the user committed before.
+    History,
+    /// The user's own dictionary.
+    UserDictionary,
+    /// The system dictionary.
+    Dictionary,
+}
+
+/// One suggestion.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The whole reading of what is suggested; it begins with what was
+    /// typed.
+    pub reading: String,
+    /// The text to commit.
+    pub text: String,
+    /// Where it comes from.
+    pub source: SuggestionSource,
+}
+
+/// What the user typed, or may: sizes only.
+impl fmt::Debug for Suggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Suggestion")
+            .field("reading_bytes", &self.reading.len())
+            .field("text_bytes", &self.text.len())
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// What to suggest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuggestOptions {
+    /// At most this many.
+    pub count: usize,
+    /// Nothing until the typed reading has this many characters.
+    pub min_chars: usize,
+    /// Suggest from the input history and the user dictionary.
+    pub history: bool,
+    /// Suggest from the system dictionary.
+    pub dictionary: bool,
+    /// The system dictionary only from this many characters on (it guesses
+    /// wildly from one).
+    pub dictionary_min_chars: usize,
+}
+
+impl Default for SuggestOptions {
+    /// Five, from the first character, from every source; the system
+    /// dictionary from the second. (Microsoft IME shows five; Google
+    /// Japanese Input three, with the system dictionary from the third.)
+    fn default() -> Self {
+        SuggestOptions {
+            count: 5,
+            min_chars: 1,
+            history: true,
+            dictionary: true,
+            dictionary_min_chars: 2,
+        }
+    }
+}
+
+impl Session {
+    /// Suggestions for `typed`: kana the user has typed since the
+    /// composition began. `next`, if given, are the kana the keys still
+    /// pending after them can become (the `k` of `か` to come); a
+    /// suggestion must continue with one of them.
+    ///
+    /// Nothing in a private session: a password field or a private window
+    /// shows no suggestions, so that nothing the user typed elsewhere
+    /// appears there, and nothing there can be looked up. Without user
+    /// data, or with learning off, only the system dictionary suggests.
+    pub fn suggest(
+        &mut self,
+        typed: &str,
+        next: Option<&[char]>,
+        options: &SuggestOptions,
+    ) -> Vec<Suggestion> {
+        let chars = typed.chars().count();
+        if self.private || options.count == 0 || typed.is_empty() || chars < options.min_chars {
+            return Vec::new();
+        }
+        let mut out: Vec<Suggestion> = Vec::new();
+        let offer = |out: &mut Vec<Suggestion>, reading: String, text: String, source| {
+            if out.len() < options.count && !out.iter().any(|s| s.text == text) {
+                out.push(Suggestion {
+                    reading,
+                    text,
+                    source,
+                });
+            }
+        };
+        if options.history
+            && let Some(user) = self.user.as_ref().filter(|user| user.learning_enabled())
+        {
+            for found in user.suggest_history(typed, next, options.count) {
+                offer(
+                    &mut out,
+                    found.reading,
+                    found.text,
+                    SuggestionSource::History,
+                );
+            }
+            if out.len() < options.count {
+                for (reading, word, _) in user.suggest_entries(typed, next, options.count) {
+                    offer(&mut out, reading, word, SuggestionSource::UserDictionary);
+                }
+            }
+        }
+        if options.dictionary && out.len() < options.count && chars >= options.dictionary_min_chars
+        {
+            // A few more than needed: some may repeat what is offered.
+            let wanted = options.count - out.len() + 2;
+            for found in self.dict.predict(typed, next, wanted) {
+                let text = self.dict.surface(found.id).to_string();
+                offer(&mut out, found.reading, text, SuggestionSource::Dictionary);
+            }
+        }
+        out
+    }
+
+    /// What a commit of `text` for the reading set now would put into the
+    /// input history: (reading, text) pairs, the whole commit first and
+    /// then its phrases, by the rules of [`Session::commit`]. Nothing is
+    /// committed, learned or recorded; this is for measuring how often
+    /// suggestions offer what a user goes on to type. Empty if the
+    /// dictionaries cannot spell `text` for the reading.
+    pub fn history_pairs_of(&mut self, text: &str) -> Vec<(String, String)> {
+        self.refresh();
+        match self.path_of(text) {
+            Some((_, words)) => self.history_pairs(text, &words),
+            None => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::testutil::mini_dict;
+    use crate::user::UserData;
+    use crate::user::dictionary::UserEntry;
+
+    fn texts(suggestions: &[Suggestion]) -> Vec<(&str, SuggestionSource)> {
+        suggestions
+            .iter()
+            .map(|s| (s.text.as_str(), s.source))
+            .collect()
+    }
+
+    fn commit(session: &mut Session, reading: &str, text: &str) {
+        session.set_reading(reading);
+        assert!(session.commit(text).recognized, "{text} spells {reading}");
+    }
+
+    /// The (reading, text) pairs the input history holds.
+    fn history(user: &UserData) -> Vec<(String, String)> {
+        user.history_file()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let mut fields = line.split('\t');
+                let reading = fields.next().unwrap().to_string();
+                (reading, fields.next().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reconversion_records_only_what_the_user_changed() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let options = SuggestOptions::default();
+
+        // Text taken back from the document and committed as it was: it is
+        // not the user's typing, and nothing is recorded.
+        session.reconvert("京は良い天気です").unwrap();
+        let report = session.commit_reconversion("京は良い天気です", "京は良い天気です");
+        assert!(report.recognized);
+        assert!(history(&user).is_empty());
+        assert!(
+            session
+                .suggest("きょ", None, &options)
+                .iter()
+                .all(|s| s.source != SuggestionSource::History)
+        );
+
+        // Changed: the phrase the user changed is recorded, and neither the
+        // whole text nor the phrases they left alone.
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        let recorded = history(&user);
+        assert_eq!(
+            recorded,
+            [("てんきです".to_string(), "転機です".to_string())]
+        );
+        let found = session.suggest("てん", None, &options);
+        assert_eq!(
+            texts(&found[..1]),
+            [("転機です", SuggestionSource::History)]
+        );
+
+        // Taking the commit back takes the recording back.
+        assert!(session.undo_commit());
+        assert!(history(&user).is_empty());
+
+        // With learning off, or in secure input, nothing even when changed.
+        user.set_learning(false);
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        assert!(history(&user).is_empty());
+        user.set_learning(true);
+        session.set_private(true);
+        session.reconvert("京は良い天気です").unwrap();
+        session.commit_reconversion("京は良い転機です", "京は良い天気です");
+        assert!(history(&user).is_empty());
+    }
+
+    #[test]
+    fn sources_come_in_order_and_each_text_once() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let options = SuggestOptions::default();
+
+        // Nothing typed, or one kana and nothing committed: nothing.
+        assert!(session.suggest("", None, &options).is_empty());
+        assert!(session.suggest("き", None, &options).is_empty());
+        // From two kana, the system dictionary: longer readings only.
+        let found = session.suggest("きょ", None, &options);
+        assert!(!found.is_empty() && found.len() <= options.count);
+        for suggestion in &found {
+            assert_eq!(suggestion.source, SuggestionSource::Dictionary);
+            assert!(suggestion.reading.starts_with("きょ") && suggestion.reading != "きょ");
+        }
+        assert!(texts(&found).contains(&("京都", SuggestionSource::Dictionary)));
+
+        // What was committed comes first, from the first kana, and is not
+        // offered again by the dictionary.
+        commit(&mut session, "きょうと", "京都");
+        let found = session.suggest("き", None, &options);
+        assert_eq!(texts(&found), [("京都", SuggestionSource::History)]);
+        let found = session.suggest("きょ", None, &options);
+        assert_eq!(found[0].text, "京都");
+        assert_eq!(found[0].source, SuggestionSource::History);
+        assert_eq!(found.iter().filter(|s| s.text == "京都").count(), 1);
+
+        // The user's own words come after the history.
+        let entry = UserEntry::new("きょうかしょ", "教科書", "名詞").unwrap();
+        assert_eq!(user.add_entry(entry), Ok(true));
+        let found = session.suggest("きょう", None, &options);
+        assert_eq!(
+            texts(&found[..2]),
+            [
+                ("京都", SuggestionSource::History),
+                ("教科書", SuggestionSource::UserDictionary)
+            ]
+        );
+
+        // At most `count`; none at all below `min_chars`.
+        let one = SuggestOptions {
+            count: 1,
+            ..options
+        };
+        assert_eq!(session.suggest("きょう", None, &one).len(), 1);
+        let late = SuggestOptions {
+            min_chars: 3,
+            ..options
+        };
+        assert!(session.suggest("きょ", None, &late).is_empty());
+        let none = SuggestOptions {
+            history: false,
+            dictionary: false,
+            ..options
+        };
+        assert!(session.suggest("きょう", None, &none).is_empty());
+    }
+
+    #[test]
+    fn pending_keys_narrow_what_comes_next() {
+        let dict = mini_dict();
+        let mut session = Session::new(dict);
+        let options = SuggestOptions::default();
+        // `きょう` and a `t` still pending: only what goes on with た..と.
+        let next = ['た', 'ち', 'つ', 'て', 'と', 'っ'];
+        let found = session.suggest("きょう", Some(&next), &options);
+        assert_eq!(texts(&found), [("京都", SuggestionSource::Dictionary)]);
+        // Keys that no kana begins with leave nothing.
+        assert!(session.suggest("きょう", Some(&[]), &options).is_empty());
+    }
+
+    #[test]
+    fn nothing_personal_in_private_or_with_learning_off() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        let options = SuggestOptions::default();
+        commit(&mut session, "きょうと", "京都");
+        assert_eq!(user.history_count(), 1);
+
+        // Private: nothing, not even the system dictionary's.
+        session.set_private(true);
+        assert!(session.suggest("きょ", None, &options).is_empty());
+        // And nothing committed there is recorded.
+        commit(&mut session, "なまえ", "名前");
+        session.set_private(false);
+        assert_eq!(user.history_count(), 1);
+        assert!(session.suggest("な", None, &options).is_empty());
+
+        // Learning off: the system dictionary only, and nothing recorded.
+        user.set_learning(false);
+        let found = session.suggest("きょ", None, &options);
+        assert!(!found.is_empty());
+        assert!(
+            found
+                .iter()
+                .all(|s| s.source == SuggestionSource::Dictionary)
+        );
+        commit(&mut session, "なまえ", "名前");
+        user.set_learning(true);
+        assert_eq!(user.history_count(), 1);
+
+        // Clearing what was learned clears the history.
+        user.clear_learning();
+        assert_eq!(user.history_count(), 0);
+        assert!(session.suggest("き", None, &options).is_empty());
+    }
+
+    #[test]
+    fn history_pairs_of_is_what_a_commit_records() {
+        let dict = mini_dict();
+        let user = UserData::new(Arc::clone(&dict));
+        let mut session = Session::with_user_data(Arc::clone(&user));
+        session.set_reading("きょうはいいてんきです");
+        let pairs = session.history_pairs_of("今日はいい天気です");
+        assert_eq!(user.history_count(), 0, "a dry run records nothing");
+        assert_eq!(
+            pairs[0],
+            (
+                "きょうはいいてんきです".to_string(),
+                "今日はいい天気です".to_string()
+            )
+        );
+        assert!(pairs.len() > 1, "and its phrases: {pairs:?}");
+        assert!(session.history_pairs_of("ない言葉").is_empty());
+
+        assert!(session.commit("今日はいい天気です").recognized);
+        assert_eq!(user.history_count(), pairs.len());
+        let options = SuggestOptions {
+            count: 9,
+            ..SuggestOptions::default()
+        };
+        for (reading, text) in &pairs {
+            let first: String = reading.chars().take(1).collect();
+            let found = session.suggest(&first, None, &options);
+            assert!(
+                found
+                    .iter()
+                    .any(|s| s.text == *text && s.reading == *reading),
+                "{text} from {first}"
+            );
+        }
+    }
+}

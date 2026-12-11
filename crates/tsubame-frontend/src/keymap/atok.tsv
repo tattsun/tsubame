@@ -5,12 +5,11 @@
 # (Copyright 2010-2018 Google Inc., 3-clause BSD license; see
 # THIRD_PARTY_NOTICES). The format is the same (see src/keymap/mod.rs).
 #
-# Left out, because tsubame does not have the command: Tab
-# (PredictAndConvert), F2 (ConvertWithoutHistory), Ctrl+N while converting
-# (CommitOnlyFirstSegment), Backspace with nothing typed (Revert),
-# Shift+Space with nothing typed (InsertAlternateSpace: the key reaches the
-# application, which types a half-width space), F1 and F3 (ReportBug),
-# Ctrl+F7 and Ctrl+F12 (dialogs).
+# Left out, because tsubame does not have the command: F2
+# (ConvertWithoutHistory), Ctrl+N while converting (CommitOnlyFirstSegment),
+# Backspace with nothing typed (Revert), Shift+Space with nothing typed
+# (InsertAlternateSpace: the key reaches the application, which types a
+# half-width space), F1 and F3 (ReportBug), Ctrl+F7 and Ctrl+F12 (dialogs).
 # Down while converting commits the first phrase in ATOK
 # (CommitOnlyFirstSegment); here it walks the candidates, as in the
 # Microsoft IME preset, until tsubame can do that.
@@ -60,6 +59,7 @@ Composition	Shift Henkan	Convert
 Composition	Shift Muhenkan	ToggleAlphanumericMode
 Composition	Shift Space	Convert
 Composition	Space	Convert
+Composition	Tab	PredictAndConvert
 Conversion	Backspace	Cancel
 Conversion	Ctrl [	Cancel
 Conversion	Ctrl @	ConvertToHalfAlphanumeric
@@ -99,6 +99,7 @@ Conversion	Shift Right	SegmentFocusRight
 Conversion	Shift Space	ConvertNext
 Conversion	Shift Tab	ConvertPrev
 Conversion	Space	ConvertNext
+Conversion	Tab	PredictAndConvert
 Conversion	Up	ConvertPrev
 DirectInput	Hankaku/Zenkaku	IMEOn
 DirectInput	Henkan	IMEOn
@@ -118,6 +119,15 @@ Precomposition	OFF	CancelAndIMEOff
 Precomposition	ON	IMEOn
 Precomposition	Shift Henkan	Reconvert
 Precomposition	Space	InsertSpace
+Prediction	Ctrl Down	ConvertNext
+Prediction	Ctrl Up	ConvertPrev
+Prediction	Down	ConvertNext
+Prediction	Up	ConvertPrev
+Prediction	Ctrl Delete	DeleteSelectedCandidate
+Suggestion	Ctrl Down	PredictAndConvert
+Suggestion	Ctrl Enter	CommitFirstSuggestion
+Suggestion	Down	PredictAndConvert
+Suggestion	Shift Enter	CommitFirstSuggestion
 # Microsoft IME's ATOK template: ひらがな toggles between hiragana and
 # alphanumeric, Ctrl+無変換 cycles the kana modes, Shift+無変換 cycles
 # hiragana, full-width and half-width alphanumeric.
