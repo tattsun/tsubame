@@ -171,11 +171,14 @@ fn live_conversion_is_switched_on_and_its_settings_chosen() {
     let host = rig.client();
     let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
     let value = |name: &str| typist.setting(name).unwrap().value;
+    // This user switched it off (a user who never chose has it on: see
+    // `a_user_who_never_chose_sees_live_conversion_on`).
+    typist.set_setting(LIVE, "off").unwrap();
     let mut settings = Settings::new();
     settings.refresh(&host);
     let live = Item::Toggle(Toggle::LiveConversion);
     assert!(settings.enabled(live));
-    // Off unless switched on; the default preset and Enter come first.
+    // Off as switched; the default preset and Enter come first.
     assert_eq!(settings.toggle(Toggle::LiveConversion), Some(false));
     assert_eq!(settings.choice(Choice::LivePreset), Some(0));
     assert_eq!(Choice::LivePreset.values()[0], "steady");
@@ -413,4 +416,41 @@ fn a_microsoft_ime_export_is_brought_over() {
     assert!(stopped.finished());
     assert_eq!(stopped.left(), 3);
     assert!(stopped.outcome().stopped);
+}
+
+/// Live conversion is on for a user who never chose (a new installation),
+/// and the box shows it; switched off, it is the user's choice. (That the
+/// next host has it too is checked by the host's tests.) A host that keeps
+/// no user data (the one of elevated programs) has it off.
+#[test]
+fn a_user_who_never_chose_sees_live_conversion_on() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(true));
+    let live = typist.setting(LIVE).unwrap();
+    assert_eq!((live.value.as_str(), live.user_set), ("on", false));
+    assert!(typist.live_status().unwrap().enabled);
+
+    settings.set(&host, Toggle::LiveConversion, false).unwrap();
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(false));
+    let live = typist.setting(LIVE).unwrap();
+    assert_eq!((live.value.as_str(), live.user_set), ("off", true));
+    assert!(!typist.live_status().unwrap().enabled);
+    let mut fresh = Settings::new();
+    fresh.refresh(&host);
+    assert_eq!(fresh.toggle(Toggle::LiveConversion), Some(false));
+    // Switched on again: the default, which the box shows the same way.
+    settings.set(&host, Toggle::LiveConversion, true).unwrap();
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(true));
+    assert!(!typist.setting(LIVE).unwrap().user_set);
+
+    let elevated = Rig::with_user_data(false);
+    let host = elevated.client();
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.toggle(Toggle::LiveConversion), Some(false));
+    assert!(!settings.enabled(Item::Toggle(Toggle::LiveConversion)));
 }

@@ -535,7 +535,9 @@ pub fn run(
 /// The keystrokes of [`run`] again with live conversion on: through the
 /// host as edits, and in-process the display policy alone with the
 /// conversions it makes. Returns the p95 through the host and
-/// the in-process samples. Live conversion is switched off again after.
+/// the in-process samples. Live conversion is put back to its default
+/// after. (The keystrokes with it off are `INPUT`s, which do not look at
+/// the setting.)
 fn live_keystrokes(
     client: &Client,
     typed: &[String],
@@ -566,7 +568,7 @@ fn live_keystrokes(
     }
     call("cancel", client.cancel())?;
     call(
-        "switching live conversion off",
+        "putting live conversion back to its default",
         client.set_setting(LIVE, ""),
     )?;
     let p95 = print_table(

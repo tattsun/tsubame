@@ -1008,10 +1008,21 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     }
     assert!(stdout(&run(&["suggest", "forget", "つばめ", "燕"])).contains("removed 0"));
     assert!(stdout(&run(&["suggest", "clear"])).contains("forgot 0 entries"));
+    // Live conversion: on for a user who never chose; switched off, it is
+    // kept in the file like any other choice.
+    let status = stdout(&run(&["live", "status"]));
+    assert!(
+        status.starts_with("live conversion     on (the default)\nenter               shown\npolicy              steady\n"),
+        "{status}"
+    );
+    let status = stdout(&run(&["live", "off"]));
+    assert!(status.starts_with("live conversion     off\n"), "{status}");
     let saved = user_dir.join("settings.tsv");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !std::fs::read_to_string(&saved).is_ok_and(|text| {
-        text.contains("suggest.dictionary\toff") && text.contains("suggest.show\toff")
+        text.contains("suggest.dictionary\toff")
+            && text.contains("suggest.show\toff")
+            && text.contains("live\toff")
     }) {
         assert!(
             std::time::Instant::now() < deadline,

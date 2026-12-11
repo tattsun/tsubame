@@ -10,7 +10,7 @@ from, and what they cannot see.
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both` |
-| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)) |
+| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
@@ -285,6 +285,19 @@ What it cannot show:
 
 It has no limit and does not run on `main` or at night: it compares two
 versions, which only a change to the text service needs.
+
+**Live conversion off and on**: `gh workflow run windows.yml --ref <branch>
+-f compare-live=true` (with or without `compare`). The same twelve runs,
+through this version's text service only, in the order `off, on, on, off`
+three times over: the probe switches live conversion off or on for each run
+as the user would (`timing --live`) and puts the setting back after, and
+`key-timing.py --baseline off` prints the comparison. Live conversion is on
+by default, so this is what it costs a user who never opens the settings.
+It runs before a model is installed, as on every user's machine until the
+installer brings one: with a model the host also orders a verification
+after a key, off the key's path. Note that `compare=<ref>` alone swaps only
+the DLL: both builds then ask the installed host, which says whether live
+conversion is on, so both type with the same setting.
 
 ### Without limits
 

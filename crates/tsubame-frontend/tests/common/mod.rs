@@ -388,12 +388,47 @@ impl Rig {
     /// the endpoint for sandboxed processes, as the text service does in a
     /// Store application.
     pub fn sandboxed() -> Rig {
-        let mut rig = Rig::without_host();
+        Rig::started(Rig::in_sandbox(Rig::without_host()))
+    }
+
+    /// [`Rig::new`] for a user who never chose whether to have live
+    /// conversion: they have it, as the default. Every other rig is for a
+    /// user who switched it off (written into their settings before a host
+    /// starts): the tests of this crate were written when live conversion
+    /// was off unless switched on, and check that path; the tests of live
+    /// conversion switch it on themselves.
+    pub fn fresh_user() -> Rig {
+        let rig = Rig::without_host();
+        rig.forget_settings();
+        Rig::started(rig)
+    }
+
+    /// [`Rig::sandboxed`] for a user who never chose.
+    pub fn sandboxed_fresh_user() -> Rig {
+        let rig = Rig::without_host();
+        rig.forget_settings();
+        Rig::started(Rig::in_sandbox(rig))
+    }
+
+    fn in_sandbox(mut rig: Rig) -> Rig {
         rig.sandboxed = true;
         let mut options = rig.link_options();
         options.endpoint = rig.endpoint.clone().sandboxed();
         rig.engine.inner = HostEngine::new(options);
-        Rig::started(rig)
+        rig
+    }
+
+    /// The user's directory, as the host keeps it.
+    fn user_dir(dir: &Path) -> tsubame_ipc::store::PrivateDir {
+        tsubame_ipc::store::PrivateDir::open(dir.join("user")).expect("the user's directory")
+    }
+
+    /// Takes away the user's settings: the user never chose anything.
+    fn forget_settings(&self) {
+        assert!(self.host.is_none());
+        Rig::user_dir(&self.dir)
+            .remove("settings.tsv")
+            .expect("the settings file goes");
     }
 
     /// The same with a frontend that asked for suggestions.
@@ -420,6 +455,10 @@ impl Rig {
         // Short, because Unix socket paths are limited to about 100 bytes.
         let dir = std::env::temp_dir().join(format!("tsf{pid}x{n}"));
         std::fs::create_dir_all(&dir).unwrap();
+        // The user switched live conversion off ([`Rig::fresh_user`]).
+        Rig::user_dir(&dir)
+            .write("settings.tsv", b"live\toff\n")
+            .expect("the user's settings are written");
         let endpoint = Endpoint::new()
             .with_instance(&format!("f{pid}x{n}"))
             .unwrap()

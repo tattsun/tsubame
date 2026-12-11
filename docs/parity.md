@@ -281,8 +281,9 @@ by the AI model that built it; **used by nobody**
 <a id="row-live-conversion"></a>**Live conversion: the text converts as it
 is typed, without Space**: the engine host runs the display policy and tells
 the frontend what to show (protocol 7, `EDIT`/`DISPLAY`, with the caret in
-the reading); settings of the user (`live`, **off by default**, `tsubame
-live on` or the settings window), presets `steady`/`eager`/`calm`, Enter
+the reading); settings of the user (`live`, **on by default** since
+TSU-51, off in sandboxed and elevated programs; `tsubame live off` or the
+settings window), presets `steady`/`eager`/`calm`, Enter
 selectable; its waiting times adapt to the measured model and typist; what
 the user chose by hand is kept. Measured by simulated typing (with typos,
 Backspace, caret moves and candidate choices) and by typing through the
@@ -518,7 +519,7 @@ automation in a test window that declares the scope, never in a browser
 | 64-bit and 32-bit applications | ✅ part of Windows | ✅ two DLLs | ✅ both built and tested by automation | — | Z `win32/installer/installer_64bit.wxs`; R-windows-frontend |
 | Store/UWP applications, the Start menu's search box, Settings (AppContainer) | ✅ a 2023 note fixes candidates in the taskbar search box | ✅ claims the *immersive support* category; its pipe admits "all application packages" and low-integrity callers; the installer grants those packages read access to its files | ◐ [note](#row-store-applications) | **P1** | M-insider-builds; Z `win32/base/tsf_registrar.cc`, `base/win32/win_sandbox.cc`, `win32/custom_action/custom_action.cc`; R-windows-frontend, R-ipc-security |
 | Other low-integrity sandboxes | ❓ | ✅ the same pipe | ◐ [note](#row-low-integrity-sandboxes) | P2 | Z `base/win32/win_sandbox.cc`; R-ipc-security |
-| Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary and learning are not available there | P3 | M-insider-22557, M-blog-2022-03; Z `base/run_level.cc`; R-windows-frontend, R-user-data |
+| Elevated (administrator) applications | ◐ notes about the UAC prompt and administrator protection; nothing general | ✅ with a setting to switch it off there | ◐ a separate elevated engine host; conversion works, the user dictionary, learning and live conversion are not available there | P3 | M-insider-22557, M-blog-2022-03; Z `base/run_level.cc`; R-windows-frontend, R-user-data |
 | Lock screen and other secure desktops | ✅ lock screen and UAC dialogs since 2022 | ❌ not registered for it; the help page says it cannot be used at sign-in | ❌ deliberately | — | M-blog-2022-03; Z `win32/base/tsf_registrar.cc`; G-help (2796482); R-windows-frontend |
 | Full-screen games and other programs that draw the candidates themselves (UI-less mode) | ◐ Microsoft's own answer: candidates may not appear there with the current IME; the workaround is the previous version | ✅ claims the category and implements the candidate-list interfaces | ❌ | P2 | M-qa-uiless; Z `win32/tip/tip_ui_element_delegate.h`; R-windows-frontend |
 | Console windows (conhost, Windows Terminal) | ❓ | ❓ | ❓ never tried | P2 | R-windows-testing |
@@ -569,7 +570,7 @@ measured against.
 | Feature | macOS built-in | Google / Mozc on macOS | Notes for tsubame | Sources |
 |---|---|---|---|---|
 | An input method at all | ✅ | ✅ an InputMethodKit application, with the converter and the candidate window as separate processes started by launchd | ❌ **P1 for anyone on a Mac** | Z `mac/`, `mac/installer/LaunchAgents/`; R-readme |
-| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), switched on by a setting; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
+| Live conversion | ✅ | ❌ | the engine host runs the display policy and the protocol carries it (version 7), on unless a setting switches it off; the Windows frontend uses it; a macOS frontend would too. **Not in sandboxed applications**: refused to sandboxed connections until its timer and pushes are charged to their time budget ([ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection)) | A-live-conversion; R-readme, R-live-conversion |
 | 英数 and かな keys; pressing one twice re-converts what was just typed | ✅ | ✅ |  | A-character-type; Z `mac/mozc_imk_input_controller.mm` |
 | Input modes in the menu bar | ✅ | ✅ five modes |  | A-input-modes; Z `mac/Info.plist` |
 | An input source per document | ✅ | ❓ |  | A-mac-user-guide |
@@ -764,7 +765,7 @@ candidate window and has not been tried on a real machine.)
    model in a process of its own, results pushed as updates), and the
    Windows frontend takes an update for a conversion the user has not
    touched, and shows what the display policy decides while typing when
-   the user has switched live conversion on (off by default;
+   live conversion is on (by default since TSU-51;
    [live-conversion.md](live-conversion.md)). What is missing before the
    installed product has the accuracy this project reports: people typing
    with it, and the model on the machine. *Depends on:* how the 74 MB model is delivered (*decision*:

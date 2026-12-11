@@ -28,7 +28,10 @@
 //! switches learning off while it types and back to what it was at the
 //! end, and removes the two made-up words it imports into the user
 //! dictionary; the one lesson of the learning test is taken back by the
-//! test itself. If the probe is interrupted, `tsubame learning on` and
+//! test itself. Live conversion, on unless the user switched it off, is
+//! checked first as it is (for a user who never chose: on), then switched
+//! off for the checks written for it off, and put back at the end. If the
+//! probe is interrupted, `tsubame learning on`, `tsubame live status` and
 //! `tsubame userdict list` show and repair what it left behind.
 //!
 //! ```text
@@ -37,7 +40,8 @@
 //! tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>]
 //!                       [--integrity medium]
 //! tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>]
-//!                       [--rounds <n>] [--pause-ms <ms>] [--integrity medium]
+//!                       [--rounds <n>] [--pause-ms <ms>] [--live <on|off>]
+//!                       [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -50,7 +54,9 @@
 //! `timing` measures how long keys take, from outside the DLL, so that two
 //! builds of it can be compared on one machine (CI does that on demand:
 //! `docs/ci.md`). It prints one line per key and changes nothing but what
-//! `run` changes too (learning is off while it types).
+//! `run` changes too (learning is off while it types). With `--live` it
+//! types with live conversion on or off, whatever the user's setting, and
+//! puts the setting back after, so that one build can be timed both ways.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -1502,6 +1508,14 @@ mod probe {
                 Some((name, setting.user_set.then_some(setting.value)))
             })
             .collect()
+    }
+
+    /// The setting `live` of the host of this process's kind: its value, and
+    /// whether the user set it.
+    fn live_switch() -> Option<(String, bool)> {
+        let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
+        let setting = client.setting(LIVE).ok()?;
+        Some((setting.value, setting.user_set))
     }
 
     /// Sets the live conversion settings of the host of this process's
@@ -5296,6 +5310,223 @@ mod probe {
             );
         }
 
+        /// Types `nihongo` into `control` at the probe's pace (about 50 ms a
+        /// key) and waits as a typist who stops would: whether the
+        /// composition showed `日本語` before Space or Enter (a live one), and
+        /// what it showed. Enter then commits it, converted or not.
+        fn typed_live(&mut self, control: HWND) -> (bool, String) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("nihongo");
+            // Long enough for a pause to convert the word at the caret,
+            // and for the text service's timer to take the display.
+            let live = wait_for(Duration::from_secs(3), || {
+                text_of(control) == "日本語" && self.phase() == "composing"
+            });
+            let shown = text_of(control);
+            press(VK_RETURN);
+            wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            self.clear(control);
+            (live, shown)
+        }
+
+        /// Live conversion's default (TSU-51), before anything else is
+        /// typed. Where the host keeps the user's data, a user who never
+        /// chose has it, in both controls; on CI the runner's user is new,
+        /// and on a machine whose user chose, this is a note. Where it
+        /// keeps none (an elevated program), it is off.
+        ///
+        /// Then, where the host keeps the user's data, live conversion is
+        /// switched off as the user would (`tsubame live off`) for the
+        /// checks that follow, which were written for it off;
+        /// [`Probe::restore_live`] puts back what was there. Returns what
+        /// was there.
+        fn live_default(&mut self, rich: HWND, plain: HWND) -> Option<LiveSettings> {
+            let keeps_data = user_data().is_some_and(|status| status.available);
+            let switch = live_switch();
+            if !keeps_data {
+                let off = switch
+                    .as_ref()
+                    .is_some_and(|(value, set)| value == "off" && !set);
+                self.check(
+                    "live-default/no-user-data",
+                    off,
+                    format!(
+                        "a host that keeps no user data says live conversion is {switch:?} \
+                         (value, set by the user)"
+                    ),
+                );
+                for (kind, control) in [("richedit", rich), ("edit", plain)] {
+                    let (live, shown) = self.typed_live(control);
+                    self.check(
+                        &format!("{kind}/live-default-off"),
+                        !live && shown == "にほんご",
+                        format!(
+                            "no live conversion where no user data is kept: the composition                              showed {} before Enter",
+                            code_points(&shown)
+                        ),
+                    );
+                }
+                return None;
+            }
+            match &switch {
+                Some((value, false)) => {
+                    self.check(
+                        "live-default/on",
+                        value == "on",
+                        format!("for a user who never chose, live conversion is `{value}`"),
+                    );
+                    for (kind, control) in [("richedit", rich), ("edit", plain)] {
+                        let (live, shown) = self.typed_live(control);
+                        self.check(
+                            &format!("{kind}/live-default"),
+                            live,
+                            format!(
+                                "a user who never chose types live: the composition showed {} \
+                                 before Enter",
+                                code_points(&shown)
+                            ),
+                        );
+                    }
+                    self.first_sentence(rich);
+                }
+                Some((value, true)) => self.note(
+                    "live-default/on",
+                    format!("skipped: this user chose `{value}`"),
+                ),
+                None => self.check(
+                    "live-default/on",
+                    false,
+                    "the host did not say whether live conversion is on".into(),
+                ),
+            }
+            let was = live_settings();
+            let off = was.is_some() && set_live(&vec![(LIVE, Some("off".to_string()))]);
+            self.focus(plain);
+            self.focus(rich);
+            let now = live_switch();
+            self.check(
+                "setup/live-off",
+                off && now == Some(("off".to_string(), true)),
+                format!(
+                    "live conversion switched off for the checks written for it off, as the \
+                     user would: {now:?} (value, set by the user)"
+                ),
+            );
+            was
+        }
+
+        /// What a first-time user sees when they type their first sentence
+        /// (TSU-51): a short sentence typed at 120 ms a key, once with Enter
+        /// one key later and once with Enter after a second's pause. Notes,
+        /// not checks: what the text is depends on the dictionary and the
+        /// policy, and is reported as it is.
+        fn first_sentence(&mut self, control: HWND) {
+            for (name, wait) in [
+                (
+                    "live-default/first-sentence-enter-at-once",
+                    Duration::from_millis(120),
+                ),
+                (
+                    "live-default/first-sentence-enter-after-a-pause",
+                    Duration::from_millis(1000),
+                ),
+            ] {
+                self.focus(control);
+                self.japanese();
+                self.clear(control);
+                let mut seen = Vec::new();
+                for c in "kyouhaiitenkidesune".chars() {
+                    press(c.to_ascii_uppercase() as u16);
+                    pump(Duration::from_millis(70));
+                    let text = text_of(control);
+                    if seen.last() != Some(&text) {
+                        seen.push(text);
+                    }
+                }
+                pump(wait.saturating_sub(Duration::from_millis(70)));
+                let before = text_of(control);
+                press(VK_RETURN);
+                wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+                let committed = text_of(control);
+                self.note(
+                    name,
+                    format!(
+                        "shown while typing, in turn: {}; just before Enter {}; committed {}",
+                        seen.iter()
+                            .map(|text| code_points(text))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                        code_points(&before),
+                        code_points(&committed)
+                    ),
+                );
+                self.clear(control);
+            }
+        }
+
+        /// The user's off survives the host: after `host-held` and
+        /// `host-death` the host is one the text service or the probe
+        /// started again, which read the setting from the user's data.
+        fn live_off_kept(&mut self, control: HWND) {
+            if self.host.is_none() || !user_data().is_some_and(|status| status.available) {
+                self.note(
+                    "live-off-kept",
+                    "skipped: no host was replaced, or it keeps nothing for the user".into(),
+                );
+                return;
+            }
+            let switch = live_switch();
+            let (live, shown) = self.typed_live(control);
+            self.check(
+                "live-off-kept",
+                switch == Some(("off".to_string(), true)) && !live && shown == "にほんご",
+                format!(
+                    "the host started again has live conversion {switch:?} (value, set by the \
+                     user); the composition showed {} before Enter",
+                    code_points(&shown)
+                ),
+            );
+        }
+
+        /// Switches live conversion on or off for `timing`, as the user
+        /// would, and lets the text service see it; what was there before.
+        fn switch_live_for_timing(
+            &mut self,
+            on: bool,
+            control: HWND,
+            other: HWND,
+        ) -> Option<LiveSettings> {
+            let was = live_settings();
+            let value = if on { "on" } else { "off" };
+            let switched = was.is_some() && set_live(&vec![(LIVE, Some(value.to_string()))]);
+            self.focus(other);
+            self.focus(control);
+            let now = live_switch();
+            self.check(
+                "timing/live",
+                switched && now.as_ref().is_some_and(|(now, _)| now == value),
+                format!("live conversion switched {value} for the run: {now:?}"),
+            );
+            was
+        }
+
+        /// Puts back the live conversion settings [`Probe::live_default`]
+        /// found.
+        fn restore_live(&mut self, was: Option<LiveSettings>) {
+            let Some(was) = was else {
+                return;
+            };
+            // The host may be starting: one of the tests replaces it.
+            let restored = wait_for(Duration::from_secs(20), || set_live(&was));
+            self.check(
+                "cleanup/live",
+                restored && live_settings().as_ref() == Some(&was),
+                format!("live conversion's settings as they were: {restored}"),
+            );
+        }
+
         /// Starts the installed host the way the text service does, but
         /// held: it listens and answers at once and loads its dictionary
         /// only once its standard input is closed.
@@ -6376,6 +6607,7 @@ mod probe {
         }
         probe.starting_mode();
         probe.indicator();
+        let live_was = probe.live_default(rich, plain);
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
@@ -6413,12 +6645,14 @@ mod probe {
         // require that it never moves while they run.
         probe.host_held("richedit", rich);
         probe.host_death("richedit", rich);
+        probe.live_off_kept(rich);
         probe.tools(rich, expect_medium);
         probe.updates("richedit", rich);
         if expect_medium {
             // Once is enough, and as an ordinary program.
             probe.browser();
         }
+        probe.restore_live(live_was);
         finish(probe)
     }
 
@@ -6492,8 +6726,16 @@ mod probe {
     /// own diagnostics. The first word in each control and round is typed
     /// once before, unrecorded, so that nothing is measured cold. Learning
     /// is switched off as in `run`, so that no round's history differs from
-    /// another's.
-    fn timing(host: Option<PathBuf>, label: &str, rounds: u32, pause: Duration) -> i32 {
+    /// another's. With `live`, live conversion is switched on or off for
+    /// the run (and put back after), so that one build can be timed both
+    /// ways; without it, the run types as the user's setting says.
+    fn timing(
+        host: Option<PathBuf>,
+        label: &str,
+        rounds: u32,
+        pause: Duration,
+        live: Option<bool>,
+    ) -> i32 {
         let mut probe = new_probe(host, None);
         let frame = probe.frame;
         let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
@@ -6546,12 +6788,8 @@ mod probe {
             return finish(probe);
         };
         let suggestions = suggestion_settings().map(|settings| settings.show);
-        let live = live_settings().and_then(|settings| {
-            settings
-                .into_iter()
-                .find(|(name, _)| *name == LIVE)
-                .map(|(_, value)| value)
-        });
+        let live_was = live.map(|on| probe.switch_live_for_timing(on, rich, plain));
+        let live = live_switch().map(|(value, _)| value);
         println!(
             "timing: setup label={label} rounds={rounds} pause_ms={} suggestions={suggestions:?} \
              live={live:?} arch={}",
@@ -6683,6 +6921,9 @@ mod probe {
                  letters left the list on screen"
             ),
         );
+        if let Some(was) = live_was {
+            probe.restore_live(was);
+        }
         finish(probe)
     }
 
@@ -7661,6 +7902,7 @@ mod probe {
                 let mut label = "this".to_string();
                 let mut rounds = 2;
                 let mut pause = Duration::from_millis(40);
+                let mut live = None;
                 let mut medium = false;
                 let mut passed_on = Vec::new();
                 for pair in arguments[1..].chunks(2) {
@@ -7680,6 +7922,9 @@ mod probe {
                             Ok(ms) => pause = Duration::from_millis(ms),
                             Err(_) => return usage(),
                         },
+                        "--live" if value == "on" || value == "off" => {
+                            live = Some(value == "on");
+                        }
                         "--integrity" if value == "medium" => {
                             medium = true;
                             continue;
@@ -7692,7 +7937,7 @@ mod probe {
                 if medium {
                     return run_at_medium_integrity("timing", &passed_on);
                 }
-                timing(host, &label, rounds, pause)
+                timing(host, &label, rounds, pause, live)
             }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
             Some("ordinary") if arguments.len() >= 2 => {
@@ -7709,7 +7954,7 @@ mod probe {
              tsubame-tsf-probe sandboxed --as <low|appcontainer> [--host <tsubame-host.exe>] \
              [--integrity medium]\n       \
              tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>] \
-             [--rounds <n>] [--pause-ms <ms>] [--integrity medium]\n       \
+             [--rounds <n>] [--pause-ms <ms>] [--live <on|off>] [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

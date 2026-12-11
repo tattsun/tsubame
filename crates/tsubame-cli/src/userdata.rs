@@ -488,13 +488,15 @@ pub fn live(raw: &[String]) -> Result<(), String> {
 }
 
 fn print_live(client: &Client) -> Result<(), String> {
-    use tsubame_ipc::settings::LIVE_ENTER;
+    use tsubame_ipc::settings::{LIVE, LIVE_ENTER};
 
     let status = client.live_status().map_err(explain)?;
+    let live = client.setting(LIVE).map_err(explain)?;
     let enter = client.setting(LIVE_ENTER).map_err(explain)?.value;
     println!(
-        "live conversion     {}",
-        if status.enabled { "on" } else { "off" }
+        "live conversion     {}{}",
+        if status.enabled { "on" } else { "off" },
+        live_origin(live.user_set, live.generation)
     );
     println!("enter               {enter}");
     println!("policy              {}", status.policy);
@@ -514,9 +516,29 @@ fn print_live(client: &Client) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the value of the setting `live` that `tsubame live status` shows
+/// comes from.
+fn live_origin(user_set: bool, generation: u32) -> &'static str {
+    if generation == 0 {
+        // The host of elevated programs on Windows, for one.
+        " (this host keeps no user data, and has live conversion off)"
+    } else if user_set {
+        ""
+    } else {
+        " (the default)"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_status_says_where_the_switch_comes_from() {
+        assert_eq!(live_origin(false, 1), " (the default)");
+        assert_eq!(live_origin(true, 3), "");
+        assert!(live_origin(false, 0).contains("no user data"));
+    }
 
     #[test]
     fn the_contents_of_an_export_are_summarized() {

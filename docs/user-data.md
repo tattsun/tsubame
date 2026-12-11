@@ -139,16 +139,26 @@ Whether text converts while it is typed, and how
 shorter way to change them, and says what the host does with them:
 
 ```sh
-tsubame live status             # on or off, the policy, and what the host measured
-tsubame live on                 # off by default
+tsubame live status             # on or off (and whether that is the default), the policy, and what the host measured
+tsubame live off                # on by default
 tsubame live preset calm        # steady (the default), eager, calm; or held, raw
 tsubame live enter twice        # what Enter does while part of the text is still kana
 tsubame live policy calm,pause=500   # a preset with settings changed
-tsubame live off
+tsubame live on
 ```
 
-`tsubame settings set live on` and the others do the same. A change applies
-from the next composition. What the host measures to adapt the policy (how
+`tsubame settings set live off` and the others do the same. A change applies
+from the next composition.
+
+Live conversion is on unless the user switches it off: for a new
+installation and for a user who never chose. Until TSU-51 it was off by
+default, and the host keeps no value that equals the default, so a user who
+switched it off with an earlier build left nothing in `settings.tsv` and
+cannot be told apart from one who never chose: after updating they have it
+on, once, until they switch it off again. An off is now a value of its own,
+written as `live<TAB>off`, and every later version reads it. A host that
+keeps no user data (the one that serves elevated programs on Windows) has
+it off, since it cannot read what the user chose. What the host measures to adapt the policy (how
 long the model takes to answer, the gaps between keys) is kept in memory
 only and is lost when the host stops; it contains no text.
 
@@ -317,7 +327,7 @@ user's own key table only on the command line).
 | `suggest.min-chars` | `1` to `9` | `1` | How many kana are typed before suggestions appear. |
 | `suggest.history` | `on`, `off` | `on` | Suggest what the user typed before, and their own words. Off, the input history is still kept (`tsubame suggest clear` forgets it). |
 | `suggest.dictionary` | `on`, `off` | `on` | Suggest words of the system dictionary. |
-| `live` | `off`, `on` | `off` | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
+| `live` | `off`, `on` | `on` (`off` in a host that keeps no user data) | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
 | `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
 | `live.enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of a live conversion is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter. |
@@ -406,9 +416,10 @@ not used: live conversion runs `live.preset`. Changes are written by the same th
 the rest of the user's data ([Saving](#saving)).
 
 A host that keeps no user data (the elevated one on Windows, a host started
-with `--no-user-data`) has every setting at its default and refuses to
-change them: elevated applications get Microsoft IME's keys and the
-default suggestion settings whatever the user chose.
+with `--no-user-data`) has every setting at its default, except live
+conversion, which is off there, and refuses to change them: elevated
+applications get Microsoft IME's keys, the default suggestion settings and
+no live conversion whatever the user chose.
 
 ## The user dictionary
 

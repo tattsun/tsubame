@@ -1897,9 +1897,10 @@ impl State {
                     },
                     Err(ErrorCode::NotReady) => return Outcome::error(ErrorCode::NotReady),
                     // A host that keeps no user data (an elevated one, for
-                    // one) has the defaults, and they never change.
+                    // one) has the defaults, live conversion off, and they
+                    // never change.
                     Err(_) => match tsubame_ipc::settings::spec(&name) {
-                        Some(spec) => (spec.default.to_string(), false, 0),
+                        Some(spec) => (spec.without_user_data().to_string(), false, 0),
                         None => return Outcome::error(ErrorCode::Unsupported),
                     },
                 };
@@ -1959,8 +1960,8 @@ fn same(a: &Display, b: &Display) -> bool {
     a.reading == b.reading && a.caret == b.caret && a.pending == b.pending && a.pieces == b.pieces
 }
 
-/// What the user's settings say about live conversion; the defaults (off)
-/// for a host without user data.
+/// What the user's settings say about live conversion; off for a host
+/// without user data.
 fn live_chosen(shared: &Shared) -> Chosen {
     let store = store(shared).ok();
     Chosen::of(store.as_ref().map(|store| &store.settings))

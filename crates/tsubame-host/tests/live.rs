@@ -101,11 +101,15 @@ fn pushed(client: &Client, wanted: impl Fn(&Display) -> bool) -> Display {
     found.unwrap()
 }
 
+/// Switched off by the user (it is on for a user who never chose: see
+/// `live_conversion_is_on_for_a_user_who_never_chose_and_an_off_is_kept`),
+/// nothing is live.
 #[test]
-fn live_conversion_is_off_until_it_is_switched_on() {
+fn live_conversion_is_off_once_switched_off() {
     let fixture = Fixture::new();
     let _host = host(&fixture);
     let client = fixture.client();
+    client.set_setting("live", "off").unwrap();
     let status = client.live_status().unwrap();
     assert!(!status.enabled);
     assert_eq!(status.policy, "steady");
@@ -337,6 +341,8 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
             refused,
             Err(ClientError::Host(ErrorCode::InvalidSetting))
         ));
+        // The user had switched it off.
+        client.set_setting("live", "off").unwrap();
         let status = client.live_status().unwrap();
         assert!(!status.enabled);
         assert_eq!(status.policy, "steady");
@@ -351,9 +357,11 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
             |text| text.contains("live.policy\tcalm,pause=500\n")
         )));
         let text = std::fs::read_to_string(&path).unwrap();
-        for line in ["live\ton\n", "live.enter\ttwice\n", "live.preset\tcalm\n"] {
+        for line in ["live.enter\ttwice\n", "live.preset\tcalm\n"] {
             assert!(text.contains(line), "{text}");
         }
+        // On is the default: like any default, not written.
+        assert!(!text.contains("live\t"), "{text}");
     }
     // A restarted host has them.
     {
@@ -371,7 +379,8 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
         let path = user_dir(&fixture).join(SETTINGS_FILE);
         assert!(wait_for(WAIT, || !path.exists()));
     }
-    // A host without user data has the defaults, and keeps them.
+    // A host without user data has the defaults, live conversion off, and
+    // keeps them.
     let _host: Host = fixture.host();
     let client = fixture.client();
     assert!(matches!(
@@ -380,6 +389,58 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
     ));
     assert!(!client.live_status().unwrap().enabled);
     assert!(!typed(&client, "neko").live);
+}
+
+/// A new installation, or a user who never chose: live conversion is on,
+/// with `steady` and Enter committing what is shown, and without a model
+/// (this host has no neural lane, as an installation without the model)
+/// the dictionary converts. Switched off, the choice is written and the
+/// next host (of this version or a later one) has it.
+#[test]
+fn live_conversion_is_on_for_a_user_who_never_chose_and_an_off_is_kept() {
+    let fixture = Fixture::new();
+    let path = user_dir(&fixture).join(SETTINGS_FILE);
+    {
+        let _host = host(&fixture);
+        let client = fixture.client();
+        let live = client.setting("live").unwrap();
+        assert_eq!((live.value.as_str(), live.user_set), ("on", false));
+        assert_eq!(client.setting("live.enter").unwrap().value, "shown");
+        let status = client.live_status().unwrap();
+        assert!(status.enabled);
+        assert_eq!(status.policy, "steady");
+        // No model: the policy waits for nothing.
+        assert_eq!(status.patience_millis, 0);
+
+        // The word at the caret is kana until the next one begins or the
+        // user pauses; then the dictionary's conversion shows.
+        let display = typed_slowly(&client, "nekogasakana", Duration::from_millis(40));
+        assert!(display.live);
+        assert_eq!(marked(&display), "+猫 +が -さかな");
+        let shown = pushed(&client, |display| display.text() == "猫が魚");
+        assert!(shown.live);
+        client.cancel().unwrap();
+
+        client.set_setting("live", "off").unwrap();
+        assert!(!client.live_status().unwrap().enabled);
+        assert!(!typed(&client, "neko").live);
+        client.cancel().unwrap();
+        assert!(wait_for(WAIT, || std::fs::read_to_string(&path)
+            .is_ok_and(|text| text.contains("live\toff\n"))));
+    }
+    {
+        let _host = host(&fixture);
+        let client = fixture.client();
+        let live = client.setting("live").unwrap();
+        assert_eq!((live.value.as_str(), live.user_set), ("off", true));
+        assert!(!client.live_status().unwrap().enabled);
+        assert!(!typed(&client, "neko").live);
+        client.cancel().unwrap();
+        // Back to the default: on, and nothing kept.
+        client.set_setting("live", "").unwrap();
+        assert!(client.live_status().unwrap().enabled);
+        assert!(wait_for(WAIT, || !path.exists()));
+    }
 }
 
 #[test]
