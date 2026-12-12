@@ -592,9 +592,10 @@ the DLL shows what it says:
   by anything the host does afterwards**. `DECIDE`, which keeps a choice
   inside a composition that goes on, is not used by this frontend.
 * **Enter** commits what is shown, or first converts what is still kana
-  (`EDIT` flush), as the setting `live.enter` says: `shown` (the default),
-  `convert`, or `twice` (the first Enter converts and shows it, the second
-  commits; if converting changes nothing, the first commits).
+  (`EDIT` flush), as the setting `live.enter` says: `twice` (the default
+  since TSU-60: the first Enter converts and shows it, the second commits;
+  if converting changes nothing, the first commits), `shown`, or
+  `convert`.
 * **A capital letter** starts a Latin run as in an ordinary composition; its
   keys go into the reading as typed (`EDIT` with the whole reading) and are
   converted with it.
@@ -1974,14 +1975,17 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   moved in.
 * *Live conversion's default*, before anything else is typed: where the
   host keeps the user's data (the medium-integrity run, a new user on the
-  runner) the setting `live` is `on` and not set by the user, and
-  `nihongo` typed at the probe's pace, a pause, and Enter without Space
-  commit `日本語` in both controls (`live-default`; the plain edit
+  runner) the setting `live` is `on` and `live.enter` is `twice`, neither
+  set by the user (`live-default/on`, `live-default/enter`), and
+  `nihongo` typed at the probe's pace, a pause, and one Enter without
+  Space commit `日本語` in both controls (`live-default`; after the pause
+  nothing is left in kana, so the first Enter commits; the plain edit
   control shows the composition outside its text, so what Enter commits
   is what tells); then the probe types
   `kyouhaiitenkidesune` at 120 ms a key and prints what was on screen and
-  what Enter committed, with Enter at once and after a second's pause
-  (`live-default/first-sentence-*`, notes). Then it switches live
+  what Enter committed, with Enter at once and after a second's pause, and
+  whether the first Enter converted and showed something before a second
+  committed (`live-default/first-sentence-*`, notes). Then it switches live
   conversion off as the user would, for the checks below, which were
   written for it off (`setup/live-off`), and puts it back at the end
   (`cleanup/live`). After `host-held` and `host-death` have replaced the
@@ -1996,9 +2000,18 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   `sakana` stays kana right after the keys and converts to `魚` by itself
   through the DLL's timer (the `live_displays` counter goes up); and that a
   candidate chosen with Space and ↓ is still what the control shows a
-  second later, while the pause passes, and is what Enter commits. Then it
-  puts the setting back as it was. Without a model: the installed host has
-  none, so this is the dictionary-only path.
+  second later, while the pause passes, and is what Enter commits. Then,
+  with `live.enter` at its default (`twice`), in both controls: with
+  everything converted (`eager`) one Enter commits `日本語`
+  (`live-enter-nothing-left`); with the word at the caret still kana
+  (`steady` with a pause that never comes, `sakana`) the first Enter
+  leaves the composition open, showing `魚` in the rich edit control and
+  nothing committed in the plain one, and the second commits `魚`
+  (`live-enter-twice`). Then it puts the settings back as they were.
+  Without a model: the installed host has none, so this is the
+  dictionary-only path. The key-timing runs (`timing`) with live
+  conversion on set `live.enter` to `convert`: each word is committed by
+  its one Enter, with the round trip the default's first Enter makes.
 
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches

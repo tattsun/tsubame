@@ -189,7 +189,7 @@ fn live_conversion_is_switched_on_and_its_settings_chosen() {
     assert_eq!(settings.choice(Choice::LivePreset), Some(0));
     assert_eq!(Choice::LivePreset.values()[0], "steady");
     assert_eq!(settings.choice(Choice::LiveEnter), Some(0));
-    assert_eq!(Choice::LiveEnter.values()[0], "shown");
+    assert_eq!(Choice::LiveEnter.values()[0], "twice");
 
     settings.set(&host, Toggle::LiveConversion, true).unwrap();
     assert_eq!(settings.toggle(Toggle::LiveConversion), Some(true));
@@ -200,14 +200,14 @@ fn live_conversion_is_switched_on_and_its_settings_chosen() {
     // chosen here; the other choices leave it.
     typist.set_setting(LIVE_POLICY, "calm,pause=500").unwrap();
     settings.refresh(&host);
-    let twice = Choice::LiveEnter
+    let convert = Choice::LiveEnter
         .values()
         .iter()
-        .position(|v| *v == "twice")
+        .position(|v| *v == "convert")
         .unwrap();
-    settings.choose(&host, Choice::LiveEnter, twice).unwrap();
-    assert_eq!(settings.choice(Choice::LiveEnter), Some(twice));
-    assert_eq!(value(LIVE_ENTER), "twice");
+    settings.choose(&host, Choice::LiveEnter, convert).unwrap();
+    assert_eq!(settings.choice(Choice::LiveEnter), Some(convert));
+    assert_eq!(value(LIVE_ENTER), "convert");
     assert_eq!(value(LIVE_POLICY), "calm,pause=500");
     let eager = Choice::LivePreset
         .values()

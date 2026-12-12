@@ -298,7 +298,8 @@ the frontend what to show (protocol 7, `EDIT`/`DISPLAY`, with the caret in
 the reading); settings of the user (`live`, **on by default** since
 TSU-51, off in sandboxed and elevated programs; `tsubame live off` or the
 settings window), presets `steady`/`eager`/`calm`, Enter
-selectable; its waiting times adapt to the measured model and typist; what
+selectable (by default, since TSU-60, the first Enter converts what is
+still kana and shows it and the second commits); its waiting times adapt to the measured model and typist; what
 the user chose by hand is kept. Measured by simulated typing (with typos,
 Backspace, caret moves and candidate choices) and by typing through the
 host; **typed with by nobody**. Win: the frontend shows it while typing when

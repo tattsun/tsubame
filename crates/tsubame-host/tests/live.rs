@@ -347,7 +347,7 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
         assert!(!status.enabled);
         assert_eq!(status.policy, "steady");
         client.set_setting("live", "on").unwrap();
-        client.set_setting("live.enter", "twice").unwrap();
+        client.set_setting("live.enter", "convert").unwrap();
         client.set_setting("live.preset", "calm").unwrap();
         assert_eq!(client.live_status().unwrap().policy, "calm");
         // A policy in full takes the preset's place.
@@ -357,7 +357,7 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
             |text| text.contains("live.policy\tcalm,pause=500\n")
         )));
         let text = std::fs::read_to_string(&path).unwrap();
-        for line in ["live.enter\ttwice\n", "live.preset\tcalm\n"] {
+        for line in ["live.enter\tconvert\n", "live.preset\tcalm\n"] {
             assert!(text.contains(line), "{text}");
         }
         // On is the default: like any default, not written.
@@ -371,7 +371,7 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
         assert!(status.enabled);
         assert_eq!(status.policy, "calm,pause=500");
         assert_eq!(status.pause_millis, 500);
-        assert_eq!(client.setting("live.enter").unwrap().value, "twice");
+        assert_eq!(client.setting("live.enter").unwrap().value, "convert");
         // Back to the defaults: nothing kept.
         for name in ["live", "live.enter", "live.preset", "live.policy"] {
             client.set_setting(name, "").unwrap();
@@ -392,7 +392,8 @@ fn the_settings_are_kept_with_the_users_data_and_checked() {
 }
 
 /// A new installation, or a user who never chose: live conversion is on,
-/// with `steady` and Enter committing what is shown, and without a model
+/// with `steady` and Enter converting what is still kana before a second
+/// Enter commits (`twice`, TSU-60), and without a model
 /// (this host has no neural lane, as an installation without the model)
 /// the dictionary converts. Switched off, the choice is written and the
 /// next host (of this version or a later one) has it.
@@ -405,7 +406,8 @@ fn live_conversion_is_on_for_a_user_who_never_chose_and_an_off_is_kept() {
         let client = fixture.client();
         let live = client.setting("live").unwrap();
         assert_eq!((live.value.as_str(), live.user_set), ("on", false));
-        assert_eq!(client.setting("live.enter").unwrap().value, "shown");
+        let enter = client.setting("live.enter").unwrap();
+        assert_eq!((enter.value.as_str(), enter.user_set), ("twice", false));
         let status = client.live_status().unwrap();
         assert!(status.enabled);
         assert_eq!(status.policy, "steady");
