@@ -34,7 +34,9 @@
 //!   ordinary host also serves sandboxed processes (Store apps, the Start
 //!   menu's search, Settings, browser sandboxes) through a second endpoint.
 //!   Those connections are untrusted: an allow-list of requests, no
-//!   teaching, nothing passed to another process, and limits of their own
+//!   teaching, nothing passed to another process, replies that tell texts
+//!   and their order and not where they come from, and limits of their
+//!   own, among them one share of the host for all of them together
 //!   (`src/sandbox.rs`; the reasons are in `docs/ipc-security.md`).
 //!
 //! Other asynchronous sources plug in through [`late::LateSource`].
@@ -329,6 +331,17 @@ impl Shared {
         lock(&self.budgets).give_back(application, budget, Instant::now());
     }
 
+    /// How long a sandboxed connection must wait because all of them
+    /// together have used their share of the host ([`sandbox::SHARE`]).
+    pub(crate) fn sandboxed_wait(&self, now: Instant) -> Duration {
+        lock(&self.budgets).wait_all(now)
+    }
+
+    /// Charges one sandboxed request to the share of all of them.
+    pub(crate) fn charge_sandboxed(&self, now: Instant, cost: Duration) {
+        lock(&self.budgets).charge_all(now, cost);
+    }
+
     /// Waits for `duration`, or less if the host stops meanwhile.
     fn pause(&self, duration: Duration) {
         let deadline = Instant::now() + duration;
@@ -458,7 +471,7 @@ impl Host {
             engine: Mutex::new(Engine::Warming),
             engine_changed: Condvar::new(),
             connections: Mutex::new(HashMap::new()),
-            budgets: Mutex::new(sandbox::Budgets::default()),
+            budgets: Mutex::new(sandbox::Budgets::new(Instant::now())),
             late: options.late_source.map(LateLane::new),
             neural: options.neural.map(NeuralLane::new),
             live: LiveHub::new(),
