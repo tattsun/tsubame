@@ -683,7 +683,30 @@ function Get-Plainer([string]$Text) {
 
 $script:Clicks = @()
 
-# The visible controls of a window: type, text, whether enabled.
+# What a control of Windows' own is, from its window class and style:
+# UI Automation shows every control of Windows Installer's pages as a pane
+# (seen on the runner), so the kind is read from the window itself.
+function Get-Kind([IntPtr]$Handle, [string]$Fallback) {
+    if ($Handle -eq [IntPtr]::Zero) { return $Fallback }
+    $name = New-Object System.Text.StringBuilder 64
+    [void][TsubamePages.Native]::GetClassName($Handle, $name, 64)
+    $class = $name.ToString()
+    # GWL_STYLE; the low four bits are a button's kind.
+    $style = [TsubamePages.Native]::GetWindowLong($Handle, -16) -band 0xF
+    if ($class -eq 'Button') {
+        # BS_CHECKBOX, BS_AUTOCHECKBOX, BS_3STATE, BS_AUTO3STATE
+        if (@(2, 3, 5, 6) -contains $style) { return 'CheckBox' }
+        # BS_RADIOBUTTON, BS_AUTORADIOBUTTON; BS_GROUPBOX
+        if (@(4, 9) -contains $style) { return 'RadioButton' }
+        if ($style -eq 7) { return 'Group' }
+        return 'Button'
+    }
+    if ($class -like 'RichEdit*' -or $class -eq 'Edit') { return 'Document' }
+    if ($class -eq 'Static') { return 'Text' }
+    return $Fallback
+}
+
+# The visible controls of a window: kind, text, whether enabled, window.
 function Get-Controls($Window) {
     $controls = @()
     $all = $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -691,11 +714,13 @@ function Get-Controls($Window) {
         try {
             $current = $element.Current
             if ($current.IsOffscreen) { continue }
+            $handle = [IntPtr]$current.NativeWindowHandle
             $controls += New-Object PSObject -Property @{
-                Type = $current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                Type = Get-Kind $handle ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
                 Name = Get-Plainer $current.Name
                 Enabled = $current.IsEnabled
                 Element = $element
+                Handle = $handle
             }
         } catch {
             # Gone while being read: the page changed.
@@ -740,10 +765,20 @@ function Find-Control($Page, [string]$Type, [string]$Text) {
     return @($Page.Controls | Where-Object { $_.Type -eq $Type -and $_.Name -eq $wanted }) | Select-Object -First 1
 }
 
-# Clicks a button or a check box. Through another thread: a click that
-# opens a page of its own (Cancel) returns only when that page closes.
+# Clicks a button or a check box: BM_CLICK, posted (a click that opens a
+# page of its own, Cancel, is handled only when that page closes), with the
+# page brought to the front first, as a click by a person would. Through
+# UI Automation for a control without a window of its own, on another
+# thread for the same reason.
 function Invoke-Control($Control) {
     if (-not $Control) { Check $false 'the control to press is on the page'; return }
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        # GA_ROOT: the page.
+        [void][TsubamePages.Native]::SetForegroundWindow([TsubamePages.Native]::GetAncestor($Control.Handle, 2))
+        # BM_CLICK
+        [void][TsubamePages.Native]::PostMessage($Control.Handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        return
+    }
     $shell = [PowerShell]::Create()
     [void]$shell.AddScript({
             param($element)
@@ -758,6 +793,12 @@ function Invoke-Control($Control) {
 }
 
 function Get-Toggle($Control) {
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        $state = [IntPtr]::Zero
+        # BM_GETCHECK; SMTO_ABORTIFHUNG
+        [void][TsubamePages.Native]::SendMessageTimeout($Control.Handle, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$state)
+        switch ([int]$state) { 0 { return 'Off' } 1 { return 'On' } default { return 'Indeterminate' } }
+    }
     $pattern = $Control.Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     return "$($pattern.Current.ToggleState)"
 }
@@ -765,7 +806,9 @@ function Get-Toggle($Control) {
 # Waits up to a few seconds for a control to be enabled (or not).
 function Wait-Enabled($Control, [bool]$Enabled) {
     for ($i = 0; $i -lt 40; $i++) {
-        if ($Control.Element.Current.IsEnabled -eq $Enabled) { return $true }
+        $now = $Control.Element.Current.IsEnabled
+        if ($Control.Handle -ne [IntPtr]::Zero) { $now = [TsubamePages.Native]::IsWindowEnabled($Control.Handle) }
+        if ($now -eq $Enabled) { return $true }
         Start-Sleep -Milliseconds 250
     }
     return $false
@@ -782,6 +825,15 @@ function Wait-Toggle($Control, [string]$State) {
 # The text of the licence: the rich edit control's, through its text
 # pattern (or its value).
 function Get-LongText($Control) {
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        $length = [IntPtr]::Zero
+        # WM_GETTEXTLENGTH, then WM_GETTEXT; SMTO_ABORTIFHUNG
+        [void][TsubamePages.Native]::SendMessageTimeout($Control.Handle, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$length)
+        $text = New-Object System.Text.StringBuilder ([int]$length + 1)
+        $copied = [IntPtr]::Zero
+        [void][TsubamePages.Native]::SendMessageTimeoutText($Control.Handle, 0x000D, [IntPtr]([int]$length + 1), $text, 2, 2000, [ref]$copied)
+        return $text.ToString()
+    }
     $pattern = $null
     if ($Control.Element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
         return $pattern.DocumentRange.GetText(-1)
@@ -1335,6 +1387,22 @@ switch ($Step) {
         Add-Type -Namespace TsubamePages -Name Native -MemberDefinition @'
 [DllImport("user32.dll")]
 public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
+public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int count);
+[DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+public static extern int GetWindowLong(IntPtr hwnd, int index);
+[DllImport("user32.dll")]
+public static extern bool IsWindowEnabled(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+[DllImport("user32.dll", EntryPoint = "PostMessageW")]
+public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+public static extern IntPtr SendMessageTimeoutText(IntPtr hwnd, uint message, IntPtr w, System.Text.StringBuilder l, uint flags, uint timeout, out IntPtr result);
 '@
         $Automation = [System.Windows.Automation.AutomationElement]
         $PageTexts = Get-PageTexts $Msi
