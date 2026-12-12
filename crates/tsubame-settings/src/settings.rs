@@ -16,6 +16,10 @@
 //! have a window of their own, opened from here ([`crate::table`]). A live
 //! conversion policy in full (`live.policy`) stays with `tsubame live
 //! policy`: it is a line of numbers that would need an editor of its own.
+//!
+//! Except automatic updates (Windows, docs/updater.md): the machine's, not
+//! the host's. The window reads and writes them itself ([`Updates`]); the
+//! updater is a program of its own, and nothing here goes on the network.
 
 use std::collections::BTreeMap;
 
@@ -118,6 +122,9 @@ pub enum Action {
     KeyTable,
     /// Forget the whole input history (`CLEAR_HISTORY`), after asking.
     ClearHistory,
+    /// Ask the updater to check now: its scheduled task, started as any
+    /// user may start it.
+    CheckForUpdates,
 }
 
 /// A number shown for information.
@@ -139,6 +146,10 @@ pub enum Item {
     /// The state of the neural lane, with how to get the model when it has
     /// none. Read only: the host decides, and nothing here downloads.
     NeuralLane,
+    /// Automatic updates on or off: the machine's answer ([`Updates`]).
+    Updates,
+    /// The installed version, and what the updater last found.
+    UpdateStatus,
 }
 
 /// A titled box of items.
@@ -241,7 +252,81 @@ pub const PAGES: &[Page] = &[
             items: &[Item::NeuralLane],
         }],
     },
+    Page {
+        title: T::PageUpdates,
+        groups: &[Group {
+            title: T::GroupUpdates,
+            items: &[
+                Item::Updates,
+                Item::UpdateStatus,
+                Item::Action(Action::CheckForUpdates),
+            ],
+        }],
+    },
 ];
+
+/// Automatic updates as the window finds them on the machine
+/// (docs/updater.md): the answer, which any user may change; an
+/// organisation's policy, which decides instead; and what the updater
+/// last found, from its `updates\status.txt`, the one file there users may
+/// read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Updates {
+    /// The machine's answer; `None` while nobody has answered.
+    pub answer: Option<bool>,
+    /// An organisation's policy, if there is one.
+    pub policy: Option<bool>,
+    /// Whether this installation has the updater: the installer made the
+    /// key of the answer (an installation by `install.ps1` has neither).
+    pub installed: bool,
+    /// The updater's last check.
+    pub last: Option<LastCheck>,
+}
+
+impl Updates {
+    /// Whether the updater checks: the policy, or else the answer.
+    pub fn on(&self) -> bool {
+        self.policy.unwrap_or(self.answer == Some(true))
+    }
+
+    /// Whether the switch can change it here.
+    pub fn changeable(&self) -> bool {
+        self.installed && self.policy.is_none()
+    }
+}
+
+/// The end of the updater's last check, as its `status.txt` has it
+/// (`crates/tsubame-update/src/state.rs`, which this program does not
+/// link).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LastCheck {
+    /// When it ended, UTC, as `YYYY-MM-DDTHH:MM:SSZ`.
+    pub checked: String,
+    /// What it came to, in a word (`up-to-date`, `updated`, ...).
+    pub outcome: String,
+    /// The version that is about.
+    pub version: Option<String>,
+    /// The updater's sentence, in English.
+    pub result: String,
+}
+
+impl LastCheck {
+    /// Reads `status.txt`; `None` if no check has ended.
+    pub fn parse(text: &str) -> Option<LastCheck> {
+        let mut last = LastCheck::default();
+        for line in text.lines() {
+            let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+            match name {
+                "checked" => last.checked = value.to_string(),
+                "outcome" => last.outcome = value.to_string(),
+                "version" => last.version = Some(value.to_string()),
+                "result" => last.result = value.to_string(),
+                _ => {}
+            }
+        }
+        (!last.checked.is_empty()).then_some(last)
+    }
+}
 
 /// Every item, in the order of the pages. The window numbers its
 /// controls in this order.
@@ -311,6 +396,8 @@ pub struct Settings {
     history: Option<u32>,
     neural: Option<Neural>,
     error: Option<HostError>,
+    /// Automatic updates: the machine's, read by the window.
+    updates: Option<Updates>,
 }
 
 impl Settings {
@@ -348,6 +435,15 @@ impl Settings {
                 self.error = Some(error);
             }
         }
+    }
+
+    /// What the window read of automatic updates.
+    pub fn set_updates(&mut self, updates: Updates) {
+        self.updates = Some(updates);
+    }
+
+    pub fn updates(&self) -> Option<&Updates> {
+        self.updates.as_ref()
     }
 
     /// The host could not be reached at all: nothing is known.
@@ -391,8 +487,13 @@ impl Settings {
             Item::Action(Action::RomajiTable | Action::KeyTable) => {
                 keeps && self.value(KEYS_PRESET).is_some()
             }
+            // The machine's, whatever the host says.
+            Item::Updates => self.updates.as_ref().is_some_and(Updates::changeable),
+            Item::Action(Action::CheckForUpdates) => {
+                self.updates.as_ref().is_some_and(|u| u.installed && u.on())
+            }
             Item::Count(_) | Item::Action(_) => keeps,
-            Item::NeuralLane => true,
+            Item::NeuralLane | Item::UpdateStatus => true,
         }
     }
 
@@ -478,7 +579,8 @@ impl Settings {
             | Action::OpenDictionary
             | Action::ImportDictionary
             | Action::RomajiTable
-            | Action::KeyTable => None,
+            | Action::KeyTable
+            | Action::CheckForUpdates => None,
         }
     }
 
@@ -501,7 +603,8 @@ impl Settings {
             | Action::OpenDictionary
             | Action::ImportDictionary
             | Action::RomajiTable
-            | Action::KeyTable => Ok(()),
+            | Action::KeyTable
+            | Action::CheckForUpdates => Ok(()),
         };
         self.refresh(host);
         result
@@ -542,12 +645,57 @@ mod tests {
             Item::Count(Count::Lessons),
             Item::Count(Count::History),
             Item::NeuralLane,
+            Item::Updates,
+            Item::UpdateStatus,
+            Item::Action(Action::CheckForUpdates),
         ] {
             assert!(items.contains(&item), "{item:?} on no page");
         }
         for page in PAGES {
             assert!(!page.groups.is_empty(), "{:?} is empty", page.title);
         }
+    }
+
+    #[test]
+    fn reads_what_the_updater_last_found() {
+        let text = "sequence 3\nfailures 0\nchecked 2026-12-12T10:00:00Z\noutcome up-to-date\n\
+                    version 0.2.0\nresult up to date (0.2.0; the latest is 0.2.0)\n";
+        let last = LastCheck::parse(text).unwrap();
+        assert_eq!(last.checked, "2026-12-12T10:00:00Z");
+        assert_eq!(last.outcome, "up-to-date");
+        assert_eq!(last.version.as_deref(), Some("0.2.0"));
+        assert_eq!(last.result, "up to date (0.2.0; the latest is 0.2.0)");
+        assert_eq!(LastCheck::parse("sequence 3\nfailures 0\n"), None);
+        assert_eq!(LastCheck::parse(""), None);
+    }
+
+    #[test]
+    fn a_policy_decides_over_the_answer() {
+        let mut updates = Updates {
+            answer: None,
+            policy: None,
+            installed: true,
+            last: None,
+        };
+        assert!(!updates.on() && updates.changeable());
+        updates.answer = Some(true);
+        assert!(updates.on());
+        updates.policy = Some(false);
+        assert!(!updates.on() && !updates.changeable());
+        updates.answer = Some(false);
+        updates.policy = Some(true);
+        assert!(updates.on());
+        let mut settings = Settings::new();
+        assert!(!settings.enabled(Item::Updates));
+        assert!(!settings.enabled(Item::Action(Action::CheckForUpdates)));
+        settings.set_updates(updates);
+        assert!(!settings.enabled(Item::Updates), "the policy decides");
+        assert!(settings.enabled(Item::Action(Action::CheckForUpdates)));
+        settings.set_updates(Updates {
+            installed: false,
+            ..Updates::default()
+        });
+        assert!(!settings.enabled(Item::Updates), "no updater installed");
     }
 
     #[test]

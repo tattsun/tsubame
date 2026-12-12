@@ -46,9 +46,9 @@ import uuid
 # package is known to use. Deliberately short and exact, without patterns: a
 # new name here is a decision. Before adding one, check that it is in
 # System32 of a fresh Windows (not only of a machine with Visual Studio),
-# and note that nothing for networking is here: tsubame makes no network
-# connections, and a program that starts importing ws2_32.dll or winhttp.dll
-# should fail this check.
+# and note that nothing for networking is here: only the updater makes
+# network connections (ALLOWED_FOR), and any other program that starts
+# importing ws2_32.dll or winhttp.dll should fail this check.
 ALLOWED = {
     "advapi32.dll",
     # WaitOnAddress and friends, used by Rust's standard library. An API
@@ -85,6 +85,15 @@ ALLOWED_FOR = {
     # it. They run inside Windows Installer, which has it loaded already.
     # Nothing that is installed has a reason to.
     "msi.dll": {"tsubame_setup.dll"},
+    # The updater (tsubame-update.exe, docs/updater.md), the one program of
+    # tsubame that makes network connections: HTTPS to GitHub (winhttp), the
+    # SHA-256 and SHA-512 hashes and the RSA check of the manifest's
+    # signature (bcrypt), and the Authenticode check of a signed installer
+    # (wintrust, and crypt32 for the signer's name).
+    "bcrypt.dll": {"tsubame-update.exe"},
+    "crypt32.dll": {"tsubame-update.exe"},
+    "winhttp.dll": {"tsubame-update.exe"},
+    "wintrust.dll": {"tsubame-update.exe"},
 }
 
 # Names that no program of the package has a reason to contain: the DLLs
@@ -178,9 +187,9 @@ NETWORK_FUNCTIONS = re.compile(
 )
 
 # Network names (of NETWORK_NAMES or NETWORK_CLASSES) that only the files
-# named with them may contain. Empty: the updater (docs/updater.md), when
-# it exists, gets "winhttp" here.
-NETWORK_ALLOWED_FOR = {}
+# named with them may contain: WinHTTP, for the updater (docs/updater.md),
+# and nothing else for it either.
+NETWORK_ALLOWED_FOR = {"winhttp": {"tsubame-update.exe"}}
 
 # What a binary linked with the dynamic C or C++ runtime imports. These get
 # their own message, because the cure is known: link the static runtime.

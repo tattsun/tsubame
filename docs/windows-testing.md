@@ -132,8 +132,9 @@ fails, it takes everything back, and `install.log` says where (search for
 `Return value 3`). [installer.md](installer.md) has the details.
 
 Double-clicked, it shows its pages: the terms of use with a box to accept
-them and a box *Check for updates automatically* (ticked; nothing checks
-for updates yet), progress, and a last page saying what happened. In
+them and a box *Check for updates automatically* (ticked: once a day the
+updater asks GitHub for a newer release; [updater.md](updater.md) has what
+it checks), progress, and a last page saying what happened. In
 Japanese when Windows' display language is Japanese, English otherwise.
 CI presses through them in both languages and keeps pictures of each page
 in the **windows-probe-evidence** artifact (`installer/page-*.png`). What
@@ -156,6 +157,18 @@ only a person can judge:
   password, too: CI's account is an administrator).
 - **Run it again**: *Repair*, then *Remove*. After *Remove*, install again:
   your own words and settings are still there.
+- **Updates**: the settings window's 更新 page shows the version, your
+  answer and the last check. Press 今すぐ確認する (also as a standard
+  user): within a minute the last check should change. Until a release
+  with a signed update manifest is published it says that no release
+  offers updates yet (更新を配布しているリリースはまだありません); after
+  that, with an older build installed, it should download the newer one,
+  install it with no window, and say so. Is what it says clear? Switch it
+  off: 今すぐ確認する is greyed out and nothing is asked for. Task
+  Scheduler has the task `tsubame-update`, and, for an administrator,
+  `C:\Program Files\tsubame\updates\update.log` says what each check did
+  (a standard user cannot open that folder's files, but for the
+  `status.txt` the settings window reads).
 
 ## If the installation fails
 
@@ -654,7 +667,9 @@ has opened these windows)
     [Live conversion](#live-conversion)); suggestions on
     the サジェスト page (switch them off, change how many and from which
     character, then type in a program you switch to; 入力履歴を消去...); the
-    language model's line, and the command shown when there is no model.
+    language model's line, and the command shown when there is no model;
+    the 更新 page (installed with the installer: see
+    [With the installer instead](#with-the-installer-instead)).
     Change something with `tools\tsubame.exe` while the window is open: the
     window should follow within two seconds.
 1. **The dictionary tool.** Search, sort by clicking a column, change a word

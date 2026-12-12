@@ -1,0 +1,84 @@
+//! tsubame's updater: `tsubame-update.exe`, the one program of tsubame
+//! that uses the network ([docs/updater.md](../../../docs/updater.md)).
+//!
+//! What it does, once a day as the local system account (the scheduled
+//! task `tsubame-update`) and when a user presses *Check now*:
+//!
+//! 1. nothing at all unless the machine's answer (or a policy) says yes;
+//! 2. fetches `tsubame-update.json` and its signature
+//!    `tsubame-update.json.sig` from the latest release of the project on
+//!    GitHub, at most a few kilobytes each, following redirects by hand
+//!    to `https` on GitHub's two hosts only ([`url`]);
+//! 3. checks the signature over the manifest's exact bytes before reading
+//!    a byte of it as JSON: OpenSSH's file signature ([`sshsig`]), RSA 4096
+//!    with SHA-512, by one of the two keys compiled in ([`keys`]);
+//! 4. reads the manifest ([`manifest`]) and decides ([`decide`]): a newer
+//!    version, a sequence number not older than the last one seen, and the
+//!    rules for a change of keys;
+//! 5. downloads the installer into a directory only the system account and
+//!    administrators can write, checks its size and SHA-256 (and its
+//!    Authenticode signature once releases are signed), and runs it
+//!    silently while holding it open against changes.
+//!
+//! The library is everything that can be tested on any platform; the
+//! Windows calls are in `win`.
+
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+
+pub mod base64;
+pub mod decide;
+pub mod json;
+pub mod keys;
+pub mod manifest;
+pub mod sshsig;
+pub mod state;
+pub mod url;
+pub mod version;
+#[cfg(windows)]
+pub mod win;
+
+/// Where updates come from: this repository's releases on GitHub.
+pub const REPOSITORY: &str = "tattsun/tsubame";
+
+/// The manifest of the latest release, and its signature.
+pub const MANIFEST_URL: &str =
+    "https://github.com/tattsun/tsubame/releases/latest/download/tsubame-update.json";
+pub const SIGNATURE_URL: &str =
+    "https://github.com/tattsun/tsubame/releases/latest/download/tsubame-update.json.sig";
+
+/// The most a manifest or a signature may have, before anything reads them.
+pub const MANIFEST_LIMIT: u64 = 16 * 1024;
+pub const SIGNATURE_LIMIT: u64 = 8 * 1024;
+/// The most an installer may have (a release's is about 120 MB).
+pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// Whether every installer must carry a valid Authenticode signature by
+/// the publisher ([`PUBLISHER`], or else the manifest's), whatever the
+/// manifest says. Off while releases are not
+/// signed (docs/release.md, "Signing"); switched on by a reviewed change
+/// of this line in the same pull request that turns `SIGNING` on in
+/// `.github/workflows/release.yml` (the release workflow fails when the
+/// two disagree). A manifest can also ask for it (`"authenticode": true`,
+/// covered by the owner's signature); nothing can switch it off for a
+/// version built with it on.
+pub const REQUIRE_AUTHENTICODE: bool = false;
+
+/// The publisher an Authenticode signature must name, if the build was
+/// given one (`TSUBAME_PUBLISHER`). Release builds are not: they take the
+/// name from the manifest's `publisher`, which the owner's signature
+/// covers ([`decide`]); a manifest that asks for Authenticode without one
+/// is refused before anything is downloaded.
+pub const PUBLISHER: &str = match option_env!("TSUBAME_PUBLISHER") {
+    Some(name) => name,
+    None => "",
+};
+
+/// The version of tsubame this updater was installed with: the version it
+/// updates from.
+pub const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The architecture of the installer this updater installs.
+#[cfg(target_arch = "aarch64")]
+pub const ARCH: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))]
+pub const ARCH: &str = "x64";

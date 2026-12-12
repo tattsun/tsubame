@@ -1,8 +1,8 @@
 # Fuzz targets
 
 libFuzzer targets for everything in tsubame that parses bytes from another
-process, or from a file someone brings, and for the engine host as the
-least trusted of its clients meets it:
+process, from a file someone brings or from the network, and for the engine
+host as the least trusted of its clients meets it:
 
 | Target | What it exercises |
 |---|---|
@@ -11,6 +11,9 @@ least trusted of its clients meets it:
 | `frames` | The frame splitter fed a stream in arbitrary pieces, with both decoders behind it |
 | `import_file` | Reading a dictionary file exported by another input method (`tsubame_core::user::import`): encodings, formats, limits |
 | `sandboxed_session` | A whole engine host, run in-process, fed request sequences through the endpoint for sandboxed applications (Unix) |
+| `update_address` | The updater's reading of the addresses GitHub redirects it to (`tsubame_update::url`): only `https` to GitHub's two hosts |
+| `update_manifest` | The update manifest and the strict JSON reader under it (`tsubame_update::manifest`, `tsubame_update::json`) |
+| `update_signature` | The manifest's signature, OpenSSH's armoured format (`tsubame_update::sshsig`), and the rules checked before the RSA arithmetic |
 | `wire_frames` | The frame splitter of the pipe between the host and its inference process, with both of its decoders behind it |
 | `wire_reply` | The host's decoder for what the inference process sends: the process that runs the model is the least trusted one |
 | `wire_request` | The inference process's decoder for what the host sends it |
@@ -19,7 +22,10 @@ least trusted of its clients meets it:
 frontends and the engine host (`tsubame_ipc::proto`); `wire_request`,
 `wire_reply` and `wire_frames` are the private format between the host and
 its inference process (`tsubame_neural::wire`). `import_file` is the user
-dictionary import of the command-line tool and the dictionary tool.
+dictionary import of the command-line tool and the dictionary tool. The
+`update_` targets are what the updater (`docs/updater.md`) reads from the
+network: the addresses before anything is verified, the signature as it is
+checked, and the manifest after (the reader should not depend on that).
 
 Each decoder target checks that nothing panics, and that what decodes
 re-encodes to the same bytes (or, for `frames`, that the result does not
@@ -56,11 +62,10 @@ cargo +nightly fuzz run decode_request fuzz/corpus/decode_request fuzz/seeds/dec
 The `Fuzz` workflow runs every target for ten minutes every night, on
 demand (with a chosen duration and targets: `gh workflow run fuzz.yml --ref
 <branch> -f seconds=600 -f targets="decode_request frames"`), and for a
-minute on pull requests that touch the code of either format or of the
-host. A
-crash fails the job and the input is printed in the log, base64-encoded;
-decode it into a file and pass the file to `cargo fuzz run <target> <file>`
-to reproduce.
+minute on pull requests that touch the code of either format, of the
+host, of the dictionary import or of the updater. A crash fails the job and
+the input is printed in the log, base64-encoded; decode it into a file and
+pass the file to `cargo fuzz run <target> <file>` to reproduce.
 
 ## Adding a target
 
