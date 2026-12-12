@@ -404,7 +404,8 @@ $missing = @($texts | Where-Object { -not $japanese.ContainsKey($_[0]) -and $sam
 $mark = 'ok'
 if ($texts.Count -lt 40 -or $missing.Count) { $mark = 'MISSING'; $bad++ }
 Write-Host "  $mark  $($texts.Count) texts in English, $($japanese.Count) in Japanese; without Japanese: $($missing -join ', ')"
-$licencePages = @(Get-Rows 'SELECT `Dialog_`, `Control`, `Text` FROM `Control` WHERE `Type` = ''ScrollableText''' 3)
+# Get-Rows returns its rows as one array (not @(...)-wrapped again).
+$licencePages = Get-Rows 'SELECT `Dialog_`, `Control`, `Text` FROM `Control` WHERE `Type` = ''ScrollableText''' 3
 foreach ($row in $licencePages) {
     $text = $row[2]
     $ok = $row[0] -eq 'TsuLicenceDlg' -and $text.StartsWith('{\rtf1') -and $text.Contains('MIT License') -and
@@ -416,7 +417,7 @@ foreach ($row in $licencePages) {
 }
 if ($licencePages.Count -ne 2) { $bad++; Write-Host "  expected two licence texts; found $($licencePages.Count)" }
 Write-Host 'Access lists the package sets:'
-$locks = @(Get-Rows 'SELECT `LockObject`, `Table`, `SDDLText` FROM `MsiLockPermissionsEx`' 3)
+$locks = Get-Rows 'SELECT `LockObject`, `Table`, `SDDLText` FROM `MsiLockPermissionsEx`' 3
 $updateKey = 'D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;0x2001b;;;BU)'
 foreach ($row in $locks) {
     $mark = 'ok'
