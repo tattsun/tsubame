@@ -105,6 +105,22 @@ fn check_name(name: &str) -> Result<(), StoreError> {
     }
 }
 
+/// How old a temporary file of [`PrivateDir::write`] must be before it is
+/// taken for one that a killed process left behind.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether `name` is that of a temporary file of [`PrivateDir::write`]:
+/// `.<a valid name>.<digits>.tmp`.
+fn is_leftover(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.').and_then(|r| r.strip_suffix(".tmp")) else {
+        return false;
+    };
+    let Some((file, pid)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && check_name(file).is_ok()
+}
+
 impl PrivateDir {
     /// Where tsubame keeps a user's data unless told otherwise:
     ///
@@ -129,7 +145,40 @@ impl PrivateDir {
             ));
         }
         sys::open_dir(&path)?;
-        Ok(PrivateDir { path })
+        let dir = PrivateDir { path };
+        dir.remove_leftovers();
+        Ok(dir)
+    }
+
+    /// Deletes what writes that were cut short (the process was killed in
+    /// the middle of [`PrivateDir::write`]) left behind: whole copies of a
+    /// file, named `.<name>.<process id>.tmp`, which nothing else would
+    /// ever delete, with what was typed in them. Only those older than
+    /// [`LEFTOVER_AGE`]: a younger one may be another process's write that
+    /// is under way (two hosts of the same user, in two sessions, share the
+    /// directory). Done when the directory is opened and after each write.
+    fn remove_leftovers(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.path) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(is_leftover) {
+                continue;
+            }
+            // Not followed if it is a link: only a file goes.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let old = meta
+                .modified()
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= LEFTOVER_AGE);
+            if meta.is_file() && old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// The directory.
@@ -163,6 +212,7 @@ impl PrivateDir {
             let _ = std::fs::remove_file(&temporary);
         } else {
             sys::sync_dir(&self.path);
+            self.remove_leftovers();
         }
         result
     }
@@ -194,6 +244,57 @@ impl PrivateDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write that was cut short leaves a whole copy behind; the next
+    /// open, or the next write, deletes it once it is a minute old, and
+    /// leaves alone what may be another process's write under way and
+    /// whatever is not such a copy.
+    #[test]
+    fn copies_left_by_a_killed_write_are_deleted() {
+        let root = scratch("leftovers");
+        let dir = PrivateDir::open(root.join("data")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        let plant = |name: &str, aged: bool| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"typed text").unwrap();
+            if aged {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        };
+        plant(".learning.tsv.4242.tmp", true);
+        plant(".input-history.tsv.17.tmp", false);
+        plant(".notes.tmp", true);
+        plant("learning.tsv.4242.tmp", true);
+        plant(".learning.tsv.x1.tmp", true);
+        let names = |dir: &PrivateDir| {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let dir = PrivateDir::open(dir.path()).unwrap();
+        assert_eq!(
+            names(&dir),
+            [
+                ".input-history.tsv.17.tmp",
+                ".learning.tsv.x1.tmp",
+                ".notes.tmp",
+                "learning.tsv.4242.tmp"
+            ]
+        );
+        plant(".user-dictionary.tsv.99.tmp", true);
+        dir.write("learning.tsv", b"x").unwrap();
+        assert!(!names(&dir).contains(&".user-dictionary.tsv.99.tmp".to_string()));
+        assert!(names(&dir).contains(&".input-history.tsv.17.tmp".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tsubame-store-{}-{name}", std::process::id()));

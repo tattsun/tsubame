@@ -39,7 +39,10 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuar
 
 use crate::convert::{SUPPRESS, UserWord};
 use crate::dict::{Dictionary, Ending};
-use dictionary::{EntryError, ImportReport, Line, MAX_ENTRIES, PosKind, UserEntry};
+use dictionary::{
+    EntryError, ImportReport, Line, MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_READING_CHARS,
+    PosKind, UserEntry,
+};
 use history::{Found, History, HistoryFileError, Recorded};
 use index::Overlay;
 use learning::{
@@ -83,6 +86,11 @@ pub(crate) struct Inner {
     /// The readings that have user-dictionary entries, in order, for
     /// prefix search.
     entry_readings: BTreeSet<String>,
+    /// Characters of the readings of `entries`, together.
+    reading_chars: usize,
+    /// At most this many of them: [`dictionary::MAX_READING_CHARS`], or
+    /// less in tests.
+    reading_budget: usize,
     /// Commits seen with learning on.
     clock: u32,
     lessons: usize,
@@ -152,7 +160,10 @@ impl UserData {
             params,
             pos_classes,
             conjugations,
-            inner: RwLock::new(Inner::default()),
+            inner: RwLock::new(Inner {
+                reading_budget: MAX_READING_CHARS,
+                ..Inner::default()
+            }),
             history: Mutex::new(History::default()),
             learning: AtomicBool::new(true),
             generation: AtomicU64::new(0),
@@ -414,16 +425,17 @@ impl UserData {
         entry: UserEntry,
         new: bool,
     ) -> Result<Option<Vec<u32>>, EntryError> {
-        let id = inner.overlay.insert(&entry.reading);
-        let node = &mut inner.overlay.nodes[id as usize];
+        // Looked up, not inserted: the index grows only for an entry that
+        // is taken.
+        let found = inner.overlay.find(&entry.reading);
         // The comment is not part of an entry's identity: a second entry
         // that differs only there replaces the first one's comment.
-        let same = if new {
-            None
-        } else {
-            node.entries
+        let same = match found {
+            Some(id) if !new => inner.overlay.nodes[id as usize]
+                .entries
                 .iter_mut()
-                .find(|e| e.word == entry.word && e.pos == entry.pos)
+                .find(|e| e.word == entry.word && e.pos == entry.pos),
+            _ => None,
         };
         if let Some(same) = same {
             if same.comment != entry.comment {
@@ -437,15 +449,29 @@ impl UserData {
             }
             return Ok(None);
         }
-        if inner.entries.len() >= MAX_ENTRIES {
+        let of_reading = found.map_or(0, |id| inner.overlay.nodes[id as usize].entries.len());
+        let chars = entry.reading.chars().count();
+        if inner.entries.len() >= MAX_ENTRIES
+            || of_reading >= MAX_ENTRIES_PER_READING
+            || inner.reading_chars + chars > inner.reading_budget
+        {
             return Err(EntryError::Full);
         }
-        node.entries.push(entry.clone());
+        let id = inner.overlay.insert(&entry.reading);
+        inner.overlay.nodes[id as usize].entries.push(entry.clone());
+        inner.reading_chars += chars;
         inner.entry_readings.insert(entry.reading.clone());
         let mut touched = vec![id];
         touched.extend(self.place_forms(inner, &entry, true));
         inner.entries.push(entry);
         Ok(Some(touched))
+    }
+
+    /// Lowers [`dictionary::MAX_READING_CHARS`] for this store, so that a
+    /// test need not fill a million characters.
+    #[cfg(test)]
+    pub(crate) fn set_reading_budget(&self, chars: usize) {
+        self.write().reading_budget = chars;
     }
 
     /// Adds an entry. Returns false if the dictionary already had it (the
@@ -488,6 +514,7 @@ impl UserData {
             inner
                 .entries
                 .retain(|e| !(e.reading == reading && e.word == word));
+            inner.reading_chars -= gone.len() * reading.chars().count();
             self.dictionary_revision.fetch_add(1, Ordering::AcqRel);
             let mut touched = vec![id];
             for entry in &gone {
@@ -534,6 +561,7 @@ impl UserData {
         }
         inner.entries.clear();
         inner.entry_readings.clear();
+        inner.reading_chars = 0;
         let mut changed = false;
         for id in touched {
             changed |= self.refresh(&mut inner, id);

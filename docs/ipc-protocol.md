@@ -603,7 +603,9 @@ suggestion  = text:string reading:string source:u8
   for `live`). A value equal to the default is not kept as the user's.
   `generation` counts the changes to any of
   the user's settings since the host started, from 1; the same generation
-  in two replies means that nothing changed in between. It is 0 from a
+  in two replies means that nothing changed in between. On a sandboxed
+  connection it counts only changes to the settings that connection may
+  read, so that it says nothing about the others. It is 0 from a
   host that keeps no user data, whose settings never change. A new
   connection may be to a new host whose count started again: a frontend
   compares generations within one connection only.
@@ -967,7 +969,8 @@ is the same, every version included; what differs is what the host does:
   `CANDIDATES`, `PHRASES`, `PHRASE_CANDIDATES`, `COMMIT`, `CANCEL`,
   `SET_LEFT_CONTEXT`, `UNDO_COMMIT`, `RECONVERT` (version 4),
   `GET_SETTING` (version 5) for `keys.preset`, `keys.table` and
-  `input.method` only, `PHRASE_PAGE` (version 8), and
+  `input.method` only (its `generation` then counts changes of these
+  three alone), `PHRASE_PAGE` (version 8), and
   `CONFIGURE` with late updates or secure input. Any other request,
   including any added in a later version (live conversion's, version 7,
   among them), and `GET_SETTING` for any other name, including a setting

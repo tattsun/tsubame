@@ -95,6 +95,10 @@ fn main() {
             a_file_that_is_not_the_model_is_refused,
         ),
         (
+            "a_process_that_is_not_confined_is_refused_unless_allowed",
+            a_process_that_is_not_confined_is_refused_unless_allowed,
+        ),
+        (
             "without_an_inference_program_the_host_converts_and_says_so",
             without_an_inference_program_the_host_converts_and_says_so,
         ),
@@ -212,7 +216,7 @@ fn stand_in(args: &[String]) -> ! {
     let Ok(mut inherited) = worker::inherit() else {
         std::process::exit(3);
     };
-    let restrictions = match worker::lockdown() {
+    let mut restrictions = match worker::lockdown() {
         Ok(bits) => bits,
         Err(_) => {
             let _ = refuse(&inherited.channel, StartFailure::Sandbox);
@@ -221,6 +225,20 @@ fn stand_in(args: &[String]) -> ! {
     };
     let mode = args.first().map_or("normal", String::as_str);
     let (mode, argument) = mode.split_once(':').unwrap_or((mode, ""));
+    // As a process on a system without the means to take sockets away
+    // would say; it runs only if the host let it, and says so.
+    if mode == "unconfined" {
+        if !args.iter().any(|arg| arg == "--allow-unconfined") {
+            let _ = refuse(&inherited.channel, StartFailure::Sandbox);
+            std::process::exit(5);
+        }
+        restrictions &= !restriction::SOCKETS;
+    }
+    // As a process would that the host did not let run unconfined, but
+    // that claims less all the same.
+    if mode == "claims-less" {
+        restrictions &= !restriction::PROCESSES;
+    }
     let threads = args
         .iter()
         .position(|arg| arg == "--threads")
@@ -801,6 +819,39 @@ fn without_a_model_the_host_converts_and_says_so() {
     wait_for_state(&client, NeuralState::NoModel);
     std::fs::write(model_path(&fixture), MODEL).unwrap();
     wait_for_state(&client, NeuralState::Ready);
+}
+
+fn a_process_that_is_not_confined_is_refused_unless_allowed() {
+    // One that says it could not be confined, and goes on: the host does
+    // not use it.
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "claims-less"));
+    let client = listening_client(&fixture);
+    let off = wait_for_state(&client, NeuralState::NoSandbox);
+    assert_eq!(off.starts, 1);
+    assert_eq!(off.worker_pid, 0, "the process was ended");
+    assert_eq!(typed(&client, "neko").candidates[0].text, "猫");
+    drop(client);
+
+    // One that could not be confined refuses to run, unless the host was
+    // told by name that it may; then it runs, and the status says what it
+    // lacks.
+    let fixture = Fixture::new();
+    let _host = host_with_lane(&fixture, lane(&fixture, "unconfined"));
+    let client = listening_client(&fixture);
+    wait_for_state(&client, NeuralState::NoSandbox);
+    drop(client);
+
+    let fixture = Fixture::new();
+    let mut allowed = lane(&fixture, "unconfined");
+    allowed.allow_unconfined = true;
+    let _host = host_with_lane(&fixture, allowed);
+    let client = listening_client(&fixture);
+    let ready = wait_for_state(&client, NeuralState::Ready);
+    assert_eq!(
+        ready.restrictions,
+        expected_restrictions() & !restriction::SOCKETS
+    );
 }
 
 fn a_file_that_is_not_the_model_is_refused() {

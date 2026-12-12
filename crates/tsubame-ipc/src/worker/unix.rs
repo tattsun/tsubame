@@ -14,6 +14,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+#[cfg(target_os = "linux")]
+use super::MEMORY_LIMIT;
 use super::{Inherited, LockdownError, restriction};
 use crate::transport::Connection;
 
@@ -115,6 +117,29 @@ fn lower_priority() -> bool {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0 }
 }
 
+/// At most [`MEMORY_LIMIT`] of data (heap and private writable mappings;
+/// the model, mapped read-only, does not count), or less if the limit was
+/// lower already.
+#[cfg(target_os = "linux")]
+fn limit_memory() -> bool {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `current` is a valid rlimit for the call to fill.
+    if unsafe { libc::getrlimit(libc::RLIMIT_DATA, &raw mut current) } != 0 {
+        return false;
+    }
+    let most = (MEMORY_LIMIT as libc::rlim_t).min(current.rlim_max);
+    let limit = libc::rlimit {
+        rlim_cur: most.min(current.rlim_cur),
+        rlim_max: most,
+    };
+    // SAFETY: `limit` is a valid rlimit that outlives the call; lowering a
+    // limit needs no privilege.
+    unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const limit) == 0 }
+}
+
 /// No core file: a dump of this process would hold text that was typed.
 fn no_core_dump() -> bool {
     let none = libc::rlimit {
@@ -176,6 +201,9 @@ pub(super) fn lockdown() -> Result<u16, LockdownError> {
         return Err(LockdownError(
             "lockdown must run before the process starts a thread",
         ));
+    }
+    if !limit_memory() {
+        return Err(LockdownError("the process's memory could not be limited"));
     }
     let mut bits = 0;
     if lower_priority() {
@@ -393,7 +421,37 @@ mod linux {
             libc::SYS_truncate,
             libc::SYS_setxattr,
             libc::SYS_lsetxattr,
+            libc::SYS_removexattr,
+            libc::SYS_lremovexattr,
+            libc::SYS_utimensat,
             libc::SYS_inotify_add_watch,
+            libc::SYS_fanotify_init,
+            libc::SYS_fanotify_mark,
+            // The same by name, through calls newer than the list above
+            // (numbered alike on both architectures, and not all in the
+            // `libc` crate): `fchmodat2`, `setxattrat`, `removexattrat`.
+            // Landlock does not cover permissions, owners, times or
+            // attributes, so these are only refused here.
+            452,
+            463,
+            466,
+            // And through what the worker has open (the model file, which
+            // on a development machine is the user's own): its mode, owner
+            // and attributes.
+            libc::SYS_fchmod,
+            libc::SYS_fchown,
+            libc::SYS_fsetxattr,
+            libc::SYS_fremovexattr,
+            // Mounts and the new mount interface (`open_tree` hands out a
+            // descriptor for a path; `open_tree_attr` is 467).
+            libc::SYS_open_tree,
+            467,
+            libc::SYS_move_mount,
+            libc::SYS_fsopen,
+            libc::SYS_fsconfig,
+            libc::SYS_fsmount,
+            libc::SYS_fspick,
+            libc::SYS_mount_setattr,
             // Programs and other processes.
             libc::SYS_execve,
             libc::SYS_execveat,
@@ -402,6 +460,15 @@ mod linux {
             libc::SYS_process_vm_writev,
             libc::SYS_pidfd_open,
             libc::SYS_pidfd_send_signal,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_process_madvise,
+            libc::SYS_kcmp,
+            libc::SYS_migrate_pages,
+            libc::SYS_move_pages,
+            // Another process's priority: the worker lowers its own before
+            // the filter is installed, and needs neither afterwards.
+            libc::SYS_setpriority,
+            libc::SYS_ioprio_set,
             libc::SYS_tkill,
             libc::SYS_rt_sigqueueinfo,
             libc::SYS_rt_tgsigqueueinfo,
@@ -437,11 +504,33 @@ mod linux {
             libc::SYS_chmod,
             libc::SYS_chown,
             libc::SYS_lchown,
+            libc::SYS_utime,
+            libc::SYS_utimes,
+            libc::SYS_futimesat,
+            libc::SYS_uselib,
             libc::SYS_fork,
             libc::SYS_vfork,
         ]);
         calls
     }
+
+    /// System calls whose first argument is a process (or thread) id, and
+    /// that are allowed only for 0, which means the caller, or for this
+    /// process: its resource limits (the C library reads its own through
+    /// `prlimit64`) and scheduling. On another process of the user, the
+    /// host above all, they would lower its limits (say, how many files it
+    /// may have open) or its priority. The model's runtime sets the
+    /// affinity and the policy of its own threads only when asked to
+    /// (neither is), and by thread id, which this refuses; it carries on
+    /// with a warning nobody sees.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    const OWN_PROCESS_ONLY: [libc::c_long; 5] = [
+        libc::SYS_prlimit64,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setaffinity,
+    ];
 
     /// Installs the filter for this thread and every thread it starts.
     ///
@@ -494,6 +583,16 @@ mod linux {
             stmt(BPF_RET_K, eperm),
             stmt(BPF_RET_K, RET_ALLOW),
         ]);
+        for call in OWN_PROCESS_ONLY {
+            program.extend([
+                jump(BPF_JMP_JEQ_K, call as u32, 0, 5),
+                stmt(BPF_LD_W_ABS, DATA_ARG0),
+                jump(BPF_JMP_JEQ_K, 0, 2, 0),
+                jump(BPF_JMP_JEQ_K, own_pid, 1, 0),
+                stmt(BPF_RET_K, eperm),
+                stmt(BPF_RET_K, RET_ALLOW),
+            ]);
+        }
         // kill and tgkill: only this process (abort() signals itself).
         for call in [libc::SYS_kill, libc::SYS_tgkill] {
             program.extend([
