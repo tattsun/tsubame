@@ -1060,7 +1060,7 @@ jobs:
         shell: powershell
         run: |
           $env:PATH = $env:BARE_PATH
-          & .\scripts\ci-installer-checks.ps1 -Step type
+          & .\scripts\ci-installer-checks.ps1 -Step type -Package "$PWD\dist\tsubame-windows"
           exit $LASTEXITCODE
       - name: "Installer: uninstall"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}

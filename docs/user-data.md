@@ -15,7 +15,10 @@ read it, how to delete it, and what happens when a file is damaged.
 
 In short:
 
-* The data never leaves the machine. tsubame has no network code.
+* The data never leaves the machine. tsubame has no network code, and the
+  installer excludes its programs from Windows' crash reports
+  ([Crash reports](#crash-reports); those of the applications typed in are
+  the applications' own).
 * It is in one directory that only the user can read, kept by the engine
   host (`tsubame-host`) and by nothing else.
 * Nothing typed or learned is ever written to a log.
@@ -265,6 +268,34 @@ save failed and why (a fixed phrase). Not a word, a reading or a path.
 Debug output of the types that hold text prints sizes only. A test types
 through the real host process, adds a dictionary entry, and searches its
 whole log for any of it.
+
+## Crash reports
+
+tsubame sends nothing, but Windows can: when a program crashes, Windows
+Error Reporting may send a report to Microsoft, and a report can carry
+part or all of the crashed program's memory. In tsubame's programs that
+memory can hold the text being typed and the user's words. The installer
+therefore excludes, for all users, the programs that hold them: the engine
+host, the inference process, the settings program and the command-line
+tool ([installer.md](installer.md#no-crash-reports-of-tsubames-programs),
+owner's decision on O5 of the
+[security review](security-review-2026-12-12.md)). Uninstalling removes
+these exclusions and no others. An installation by `install.ps1`, the
+development path, does not make them.
+
+What no input method can cover: the text service runs inside every
+application the user types in, so the text being composed is in that
+application's memory too, as is the text the application shows. When such
+an application crashes, the report is the application's own: whether it is
+sent, and with what, is decided by Windows' diagnostic data settings, the
+machine's policies and the application (browsers, for instance, have
+crash reporters of their own), not by tsubame. Excluding other vendors'
+programs is not an input method's to do.
+
+Checked in CI: the exclusions are written as Windows' own
+`WerAddExcludedApplication` writes them, and removed on uninstallation.
+Not checked: that Windows then sends nothing when one of these programs
+crashes, since CI crashes no program.
 
 ## Saving
 

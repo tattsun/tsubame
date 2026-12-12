@@ -78,7 +78,30 @@
       <ComponentGroupRef Id="Payload" />
       <ComponentRef Id="Autostart" />
       <ComponentRef Id="Shortcuts" />
+      <ComponentRef Id="ErrorReporting" />
     </Feature>
+
+    <!-- "Nothing leaves the machine" includes crash reports (the owner's
+         decision of 2026-12-12 on the first security review's O5): Windows
+         Error Reporting leaves out, for all users, tsubame's programs that
+         hold what is typed or the user's words: the engine host, the
+         inference program, the settings program (also the dictionary tool
+         and word registration) and the command-line tool. These are the
+         values WerAddExcludedApplication writes for all users: in HKLM,
+         named by the program's file name. Windows Installer removes exactly
+         these when tsubame is uninstalled, and nothing else of the key; CI
+         compares them with what that function writes, and checks that an
+         exclusion of another program stays. The text service's DLL runs
+         inside other programs, whose crash reports are theirs
+         (docs/user-data.md). -->
+    <Component Id="ErrorReporting" Directory="InstallDir">
+      <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications">
+        <RegistryValue Name="tsubame-host.exe" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Name="tsubame-infer.exe" Type="integer" Value="1" />
+        <RegistryValue Name="tsubame-settings.exe" Type="integer" Value="1" />
+        <RegistryValue Name="tsubame.exe" Type="integer" Value="1" />
+      </RegistryKey>
+    </Component>
 
     <!-- The engine host starts when a user signs in, so that it is ready,
          with the dictionary checked, before the first key. -->
