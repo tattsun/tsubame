@@ -61,6 +61,11 @@ struct State {
     values: BTreeMap<&'static str, String>,
     /// Counts changes; starts at 1.
     generation: u32,
+    /// Counts changes of the settings a sandboxed connection may read
+    /// ([`crate::sandbox::READABLE_SETTINGS`]); starts at 1. What such a
+    /// connection is told, instead of `generation`, which would tell it
+    /// when the user changed anything (private mode, above all).
+    readable_generation: u32,
     /// Told whether private mode is on, under the same lock as the value,
     /// so that it never disagrees with it (see [`Settings::follow_private`]).
     private: Option<Arc<AtomicBool>>,
@@ -136,6 +141,7 @@ impl Settings {
             state: Mutex::new(State {
                 values,
                 generation: 1,
+                readable_generation: 1,
                 private: None,
             }),
         }
@@ -144,11 +150,22 @@ impl Settings {
     /// The value of a setting, whether the user set it, and the
     /// generation; `None` for a name that is not a setting.
     pub(crate) fn get(&self, name: &str) -> Option<(String, bool, u32)> {
+        self.get_as(name, false)
+    }
+
+    /// [`Settings::get`], for a sandboxed connection if `sandboxed`: the
+    /// generation is then that of the settings such a connection may read.
+    pub(crate) fn get_as(&self, name: &str, sandboxed: bool) -> Option<(String, bool, u32)> {
         let spec = settings::spec(name)?;
         let state = lock(&self.state);
+        let generation = if sandboxed {
+            state.readable_generation
+        } else {
+            state.generation
+        };
         Some(match state.values.get(spec.name) {
-            Some(value) => (value.clone(), true, state.generation),
-            None => (spec.default.to_string(), false, state.generation),
+            Some(value) => (value.clone(), true, generation),
+            None => (spec.default.to_string(), false, generation),
         })
     }
 
@@ -170,6 +187,9 @@ impl Settings {
         };
         if before.as_deref() != Some(value) {
             state.generation = state.generation.wrapping_add(1).max(1);
+            if crate::sandbox::READABLE_SETTINGS.contains(&spec.name) {
+                state.readable_generation = state.readable_generation.wrapping_add(1).max(1);
+            }
         }
         if let Some(flag) = &state.private {
             flag.store(state.private_on(), Ordering::SeqCst);

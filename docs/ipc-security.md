@@ -143,7 +143,11 @@ name. Everything below is what does the protecting.
     application packages;
   * a mandatory label at the host's own integrity level with *no-write-up
     and no-read-up*. This is what keeps out less privileged processes of
-    the **same** user, which the DACL cannot tell apart.
+    the **same** user, which the DACL cannot tell apart. It keeps them from
+    opening the pipe at all, not only for reading and writing: an open with
+    nothing but the rights to read the pipe's attributes or its access list
+    (which would connect all the same, and hold one of the host's places
+    for connections) is refused too, as the access tests show.
 * `PIPE_REJECT_REMOTE_CLIENTS`.
 
 The host always has an instance of the pipe waiting (it creates the next
@@ -433,7 +437,15 @@ dictionary or the learning. A change of a setting, by contrast, holds
 for every application, so `SET_SETTING` is refused whatever its name and
 value (the command-line tool changes settings, outside any sandbox). A
 name that is not readable is refused the same way whether or not such a
-setting exists.
+setting exists. The count of changes that comes with a readable setting
+(`generation`) counts only changes of the readable settings, for a
+sandboxed connection: it used to count every change, and so told a
+sandbox when the user switched private mode on or off. Nor does private
+mode change how a sandboxed connection converts: it would have shown in
+the costs after a commit (private mode drops what a commit leaves for
+the next conversion), and a sandboxed connection keeps and teaches
+nothing anyway. Both were found in the second security review and are
+tested (`a_sandboxed_client_cannot_tell_private_mode`).
 
 **Paging through a list is allowed.** `PHRASE_PAGE` gives the pages of a
 phrase's candidate list after the first, which `PHRASE_CANDIDATES` gives
@@ -900,8 +912,10 @@ own, `tsubame-infer`, started by the host
 **What is being defended, and against what.** The threat is that the
 inference process comes under someone else's control: through a model file
 that was replaced, or through a flaw in the runtime reached by one. (What
-is typed reaches the runtime only as token numbers of a fixed vocabulary;
-that is a far narrower way in than the file, and it is not relied on.) A
+is typed reaches the runtime as text, the last characters before the
+cursor and the reading, which the runtime's tokenizer turns into token
+numbers of a fixed vocabulary; that is a far narrower way in than the
+file, and it is not relied on.) A
 process under such control should not be able to keep what it is shown,
 send it anywhere, read the user's files, or get the host to do anything.
 The opposite direction matters as well: a process that crashes, hangs or
@@ -953,16 +967,18 @@ decoding, fuzzed (below).
 
 **What is taken away.** As much as each system lets a program take away
 without being installed specially, and the process refuses to load the
-model if it could not be done (state "no sandbox" in `NEURAL_STATUS`;
-Linux is the exception, below). The right-hand column is what the probe in
+model if it could not be done (state "no sandbox" in `NEURAL_STATUS`).
+The host, too, turns the lane off if the process reports less than that
+no file, no socket and no other process can be had (since the second
+security review; before it, Linux was an exception, below). The right-hand column is what the probe in
 `crates/tsubame-ipc/tests/worker.rs` observed on the CI runners: it runs
 inside a worker and tries each thing.
 
 | | How | Observed on CI |
 |---|---|---|
-| **Windows** | The host starts the process in an *AppContainer* of its own, with no capabilities (a low-box token: low integrity, almost no privileges, and a package SID of its own; every access check must pass both as the user and as the package), a *less privileged* one (what is shared with *all application packages* does not count for it), its profile deleted before it runs, under *process mitigation policies* (no `win32k` calls, no dynamic code, no child processes, no legacy extension points, no images that Microsoft did not sign, none from remote shares or labelled low, system DLLs first, a handle that is not valid raises an exception, heap corruption ends it), inside a *job object* (one process, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority. The process checks all of that before doing anything. | No file of the user's, no file that every user may read, not its own program by name; nothing written, and no folder of its own; none of the registry keys tried, the user's or the machine's; no socket of any kind (Windows does not start its sockets library for it: `WSAStartup` fails with 10107); no process; not the pipe that every ordinary AppContainer may open. Windows' own files can be read (below). The same from a host that is elevated and from one that is an ordinary program. |
+| **Windows** | The host starts the process in an *AppContainer* of its own, with no capabilities (a low-box token: low integrity, almost no privileges, and a package SID of its own; every access check must pass both as the user and as the package), a *less privileged* one (what is shared with *all application packages* does not count for it), its profile deleted before it runs, under *process mitigation policies* (no `win32k` calls, no dynamic code, no child processes, no legacy extension points, no images that Microsoft did not sign, none from remote shares or labelled low, system DLLs first, a handle that is not valid raises an exception, heap corruption ends it), inside a *job object* (one process, at most a gigabyte of committed memory, no clipboard, no window handles of others, no desktop or global atoms, killed with the host), with an explicit list of two inherited handles, at below-normal priority, and with an access list that lets nobody but SYSTEM open its process or threads (below). The process checks all of that, except the access list, before doing anything. | No file of the user's, no file that every user may read, not its own program by name; nothing written, and no folder of its own; none of the registry keys tried, the user's or the machine's; no socket of any kind (Windows does not start its sockets library for it: `WSAStartup` fails with 10107); no process; not the pipe that every ordinary AppContainer may open; not twice the memory limit. Windows' own files can be read (below). The same from a host that is elevated and from one that is an ordinary program. From outside: a process at a lower integrity level than the host cannot open the worker's process or threads. |
 | **macOS** | The process applies the system's pure-computation sandbox profile to itself (`sandbox_init`) before reading anything; lowers its priority; forbids core dumps. | No file can be opened, read, listed or even examined; no socket of any kind; no process. |
-| **Linux** | The process sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace` and the like); lowers its priority. | No file, no socket, no process. |
+| **Linux** | The process limits its data to a gigabyte (`RLIMIT_DATA`, which the model, mapped read-only, does not count), sets no-new-privileges and not-dumpable, then Landlock (no file-system access, no TCP, no signals or abstract sockets outside itself, as far as the kernel's Landlock goes) and a seccomp filter (no sockets, no `open`, no `exec`, no `fork`, no `ptrace`, no changing a file's mode, times or attributes by name or through the model file, no mounts, no `setpriority`, and resource limits and scheduling only of itself, and the like); lowers its priority. | No file, no socket, no process; no change to the mode or times of a file of the test's or of the file it was given; neither the limits nor the priority nor the scheduling of the test process; not twice the memory limit. |
 
 What stays open on Windows is what Windows shares with every less
 privileged AppContainer (*all restricted application packages*): the
@@ -975,12 +991,31 @@ with the Windows version; the test asserts the ones it tries, so a change
 shows up as a failure.
 
 On Linux each mechanism is used if the kernel has it, and
-`NEURAL_STATUS` reports which are in force, instead of refusing to run:
-Linux is a development platform, and containers without Landlock or
-seccomp are common there. The seccomp filter is a list of calls that are
-refused, not a list of the few that are allowed: a new system call that
-does what a listed one did is not covered until it is added. Landlock
-closes the file system independently of that list.
+`NEURAL_STATUS` reports which are in force; without the seccomp filter (or
+without no-new-privileges, which both it and Landlock need) the process
+refuses to run, since Landlock alone leaves sockets and other processes
+open. Until the second security review it ran all the same, with whatever
+it had: Linux is a development platform, and containers without Landlock
+or seccomp are common there. That is still possible, by name: the host's
+`--allow-unconfined-inference` (development only; it says so on standard
+error at start) passes `--allow-unconfined` to the process, which then
+runs with what it could get, and the status says what that was. The
+seccomp filter is a list of calls that are refused, not a list of the few
+that are allowed: a new system call that does what a listed one did is not
+covered until it is added (the second security review found `fchmodat2`,
+`utimensat`, `open_tree`, and `prlimit64`, `setpriority` and
+`sched_setscheduler` aimed at the host, among others, not covered, and
+added them). Landlock closes the file system independently of that list,
+but not a file's mode, owner, times or attributes.
+
+**Memory.** At most a gigabyte of the process's own memory
+(`worker::MEMORY_LIMIT`; Windows: committed memory, a limit of its job,
+which the process checks from inside; Linux: `RLIMIT_DATA`; not on macOS,
+where the limit does not hold for mapped memory). Measured on Linux for the
+model of 2026-12: about 37 MB of private memory in use, at most 111 MB of
+data, on four threads. Past the limit allocations fail and the process
+ends; the host notices and starts another, as for any crash. The test asks
+for twice the limit and must be refused.
 
 **Only designed, not built.**
 
@@ -1130,6 +1165,32 @@ itself before the worker existed. (The host's checks of its *public* pipes
 are unchanged; the worker cannot open them anyway: their access lists name
 only the user, and the sandboxed endpoint's also *all application
 packages*, which does not count for a less privileged AppContainer.)
+
+**Who may open the worker** (added in the second security review). The
+worker holds what is being typed, in its memory, and the pipe to the host.
+Its own integrity level, low, protects it from nothing that is low or
+higher, and Windows' default access list for a process and its threads
+comes from the token of whoever creates them. Before this, on the CI
+runner, an ordinary (medium) process of the user opened the worker of the
+elevated host with every right it tried: reading and writing its memory,
+taking its handles, changing its access list, and reading and setting the
+registers of its threads; a low-integrity process tried the same against
+the worker of an ordinary host and was refused every one (why was not
+established; nothing in tsubame made it so). The host therefore creates
+the worker's process and first thread with an access list of its own, `D:P(A;;GA;;;SY)(A;;RC;;;OW)` (SYSTEM
+only; the owner may read the list and not change it), and makes the same
+list the default of the worker's token before it runs, so that every
+thread and object the worker makes later gets it too. The host needs
+nothing more: it has the handles it got from creating the process. The
+worker needs nothing either; it opens nothing by name, and as a low-box
+process it could not open what does not name its package anyway. The
+worker test tries, from a copy of itself at a lower integrity level than
+its host (low against the worker of an ordinary host, medium against that
+of an elevated one), to open the worker's process to read or write its
+memory, take its handles or change its access list, and its main thread
+and a later one to read or set their registers or change their access
+lists; every one is refused, and an open is counted as refused only for
+"access denied", so that a wrong process id is not taken for a refusal.
 
 **What a reviewer should look at first:**
 
@@ -1358,7 +1419,9 @@ replacing a file (the sequence is write, flush, rename, and each step is
 tested, but no test kills the process between them); an elevated Windows
 host declining user data (the runners' test processes are elevated, so the
 ordinary case is what cannot be told apart there); the inference process
-on a kernel without Landlock or seccomp; a model file built to attack the
+on a kernel without Landlock or seccomp (that it then refuses to run is
+tested only through the decision, with the bits such a kernel would give,
+and through a stand-in that reports less to the host); a model file built to attack the
 runtime (the hash check is tested, with a file that is merely different);
 the inference process reaching anything but the loopback interface (no
 test makes a connection off the machine, by the rule that tsubame uses no

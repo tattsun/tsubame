@@ -55,7 +55,7 @@ The directory holds:
 | `settings.tsv` | The settings that are a choice or a line (live conversion's among them), one `name<TAB>value` line each, for those the user changed ([Settings](#settings)). Nothing typed. |
 | `keys.tsv` | The user's own key table, if they have one ([Settings](#settings)). |
 | `romaji.tsv` | The user's own romaji table, if they have one ([Settings](#settings)). |
-| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. |
+| `learning.tsv.damaged`, `user-dictionary.tsv.damaged`, `user-dictionary.tsv.before-repair`, `input-history.tsv.damaged` | A file that could not be used, set aside (see [Damaged files](#damaged-files)). They are the user's data too; delete them when they are no longer wanted. Clearing learning deletes `learning.tsv.damaged` and `input-history.tsv.damaged`, clearing the history `input-history.tsv.damaged`: they hold what was typed. |
 
 There is no cache and no copy anywhere else. The only record of sentences
 is the input history, which is limited in size and can be cleared.
@@ -114,7 +114,10 @@ the same switches through the protocol (`SET_LEARNING`, `CLEAR_LEARNING`).
 * the system dictionary still suggests.
 
 `tsubame learning clear` also clears the history, and says how many
-entries went. To clear the history alone, or remove one entry:
+entries went. Clearing also deletes the set-aside copies of a damaged
+learning or history file ([Damaged files](#damaged-files)), which hold
+what was typed as much as the files did; clearing the history alone
+deletes the history's. To clear the history alone, or remove one entry:
 
 ```sh
 tsubame suggest clear                    # forget the whole input history
@@ -124,7 +127,8 @@ tsubame suggest off                      # show no suggestions; the history is k
 
 To delete everything, stop the host and delete the directory. To delete
 only what was learned, `tsubame learning clear`, or stop the host and
-delete `learning.tsv` and `input-history.tsv`. The host does not need any
+delete `learning.tsv` and `input-history.tsv` (and their `.damaged`
+copies, if there are any). The host does not need any
 of the files to exist.
 
 If the user deletes or retypes what they have just committed, the frontend
@@ -269,7 +273,10 @@ looks every two seconds for changes and writes the file that changed:
 
 * to a temporary file in the same directory, flushed to disk, then renamed
   over the old file. A crash, a kill or a full disk leaves the old file or
-  the new one, never half of one;
+  the new one, never half of one. A temporary file a killed host left
+  behind (`.learning.tsv.<number>.tmp` and the like) holds the same kind
+  of data as the file it was for; the host deletes such files when it
+  opens the directory and after each write, once they are a minute old;
 * never on the thread that answers a keystroke, so a slow disk cannot delay
   typing;
 * the files are read whole into memory and never memory-mapped: Windows
@@ -290,7 +297,8 @@ system dictionary.
   A file that keeps the class of a learned word is version 2 of the
   format. A build from before classes were kept does not read it and sets
   it aside the same way, so going back to such a build loses what was
-  learned (the set-aside file still has it). A file with nothing to keep a
+  learned (the set-aside file still has it, until learning is cleared).
+  A file with nothing to keep a
   class for stays version 1.
 * `input-history.tsv` is handled the same way: it is moved aside to
   `input-history.tsv.damaged` and the history starts empty.
@@ -439,7 +447,11 @@ Lines starting with `#` (and with `!`, as Microsoft's exports use) and
 empty lines are skipped. The part of speech and the comment may be missing.
 Readings in katakana are folded to hiragana. A file in UTF-16 with a byte
 order mark is read too. Limits: 300 bytes for a reading, a word or a
-comment (Mozc's limit), 100,000 entries. A reading may not start with `#`
+comment (Mozc's limit), 100,000 entries, 1,024 words under one reading,
+and 1,000,000 characters of readings over all entries (a word under a
+reading counts its reading once more), so that a file cannot make the
+in-memory index grow without bound; an entry beyond them is refused as a
+full dictionary is. A reading may not start with `#`
 or `!` (half-width): the line would read back as a comment and the entry
 would be lost, so the host refuses such an entry (`InvalidSetting`).
 Typing never produces such a reading; Japanese input gives `＃` and `！`.

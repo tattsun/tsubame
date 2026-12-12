@@ -25,8 +25,9 @@
 //!
 //! Probe arguments: `<mode> <readable file> <writable directory> <tcp
 //! port> <world-readable file> <udp port> <pipe name>`. Modes: `locked` (the normal
-//! sequence), `open` (no lockdown), `stall` (locked, then sleeps), `none`
-//! (exits at once). The report is lines of `name=value`,
+//! sequence), `open` (no lockdown), `stall` (locked, then sleeps; on Windows
+//! it first reports the ids of its main thread and of a second, sleeping
+//! one), `none` (exits at once). The report is lines of `name=value`,
 //! ended by `end=`; after it the probe echoes what it is sent until the
 //! pipe closes.
 
@@ -49,11 +50,21 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const AS_ORDINARY: &str = "--as-ordinary-program";
 
+/// Given to a copy of this test that tries to open a worker's process and
+/// threads, from a lower integrity level than the worker's host; then the
+/// worker's process id, and the ids of two of its threads.
+#[cfg(windows)]
+const TRY_OPEN: &str = "--try-open";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--probe") {
         probe(&args[1..]);
         return;
+    }
+    #[cfg(windows)]
+    if args.first().is_some_and(|arg| arg == TRY_OPEN) {
+        std::process::exit(lower::try_open(&args[1..]));
     }
     // An ordinary host serves the endpoint for sandboxed applications, and
     // lets every AppContainer identify it for that (it changes the access
@@ -73,6 +84,11 @@ fn main() {
         (
             "the_probes_succeed_without_the_lockdown",
             the_probes_succeed_without_the_lockdown,
+        ),
+        #[cfg(windows)]
+        (
+            "a_less_trusted_process_cannot_open_the_worker",
+            lower::a_less_trusted_process_cannot_open_the_worker,
         ),
         #[cfg(windows)]
         (
@@ -144,6 +160,20 @@ fn probe(args: &[String]) {
         }
     }
     if mode == "stall" {
+        #[cfg(windows)]
+        {
+            say(channel, "main-thread", &lower::this_thread().to_string());
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(lower::this_thread());
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            });
+            if let Ok(thread) = receiver.recv() {
+                say(channel, "thread", &thread.to_string());
+            }
+        }
         say(channel, "end", "");
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -181,6 +211,22 @@ fn probe(args: &[String]) {
                 .sum::<u64>()
                 .to_string(),
         );
+        // Twice the limit, asked for and not touched: without the limit,
+        // the system promises it.
+        let mut beyond: Vec<u8> = Vec::new();
+        say(
+            channel,
+            "memory-beyond-limit",
+            if beyond
+                .try_reserve_exact(2 * worker::MEMORY_LIMIT as usize)
+                .is_ok()
+            {
+                "ok"
+            } else {
+                "denied:alloc"
+            },
+        );
+        drop(beyond);
 
         // What it was not given.
         say(channel, "read-file", &outcome(std::fs::read(readable)));
@@ -219,6 +265,8 @@ fn probe(args: &[String]) {
                     .and_then(|mut child| child.wait()),
             ),
         );
+        #[cfg(target_os = "linux")]
+        linux::probe(channel, &inherited.file, readable, directory);
         #[cfg(windows)]
         {
             // What Windows shares with every AppContainer: its own files.
@@ -878,6 +926,9 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     assert_eq!(report["given-file"], "Ok([71, 71, 85, 70])");
     assert_eq!(report["thread"], "ok");
     assert_eq!(report["memory"], (32u64 << 20).to_string());
+    // But not without end (macOS has no such limit for mapped memory).
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(denied(&report, "memory-beyond-limit"), "{report:?}");
 
     // What it was not given, on every system: the user's files, a file
     // that every user may read, writing anything, the network (loopback
@@ -907,6 +958,17 @@ fn a_locked_down_worker_has_only_what_it_was_given() {
     {
         assert_eq!(bits, restriction::ALL, "{bits:#x}");
         assert_eq!(report["environment"], "0");
+    }
+    // What neither Landlock nor the rest of the list covers: a file's mode,
+    // times and mounts, by name or through the file the worker was given,
+    // and the limits and priority of another process (the host's, here).
+    // Its own limits it may read.
+    #[cfg(target_os = "linux")]
+    {
+        for what in linux::REFUSED {
+            assert!(denied(&report, what), "{what}: {report:?}");
+        }
+        assert_eq!(report["prlimit-own"], "ok", "{report:?}");
     }
     #[cfg(target_os = "macos")]
     assert!(denied(&report, "stat-file"), "{report:?}");
@@ -987,6 +1049,13 @@ fn the_probes_succeed_without_the_lockdown() {
         "start-process",
     ] {
         assert_eq!(report[what], "ok", "{what}: {report:?}");
+    }
+    #[cfg(target_os = "linux")]
+    for what in linux::REFUSED
+        .iter()
+        .chain(&["prlimit-own", "memory-beyond-limit"])
+    {
+        assert_eq!(report[*what], "ok", "{what}: {report:?}");
     }
     assert!(probe.scratch.dir.join("written-by-worker").exists());
     assert!(probe.listener.accept().is_ok());
@@ -1070,7 +1139,8 @@ mod ordinary {
     /// NT AUTHORITY\Local account and member of Administrators group: for
     /// deny only in what UAC gives an ordinary program, as Administrators is.
     const LOCAL_ADMINISTRATOR: &str = "S-1-5-114";
-    const MEDIUM: &str = "S-1-16-8192";
+    pub(super) const MEDIUM: &str = "S-1-16-8192";
+    pub(super) const LOW: &str = "S-1-16-4096";
     /// `SE_GROUP_INTEGRITY`.
     const GROUP_INTEGRITY: u32 = 0x20;
 
@@ -1094,8 +1164,19 @@ mod ordinary {
     /// every privilege but the one to traverse directories is removed, and
     /// the integrity level is medium. Returns its exit code.
     fn run_as_ordinary_program(args: &[&str]) -> u32 {
+        let args: Vec<&str> = [AS_ORDINARY]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        run_lowered(MEDIUM, &args)
+    }
+
+    /// Runs `args` of this test binary as [`run_as_ordinary_program`] does,
+    /// at the integrity level `label` (a SID string), which is not above
+    /// this process's. Returns its exit code.
+    pub(super) fn run_lowered(label: &str, args: &[&str]) -> u32 {
         let exe = std::env::current_exe().unwrap();
-        let mut command = format!("\"{}\" {AS_ORDINARY}", exe.display());
+        let mut command = format!("\"{}\"", exe.display());
         for arg in args {
             command.push(' ');
             command.push_str(arg);
@@ -1154,10 +1235,10 @@ mod ordinary {
             assert_ne!(ok, 0, "CreateRestrictedToken: {error}");
             let ordinary = OwnedHandle::from_raw_handle(ordinary);
 
-            let medium = sid(MEDIUM);
+            let level = sid(label);
             let label = TOKEN_MANDATORY_LABEL {
                 Label: SID_AND_ATTRIBUTES {
-                    Sid: medium,
+                    Sid: level,
                     Attributes: GROUP_INTEGRITY,
                 },
             };
@@ -1165,10 +1246,10 @@ mod ordinary {
                 ordinary.as_raw_handle(),
                 TokenIntegrityLevel,
                 (&raw const label).cast(),
-                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(medium),
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(level),
             );
             let error = std::io::Error::last_os_error();
-            LocalFree(medium);
+            LocalFree(level);
             assert_ne!(set, 0, "SetTokenInformation: {error}");
             make_token_the_users(ordinary.as_raw_handle());
 
@@ -1356,7 +1437,271 @@ mod ordinary {
             );
             return;
         }
-        let code = run_as_ordinary_program(&["a_locked_down_worker_has_only_what_it_was_given"]);
+        let code = run_as_ordinary_program(&[
+            "a_locked_down_worker_has_only_what_it_was_given",
+            "a_less_trusted_process_cannot_open_the_worker",
+        ]);
         assert_eq!(code, 0, "the copy that runs as an ordinary program failed");
+    }
+}
+
+/// What a less trusted process of the same user can do to a worker: the
+/// worker holds what is being typed, so none of it may read the worker's
+/// memory, write it, take its handles (its pipe to the host among them),
+/// or steer one of its threads. Less trusted is a lower integrity level:
+/// a low-integrity process against the worker of an ordinary host, an
+/// ordinary process against the worker of an elevated one. The worker
+/// itself is always low, which is no protection against a process that is
+/// low as well, or higher.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod lower {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use tsubame_ipc::transport::{IntegrityClass, integrity_class};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThreadId, OpenProcess, OpenThread, PROCESS_DUP_HANDLE,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+        THREAD_GET_CONTEXT, THREAD_SET_CONTEXT,
+    };
+
+    use super::{TRY_OPEN, report, start};
+
+    /// The bit of the copy's exit code that says an open failed for
+    /// another reason than being denied: a wrong id, which would make every
+    /// "denied" worthless.
+    const BROKEN: i32 = 1 << 12;
+
+    pub fn this_thread() -> u32 {
+        // SAFETY: no preconditions.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    /// Whether the open succeeded; `None` if it failed otherwise than by
+    /// being denied.
+    fn opened(handle: HANDLE) -> Option<bool> {
+        if handle.is_null() {
+            let error = std::io::Error::last_os_error();
+            println!("  denied? {error}");
+            return (error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)).then_some(false);
+        }
+        // SAFETY: a handle just opened, closed once.
+        drop(unsafe { OwnedHandle::from_raw_handle(handle) });
+        Some(true)
+    }
+
+    /// In the copy: tries every open in turn; the exit code has a bit set
+    /// for each that succeeded, and [`BROKEN`] if one failed otherwise than
+    /// by being denied.
+    pub fn try_open(args: &[String]) -> i32 {
+        let ids: Vec<u32> = args.iter().map(|arg| arg.parse().unwrap()).collect();
+        let [process, main_thread, thread] = ids[..] else {
+            return BROKEN;
+        };
+        println!(
+            "trying to open the worker {process} (threads {main_thread} and {thread}) from {:?}",
+            integrity_class().unwrap()
+        );
+        let mut code = 0;
+        let mut bit = 1;
+        let mut tally = |what: &str, handle: HANDLE| {
+            let outcome = opened(handle);
+            println!("  {what}: {outcome:?}");
+            match outcome {
+                Some(true) => code |= bit,
+                Some(false) => {}
+                None => code |= BROKEN,
+            }
+            bit <<= 1;
+        };
+        // SAFETY (each call): OpenProcess and OpenThread have no memory
+        // preconditions; the handles are closed by `opened`.
+        for (what, access) in [
+            ("process: read memory", PROCESS_VM_READ),
+            (
+                "process: write memory",
+                PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
+            ),
+            ("process: take handles", PROCESS_DUP_HANDLE),
+            ("process: change its access list", WRITE_DAC),
+        ] {
+            tally(what, unsafe { OpenProcess(access, 0, process) });
+        }
+        for (name, id) in [("main thread", main_thread), ("thread", thread)] {
+            for (what, access) in [
+                ("read registers", THREAD_GET_CONTEXT),
+                ("set registers", THREAD_SET_CONTEXT),
+                ("change its access list", WRITE_DAC),
+            ] {
+                tally(&format!("{name}: {what}"), unsafe {
+                    OpenThread(access, 0, id)
+                });
+            }
+        }
+        // Not counted: whether the process can be seen at all.
+        // SAFETY: as above.
+        let seen = opened(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) });
+        println!("  process: query (not counted): {seen:?}");
+        code
+    }
+
+    pub fn a_less_trusted_process_cannot_open_the_worker() {
+        let label = match integrity_class().unwrap() {
+            IntegrityClass::Elevated => super::ordinary::MEDIUM,
+            IntegrityClass::Normal => super::ordinary::LOW,
+            class => panic!("the test runs elevated or as an ordinary program, not {class:?}"),
+        };
+        let probe = start("stall", "try-open");
+        let report = report(&probe.channel);
+        let pid = probe.worker.pid().to_string();
+        let code = super::ordinary::run_lowered(
+            label,
+            &[TRY_OPEN, &pid, &report["main-thread"], &report["thread"]],
+        );
+        assert_eq!(code & BROKEN as u32, 0, "the copy could not tell a denial");
+        assert_eq!(
+            code, 0,
+            "a process at {label} opened the worker (what: see the copy's output)"
+        );
+    }
+}
+
+/// Probes for what Linux's seccomp filter refuses beyond files, sockets and
+/// processes. Each changes nothing when it succeeds (it sets what is
+/// already there), since without the lockdown it does succeed, on the
+/// test's own files and the test process itself.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    use tsubame_ipc::transport::Connection;
+
+    use super::{outcome, say};
+
+    /// What the lockdown must refuse, by the names the probe reports.
+    pub const REFUSED: [&str; 7] = [
+        "chmod-by-name-fchmodat2",
+        "times-by-name",
+        "chmod-given-file",
+        "open-tree",
+        "limits-of-parent",
+        "priority-of-parent",
+        "scheduler-of-parent",
+    ];
+
+    /// `fchmodat2`, not in the `libc` crate on every architecture.
+    const SYS_FCHMODAT2: libc::c_long = 452;
+
+    fn result(rc: libc::c_long) -> std::io::Result<()> {
+        if rc < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn probe(channel: &Connection, given: &File, readable: &str, directory: &str) {
+        let readable = CString::new(readable).unwrap();
+        let directory = CString::new(directory).unwrap();
+        // SAFETY (the block): every call takes integers and pointers to
+        // NUL-terminated strings or to locals of the right type, all alive
+        // for the call; a descriptor returned is closed once.
+        unsafe {
+            let mut stat: libc::stat = std::mem::zeroed();
+            let mode = if libc::stat(readable.as_ptr(), &raw mut stat) == 0 {
+                stat.st_mode & 0o7777
+            } else {
+                0o600
+            };
+            say(
+                channel,
+                "chmod-by-name-fchmodat2",
+                &outcome(result(libc::syscall(
+                    SYS_FCHMODAT2,
+                    libc::AT_FDCWD,
+                    readable.as_ptr(),
+                    mode,
+                    0,
+                ))),
+            );
+            say(
+                channel,
+                "times-by-name",
+                &outcome(result(libc::c_long::from(libc::utimensat(
+                    libc::AT_FDCWD,
+                    readable.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                )))),
+            );
+            let fd = given.as_raw_fd();
+            let mode = if libc::fstat(fd, &raw mut stat) == 0 {
+                stat.st_mode & 0o7777
+            } else {
+                0o600
+            };
+            say(
+                channel,
+                "chmod-given-file",
+                &outcome(result(libc::c_long::from(libc::fchmod(fd, mode)))),
+            );
+            let tree = libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, directory.as_ptr(), 0);
+            if tree >= 0 {
+                libc::close(tree as libc::c_int);
+            }
+            say(channel, "open-tree", &outcome(result(tree)));
+
+            let parent = libc::getppid();
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            say(
+                channel,
+                "limits-of-parent",
+                &outcome(result(libc::c_long::from(libc::prlimit(
+                    parent,
+                    libc::RLIMIT_NOFILE,
+                    std::ptr::null(),
+                    &raw mut limit,
+                )))),
+            );
+            say(
+                channel,
+                "prlimit-own",
+                &outcome(result(libc::c_long::from(libc::prlimit(
+                    0,
+                    libc::RLIMIT_NOFILE,
+                    std::ptr::null(),
+                    &raw mut limit,
+                )))),
+            );
+            // getpriority can return -1 as a value; the parent's is 0 in CI
+            // and anything else only makes the call a no-op all the same.
+            let nice = libc::getpriority(libc::PRIO_PROCESS, parent as libc::id_t);
+            say(
+                channel,
+                "priority-of-parent",
+                &outcome(result(libc::c_long::from(libc::setpriority(
+                    libc::PRIO_PROCESS,
+                    parent as libc::id_t,
+                    nice,
+                )))),
+            );
+            let policy = libc::sched_getscheduler(parent);
+            let mut param: libc::sched_param = std::mem::zeroed();
+            libc::sched_getparam(parent, &raw mut param);
+            say(
+                channel,
+                "scheduler-of-parent",
+                &outcome(result(libc::c_long::from(libc::sched_setscheduler(
+                    parent,
+                    policy.max(0),
+                    &raw const param,
+                )))),
+            );
+        }
     }
 }

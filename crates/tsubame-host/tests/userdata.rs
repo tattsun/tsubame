@@ -10,8 +10,8 @@ use std::time::Duration;
 use common::{Fixture, wait_for};
 use tsubame_host::event::Event;
 use tsubame_host::userdata::{
-    DAMAGED_DICTIONARY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE, HISTORY_FILE, LEARNING_FILE,
-    LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
+    DAMAGED_DICTIONARY_FILE, DAMAGED_HISTORY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE,
+    HISTORY_FILE, LEARNING_FILE, LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
 };
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
@@ -349,6 +349,56 @@ fn learning_can_be_switched_off_and_cleared() {
     assert_eq!(client.user_data().unwrap().lessons, 0);
     assert_eq!(best(&client, "ねこ"), "猫");
     assert!(wait_for(WAIT, || !exists(&fixture, LEARNING_FILE)));
+    drop(client);
+    second.shutdown();
+}
+
+/// A damaged learning or history file is set aside, and the copy holds
+/// what was typed as much as the file did. Clearing forgets it on disk too;
+/// a copy that is merely there stays through saves until then (security
+/// review of 2026-12-12, round 2: the copies outlived "clear").
+#[test]
+fn clearing_deletes_the_set_aside_copies_of_what_it_clears() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let client = fixture.client();
+    commit(&client, "ねこ", "ネコ");
+    assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)
+        && exists(&fixture, HISTORY_FILE)));
+    drop(client);
+    first.shutdown();
+
+    // Both files cut short: set aside at the next start.
+    let damage = |name: &str| {
+        let whole = std::fs::read(user_dir(&fixture).join(name)).unwrap();
+        std::fs::write(user_dir(&fixture).join(name), &whole[..whole.len() / 2]).unwrap();
+    };
+    damage(LEARNING_FILE);
+    damage(HISTORY_FILE);
+    let second = host(&fixture);
+    assert!(exists(&fixture, DAMAGED_LEARNING_FILE));
+    assert!(exists(&fixture, DAMAGED_HISTORY_FILE));
+
+    // Saves come and go: the copies stay.
+    let client = fixture.client();
+    commit(&client, "さかな", "肴");
+    assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)
+        && exists(&fixture, HISTORY_FILE)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(exists(&fixture, DAMAGED_LEARNING_FILE));
+    assert!(exists(&fixture, DAMAGED_HISTORY_FILE));
+
+    // Clearing the history takes its copy, not learning's.
+    client.clear_history().unwrap();
+    assert!(wait_for(WAIT, || !exists(&fixture, DAMAGED_HISTORY_FILE)
+        && !exists(&fixture, HISTORY_FILE)));
+    assert!(exists(&fixture, DAMAGED_LEARNING_FILE));
+    assert!(exists(&fixture, LEARNING_FILE));
+
+    // Clearing learning takes the rest.
+    client.clear_learning().unwrap();
+    assert!(wait_for(WAIT, || !exists(&fixture, DAMAGED_LEARNING_FILE)
+        && !exists(&fixture, LEARNING_FILE)));
     drop(client);
     second.shutdown();
 }

@@ -42,8 +42,12 @@ windows-sys = { version = "0.101", features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 # The worker test starts Windows's sockets library itself, to report what a
-# confined process gets when it asks.
-windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
+# confined process gets when it asks; the access test looks up a function
+# that Windows exports without declaring it.
+windows-sys = { version = "0.101", features = [
+    "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
+] }
 
 # Both the tests and the worker process they start; see the file.
 [[test]]
