@@ -446,7 +446,7 @@ starts. A change applies from the next composition.
 | `live` | `off`, `on` | `on` (`off` before TSU-51) | Live conversion. A host that keeps no user data answers `off`. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | The display policy, by name. |
 | `live.policy` | a line of printable ASCII, up to 512 bytes | empty | A display policy in the text form of [live-conversion.md](live-conversion.md#settings-and-presets) (`calm,pause=500`); if set, it is used instead of `live.preset`. `SET_SETTING` refuses one that does not parse with `InvalidSetting`. |
-| `live.enter` | `shown`, `convert`, `twice` | `shown` | What Enter does while part of the text is still kana: commit as shown; convert and commit; convert, and commit on a second Enter. The host does not act on it; the frontend does. |
+| `live.enter` | `twice`, `shown`, `convert` | `twice` (`shown` before TSU-60) | What Enter does while part of the text is still kana: convert, and commit on a second Enter (if converting changes nothing, the first commits); commit as shown; convert and commit. The host does not act on it; the frontend does. |
 
 A host that keeps no user data has the defaults, and live conversion off.
 A sandboxed connection has no live conversion at all

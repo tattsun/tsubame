@@ -140,9 +140,9 @@ userdict, learning, suggest, live: the user's own words, what commits have
                       in elevated programs, and not in sandboxed ones]
   live preset <NAME>  steady (the default), eager, calm; or held, raw
   live enter <MODE>   What Enter does while part of the text is still kana:
-                      shown (commit what is on screen; the default),
-                      convert (convert it, then commit), twice (convert
-                      it; a second Enter commits)
+                      twice (convert it; a second Enter commits; the
+                      default), shown (commit what is on screen), convert
+                      (convert it, then commit)
   live policy <SPEC>  A preset with settings changed, e.g. calm,pause=500
         --instance <NAME>     The host's endpoint, if it is not the default one
         --runtime-dir <DIR>   Unix: directory of the host's socket directory

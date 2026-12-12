@@ -425,7 +425,7 @@ pub fn suggest(raw: &[String]) -> Result<(), String> {
 }
 
 const LIVE_USAGE: &str =
-    "usage: tsubame live status|on|off|preset <NAME>|enter <shown|convert|twice>|policy <SPEC>";
+    "usage: tsubame live status|on|off|preset <NAME>|enter <twice|shown|convert>|policy <SPEC>";
 
 /// `tsubame live`: the live conversion settings, which are settings of the
 /// user's like the others (`tsubame settings`: `live`, `live.preset`,

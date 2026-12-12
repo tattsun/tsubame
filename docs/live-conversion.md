@@ -1158,7 +1158,8 @@ engine concludes. Three checks:
   second when the first changed something. The component supports all three
   and the simulation reports the second. The third is the classic behaviour
   and probably the right default; it is a frontend decision that this work
-  does not make.
+  did not make. The owner made it later (TSU-60): `twice` is the default
+  of `live.enter`.
 * **The pause follows the typist, coarsely.** It is 2.5 times the median
   gap between keys, never under 350 ms. One number for all of a person's
   typing; a typist who is fast in bursts and slow in between gets the
@@ -1231,9 +1232,19 @@ in short:
   the list does not change what is on screen; `DECIDE` passes the phrases
   the user chose (`Live::decide`).
 * **Enter.** The setting `live.enter` says what the frontend does while
-  part of the text is still kana: commit what is shown (the default),
-  convert and commit, or convert and commit on a second Enter. Converting
-  is `FLUSH`.
+  part of the text is still kana: convert it and show it, and commit on a
+  second Enter (`twice`, the default since TSU-60; with nothing left in
+  kana the first Enter commits), commit what is shown (`shown`, the
+  default before), or convert and commit (`convert`). Converting is
+  `FLUSH`. Why `twice`: Enter pressed right after the last key meets the
+  word at the caret still in kana. The study of TSU-51 counted, for Enter
+  one key interval after the last key on the 60 AJIMEE sentences with
+  `steady`, 35 right as displayed against 50 with what was kana converted
+  (model on; 19 against 30 without it): the *Correct* columns of
+  [How it is measured](#how-it-is-measured). `twice` gets the higher
+  figure without committing text the user has not seen, at the cost of a
+  second Enter whenever something was still kana ([What is wrong with
+  this approach](#what-is-wrong-with-this-approach), Enter).
 * **Commit.** Committing exactly what was shown, with words still in kana
   that the policy would have converted, teaches the learner nothing
   ([learning.md](learning.md#with-the-neural-lane)).

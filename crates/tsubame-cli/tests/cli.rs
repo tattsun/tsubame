@@ -1137,7 +1137,7 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     // kept in the file like any other choice.
     let status = stdout(&run(&["live", "status"]));
     assert!(
-        status.starts_with("live conversion     on (the default)\nenter               shown\npolicy              steady\n"),
+        status.starts_with("live conversion     on (the default)\nenter               twice\npolicy              steady\n"),
         "{status}"
     );
     let status = stdout(&run(&["live", "off"]));

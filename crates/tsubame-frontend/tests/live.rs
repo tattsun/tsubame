@@ -44,7 +44,9 @@ fn no_edits(calls: &[Call]) -> bool {
 /// A user who never chose (a new installation) types live, with the
 /// default `steady`: the keys go as edits, and the text converts once they
 /// stop. (They come faster than anybody types: a burst, kana until it
-/// ends.) Enter commits what is shown.
+/// ends.) Enter is the default `twice` (TSU-60): with everything shown
+/// converted it commits at once; with part still kana it converts that and
+/// shows it, and a second Enter commits.
 #[test]
 fn a_user_who_never_chose_types_live() {
     let mut rig = Rig::fresh_user();
@@ -53,12 +55,24 @@ fn a_user_who_never_chose_types_live() {
     assert!(rig.poll_until_shown("猫が", Duration::from_secs(5)));
     rig.key(Key::Enter);
     assert_eq!(rig.document, "猫が");
+    assert_eq!(rig.machine.phase(), Phase::Idle);
     let calls = rig.take_calls();
     assert!(calls.contains(&insert("n")), "{calls:?}");
     assert!(!calls.contains(&Call::Input("n".to_string())), "{calls:?}");
     // Asked once per composition, never while a key is pressed, as with
     // it switched off.
     assert_eq!(rig.engine.live_asked_on_key, 0);
+
+    // Enter right after the last key, inside the burst: still kana.
+    rig.type_keys("sakana");
+    assert_eq!(rig.preedit(), "さかな");
+    rig.key(Key::Enter);
+    assert_eq!(rig.machine.phase(), Phase::Composing);
+    assert_eq!(rig.preedit(), "魚");
+    assert_eq!(rig.document, "猫が");
+    rig.key(Key::Enter);
+    assert_eq!(rig.machine.phase(), Phase::Idle);
+    assert_eq!(rig.document, "猫が魚");
 }
 
 #[test]

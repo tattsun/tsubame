@@ -374,18 +374,19 @@ pub enum Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EnterMode {
     /// Commit what is on screen.
-    #[default]
     Shown,
     /// Convert what is still kana, and commit the result.
     Convert,
     /// Convert what is still kana and show it; a second Enter commits. If
-    /// converting changed nothing, the first Enter commits.
+    /// converting changed nothing, the first Enter commits. The default
+    /// (TSU-60; `Shown` before).
+    #[default]
     Twice,
 }
 
 impl EnterMode {
     /// Every mode, the default first.
-    pub const ALL: [EnterMode; 3] = [EnterMode::Shown, EnterMode::Convert, EnterMode::Twice];
+    pub const ALL: [EnterMode; 3] = [EnterMode::Twice, EnterMode::Shown, EnterMode::Convert];
 
     /// The mode's name in settings and on the command line.
     pub fn name(self) -> &'static str {
