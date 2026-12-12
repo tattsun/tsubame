@@ -107,6 +107,8 @@
     <SetProperty Action="TsuJaProgressRemove" Id="TsuProgressRemove" Value="tsubame を削除しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuProgressRepair" Value="Repairing tsubame" />
     <SetProperty Action="TsuJaProgressRepair" Id="TsuProgressRepair" Value="tsubame を修復しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuProgressAdmin" Value="Extracting tsubame" />
+    <SetProperty Action="TsuJaProgressAdmin" Id="TsuProgressAdmin" Value="tsubame を展開しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuProgressText" Value="This takes a minute or so. Programs you type in can stay open." />
     <SetProperty Action="TsuJaProgressText" Id="TsuProgressText" Value="1 分ほどかかります。文字を入力しているプログラムは開いたままでかまいません。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
 
@@ -118,6 +120,8 @@
     <SetProperty Action="TsuJaDoneRemove" Id="TsuDoneRemove" Value="削除が完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuDoneRepair" Value="tsubame is repaired" />
     <SetProperty Action="TsuJaDoneRepair" Id="TsuDoneRepair" Value="修復が完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneAdmin" Value="tsubame is extracted" />
+    <SetProperty Action="TsuJaDoneAdmin" Id="TsuDoneAdmin" Value="tsubame を展開しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuDoneInstallText" Value="tsubame was added to your keyboards: switch to it with the Windows key + Space to type Japanese (if it is not in the list, add it in Settings &gt; Time &amp; language &gt; Language &amp; region &gt; Japanese &gt; Language options). Programs that were already open may need to be restarted before they can use it." />
     <SetProperty Action="TsuJaDoneInstallText" Id="TsuDoneInstallText" Value="tsubame をキーボードに追加しました。Windows キー + Space で切り替えて、日本語を入力できます (一覧にないときは 設定 &gt; 時刻と言語 &gt; 言語と地域 &gt; 日本語 &gt; 言語のオプション で追加します)。開いていたプログラムでは、再起動するまで使えないことがあります。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuDoneNotAddedText" Value="tsubame was not added to your keyboards. To type Japanese with it, add it in Settings &gt; Time &amp; language &gt; Language &amp; region &gt; Japanese &gt; Language options, then switch to it with the Windows key + Space." />
@@ -143,6 +147,8 @@
     <SetProperty Action="TsuJaInUseHead" Id="TsuInUseHead" Value="tsubame を使っているプログラムがあります" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
     <Property Id="TsuInUseText" Value="These programs have tsubame loaded. You can continue without closing them: they keep the version they have until they are restarted." />
     <SetProperty Action="TsuJaInUseText" Id="TsuInUseText" Value="次のプログラムが tsubame を読み込んでいます。閉じずに続行できます。これらのプログラムは、再起動するまで今のバージョンを使います。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <CustomAction Id="TsuModeAdmin" Property="TsuMode" Value="admin" />
 
     <UI Id="TsubamePages">
       <TextStyle Id="TsuText" FaceName="Segoe UI" Size="9" />
@@ -219,6 +225,8 @@
                  Text="{\TsuHead}[TsuProgressRemove]" ShowCondition="TsuMode = &quot;remove&quot;" />
         <Control Id="HeadRepair" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
                  Text="{\TsuHead}[TsuProgressRepair]" ShowCondition="TsuMode = &quot;repair&quot;" />
+        <Control Id="HeadAdmin" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuProgressAdmin]" ShowCondition="TsuMode = &quot;admin&quot;" />
         <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="30" NoPrefix="yes" Text="[TsuProgressText]" />
         <Control Id="ProgressBar" Type="ProgressBar" X="20" Y="80" Width="330" Height="12" ProgressBlocks="yes">
           <Subscribe Event="SetProgress" Attribute="Progress" />
@@ -239,6 +247,8 @@
                  Text="{\TsuHead}[TsuDoneRemove]" ShowCondition="TsuMode = &quot;remove&quot;" />
         <Control Id="HeadRepair" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
                  Text="{\TsuHead}[TsuDoneRepair]" ShowCondition="TsuMode = &quot;repair&quot;" />
+        <Control Id="HeadAdmin" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuDoneAdmin]" ShowCondition="TsuMode = &quot;admin&quot;" />
         <Control Id="TextInstall" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
                  Text="[TsuDoneInstallText]" ShowCondition="TsuMode = &quot;install&quot; AND ENABLEFORUSER = &quot;1&quot;" />
         <Control Id="TextNotAdded" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
@@ -331,6 +341,19 @@
         <Control Id="Text" Type="Text" X="20" Y="36" Width="330" Height="40" NoPrefix="yes" Text="[TsuInUseText]" />
         <Control Id="List" Type="ListBox" X="20" Y="80" Width="330" Height="146" Property="FileInUseProcess" Sunken="yes" TabSkip="yes" />
       </Dialog>
+
+      <!-- An administrative installation (msiexec /a: the package's files
+           extracted for a network share; nothing installed): progress and
+           the pages that end it, which Windows Installer's checks (ICE20)
+           ask for here too. In English: the display language is looked up
+           in the installation's sequence only. -->
+      <AdminUISequence>
+        <Custom Action="TsuModeAdmin" Before="CostInitialize" />
+        <Show Dialog="TsuProgressDlg" Before="ExecuteAction" />
+        <Show Dialog="TsuExitDlg" OnExit="success" />
+        <Show Dialog="TsuFatalDlg" OnExit="error" />
+        <Show Dialog="TsuUserExitDlg" OnExit="cancel" />
+      </AdminUISequence>
 
       <InstallUISequence>
         <Show Dialog="TsuLicenceDlg" After="CostFinalize" Condition="NOT Installed" />
