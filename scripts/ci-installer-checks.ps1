@@ -987,7 +987,7 @@ function Wait-Setup($Process, [string]$Name) {
     $kept = @("msiexec exit code: $code")
     if (Test-Path -LiteralPath $log) {
         # And which language the pages took (pages.wxs) and which were shown.
-        $pattern = 'tsubame setup:|Return value 3|Error \d{4}\.|Product: tsubame|success or error status|TSUBAME_UI_\w+ property|TsuJa property|TsuMode property|Dialog created'
+        $pattern = 'tsubame setup:|Return value 3|Error \d{4}\.|Product: tsubame|success or error status|TsuJa property|TsuMode property|Dialog created'
         foreach ($line in @(Get-Content -LiteralPath $log)) {
             if ($line -match $pattern) { $kept += (Get-Plain $line) }
         }

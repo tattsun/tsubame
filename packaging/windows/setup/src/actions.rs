@@ -25,6 +25,9 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Globalization::{
+    GetUserDefaultUILanguage, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
@@ -32,7 +35,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLMESSAGE_INFO, MSIHANDLE, MsiCloseHandle, MsiCreateRecord, MsiGetPropertyW,
-    MsiProcessMessage, MsiRecordSetStringW,
+    MsiProcessMessage, MsiRecordSetStringW, MsiSetPropertyW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -41,8 +44,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser,
+    RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -85,6 +89,16 @@ impl Install {
                 return String::new();
             }
             return String::from_utf16_lossy(&buffer[..length as usize]);
+        }
+    }
+
+    /// Sets a property; only immediate actions can.
+    fn set_property(&self, name: &str, value: &str) {
+        let (name_w, value_w) = (wide(name), wide(value));
+        // SAFETY: both strings are NUL-terminated.
+        let status = unsafe { MsiSetPropertyW(self.0, name_w.as_ptr(), value_w.as_ptr()) };
+        if status != ERROR_SUCCESS {
+            self.log(&format!("could not set {name} (error {status})"));
         }
     }
 
@@ -374,6 +388,64 @@ pub extern "system" fn DisableForUser(handle: MSIHANDLE) -> u32 {
     run(handle, "DisableForUser", |install| enable(install, false))
 }
 
+/// Immediate, in the pages' sequence only (as the user who runs the
+/// installer, before the first page): sets `TsuJa` when the user's display
+/// language is Japanese, which puts the pages in Japanese (`pages.wxs`).
+/// See [`crate::japanese_pages`] for what counts, and why Windows
+/// Installer's own search cannot do this. It only reads.
+#[unsafe(no_mangle)]
+pub extern "system" fn PickLanguage(handle: MSIHANDLE) -> u32 {
+    run(handle, "PickLanguage", |install| {
+        let choice = Key::current_user()
+            .and_then(|user| user.strings(r"Control Panel\Desktop", "PreferredUILanguages"))
+            .and_then(|names| names.into_iter().next());
+        // SAFETY: no arguments; it only reads.
+        let display = unsafe { GetUserDefaultUILanguage() };
+        let japanese = crate::japanese_pages(choice.as_deref(), display);
+        install.log(&format!(
+            "the user's choice {}; Windows' display language {display:#06x} ({}): the pages in {}",
+            choice.as_deref().unwrap_or("none"),
+            preferred_languages(),
+            if japanese { "Japanese" } else { "English" }
+        ));
+        if japanese {
+            install.set_property("TsuJa", "1");
+        }
+    })
+}
+
+/// The user's display languages by name, in order, for the log.
+fn preferred_languages() -> String {
+    let mut count = 0u32;
+    let mut length = 0u32;
+    // SAFETY: a null buffer with a zero length asks for the length needed.
+    let asked = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, null_mut(), &mut length)
+    };
+    if asked == 0 || length == 0 {
+        return "unknown".to_string();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    // SAFETY: the buffer is as long as announced, in characters.
+    let read = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if read == 0 {
+        return "unknown".to_string();
+    }
+    let names: Vec<String> = buffer
+        .split(|&unit| unit == 0)
+        .filter(|name| !name.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect();
+    names.join(", ")
+}
+
 /// Whether this code runs as the local system account: an installation
 /// pushed by management software, with no user to enable tsubame for.
 fn is_system() -> bool {
@@ -620,6 +692,39 @@ impl Key {
             String::from_utf16_lossy(&buffer[..length])
                 .trim_end_matches('\0')
                 .to_string(),
+        )
+    }
+
+    /// A list of strings (`REG_MULTI_SZ`), its empty entries left out, if
+    /// there is one.
+    fn strings(&self, subkey: &str, name: &str) -> Option<Vec<String>> {
+        let subkey = wide(subkey);
+        let name = wide(name);
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: the strings are NUL-terminated; the buffer is `size`
+        // bytes long.
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_MULTI_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let length = (size as usize / 2).min(buffer.len());
+        Some(
+            buffer[..length]
+                .split(|&unit| unit == 0)
+                .filter(|entry| !entry.is_empty())
+                .map(String::from_utf16_lossy)
+                .collect(),
         )
     }
 

@@ -10,8 +10,9 @@
   not taken from WiX's UI extension: its WixUI_Minimal puts a custom action
   DLL of WiX's (uica.dll, for the licence page's Print button) and bitmaps
   into the package (WiX 5.0.2, src/ext/UI/wixlib). Nothing on these pages
-  runs code: no DoAction event, no Binary row; build-installer.ps1 checks
-  both.
+  runs code: no DoAction event, no Binary row but tsubame's own;
+  build-installer.ps1 checks both. The one action of tsubame_setup.dll in
+  the pages' sequence, PickLanguage, runs before the first page.
 
   Japanese where the display language is Japanese, English elsewhere. Every
   text is a property: English in the Property table, set to the Japanese
@@ -24,22 +25,18 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
-    <!-- The display language, as Windows decides it (GetUserDefaultUILanguage):
-         the user's choice, else the machine's, else the language Windows was
-         installed in. A list of languages reads as "[~]"-separated text. -->
-    <Property Id="TSUBAME_UI_USER">
-      <RegistrySearch Id="UiLanguagesOfUser" Root="HKCU" Key="Control Panel\Desktop" Name="PreferredUILanguages" Type="raw" />
-    </Property>
-    <Property Id="TSUBAME_UI_MACHINE">
-      <RegistrySearch Id="UiLanguagesOfMachine" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\MUI\Settings"
-                      Name="PreferredUILanguages" Type="raw" Bitness="always64" />
-    </Property>
-    <Property Id="TSUBAME_UI_INSTALLED">
-      <RegistrySearch Id="UiLanguageInstalled" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Nls\Language"
-                      Name="InstallLanguage" Type="raw" Bitness="always64" />
-    </Property>
-    <SetProperty Action="TsuJaPick" Id="TsuJa" Value="1" After="AppSearch" Sequence="ui"
-                 Condition="TSUBAME_UI_USER ~&lt;&lt; &quot;ja&quot; OR TSUBAME_UI_USER ~&lt;&lt; &quot;[~]ja&quot; OR (NOT TSUBAME_UI_USER AND (TSUBAME_UI_MACHINE ~&lt;&lt; &quot;ja&quot; OR TSUBAME_UI_MACHINE ~&lt;&lt; &quot;[~]ja&quot;)) OR (NOT TSUBAME_UI_USER AND NOT TSUBAME_UI_MACHINE AND TSUBAME_UI_INSTALLED = &quot;0411&quot;)" />
+    <!-- The display language: the user's choice as Settings records it, else
+         Windows' (GetUserDefaultUILanguage: a policy, the machine's choice,
+         the language Windows was installed in). tsubame_setup.dll's
+         PickLanguage sets TsuJa when it is Japanese. A registry search
+         cannot: the choices are lists (REG_MULTI_SZ), which reach a property
+         as text that starts with a NUL. Before the first page, as the user;
+         it only reads. -->
+    <CustomAction Id="TsuJaPick" BinaryRef="SetupActions" DllEntry="PickLanguage"
+                  Execute="immediate" Return="ignore" />
+    <InstallUISequence>
+      <Custom Action="TsuJaPick" After="AppSearch" />
+    </InstallUISequence>
 
     <!-- What this run does, for the texts that differ: install (a first
          installation), update (over an older version), repair, remove. The
