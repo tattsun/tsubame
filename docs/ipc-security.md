@@ -380,7 +380,11 @@ instances to the sandboxed pipe while the host serves it, and a sandboxed
 client may open one of those instead of the host's. The client's check of
 the server process refuses such an instance (its creator is not an
 ordinary process), so nothing is sent to it; but the client then gets no
-conversion until it tries again. This is a denial of service by one sandbox
+conversion until it tries again. The check knows the server by its
+process id: if the process that made the instance had ended and its id
+had been given to an ordinary process, the check would pass. That was not
+shown, and needs the id to be reused within the client's connection
+attempt (second security review, T1). This is a denial of service by one sandbox
 against another, not a way to read their keys. An AppContainer cannot do
 it (its entry lacks the right).
 
@@ -577,7 +581,9 @@ would make typing elsewhere slower, not faster. The time budget does the
 job without that risk.
 
 What the limits leave: one application with its four connections can keep
-a whole processor busy; low-integrity processes are counted per process
+a whole processor busy, and the 32 sandboxed connections of several
+applications together eight (the second security review recommends one
+budget for all of them); low-integrity processes are counted per process
 and a sandbox that may start processes can have more than four; 32
 sandboxed connections from several applications at once fill the
 sandboxed room and turn away the next sandboxed application (not ordinary
@@ -1358,8 +1364,11 @@ outlives it:
   process of the same user at the same level, which could also edit the
   files. Sandboxed processes, which could not edit the files, are refused
   all of it at the sandboxed endpoint.
-* **Secure input depends on the frontend saying so.** There are no
-  frontends yet, so today nothing detects a password field.
+* **Secure input depends on the frontend saying so.** The Windows text
+  service does, for the password and PIN input scopes, password edit
+  controls, fields closed to input and Windows' secure mode
+  ([windows-frontend.md](windows-frontend.md)); a field that none of these
+  marks is converted as an ordinary one.
 
 ## What is tested, and where
 

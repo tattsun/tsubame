@@ -241,8 +241,10 @@ as fixed messages with a number. Types that hold text print their length under
   call can re-enter the DLL. A re-entrant call that would find the state in
   use is turned away and counted, not trusted to be impossible.
 * **No environment variables, no per-user settings** decide what the DLL
-  loads or starts. The DLL also runs inside elevated programs, where a path an
-  unprivileged program can influence would be a privilege escalation.
+  loads or starts, with one documented exception that starts nothing in an
+  elevated program (the welcome's `WelcomeShown`, below). The DLL also runs
+  inside elevated programs, where a path an unprivileged program can
+  influence would be a privilege escalation.
 
 ## Keys and documents
 
@@ -666,6 +668,16 @@ Nothing is composed and nothing is sent to the host in a place that is
   registered for that, so this should not happen);
 * until the place that received the focus has been looked at.
 
+All of these are decided together, by one function, wherever the text
+service decides whether it may read a place (when the focus arrives, for
+"add a word" from the selection, and for a reconversion the application
+asks for); and the cheap ones (read-only, keyboard disabled, empty
+context, the password style) are checked again at every key, so a field
+that closes without the focus moving is disabled from its next key. The
+input scopes are read when the focus arrives. Before the second security
+review three of those paths looked at the input scopes alone, and the
+decision held until the focus moved.
+
 The last point was a defect of the first milestone: looking at a field needs
 a read lock on the document, which was requested when the focus arrived and
 which an application may grant later; a key pressed before that passed
@@ -1079,7 +1091,7 @@ checks, the dictionary tool's list (search, sort, selection), the steps and
 the report of an import, what a romaji or key table file holds and what
 the engine would make of it (`table.rs`), and every text the user sees
 (`text.rs`). Its tests run on Linux, macOS and Windows, against fakes and
-against a real engine host in the test process. The Win32 layer (`src/win`, about 4,300 lines)
+against a real engine host in the test process. The Win32 layer (`src/win`, about 7,300 lines)
 draws the windows from it and decides nothing the model does not. Everything
 is changed through the engine host, as the command-line tool does it; the
 program never writes the host's files.
@@ -1134,11 +1146,11 @@ program never writes the host's files.
     in the Start menu.
   * **Sandboxed programs and system processes** (「このアプリからは開けません」).
     A program started from a sandbox stays in it, where it may not reach a
-    host, and many sandboxes allow no new process at all. Windows does not
-    load tsubame into AppContainer programs today (see
-    [Sandboxed applications](#sandboxed-applications)); the check is there
-    for when it does, and for low-integrity programs that are not
-    AppContainers. On the secure desktop (sign-in, UAC prompts) tsubame is
+    host, and many sandboxes allow no new process at all. Windows loads
+    tsubame into AppContainer programs since it claims immersive support
+    (see [Sandboxed applications](#sandboxed-applications)), and into
+    low-integrity programs that are not AppContainers; the check refuses in
+    both. On the secure desktop (sign-in, UAC prompts) tsubame is
     not loaded; if it were, the same check would refuse.
   * **No program to start** (「設定プログラムが見つかりません」): a DLL
     copied out of an installation, or the ARM64 DLL, whose package has no
@@ -1607,6 +1619,8 @@ sound:
   the text service itself) and drawing its icon;
 * `host.rs`, `register.rs`, `trace.rs`, `keys.rs`: registry, module path,
   thread pool, keyboard state;
+* `tools.rs`: starting the settings program and the dictionary tool, and
+  the pipe that hands them the selection;
 * `bin/probe.rs`: the test program.
 
 ## Sandboxed applications
@@ -2188,8 +2202,8 @@ them. Anything that takes more than a few minutes, such as the host's
 back-off over a minute. Programs the probe cannot read text back from:
 the browser step works because a page can put its text into the window's
 title; a console window could be driven the same way (a child that
-echoes what it reads) and was not; Store applications do not load
-tsubame at all yet. A control that refuses or delays edit sessions *by
+echoes what it reads) and was not; Store applications (the probe runs
+in an AppContainer of its own, not in a real Store application). A control that refuses or delays edit sessions *by
 its own choice*: the probe gets delay by holding the lock itself, which
 is the framework's queue and not an application's.
 

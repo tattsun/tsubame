@@ -1517,8 +1517,9 @@ by the Windows frontend's tests and probe, but nobody has typed with it.
   (the host opens the file and hands it over), and refuses
   to load a file whose hash is not the pinned one. The SHA-256 is a small
   module in this repository, tested against the standard vectors.
-* `unsafe` is confined to six places: the call that maps the dictionary
-  file (all reads from the map are bounds-checked); the transport's calls
+* `unsafe` is confined to these places: the call that maps the dictionary
+  file (all reads from the map are bounds-checked); the local time from
+  the operating system (`tsubame-ipc/src/clock.rs`); the transport's calls
   into the operating system in `tsubame-ipc/src/transport`, each with a
   comment saying why it is sound; the Windows half of the private data
   directory (`tsubame-ipc/src/store/windows.rs`: owner and access-control
@@ -1528,7 +1529,9 @@ by the Windows frontend's tests and probe, but nobody has typed with it.
   seccomp on Linux);
   the module that calls the llama.cpp
   shim (`tsubame-infer/src/llama.rs`; the rest of that crate denies
-  `unsafe`); and the Windows text service, which is `unsafe` where the
+  `unsafe`); the Windows text service, the settings program's Win32 layer
+  (`tsubame-settings/src/win`, and its checker) and the installer's
+  custom actions (`packaging/windows/setup`), which are `unsafe` where the
   Windows API requires it. The protocol, the clients, the host and the
   frontend state machine contain none. (The Windows access-control tests
   also call the system directly, to start processes at a lower integrity

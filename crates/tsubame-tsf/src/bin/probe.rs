@@ -1712,13 +1712,118 @@ mod probe {
         }
     }
 
-    /// Where Microsoft Edge is installed, if it is.
+    /// Where Microsoft Edge is installed, if it is: as the machine's
+    /// registry says (App Paths, which only administrators can change), not
+    /// environment variables. Any program of the user can set those for the
+    /// next elevated program (`HKCU\\Environment`), and an elevated probe
+    /// would start whatever `msedge.exe` they pointed at (second security
+    /// review).
     fn edge() -> Option<PathBuf> {
-        ["ProgramFiles(x86)", "ProgramFiles"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|root| PathBuf::from(root).join("Microsoft\\Edge\\Application\\msedge.exe"))
-            .find(|path| path.is_file())
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
+            RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+        };
+        let key = wide("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe");
+        [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY]
+            .into_iter()
+            .find_map(|view| {
+                let mut buffer = [0u16; 1024];
+                let mut size = size_of_val(&buffer) as u32;
+                // SAFETY: `key` is NUL-terminated and outlives the call (a
+                // null value name reads the key's default value); `buffer`
+                // has `size` bytes for the string RRF_RT_REG_SZ restricts
+                // the result to.
+                let status = unsafe {
+                    RegGetValueW(
+                        HKEY_LOCAL_MACHINE,
+                        key.as_ptr(),
+                        null(),
+                        RRF_RT_REG_SZ | RRF_NOEXPAND | view,
+                        null_mut(),
+                        buffer.as_mut_ptr().cast(),
+                        &mut size,
+                    )
+                };
+                if status != 0 {
+                    return None;
+                }
+                let length = buffer.iter().position(|&unit| unit == 0)?;
+                let path = PathBuf::from(OsString::from_wide(&buffer[..length]));
+                // Nothing expanded from the environment either.
+                let plain = !buffer[..length].contains(&u16::from(b'%'));
+                (plain && path.is_absolute() && path.is_file()).then_some(path)
+            })
+    }
+
+    /// A new directory, of a name no other program can know beforehand,
+    /// for files a check writes and then deletes. For an ordinary probe in
+    /// the user's temporary directory. For an elevated one, not there: the
+    /// user's programs can change that directory, and name another as it
+    /// (`TEMP` in `HKCU\\Environment`), and so turn what the probe writes
+    /// or deletes there into another file, with an administrator's rights.
+    /// So under Windows' own temporary directory, where they can create but
+    /// not rename or delete, with an access list of SYSTEM and
+    /// Administrators only (second security review).
+    fn scratch_dir(stem: &str) -> Result<PathBuf, String> {
+        use std::hash::{BuildHasher, Hasher};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let name = format!("{stem}-{}-{random:016x}", std::process::id());
+        if integrity_level().is_some_and(|level| level < 0x3000) {
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            return Ok(dir);
+        }
+        let mut windows = [0u16; 260];
+        // SAFETY: the buffer has room for the number of units passed.
+        let length =
+            unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) };
+        if length == 0 || length as usize >= windows.len() {
+            return Err("where Windows is: unknown".into());
+        }
+        let dir = PathBuf::from(String::from_utf16_lossy(&windows[..length as usize]))
+            .join("Temp")
+            .join(name);
+        let sddl = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        let path = wide(&dir.to_string_lossy());
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: the strings are NUL-terminated and outlive the calls; the
+        // descriptor the system allocates is freed once, after its use.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ) == 0
+            {
+                return Err(format!(
+                    "an access list: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            // Fails if anything is there already: never someone else's.
+            let made = CreateDirectoryW(path.as_ptr(), &attributes) != 0;
+            let error = std::io::Error::last_os_error();
+            LocalFree(descriptor);
+            if !made {
+                return Err(format!("{}: {error}", dir.display()));
+            }
+        }
+        Ok(dir)
     }
 
     thread_local! {
@@ -4799,8 +4904,14 @@ mod probe {
                 );
                 return;
             }
-            let profile =
-                std::env::temp_dir().join(format!("tsubame-probe-edge-{}", std::process::id()));
+            let profile = match scratch_dir("tsubame-probe-edge") {
+                Ok(profile) => profile,
+                Err(error) => {
+                    self.check(NAME, false, format!("a directory for its profile: {error}"));
+                    let _ = select_tsubame();
+                    return;
+                }
+            };
             let page = "data:text/html,<title>ready</title><textarea autofocus \
                         oninput=document.title=this.value></textarea>";
             let start = Instant::now();

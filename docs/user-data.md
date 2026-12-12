@@ -633,7 +633,11 @@ it stands is the next section.
 The forms are entries of the in-memory index, about six readings per verb:
 on the development machine, 10,000 entries take about 22 MiB as nouns and
 61 MiB as `五段` verbs, 100,000 about 142 MiB and 490 MiB, and loading
-100,000 verbs takes about a second (0.25 s for nouns). Adding one entry
+100,000 verbs takes about a second (0.25 s for nouns). Those are readings
+of ordinary length; the index costs about 48 KB per entry with a reading
+of the longest kind (about 480 bytes a character), which the limit on
+characters of readings (above) bounds to about 0.5 GB, what 100,000
+ordinary verbs take. Adding one entry
 takes about 20 µs.
 
 What does not carry over:
