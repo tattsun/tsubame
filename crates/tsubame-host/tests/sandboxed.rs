@@ -22,7 +22,9 @@ use tsubame_host::event::{CloseReason, Event};
 use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
-use tsubame_ipc::proto::{Edit, ErrorCode, FixedPhrase, Setting, UserEntry, Want};
+use tsubame_ipc::proto::{
+    Candidate, Edit, ErrorCode, FixedPhrase, Segment, Setting, UserEntry, Want,
+};
 use tsubame_ipc::settings::{
     INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
     ROMAJI_TABLE,
@@ -160,6 +162,181 @@ fn a_sandboxed_client_converts_with_what_the_user_taught_and_teaches_nothing() {
     drop(client);
     drop(ordinary);
     host.shutdown();
+}
+
+/// What a sandboxed connection is told of a candidate at `place` in the
+/// list for `reading`, whatever its source: its text, its place as its
+/// cost, and one word that is the whole of it.
+fn plain(text: &str, place: usize, reading: &str) -> Candidate {
+    Candidate {
+        text: text.to_string(),
+        cost: place as i32,
+        segments: vec![Segment {
+            reading: reading.to_string(),
+            surface: text.to_string(),
+            known: true,
+        }],
+    }
+}
+
+/// Every candidate of `list`, for `reading`, is [`plain`].
+fn assert_plain(list: &[Candidate], reading: &str) {
+    assert!(!list.is_empty(), "{reading}");
+    for (place, candidate) in list.iter().enumerate() {
+        assert_eq!(
+            candidate,
+            &plain(&candidate.text, place, reading),
+            "{reading}, place {place}: {}",
+            candidate.text
+        );
+    }
+}
+
+fn texts(list: &[Candidate]) -> Vec<String> {
+    list.iter()
+        .map(|candidate| candidate.text.clone())
+        .collect()
+}
+
+/// O1 of the first security review of 2026-12-12, as the owner decided
+/// it: a sandboxed application converts with the user's words and what
+/// was learned, as with Microsoft's input method and Google Japanese
+/// Input, and so can find them by asking about readings; but it is told
+/// nothing else that sets them apart from the system dictionary's words.
+/// A registered word, a learned choice and a learned word come to it as
+/// texts in an order, shaped as every other candidate is: no cost (each
+/// candidate's cost is its place), no "known" flag that differs, no split
+/// into words. The replies without candidates (phrases, the ways to write
+/// a phrase, their pages, reconversion) carry texts and readings alone,
+/// by their form, and are what an ordinary application gets.
+#[test]
+fn a_sandboxed_client_is_told_texts_in_their_order_and_nothing_else() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let client = sandboxed(&fixture);
+    let want = Want::top(20).with_segments();
+    let told = |client: &Client, reading: &str| -> Vec<Candidate> {
+        let composition = client.set_reading(reading, want).unwrap();
+        assert!(composition.suggestions.is_empty());
+        let listed = client.candidates(want, "").unwrap().candidates;
+        assert_eq!(listed, composition.candidates, "{reading}");
+        composition.candidates
+    };
+    // A word of the dictionary with two spellings, twice: one gets a
+    // lesson, the other a learned spelling; two words of the dictionary
+    // in a row, which get a word of the user's.
+    let readings = ["ねこ", "さかな", "ねこさかな"];
+    let before: Vec<Vec<Candidate>> = readings
+        .iter()
+        .map(|reading| told(&client, reading))
+        .collect();
+    client.cancel().unwrap();
+
+    // From an ordinary application: a word of the user's under the third
+    // reading (one word, where the dictionary has two), a lesson (ネコ
+    // over 猫), and a spelling the dictionary does not have (サカナ).
+    let ordinary = fixture.client();
+    assert!(ordinary.add_entry(&entry("ねこさかな", "猫魚丸")).unwrap());
+    ordinary.set_reading("ねこ", Want::BEST).unwrap();
+    ordinary.commit("ネコ").unwrap();
+    ordinary.set_reading("さかな", Want::BEST).unwrap();
+    ordinary.commit("サカナ").unwrap();
+    assert!(ordinary.user_data().unwrap().lessons > 0);
+
+    let after: Vec<Vec<Candidate>> = readings
+        .iter()
+        .map(|reading| told(&client, reading))
+        .collect();
+    client.cancel().unwrap();
+
+    // The sandboxed application converts with all three ...
+    assert_eq!(after[0][0].text, "ネコ");
+    assert_eq!(after[1][0].text, "サカナ");
+    assert!(texts(&after[2]).contains(&"猫魚丸".to_string()));
+    assert!(!texts(&before[2]).contains(&"猫魚丸".to_string()));
+    assert_ne!(before, after);
+    // ... exactly as an ordinary application does, text for text ...
+    let fresh = fixture.client();
+    for (reading, list) in readings.iter().zip(&after) {
+        let theirs = fresh.set_reading(reading, want).unwrap().candidates;
+        assert_eq!(texts(&theirs), texts(list), "{reading}");
+    }
+    // ... which is told the costs, not places.
+    let theirs = fresh.set_reading("ねこさかな", want).unwrap().candidates;
+    assert!(
+        theirs
+            .iter()
+            .enumerate()
+            .any(|(place, candidate)| candidate.cost != place as i32)
+    );
+    fresh.cancel().unwrap();
+
+    // Every candidate, before and after, of the dictionary or the user's
+    // or learned, is its text and its place, and nothing else.
+    for list in [&before, &after] {
+        for (reading, candidates) in readings.iter().zip(list) {
+            assert_plain(candidates, reading);
+        }
+    }
+    // Without words asked for, no words; with a prefix, the places are
+    // those of the shorter list.
+    let composition = client.set_reading("ねこさかな", Want::top(20)).unwrap();
+    for (place, candidate) in composition.candidates.iter().enumerate() {
+        assert_eq!(candidate.cost, place as i32);
+        assert!(candidate.segments.is_empty());
+    }
+    let prefixed = client.candidates(want, "猫魚").unwrap().candidates;
+    assert!(texts(&prefixed).contains(&"猫魚丸".to_string()));
+    assert_plain(&prefixed, "ねこさかな");
+
+    // Phrases, the ways to write a phrase and their pages, and
+    // reconversion: what an ordinary application gets.
+    let fresh = fixture.client();
+    let fixed = [FixedPhrase {
+        chars: 5,
+        text: None,
+    }];
+    let line = "猫魚丸を食べる";
+    for side in [&client, &fresh] {
+        side.set_reading("ねこさかなをたべる", Want::BEST).unwrap();
+    }
+    let both = |ask: &dyn Fn(&Client) -> String| (ask(&client), ask(&fresh));
+    let pairs = [
+        both(&|side| {
+            let list = side.phrases(&[]).unwrap();
+            format!("{} {:?}", list.found, phrases_of(&list.phrases))
+        }),
+        both(&|side| {
+            let list = side.phrase_candidates(&fixed, 20).unwrap();
+            format!("{} {:?}", list.truncated, list.texts)
+        }),
+        both(&|side| {
+            let page = side.phrase_page(&fixed, 0, 20).unwrap();
+            format!("{} {} {:?}", page.start, page.more, page.texts)
+        }),
+        both(&|side| {
+            let found = side.reconvert(line, 0, 7).unwrap();
+            format!(
+                "{} {} {} {:?}",
+                found.found,
+                found.start,
+                found.end,
+                phrases_of(&found.phrases)
+            )
+        }),
+    ];
+    assert!(pairs[1].0.contains("猫魚丸"), "{}", pairs[1].0);
+    assert!(pairs[3].0.contains("ねこさかな"), "{}", pairs[3].0);
+    for (sandboxed, ordinary) in pairs {
+        assert_eq!(sandboxed, ordinary);
+    }
+}
+
+fn phrases_of(phrases: &[tsubame_ipc::proto::Phrase]) -> Vec<(String, String)> {
+    phrases
+        .iter()
+        .map(|phrase| (phrase.reading.clone(), phrase.text.clone()))
+        .collect()
 }
 
 #[test]
@@ -614,6 +791,36 @@ fn many_sandboxed_connections_at_once_are_accepted_at_a_pace() {
     assert!(wait_for(WAIT, || host.stats().open == 0));
     let client = sandboxed(&fixture);
     assert_eq!(best(&client, "ねこ"), "猫");
+}
+
+/// N4 of the second security review: all sandboxed connections together
+/// get one processor's worth of the host's time, on top of each one's
+/// quarter. Four connections each make 750 requests that take far less
+/// than the millisecond every request is charged at least: 0.75 s each,
+/// within each one's own second of burst, so that alone they would not
+/// wait at all. Together it is 3 s, and the share of all of them saves up
+/// one second and earns one a second: they cannot finish in less than two.
+/// (With the share taken out, the same requests ended in well under a
+/// tenth of a second, in a debug build.)
+#[test]
+fn sandboxed_connections_together_are_held_to_one_share() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let clients: Vec<Client> = (0..4).map(|_| sandboxed(&fixture)).collect();
+    let started = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for client in &clients {
+            scope.spawn(move || {
+                for _ in 0..750 {
+                    client.cancel().unwrap();
+                }
+            });
+        }
+    });
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
+    // And then they are served again, as soon as the share allows.
+    assert_eq!(best(&clients[0], "ねこ"), "猫");
 }
 
 /// The suggestions a client is sent after typing `keys` as romaji, one key

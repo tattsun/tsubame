@@ -306,7 +306,7 @@ Two designs were weighed:
 
 | | Under B (built) | Under C |
 |---|---|---|
-| No bug in tsubame | Conversions of readings of its choice, with the user's dictionary and lessons applied: it can test guesses ("does this user have a word for this reading?", "was this conversion corrected?") one reading at a time, slowed by the limits below. No list of anything. The ability to make the host busy within its share. | The same |
+| No bug in tsubame | Conversions of readings of its choice, with the user's dictionary and lessons applied: it can test guesses ("does this user have a word for this reading?", "was this conversion corrected?") one reading at a time, slowed by the limits below, as it can with Microsoft's input method and Google Japanese Input. Only from the texts and their order: replies carry nothing else that tells a word of the user's or a learned choice from the system dictionary's ([below](#the-contract-of-a-sandboxed-connection)). No list of anything. The ability to make the host busy within its share. | The same |
 | A memory-safety bug on the sandboxed request path | Full control of the user's ordinary host: everything typed in every ordinary application, the user's data, and whatever a medium-integrity process of the user can do (the network, the user's files). **A sandbox escape.** | A low-integrity process holding a copy of the user dictionary and lessons, and what is typed in other sandboxed applications |
 
 The bet B makes is that the path stays memory-safe. **If C++, or new
@@ -516,6 +516,45 @@ target, which runs with the user's live conversion on) and by the
 frontend (a text service on the sandboxed endpoint does not ask, and
 types as with live conversion off).
 
+**Replies tell texts and their order, nothing else.** A sandboxed
+application converts with the user dictionary and what was learned, as it
+does with Microsoft's input method and Google Japanese Input: the owner
+decided so (2026-12-12, on the first security review's O1), because
+tsubame must not be less than they are where people type, and the
+Start menu's search box and Store applications are such places. So an
+application in a sandbox can find out, by asking, whether the user has a
+word for a reading or chose one spelling over another, as it can with
+those input methods; that stays possible. What it is not told is anything
+more than the user would see. An ordinary reply carries, for each
+candidate, its cost and, if asked for, the words it is made of, each with
+a "known" flag. Those tell the sources apart: a word of the user's has a
+cost of its own and a lesson lowers a cost; a word the user registered or
+taught is "known" where the same text made up for a reading no dictionary
+has is not; and a registered word is one word where the dictionary's
+spelling of the same reading may be several. So on a sandboxed connection
+(`neutral` in `sandbox.rs`, through which every frame to such a connection
+passes):
+
+* each candidate's cost is its place in the list: 0 for the first, then 1,
+  2, and so on (lower is still better);
+* the words of a candidate, when asked for, are one word with the whole
+  reading and the whole text, marked known;
+* no suggestions, as above, whose source names where each comes from.
+
+The protocol's form is unchanged, and the text service in a sandbox uses
+neither field: it shows the texts in their order, and draws phrases from
+`PHRASES`, which carries readings and texts only, as do the ways to write
+a phrase (`PHRASE_CANDIDATES`, `PHRASE_PAGE`) and reconversion; those are
+what an ordinary connection gets. Tested through a real host
+(`a_sandboxed_client_is_told_texts_in_their_order_and_nothing_else`): a
+registered word, a lesson and a learned spelling come to a sandboxed
+connection as texts in the order an ordinary connection gets them, and
+every candidate, before and after, is its text, its place and one known
+word. What is left: the texts, their order and the phrases, which are what
+the user sees; and how long a reply takes, which this does not change
+(whether a reading with a word of the user's takes measurably longer to
+convert than one without was not measured).
+
 **Commits teach nothing.** What the user taught elsewhere decides the
 conversions, but a commit from a sandboxed connection changes nothing that
 is kept: no lesson, no learned word, no renewal of old lessons, no entry
@@ -568,6 +607,7 @@ needs:
 | Per application (AppContainer package; otherwise process) | 4. A text service opens one per thread with a focused text field |
 | New sandboxed connections | 20 per second on average; more are made to wait, not refused |
 | Host time per connection | a quarter of a second per second, saved up to one second; every request costs at least 1 ms. A connection in debt is not read until it has earned its next request. What a connection leaves when it closes is handed to the next connection of the same application until it has filled up again, so reconnecting does not refill it |
+| Host time, all sandboxed connections together | one second per second (one processor's worth), saved up to one second; every request is charged here as well as to its connection. While this share is in debt no sandboxed connection is read. Since the second security review's N4 (below) |
 | Reading | 1,536 bytes (512 kana), a third of the protocol's limit |
 | Everything else | the protocol's limits, timeouts and the slow-reader rule, as for every connection |
 
@@ -580,10 +620,31 @@ connection's thread waits for is the classic priority inversion, which
 would make typing elsewhere slower, not faster. The time budget does the
 job without that risk.
 
+**Why one processor for all of them.** The limits per connection and per
+application hold one sandboxed application to one processor's worth of
+the host's time (four connections at a quarter each). Before the share of
+all of them, 32 connections of eight applications could take eight
+processors' worth: more than many machines have, enough to make the host,
+and so typing in every program, slow (second security review, N4); and a
+sandbox that may start processes is not held to four connections at all,
+because low-integrity processes are counted per process. With the share,
+several applications, or many processes of one sandbox, take no more than
+one application could. One processor and not less: Windows 11 needs a
+processor of at least two cores, so ordinary typing keeps at least one,
+and a sandboxed program that types uses a few hundredths of it. The
+price is that one application that uses its whole share leaves none for
+the other sandboxed applications: their requests wait their turn with its
+own, a slower reply (after each round of the busy one's requests, about
+the time those took), never a refusal; ordinary connections are not
+affected. Tested in the host's unit tests, in simulated time (32
+connections of eight applications get one processor's worth, each still
+within its own budget, and a program that types alongside them waits at
+most a round), and through a real host
+(`sandboxed_connections_together_are_held_to_one_share`).
+
 What the limits leave: one application with its four connections can keep
-a whole processor busy, and the 32 sandboxed connections of several
-applications together eight (the second security review recommends one
-budget for all of them); low-integrity processes are counted per process
+a whole processor busy, and then all sandboxed connections together have
+used their share; low-integrity processes are counted per process
 and a sandbox that may start processes can have more than four; 32
 sandboxed connections from several applications at once fill the
 sandboxed room and turn away the next sandboxed application (not ordinary
@@ -709,7 +770,9 @@ Owner's decision (TSU-21): no signing in this work. What was found out:
 Tested in CI (Linux tests run on every push; Windows on the Windows runner):
 
 * the allow-list against every request the protocol has, the time budget,
-  accept pacing and the application key (unit tests in the host);
+  the share of all sandboxed connections (in simulated time), accept
+  pacing, the application key, and that every reply is classified for
+  what it may carry to a sandbox (unit tests in the host);
 * through a real host (Unix socket in place of the pipe): conversions with
   the user's word and lessons and nothing taught (commit, a new word,
   undo), reconversion answered as on an ordinary connection with nothing
@@ -720,7 +783,9 @@ Tested in CI (Linux tests run on every push; Windows on the Windows runner):
   still usable,
   a reduced status and no late updates, the reading limit, four
   connections per application and the ordinary room kept separate, accept
-  pacing (`tests/sandboxed.rs`);
+  pacing, the share of all sandboxed connections, and replies that tell a
+  word of the user's, a lesson or a learned spelling only by its text and
+  place (`tests/sandboxed.rs`);
 * hostile sandboxed clients: the handshake, malformed frames, unknown and
   refused requests sent as raw frames, silent and stalling clients and the
   room they take, a client that does not read, and a long random session
@@ -760,7 +825,9 @@ timing signal.
    it: whether any request reaches the user's data, the learning or the
    inference process from a sandboxed connection by another route
    (`SET_LEFT_CONTEXT`, `PHRASES`, `UNDO_COMMIT` and `RECONVERT` are the
-   subtle ones).
+   subtle ones). And `neutral` in the same file, with `Conn::told` in
+   `conn.rs`: whether any reply carries to a sandbox more than texts and
+   their order.
 3. `Session::set_teaching` in `crates/tsubame-core/src/convert/mod.rs` and
    its use in `Session::commit` and `Session::commit_reconversion`
    (`convert/reconvert.rs`): that nothing a non-teaching session commits is
