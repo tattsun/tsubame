@@ -538,8 +538,10 @@ fn many_words_under_one_reading_and_long_readings_have_limits() {
     for i in 0..MAX_ENTRIES_PER_READING + 5 {
         writeln!(file, "あ\t語{i}\t名詞\t").unwrap();
     }
+    // Words under other readings after them still go in.
+    file.push_str("い\t井\t名詞\t\nう\t宇\t名詞\t\n");
     let report = user.import_entries(&file);
-    assert_eq!(report.added, MAX_ENTRIES_PER_READING);
+    assert_eq!(report.added, MAX_ENTRIES_PER_READING + 2);
     assert_eq!(report.over_limit, 5);
     assert_eq!(
         user.add_entry(UserEntry::new("あ", "もう一つ", "名詞").unwrap()),

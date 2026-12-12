@@ -333,6 +333,8 @@ pub(crate) mod tests {
         /// Refuse every add after this many more.
         pub adds_left: Cell<Option<usize>>,
         pub limit: Cell<Option<usize>>,
+        /// At most this many words under one reading, as the host has.
+        pub per_reading: Cell<Option<usize>>,
     }
 
     impl UserDataHost for FakeHost {
@@ -366,6 +368,13 @@ pub(crate) mod tests {
                 return Ok(false);
             }
             if Some(entries.len()) == self.limit.get() {
+                return Err(HostError::Full);
+            }
+            let of_reading = entries
+                .iter()
+                .filter(|e| e.reading == entry.reading)
+                .count();
+            if Some(of_reading) == self.per_reading.get() {
                 return Err(HostError::Full);
             }
             entries.push(entry.clone());
@@ -428,26 +437,57 @@ pub(crate) mod tests {
         );
     }
 
+    /// A word over one of the dictionary's limits is counted and the
+    /// import goes on: an emoticon collection with more words under かお
+    /// than one reading may hold still brings every other word in.
     #[test]
-    fn an_import_stops_when_the_dictionary_is_full() {
+    fn an_import_goes_on_past_words_over_the_limits() {
+        use std::fmt::Write as _;
+        use tsubame_core::user::dictionary::MAX_ENTRIES_PER_READING;
+
+        let host = FakeHost::default();
+        host.per_reading.set(Some(MAX_ENTRIES_PER_READING));
+        let mut text = String::new();
+        for i in 0..MAX_ENTRIES_PER_READING + 6 {
+            writeln!(text, "かお\t顔{i}\t名詞").unwrap();
+        }
+        // Words under other readings, and one already there.
+        text.push_str("ほし\t星\nうみ\t海\nそら\t空\nかお\t顔0\t名詞\n");
+        let mut import = crate::import::Import::from_bytes(text.as_bytes()).unwrap();
+        let outcome = *import.run(&host);
+        assert_eq!(outcome.added, MAX_ENTRIES_PER_READING + 3);
+        assert_eq!(outcome.over_limit, 6);
+        assert_eq!(outcome.already_there, 1);
+        assert_eq!(
+            (outcome.failed, outcome.stopped, import.left()),
+            (None, false, 0)
+        );
+        let lines = crate::text::import_outcome(crate::text::Lang::Ja, &outcome, import.left());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("6 語は、ユーザー辞書の上限を超える")),
+            "{lines:?}"
+        );
+
+        // A dictionary that is full: every word left is counted the same.
         let host = FakeHost::default();
         host.limit.set(Some(2));
         let text = "あ\t亜\nい\t伊\nう\t宇\nえ\t江\n";
         let mut import = crate::import::Import::from_bytes(text.as_bytes()).unwrap();
         let outcome = *import.run(&host);
-        assert_eq!(outcome.added, 2);
-        assert!(outcome.full);
-        assert_eq!(import.left(), 2);
-        let lines = crate::text::import_outcome(crate::text::Lang::Ja, &outcome, import.left());
-        assert!(lines.iter().any(|l| l.contains("残りの 2 語")), "{lines:?}");
+        assert_eq!((outcome.added, outcome.over_limit), (2, 2));
+        assert_eq!(import.left(), 0);
 
-        // A host that goes away part of the way through.
+        // A host that goes away part of the way through stops it.
         let host = FakeHost::default();
         host.adds_left.set(Some(1));
         let mut import = crate::import::Import::from_bytes(text.as_bytes()).unwrap();
         let outcome = *import.run(&host);
         assert_eq!((outcome.added, outcome.failed), (1, Some(HostError::Lost)));
         assert_eq!(import.left(), 3);
+        let lines = crate::text::import_outcome(crate::text::Lang::Ja, &outcome, import.left());
+        assert!(lines.iter().any(|l| l.contains("残りの 3 語")), "{lines:?}");
     }
 
     #[test]

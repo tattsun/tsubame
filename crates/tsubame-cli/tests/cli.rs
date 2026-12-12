@@ -949,6 +949,44 @@ fn edits_the_user_dictionary_and_the_learning_of_a_running_host() {
     assert!(!run(&["userdict", "add", "よみだけ"]).status.success());
     assert!(!run(&["userdict", "frobnicate"]).status.success());
 
+    // More words under one reading than it may hold, as an emoticon
+    // collection has under かお, then words under other readings: those over
+    // the limit are counted, and the import goes on with the rest.
+    let per_reading = tsubame_core::user::dictionary::MAX_ENTRIES_PER_READING;
+    let emoticons = ws.dir.join("emoticons.txt");
+    let mut text = String::new();
+    for i in 0..per_reading + 6 {
+        text.push_str(&format!("かお\t顔{i}\t名詞\t\n"));
+    }
+    text.push_str("ほし\t星\t名詞\t\nうみ\t海\t名詞\t\n");
+    std::fs::write(&emoticons, text).unwrap();
+    let emoticons = emoticons.to_string_lossy().into_owned();
+    let output = run(&["userdict", "import", &emoticons]);
+    assert!(!output.status.success(), "not everything was added");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let added = per_reading + 2;
+    assert!(
+        report.contains(&format!("added {added}, already there 0")),
+        "{report}"
+    );
+    assert!(
+        report.contains("6 entries were not added: over the user dictionary's limits"),
+        "{report}"
+    );
+    let listed = stdout(&run(&["userdict", "list"]));
+    assert!(
+        listed.contains("ほし\t星\t名詞\t\nうみ\t海\t名詞\t\n"),
+        "{listed}"
+    );
+    // One more under that reading, alone, is refused with the limits named.
+    let output = run(&["userdict", "add", "かお", "顔その二"]);
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains(&format!("{per_reading} under one reading")),
+        "{said}"
+    );
+
     // The host saves by itself, into the directory it was given.
     let saved = user_dir.join("user-dictionary.tsv");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

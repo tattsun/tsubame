@@ -108,7 +108,7 @@ All are fixed except where marked. The file and line references are to
 | R3 | Low | 4 | The host used an inference process that could not lock itself down (round 1's O3) | 9 (shown on Linux) | #65 |
 | R4 | Low | 4 | The Linux filter let the inference process change files' modes, times and attributes, and other processes' limits and priority | 9 (shown on Linux) | #65 |
 | R5 | Low | 4 | No memory limit on the inference process (round 1's O6) | 8 | #65 |
-| R6 | Low | 5, 6 | A crafted user dictionary could make the host's index grow by gigabytes, or adding to it quadratic; round 1's F4 fix covered one path | 8 (measured) | #65 |
+| R6 | Low | 5, 6 | A crafted user dictionary could make the host's index grow by gigabytes, or adding to it quadratic; round 1's F4 fix covered one path | 8 (measured) | #65; imports going on past the limits, #69 |
 | R7 | Low | 5 | A host killed while writing left a whole copy of the history or learning data that nothing deleted | 8 | #65 |
 | R8 | Low | 5 | Clearing learning or the history left the set-aside copies of damaged files (round 1's S1) | 9 | #65 |
 | R9 | Low | 3 | A sandboxed app could tell whether the user had private mode on | 9 (test) | #65 |
@@ -217,14 +217,21 @@ All are fixed except where marked. The file and line references are to
   `many_words_under_one_reading_and_long_readings_have_limits`.
 - **What a user sees** (the numbers are the owner's, below): the host
   refuses a word beyond either limit as it refuses one beyond 100,000
-  words, with the same error. Both imports a user runs (the dictionary
-  tool, and `tsubame userdict import`) stop at the first such refusal and
-  say that the dictionary is full (100,000 words), so a file with more
-  than 1,024 words under one reading, an emoticon collection under かお
-  say, adds what comes before the 1,025th of them and nothing after it,
-  under any reading. Registering one word under a full reading says the
-  same. The bench loader alone counts such words as over the limit and
-  goes on.
+  words, with the same error. Until #69, both imports a user runs (the
+  dictionary tool, and `tsubame userdict import`) stopped at the first
+  such refusal and said that the dictionary was full (100,000 words), so
+  a file with more than 1,024 words under one reading, an emoticon
+  collection under かお say, added what came before the 1,025th of them
+  and nothing after it, under any reading: a regression of this fix.
+  Since #69 they count such a word and go on with the next, as the
+  benchmarks' loader already did, and say at the end how many words were
+  left out at the dictionary's limits, naming the limits; registering one
+  word under a full reading names them too. Tests: an import of 1,030
+  words under かお followed by words under other readings adds 1,024 of
+  them and all the others, through a running host
+  (`edits_the_user_dictionary_and_the_learning_of_a_running_host`; it
+  stopped at 1,024 before), through the dictionary tool's import
+  (`an_import_goes_on_past_words_over_the_limits`) and in the core.
 
 ### R7. Copies left by a killed write (Low)
 
@@ -411,7 +418,7 @@ All are fixed except where marked. The file and line references are to
 | S8 | Dismissed as a vulnerability | Only the process itself or the user can deactivate the service while the menu is open. Holding a reference across the menu is hardening |
 | S9 | Dismissed | The host reads `TSUBAME_DICT` only without `--dict`, and the text service always passes it; an elevated host keeps no user data. Hardening: pass the worker a fixed environment from `GetSystemWindowsDirectoryW` |
 | S10 | Dismissed | Shown on a processor without AVX2: a build for x86-64-v3 started, refused at the check, and ended without an illegal instruction (Linux, GCC; MSVC not run) |
-| S11 | Open, Low | A restricted token whose restricting SIDs include the user can open the ordinary pipe and hold a slot for two seconds before it is refused; Chromium-style tokens cannot. Denial of service by a process whose parent could do the same. Recommendation: count connections only once identified. Not a small change: a slot is taken when a pipe instance is accepted, before the client is known, so the accept loop would have to identify first or keep instances aside; proposed as its own issue (T4) |
+| S11 | Open, Low | A restricted token whose restricting SIDs include the user can open the ordinary pipe and hold a slot for two seconds before it is refused; Chromium-style tokens cannot. Denial of service by a process whose parent could do the same. Recommendation: count connections only once identified. Not a small change: a slot is taken when a pipe instance is accepted, before the client is known, so the accept loop would have to identify first or keep instances aside; proposed as its own issue, TSU-69 (T4) |
 | S12 | Dismissed | Nothing a less trusted party controls makes the relabel fail |
 | S13 | Confirmed, fixed | R12; N1 |
 | S14 | Dismissed | No throw reachable from page text found: special tokens are not parsed, the text is the last 40 characters, ids are checked. An exception would end the sandboxed process, which the host restarts |
@@ -431,13 +438,12 @@ Unchanged from round 1, with what this review learned:
 - **O5** (crash reports): unchanged; nothing was run.
 - **O2** belongs to TSU-64; N6 is new for it.
 - **The dictionary's limits** (R6): 1,024 words under one reading and
-  1,000,000 characters of readings are this review's numbers. What a
-  user sees beyond them is in R6: an import stops at the first word over
-  either and says the dictionary is full. Recommendation: let both
-  imports count such words and go on, with a message of their own (the
-  host would need an error of its own for them, a protocol change), and
-  make adding under one reading linear so the limit can be well above
-  emoticon collections.
+  1,000,000 characters of readings are this review's numbers; an import
+  counts the words beyond them and goes on (#69). The question left is
+  whether to raise them. Recommendation: make adding under one reading
+  linear (it compares each new word with the others under its reading),
+  so that the limit can be well above what an emoticon collection holds
+  under one reading.
 
 New:
 
@@ -466,7 +472,7 @@ read only HKLM, so the MSI is not affected.
 | T1 | 3 | A sandboxed frontend identifies the host at the sandboxed endpoint by the server's process id; a low-integrity process could create a pipe instance from a short-lived child and hope a medium process reuses its id | 5 | Which process id Windows records for a pipe instance; a design that does not rest on the id (a nonce the host proves) |
 | T2 | 3 | Reconversion and lookups by a sandboxed connection do their work before the size check | 5 | Measure the most expensive request within the budget |
 | T3 | 7 | S5 above | settled | Confirmed and fixed: R15 |
-| T4 | 3 | S11 above | 4 | A restricted token holding ordinary slots on Windows. Proposed issue: count a connection against the limits only once it is identified, with a CI test that holds slots from such a token |
+| T4 | 3 | S11 above | 4 | A restricted token holding ordinary slots on Windows. Proposed issue (TSU-69): count a connection against the limits only once it is identified, with a CI test that holds slots from such a token |
 | T5 | 1 | `build-installer.ps1` checks the custom-action table by kinds, not row by row | 5 | Compare the table with an exact list (hardening of a build check) |
 | T6 | 5 | Two hosts of one user in two sessions share the data directory; clearing in one can be undone by the other's next write | 4 | Clear in one session while typing in another |
 | T7 | 4 | llama.cpp's `std::regex` tokenizer on a long run of punctuation from the user's own reconversion | 3 | Fuzz the shim's tokenizer with long inputs |

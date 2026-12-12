@@ -31,8 +31,12 @@ pub struct Outcome {
     /// Refused by the host (an entry it does not accept; not expected,
     /// since the file's entries were checked as the host checks them).
     pub refused: usize,
-    /// The dictionary filled up; the rest were not added.
-    pub full: bool,
+    /// Refused at one of the dictionary's limits (in all, under one
+    /// reading, or characters of readings: the host says `DictionaryFull`
+    /// for each). The import goes on with the next entry, which may be
+    /// under another reading; when the whole dictionary is full, each of
+    /// the rest is refused the same way, one round trip each.
+    pub over_limit: usize,
     /// The host failed in another way; the rest were not added.
     pub failed: Option<HostError>,
     /// The user stopped the import.
@@ -83,10 +87,7 @@ impl Import {
     }
 
     pub fn finished(&self) -> bool {
-        self.next >= self.total()
-            || self.outcome.full
-            || self.outcome.failed.is_some()
-            || self.outcome.stopped
+        self.next >= self.total() || self.outcome.failed.is_some() || self.outcome.stopped
     }
 
     pub fn outcome(&self) -> &Outcome {
@@ -109,10 +110,7 @@ impl Import {
             match host.add(&self.file.entries[self.next]) {
                 Ok(true) => self.outcome.added += 1,
                 Ok(false) => self.outcome.already_there += 1,
-                Err(HostError::Full) => {
-                    self.outcome.full = true;
-                    break;
-                }
+                Err(HostError::Full) => self.outcome.over_limit += 1,
                 Err(HostError::Refused) => self.outcome.refused += 1,
                 Err(error) => {
                     self.outcome.failed = Some(error);

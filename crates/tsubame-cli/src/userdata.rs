@@ -11,7 +11,9 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use tsubame_core::user::dictionary::{MAX_ENTRIES, MAX_FILE_BYTES, export_entry};
+use tsubame_core::user::dictionary::{
+    MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_FILE_BYTES, MAX_READING_CHARS, export_entry,
+};
 use tsubame_core::user::import::{self, Encoding, ImportFile, ReadError, Source};
 use tsubame_core::{PosKind, UserEntry};
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
@@ -63,6 +65,11 @@ pub(crate) fn explain(error: ClientError) -> String {
         ClientError::Host(ErrorCode::NotReady) => {
             "tsubame-host is still loading its dictionary; try again in a moment".to_string()
         }
+        ClientError::Host(ErrorCode::DictionaryFull) => format!(
+            "over the user dictionary's limits ({MAX_ENTRIES} entries, \
+             {MAX_ENTRIES_PER_READING} under one reading, \
+             {MAX_READING_CHARS} characters of readings)"
+        ),
         other => format!("tsubame-host: {other}"),
     }
 }
@@ -198,15 +205,15 @@ fn import(raw: &[String]) -> Result<(), String> {
 
     let client = connect(&args)?;
     let (mut added, mut duplicates, mut refused) = (0usize, 0usize, 0usize);
-    let mut full = false;
+    let mut over_limit = 0usize;
     for entry in &entries {
         match client.add_entry(&to_proto(entry)) {
             Ok(true) => added += 1,
             Ok(false) => duplicates += 1,
-            Err(ClientError::Host(ErrorCode::DictionaryFull)) => {
-                full = true;
-                break;
-            }
+            // At one of the dictionary's limits, which may be its reading's
+            // alone: the next entry may still go in. A full dictionary
+            // refuses each of the rest the same way.
+            Err(ClientError::Host(ErrorCode::DictionaryFull)) => over_limit += 1,
             Err(ClientError::Host(ErrorCode::InvalidSetting))
             | Err(ClientError::InvalidRequest(_)) => refused += 1,
             Err(e) => {
@@ -218,10 +225,14 @@ fn import(raw: &[String]) -> Result<(), String> {
     if refused > 0 {
         println!("{refused} entries were refused by the host");
     }
-    if full {
-        let left = entries.len() - added - duplicates - refused;
+    if over_limit > 0 {
+        println!(
+            "{over_limit} entries were not added: over the user dictionary's limits \
+             ({MAX_ENTRIES} entries, {MAX_ENTRIES_PER_READING} under one reading, \
+             {MAX_READING_CHARS} characters of readings)"
+        );
         return Err(format!(
-            "the user dictionary is full; {left} entries were not added"
+            "not every entry was added ({over_limit} over the limits)"
         ));
     }
     Ok(())
