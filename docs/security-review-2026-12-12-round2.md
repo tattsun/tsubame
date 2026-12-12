@@ -348,7 +348,8 @@ All are fixed except where marked. The file and line references are to
   shows a window of the same title, as such a program would, and requires
   the program to open its own window anyway, and a second start of the
   program to bring that one forward and open none. Without the fix it
-  fails (CI run RUN_WITHOUT_FIX).
+  fails, and only it: in CI run 48901049990 the program ended without a
+  window of its own (`single/impostor/open`).
 
 ### Checks added without a finding
 
@@ -366,7 +367,7 @@ All are fixed except where marked. The file and line references are to
   the code half), and `scripts/check-workflows.py` fails CI if the job
   that runs `windows.yml` in a release does not need that check or the
   check is taken out (self-tests; shown refusing a branch ahead of
-  `main`, run RUN_ON_MAIN).
+  `main`, run 48901053819).
 
 ## Round 1, derived again
 
