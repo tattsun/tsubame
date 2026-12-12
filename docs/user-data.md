@@ -149,7 +149,7 @@ shorter way to change them, and says what the host does with them:
 tsubame live status             # on or off (and whether that is the default), the policy, and what the host measured
 tsubame live off                # on by default
 tsubame live preset calm        # steady (the default), eager, calm; or held, raw
-tsubame live enter twice        # what Enter does while part of the text is still kana
+tsubame live enter shown        # what Enter does while part of the text is still kana: twice (the default), shown, convert
 tsubame live policy calm,pause=500   # a preset with settings changed
 tsubame live on
 ```
@@ -165,7 +165,15 @@ cannot be told apart from one who never chose: after updating they have it
 on, once, until they switch it off again. An off is now a value of its own,
 written as `live<TAB>off`, and every later version reads it. A host that
 keeps no user data (the one that serves elevated programs on Windows) has
-it off, since it cannot read what the user chose. What the host measures to adapt the policy (how
+it off, since it cannot read what the user chose.
+
+Enter's default (`live.enter`) is `twice` since TSU-60, `shown` before: the
+first Enter converts what is still kana and shows it, the second commits;
+with nothing left in kana, one Enter commits. A choice of `convert` or
+`twice` made before stays, since it is in `settings.tsv`; a choice of
+`shown` made while it was the default left nothing there, so such a user
+has `twice` after updating and chooses `shown` once more (no release had
+been made then). What the host measures to adapt the policy (how
 long the model takes to answer, the gaps between keys) is kept in memory
 only and is lost when the host stops; it contains no text.
 
@@ -371,7 +379,7 @@ does below).
 | `live` | `off`, `on` | `on` (`off` in a host that keeps no user data) | Live conversion ([Live conversion](#live-conversion)): the text converts while it is typed. Off, it converts on Space as before. |
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
 | `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
-| `live.enter` | `shown`, `convert`, `twice` | `shown` | Enter while part of a live conversion is still kana: commit what is shown; convert what is left and commit; convert, and commit on a second Enter. |
+| `live.enter` | `twice`, `shown`, `convert` | `twice` (`shown` before TSU-60) | Enter while part of a live conversion is still kana: convert it and show it, and commit on a second Enter (with nothing left in kana, the first commits); commit what is shown; convert what is left and commit. |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes

@@ -181,8 +181,12 @@ pub const ALL: &[Spec] = &[
     },
     Spec {
         name: LIVE_ENTER,
-        kind: Kind::Choice(&["shown", "convert", "twice"]),
-        default: "shown",
+        kind: Kind::Choice(&["twice", "shown", "convert"]),
+        // `twice` (TSU-60; it was `shown` before, and the store does not
+        // keep a value equal to the default, so a user who chose `shown`
+        // then left nothing on disk and now has `twice`). Default first,
+        // as the settings window lists it.
+        default: "twice",
         summary: "Enter while part of a live conversion is kana: commit it as shown, convert and commit, or convert and commit at a second Enter",
         saved: true,
     },

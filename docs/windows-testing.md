@@ -862,7 +862,7 @@ effect the same way:
 
 ```powershell
 & "C:\Program Files\tsubame\tools\tsubame.exe" live preset calm      # steady (default), eager, calm
-& "C:\Program Files\tsubame\tools\tsubame.exe" live enter twice      # shown (default), convert, twice
+& "C:\Program Files\tsubame\tools\tsubame.exe" live enter shown      # twice (default), shown, convert
 & "C:\Program Files\tsubame\tools\tsubame.exe" settings reset live   # back to the default: on
 ```
 
@@ -878,7 +878,7 @@ Microsoft IME's, the default:
 | a capital letter | a Latin word, as without live conversion, converted with the rest | as letters do |
 | ← →, Home, End, Delete, Backspace | move and delete at the cursor; the word the cursor is in shows as kana | as without live conversion |
 | Space, 変換 | convert what is shown, phrase by phrase, with candidates | next candidate, as without live conversion |
-| Enter | as the setting `live.enter` says: `shown` commits what is shown; `convert` converts what is still kana and commits; `twice` converts and shows it, a second Enter commits | commit |
+| Enter | as the setting `live.enter` says: `twice` (the default) converts what is still kana and shows it, a second Enter commits (with nothing left in kana, the first commits); `shown` commits what is shown; `convert` converts what is still kana and commits | commit |
 | Esc | discard | close the list; again: back to live typing |
 | F6–F10, 無変換 | as without live conversion; the text goes on as an ordinary composition (shown as kana) | the same, for the focused phrase |
 
@@ -895,8 +895,17 @@ Please try, in Notepad and in a browser at least:
     **what you chose must stay exactly as you chose it**. If anything you
     chose by hand ever changes by itself, that is the most important thing
     to report.
+1. **Enter at its default (`twice`)**: type a sentence and press Enter at
+    once, while the last word is still kana. The first Enter should
+    convert it and show it, and only the second commit; after a pause
+    (everything converted already) one Enter should commit. Does the first
+    Enter ever feel like a swallowed key: did you press Enter, see nothing
+    happen and press it again, or commit text you had not looked at
+    because the second Enter came too fast? Try it in Notepad, in a
+    browser's address bar and in a chat box that sends on Enter (where a
+    second Enter that came too early would also send the message).
 1. **Enter**, with each of `shown`, `convert` and `twice`, while the last
-    word is still kana. Which do you want as the default?
+    word is still kana. Would you keep `twice` as the default?
 1. **Corrections**: Backspace over a converted word, move the cursor into
     the middle and type, Delete. Does the text around the cursor behave?
 1. **Typing fast, and pasting-speed bursts** (hold a key, or type a long

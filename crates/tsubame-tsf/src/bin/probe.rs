@@ -1515,8 +1515,14 @@ mod probe {
     /// The setting `live` of the host of this process's kind: its value, and
     /// whether the user set it.
     fn live_switch() -> Option<(String, bool)> {
+        user_setting(LIVE)
+    }
+
+    /// One of the user's settings in the host of this process's kind: its
+    /// value, and whether the user set it.
+    fn user_setting(name: &str) -> Option<(String, bool)> {
         let client = Client::connect(&Endpoint::new(), ClientOptions::default()).ok()?;
-        let setting = client.setting(LIVE).ok()?;
+        let setting = client.setting(name).ok()?;
         Some((setting.value, setting.user_set))
     }
 
@@ -5493,6 +5499,10 @@ mod probe {
                 ),
             );
 
+            // Enter at its default, in both controls.
+            self.live_enter_default(kind, control, other);
+            self.live_enter_default("edit", other, control);
+
             self.clear(control);
             let restored = set_live(&was);
             self.focus(other);
@@ -5510,12 +5520,14 @@ mod probe {
 
         /// Types `nihongo` into `control` at the probe's pace (about 50 ms a
         /// key), waits as a typist who stops would, and presses Enter
-        /// without Space: what the control showed just before Enter, and
-        /// what Enter committed. With live conversion that is `日本語`,
-        /// without it `にほんご`. (A plain edit control takes the
-        /// composition through IMM32 and shows it outside its text, so
-        /// only what was committed tells there.)
-        fn typed_live(&mut self, control: HWND) -> (String, String) {
+        /// without Space: what the control showed just before Enter, what
+        /// Enter committed, and how many Enters that took (a second one
+        /// only if the first left a composition, as Enter's default
+        /// `twice` does when something was still kana). With live
+        /// conversion that is `日本語`, without it `にほんご`. (A plain edit
+        /// control takes the composition through IMM32 and shows it
+        /// outside its text, so only what was committed tells there.)
+        fn typed_live(&mut self, control: HWND) -> (String, String, u32) {
             self.focus(control);
             self.japanese();
             self.clear(control);
@@ -5526,13 +5538,124 @@ mod probe {
                 text_of(control) == "日本語" && self.phase() == "composing"
             });
             let shown = text_of(control);
-            press(VK_RETURN);
-            wait_for(TEXT_TIMEOUT, || {
-                self.phase() == "idle" && !text_of(control).is_empty()
-            });
+            let enters = self.enter_until_committed(control);
             let committed = text_of(control);
             self.clear(control);
-            (shown, committed)
+            (shown, committed, enters)
+        }
+
+        /// Presses Enter, and a second time if the first left a
+        /// composition (Enter's `twice` converting what was still kana);
+        /// waits for the commit. How many Enters were pressed.
+        fn enter_until_committed(&self, control: HWND) -> u32 {
+            press(VK_RETURN);
+            let done = || self.phase() == "idle" && !text_of(control).is_empty();
+            if wait_for(TEXT_TIMEOUT, done) {
+                return 1;
+            }
+            press(VK_RETURN);
+            wait_for(TEXT_TIMEOUT, done);
+            2
+        }
+
+        /// Enter as a user who never chose it has it (`live.enter` at its
+        /// default, `twice`, TSU-60), in `control`: with everything shown
+        /// converted, one Enter commits; with the word at the caret still
+        /// kana, the first Enter converts it and shows it, and the second
+        /// commits. The policies are fixed (no bursts, no adapting, a
+        /// pause nobody waits for) so that what is kana at Enter does not
+        /// depend on timing. The plain edit control shows the composition
+        /// outside its text: there the phase and what is committed tell.
+        fn live_enter_default(&mut self, kind: &str, control: HWND, other: HWND) {
+            let rich = kind == "richedit";
+            let at_default = |policy: &str| -> LiveSettings {
+                vec![
+                    (LIVE, Some("on".to_string())),
+                    (LIVE_PRESET, None),
+                    (LIVE_POLICY, Some(policy.to_string())),
+                    (LIVE_ENTER, None),
+                ]
+            };
+
+            // Nothing left: `eager` converts everything on each key.
+            let eager = set_live(&at_default("eager,burst=off"));
+            let enter = user_setting(LIVE_ENTER);
+            self.focus(other);
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("nihongo");
+            if rich {
+                wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            } else {
+                pump(Duration::from_millis(300));
+            }
+            let before = text_of(control);
+            press(VK_RETURN);
+            let idle = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "日本語");
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-enter-nothing-left"),
+                eager
+                    && enter == Some(("twice".to_string(), false))
+                    && (!rich || before == "日本語")
+                    && idle
+                    && committed,
+                format!(
+                    "Enter at its default {enter:?} (value, set by the user); with everything \
+                     shown converted (`eager`; the control showed {} before Enter) one Enter \
+                     left the phase {} and the control with {}",
+                    code_points(&before),
+                    self.phase(),
+                    code_points(&got)
+                ),
+            );
+
+            // Something still kana: `steady` holds the word at the caret
+            // until a pause, and this pause never comes.
+            let steady = set_live(&at_default("steady,burst=off,adapt=off,pause=60000"));
+            self.focus(other);
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("sakana");
+            pump(Duration::from_millis(300));
+            let kana = text_of(control);
+            press(VK_RETURN);
+            if rich {
+                wait_for(TEXT_TIMEOUT, || text_of(control) == "魚");
+            } else {
+                pump(Duration::from_millis(300));
+            }
+            let first = text_of(control);
+            let first_phase = self.phase();
+            press(VK_RETURN);
+            let idle = wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+            let committed = wait_for(TEXT_TIMEOUT, || text_of(control) == "魚");
+            let got = text_of(control);
+            self.check(
+                &format!("{kind}/live-enter-twice"),
+                steady
+                    && (if rich {
+                        kana == "さかな" && first == "魚"
+                    } else {
+                        first.is_empty()
+                    })
+                    && first_phase == "composing"
+                    && idle
+                    && committed,
+                format!(
+                    "the word at the caret still kana (the control showed {} before Enter): \
+                     the first Enter left the phase {first_phase} and the control with {}, \
+                     the second the phase {} and the control with {}",
+                    code_points(&kana),
+                    code_points(&first),
+                    self.phase(),
+                    code_points(&got)
+                ),
+            );
+            self.clear(control);
         }
 
         /// Live conversion's default (TSU-51), before anything else is
@@ -5562,13 +5685,14 @@ mod probe {
                     ),
                 );
                 for (kind, control) in [("richedit", rich), ("edit", plain)] {
-                    let (shown, committed) = self.typed_live(control);
+                    let (shown, committed, enters) = self.typed_live(control);
                     self.check(
                         &format!("{kind}/live-default-off"),
-                        committed == "にほんご",
+                        committed == "にほんご" && enters == 1,
                         format!(
                             "no live conversion where no user data is kept: Enter without \
-                             Space committed {} (the control showed {} before it)",
+                             Space committed {} (the control showed {} before it; Enters: \
+                             {enters})",
                             code_points(&committed),
                             code_points(&shown)
                         ),
@@ -5583,14 +5707,26 @@ mod probe {
                         value == "on",
                         format!("for a user who never chose, live conversion is `{value}`"),
                     );
+                    let enter = user_setting(LIVE_ENTER);
+                    self.check(
+                        "live-default/enter",
+                        enter == Some(("twice".to_string(), false)),
+                        format!(
+                            "for a user who never chose, Enter is {enter:?} (value, set by the \
+                             user)"
+                        ),
+                    );
+                    // After a pause everything shown is converted, and one
+                    // Enter commits it.
                     for (kind, control) in [("richedit", rich), ("edit", plain)] {
-                        let (shown, committed) = self.typed_live(control);
+                        let (shown, committed, enters) = self.typed_live(control);
                         self.check(
                             &format!("{kind}/live-default"),
-                            committed == "日本語",
+                            committed == "日本語" && enters == 1,
                             format!(
-                                "a user who never chose types live: Enter without Space \
-                                 committed {} (the control showed {} before it)",
+                                "a user who never chose types live: after a pause, Enter \
+                                 without Space committed {} (the control showed {} before \
+                                 it; Enters: {enters})",
                                 code_points(&committed),
                                 code_points(&shown)
                             ),
@@ -5654,18 +5790,34 @@ mod probe {
                 }
                 pump(wait.saturating_sub(Duration::from_millis(70)));
                 let before = text_of(control);
+                // Enter's default `twice`: a first Enter that converts what
+                // was still kana shows it, and a second commits.
                 press(VK_RETURN);
-                wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+                let first = if wait_for(TEXT_TIMEOUT, || self.phase() == "idle") {
+                    None
+                } else {
+                    let shown = text_of(control);
+                    press(VK_RETURN);
+                    wait_for(TEXT_TIMEOUT, || self.phase() == "idle");
+                    Some(shown)
+                };
                 let committed = text_of(control);
                 self.note(
                     name,
                     format!(
-                        "shown while typing, in turn: {}; just before Enter {}; committed {}",
+                        "shown while typing, in turn: {}; just before Enter {}; {}committed {}",
                         seen.iter()
                             .map(|text| code_points(text))
                             .collect::<Vec<_>>()
                             .join(" / "),
                         code_points(&before),
+                        first.map_or_else(
+                            || "one Enter ".to_string(),
+                            |shown| format!(
+                                "the first Enter converted and showed {}, the second ",
+                                code_points(&shown)
+                            )
+                        ),
                         code_points(&committed)
                     ),
                 );
@@ -5685,7 +5837,7 @@ mod probe {
                 return;
             }
             let switch = live_switch();
-            let (shown, committed) = self.typed_live(control);
+            let (shown, committed, _) = self.typed_live(control);
             self.check(
                 "live-off-kept",
                 switch == Some(("off".to_string(), true)) && committed == "にほんご",
@@ -5700,6 +5852,10 @@ mod probe {
 
         /// Switches live conversion on or off for `timing`, as the user
         /// would, and lets the text service see it; what was there before.
+        /// On, Enter is `convert`: each word is committed by the one Enter
+        /// the timing pass presses (the default `twice` would leave a word
+        /// still kana in the composition), with the round trip the
+        /// default's first Enter makes.
         fn switch_live_for_timing(
             &mut self,
             on: bool,
@@ -5708,7 +5864,11 @@ mod probe {
         ) -> Option<LiveSettings> {
             let was = live_settings();
             let value = if on { "on" } else { "off" };
-            let switched = was.is_some() && set_live(&vec![(LIVE, Some(value.to_string()))]);
+            let mut settings = vec![(LIVE, Some(value.to_string()))];
+            if on {
+                settings.push((LIVE_ENTER, Some(EnterMode::Convert.name().to_string())));
+            }
+            let switched = was.is_some() && set_live(&settings);
             self.focus(other);
             self.focus(control);
             let now = live_switch();
