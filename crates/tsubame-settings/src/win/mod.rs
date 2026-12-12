@@ -49,13 +49,20 @@ use windows_sys::Win32::Graphics::Gdi::{
     FillRect, GdiFlush, GetDC, GetTextExtentPoint32W, HGDIOBJ, ReleaseDC, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW, RegSetKeyValueW,
 };
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
     OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -71,10 +78,11 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, FindWindowW, GetClientRect, GetDlgItem,
+    BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, FindWindowExW, GetClientRect, GetDlgItem,
     GetLastActivePopup, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, SM_CXICON, SM_CXSMICON, SW_RESTORE,
-    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WM_GETFONT, WM_SETICON,
+    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, SM_CXICON,
+    SM_CXSMICON, SW_RESTORE, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    WM_GETFONT, WM_SETICON,
 };
 
 use self::dialog::Metrics;
@@ -293,8 +301,16 @@ fn read_selection() -> String {
 pub struct Single(HANDLE);
 
 impl Single {
-    /// Claims the window `name`. If another has it, brings the window with
-    /// the title `title` forward and returns `None`.
+    /// Claims the window `name`. If another instance of this program has
+    /// it, brings that one's window with the title `title` forward and
+    /// returns `None`.
+    ///
+    /// The name is a mutex with default security, which another process of
+    /// the user's session can make first (round 1 counted low-integrity
+    /// ones too), together with a window of the same title. So the window brought forward must
+    /// be of this program, at no lower integrity level ([`is_ours`]); if
+    /// none appears within a moment, this one opens its own window rather
+    /// than none (second security review).
     pub fn claim(name: &str, title: &str) -> Option<Single> {
         let mutex = wide(&format!("Local\\tsubame-settings-{name}"));
         // SAFETY: a named mutex with default security, which is never
@@ -303,27 +319,123 @@ impl Single {
         // makes them fail harmlessly.
         unsafe {
             let handle = CreateMutexW(null(), 0, mutex.as_ptr());
-            if handle.is_null() {
-                // Cannot tell: open the window anyway.
+            if handle.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
+                // Ours, or cannot tell: open the window.
                 return Some(Single(handle));
             }
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                return Some(Single(handle));
-            }
-            CloseHandle(handle);
-            let class = wide("#32770");
-            let title = wide(title);
-            let window = FindWindowW(class.as_ptr(), title.as_ptr());
-            if !window.is_null() {
-                if IsIconic(window) != 0 {
-                    ShowWindow(window, SW_RESTORE);
+            // Another instance that has just started may not show its
+            // window yet.
+            let until = Instant::now() + Duration::from_secs(2);
+            let window = loop {
+                if let Some(window) = own_window(title) {
+                    break Some(window);
                 }
-                // The window on top of it, if it has a dialog open.
-                SetForegroundWindow(GetLastActivePopup(window));
+                if Instant::now() >= until {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let Some(window) = window else {
+                // Kept: closing it would not free the name for anyone.
+                return Some(Single(handle));
+            };
+            CloseHandle(handle);
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
             }
+            // The window on top of it, if it has a dialog open.
+            SetForegroundWindow(GetLastActivePopup(window));
         }
         None
     }
+}
+
+/// The first top-level dialog window titled `title` that [`is_ours`].
+fn own_window(title: &str) -> Option<HWND> {
+    let class = wide("#32770");
+    let title = wide(title);
+    let mut after: HWND = null_mut();
+    loop {
+        // SAFETY: the strings are NUL-terminated and outlive the call;
+        // `after` is null or a window this loop was given.
+        let window = unsafe { FindWindowExW(null_mut(), after, class.as_ptr(), title.as_ptr()) };
+        if window.is_null() {
+            return None;
+        }
+        if is_ours(window) {
+            return Some(window);
+        }
+        after = window;
+    }
+}
+
+/// Whether `window` belongs to an instance of this program (the same file)
+/// at no lower integrity level than this one.
+fn is_ours(window: HWND) -> bool {
+    let Ok(own) = std::env::current_exe() else {
+        return false;
+    };
+    let mut pid = 0;
+    // SAFETY: a window handle and a valid out-pointer.
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: the handle is checked and closed once, below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: `buffer` has room for `size` units.
+    let named = unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size)
+    } != 0;
+    let theirs = integrity_of(process);
+    // SAFETY: opened above, closed once.
+    unsafe { CloseHandle(process) };
+    // SAFETY: the pseudo-handle of this process needs no closing.
+    let ours = integrity_of(unsafe { GetCurrentProcess() });
+    let same_file = named
+        && String::from_utf16_lossy(&buffer[..size as usize])
+            .eq_ignore_ascii_case(&own.to_string_lossy());
+    same_file && matches!((theirs, ours), (Some(theirs), Some(ours)) if theirs >= ours)
+}
+
+/// The integrity level (the label's RID: 0x1000 low, 0x2000 medium, 0x3000
+/// high) of the process `process`, if its token can be read.
+fn integrity_of(process: HANDLE) -> Option<u32> {
+    let mut token: HANDLE = null_mut();
+    // SAFETY: `process` is a live handle with query rights; the token
+    // handle is closed once, below.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let mut buffer = [0u64; 16];
+    let mut used = 0u32;
+    // SAFETY: the buffer is aligned for TOKEN_MANDATORY_LABEL and has the
+    // size passed; the SID it points to lies inside it.
+    let level = unsafe {
+        let ok = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut used,
+        ) != 0;
+        CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return None;
+        }
+        *GetSidSubAuthority(sid, u32::from(count) - 1)
+    };
+    Some(level)
 }
 
 impl Drop for Single {

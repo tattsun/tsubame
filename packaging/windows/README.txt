@@ -41,9 +41,15 @@ Contents
   BUILD-INFO.txt               the commit this was built from and the
                                edition of the postal codes
 
-Quick start (elevated Windows PowerShell, in this directory):
+On a machine you use every day, install with the MSI (tsubame.msi, the
+artifact tsubame-windows-installer; docs\installer.md), not with the
+scripts here: they run elevated with your environment and your PowerShell
+settings, which every program you run can change. The scripts are for
+development and testing.
 
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
+Quick start for testing (elevated Windows PowerShell, in this directory):
+
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 The package needs nothing else installed (no Visual C++ redistributable).
 If install.ps1 fails it says why and removes what it had installed;
@@ -66,7 +72,7 @@ does not delete it. See docs\windows-testing.md, "Your own words".
 
 To remove:
 
-  powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\uninstall.ps1"
 
 tsubame's programs make no network connections and keep no log of what is
 typed. The one thing that uses the network is fetch-model.ps1, when you run

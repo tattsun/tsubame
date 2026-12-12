@@ -76,6 +76,14 @@ The build is **not signed**. Code signing is a later decision.
 
 ## Install
 
+**On a machine you use every day, install with the MSI**
+([With the installer instead](#with-the-installer-instead)), not with
+`install.ps1`: the scripts run elevated with your environment and your
+PowerShell settings, which every program you run can change (the second
+security review, N2). The scripts are for development and testing; where
+this guide shows one run elevated, it is written with `-NoProfile` and the
+installation's literal path, which keep the most obvious of those out.
+
 1. Open the pull request or commit on GitHub → *Checks* → *Windows frontend* →
    *Summary* → *Artifacts* → download **tsubame-windows**. With the GitHub
    CLI: `gh run download <run id> -n tsubame-windows -D tsubame-windows`.
@@ -84,7 +92,7 @@ The build is **not signed**. Code signing is a later decision.
    directory, and run:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
    It first checks that this Windows can load tsubame's DLLs and start its
@@ -142,7 +150,7 @@ After a failure, run **`diagnose.ps1` from the extracted package** (the
 installed copy is gone) and include its output in the report:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\diagnose.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\diagnose.ps1
 ```
 
 Its section *Can Windows load it* has the state of Smart App Control,
@@ -169,7 +177,7 @@ model is not in the package (74 MB, and its own license: see
 `licenses\THIRD_PARTY_NOTICES`). To get it, in an elevated PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\fetch-model.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\fetch-model.ps1"
 ```
 
 The script downloads one file from the address in `models.lock` (a model
@@ -982,7 +990,7 @@ a private browser window is learned or kept.
 tsubame keeps no log of what is typed, and neither of the following can
 contain any: they are states, counts and timings.
 
-* `powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"`
+* `powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"`
   prints the state of the installation: Windows version, the installed files
   and their hashes, whether Windows can load them (and Smart App Control's
   state), registration, your keyboard list, whether the host runs
@@ -1040,7 +1048,7 @@ In order of escalation:
 1. **Uninstall.** In an elevated PowerShell:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\uninstall.ps1"
+   powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\uninstall.ps1"
    ```
 
    If you cannot type into PowerShell: switch input methods first

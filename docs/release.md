@@ -10,10 +10,21 @@ Started only by a tag `v<version>` (which must match the version in
 `Cargo.toml`) or by hand:
 
 ```
-gh workflow run release.yml --ref <branch or tag>          # files only
+gh workflow run release.yml --ref main                     # files only
 gh workflow run release.yml --ref <tag> -f attest=true     # with attestations
 ```
 
+Either way the commit must be on `main` (`main` itself or an earlier
+commit of it), so that only what a review merged is released:
+
+0. **`on-main`** fetches `main` and stops the run, before anything is
+   built, if `main` does not contain the commit: a tag on such a commit,
+   or a run started by hand from a branch ahead of `main`, releases
+   nothing.
+   `scripts/check-workflows.py` fails CI if the job that runs `windows.yml`
+   does not need it or if its check is taken out. It cannot stop someone
+   who may push to `main` or move a tag; a ruleset for `v*` tags is the
+   owner's to set (second security review, N3).
 1. **`windows.yml`, whole**, on the same commit: build, the import check,
    the fresh-machine installation, typing through it, the installer's own
    tests, uninstalling. What is released is what passed, except the
@@ -86,8 +97,9 @@ gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame \
 
 The second shows which workflow run, on which commit, built the file. With
 `--repo` alone it would accept any workflow of the repository, and a run
-started by hand from any branch with `attest=true`: the two other options
-hold it to the release workflow run for the version's tag.
+started by hand with `attest=true` (from `main`, or before the second
+security review from any branch): the two other options hold it to the
+release workflow run for the version's tag.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 

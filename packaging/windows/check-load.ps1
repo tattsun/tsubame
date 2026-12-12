@@ -3,9 +3,9 @@
 # prints its answers. It can be run by hand, without elevation, in the
 # directory of the package or of the installation:
 #
-#     powershell -ExecutionPolicy Bypass -File .\check-load.ps1 .\x64\tsubame_tsf.dll .\tsubame-host.exe
-#     powershell -ExecutionPolicy Bypass -File .\check-load.ps1 -Kind 32 .\x86\tsubame_tsf.dll
-#     powershell -ExecutionPolicy Bypass -File .\check-load.ps1 -Policy
+#     powershell -NoProfile -ExecutionPolicy Bypass -File .\check-load.ps1 .\x64\tsubame_tsf.dll .\tsubame-host.exe
+#     powershell -NoProfile -ExecutionPolicy Bypass -File .\check-load.ps1 -Kind 32 .\x86\tsubame_tsf.dll
+#     powershell -NoProfile -ExecutionPolicy Bypass -File .\check-load.ps1 -Policy
 #
 # A DLL is checked by loading it, the way regsvr32 and every program that
 # uses tsubame do, in a PowerShell of the DLL's kind (-Kind 64, the default,

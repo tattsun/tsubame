@@ -27,7 +27,11 @@ review before it was a check:
   without it; release.yml runs windows.yml with it, has no such step of
   its own, and keeps the signing action from restoring its tools from a
   cache, so that a release is built from nothing a cache could have put
-  there.
+  there;
+* release.yml first checks that the commit is on main (a job `on-main`
+  with `git merge-base --is-ancestor`), and the job that runs windows.yml
+  needs it, so that nothing is built for a release from a commit no review
+  merged.
 
 Line-based on purpose (no YAML library on every runner): it reads the
 files as they are written here, two spaces a level, keys unquoted. What it
@@ -214,12 +218,31 @@ def check(name, text):
         calls = [n for n, line in enumerate(lines) if value(line, "uses") == "./.github/workflows/windows.yml"]
         for number in calls:
             # The job's keys are at the indentation of `uses:`.
-            body = lines[number : job_end(lines, number)]
+            body = lines[job_start(lines, number) : job_end(lines, number)]
             if not any(value(other, "without-caches") == "true" for other in body):
                 problems.append(f"{name}:{number + 1}: windows.yml is called without `without-caches: true`")
+            if not any("on-main" in re.split(r"[\s,\[\]]+", value(other, "needs") or "") for other in body):
+                problems.append(f"{name}:{number + 1}: windows.yml is called before the commit is known to be on main")
         if not calls:
             problems.append(f"{name}: windows.yml is not called")
+        on_main = [n for n, line in enumerate(lines) if re.match(r"^  on-main:\s*$", line)]
+        checked = any(
+            "merge-base --is-ancestor" in script and "origin/main" in script
+            for start, _, script in run_blocks(lines)
+            if on_main and start > on_main[0] and start < job_end(lines, on_main[0] + 1)
+        )
+        if not checked:
+            problems.append(f"{name}: no job `on-main` checks that the commit is on main")
     return problems
+
+
+def job_start(lines, at):
+    """The line of the job's name, for a key of the job at line `at`."""
+    base = indent(lines[at])
+    start = at
+    while start > 0 and (not lines[start].strip() or indent(lines[start]) >= base):
+        start -= 1
+    return start
 
 
 def job_end(lines, at):
@@ -305,12 +328,22 @@ jobs:
     }
     for what, text in caches.items():
         assert check("windows.yml", text), f"self-test: a cache step ({what}) was not caught"
-    assert check("release.yml", cache.replace("jobs:\n", "jobs:\n  test:\n    uses: ./.github/workflows/windows.yml\n    with:\n      without-caches: true\n")), (
+    on_main = """  on-main:
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: |
+          git fetch origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+"""
+    assert check("release.yml", cache.replace("jobs:\n", "jobs:\n" + on_main + "  test:\n    needs: on-main\n    uses: ./.github/workflows/windows.yml\n    with:\n      without-caches: true\n")), (
         "self-test: a cache step in release.yml was not caught"
     )
     signing = """permissions: {}
 jobs:
-  test:
+""" + on_main + """  test:
+    needs: on-main
     uses: ./.github/workflows/windows.yml
     with:
       without-caches: true
@@ -327,7 +360,8 @@ jobs:
     )
     release = """permissions: {}
 jobs:
-  test:
+""" + on_main + """  test:
+    needs: on-main
     uses: ./.github/workflows/windows.yml
     permissions:
       contents: read
@@ -335,6 +369,16 @@ jobs:
     assert check("release.yml", release), "self-test: a release with caches was not caught"
     release_ok = release.replace("    permissions:\n      contents", "    with:\n      without-caches: true\n    permissions:\n      contents")
     assert check("release.yml", release_ok) == [], check("release.yml", release_ok)
+    # Not checking that the commit is on main, or not before building.
+    assert check("release.yml", release_ok.replace("    needs: on-main\n", "")), (
+        "self-test: windows.yml called without needing on-main was not caught"
+    )
+    assert check("release.yml", release_ok.replace("--is-ancestor", "--octopus")), (
+        "self-test: on-main without the ancestry check was not caught"
+    )
+    assert check("release.yml", release_ok.replace("  on-main:", "  later:").replace("needs: on-main", "needs: later")), (
+        "self-test: a release without an on-main job was not caught"
+    )
     print("self-test: every mistake is caught")
 
 

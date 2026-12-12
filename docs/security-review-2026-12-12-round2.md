@@ -117,6 +117,7 @@ All are fixed except where marked. The file and line references are to
 | R12 | Low | 2 | An elevated probe started `msedge.exe` from a path in the user's environment (round 1's S13) | 8 | #67 |
 | R13 | Low | 8, 9 | The workflow and import checks missed many forms of what they check | 9 (self-tests) | #66 |
 | R14 | Low | 8 | The publisher's name would be printed in every release step's log | 9 | #66 |
+| R15 | Low | 7 | Another program could hold the settings program's single-window name and show a window of its title; asking for the settings then brought that window forward and opened none (round 1's S5) | 9 (CI scenario) | #68 |
 
 ### R1. A medium-integrity process could open the elevated host's inference process (Medium)
 
@@ -214,6 +215,16 @@ All are fixed except where marked. The file and line references are to
   bytes a character of reading), what 100,000 ordinary verbs already take,
   instead of about 4.6 GB at every start. Test:
   `many_words_under_one_reading_and_long_readings_have_limits`.
+- **What a user sees** (the numbers are the owner's, below): the host
+  refuses a word beyond either limit as it refuses one beyond 100,000
+  words, with the same error. Both imports a user runs (the dictionary
+  tool, and `tsubame userdict import`) stop at the first such refusal and
+  say that the dictionary is full (100,000 words), so a file with more
+  than 1,024 words under one reading, an emoticon collection under かお
+  say, adds what comes before the 1,025th of them and nothing after it,
+  under any reading. Registering one word under a full reading says the
+  same. The bench loader alone counts such words as over the limit and
+  goes on.
 
 ### R7. Copies left by a killed write (Low)
 
@@ -258,8 +269,19 @@ All are fixed except where marked. The file and line references are to
   decision was made once per focus, so a field that became a password
   field in place kept "normal".
 - **Fix**: every path decides through one function, and each key checks
-  whether the field has closed. **No automated test**: the Windows probe
-  could switch a field in place; that is left as a follow-up.
+  whether the field has closed; a place disabled only because it was
+  closed to input (found so when the focus arrived, or at a key) is
+  decided again as a whole, through the same function, at the first key
+  after it opens, so secure mode and the input scopes still rule and a
+  password field stays closed. A place disabled by its input scopes or by
+  secure mode keeps that until the focus moves, as before.
+- **Tests**: the decision at a key is `crates/tsubame-tsf/src/closing.rs`,
+  tested on every platform: an undecided place is looked at, an open place
+  that closes is disabled, a place closed for a while is decided again
+  when it opens, and one disabled for another reason stays so without
+  being looked at. Reading the field itself (`edit.rs`) is Windows code
+  with no automated test: nothing in CI switches a real field in place
+  (a follow-up for the probe).
 
 ### R11. An elevated settings program honoured the crash-note variable (Low)
 
@@ -303,6 +325,32 @@ All are fixed except where marked. The file and line references are to
   printed. **Fix**: only the two steps that use it get it, and the docs say
   that those print it (N5).
 
+### R15. Another program's window brought forward instead of the settings (Low)
+
+- Round 1's S5, confirmed on CI. **Where**:
+  `crates/tsubame-settings/src/win/mod.rs` (`Single::claim`).
+- **What**: the settings program and the dictionary tool claim their one
+  window by a mutex name with default security, which another program of
+  the user can make first (round 1 counted low-integrity ones; this
+  review did not run one). When the name was taken, the program brought
+  forward the first dialog window with its title, whoever's it was, and
+  opened nothing: a program that made both put its own lookalike window
+  where the user asked for the settings. It gains a window the user may
+  type into, not data.
+- **Fix**: the window brought forward must belong to a process running
+  the same program file at no lower integrity level (one whose process
+  cannot be read does not count); if none appears within two seconds,
+  the program opens its own window. The name can still be taken, so
+  such a program can still make each request wait two seconds, and let
+  two dictionary tools open at once (`windows-frontend.md`, known
+  limits).
+- **Test**: the settings checker's `single` scenario holds the name and
+  shows a window of the same title, as such a program would, and requires
+  the program to open its own window anyway, and a second start of the
+  program to bring that one forward and open none. Without the fix it
+  fails, and only it: in CI run 48901049990 the program ended without a
+  window of its own (`single/impostor/open`).
+
 ### Checks added without a finding
 
 - A lower-integrity process cannot open the host's pipes even for
@@ -315,6 +363,11 @@ All are fixed except where marked. The file and line references are to
   their target was left whole (new test
   `deleting_a_profile_does_not_follow_links_planted_in_it`, CI run
   48895273963).
+- The release job now refuses a commit that `main` does not contain (N3,
+  the code half), and `scripts/check-workflows.py` fails CI if the job
+  that runs `windows.yml` in a release does not need that check or the
+  check is taken out (self-tests; shown refusing a branch ahead of
+  `main`, run 48901053819).
 
 ## Round 1, derived again
 
@@ -352,13 +405,13 @@ All are fixed except where marked. The file and line references are to
 | S2 | Confirmed, fixed | R10 |
 | S3 | Open, Low | Narrowed: UIPI keeps a lower integrity level from setting `GWLP_USERDATA` on tsubame's windows in a program above it, so ordinary and elevated programs are safe. It compares integrity levels only, so whether one low-integrity or AppContainer process can set it on another AppContainer program's window rests on Windows' AppContainer isolation, not shown (T9) |
 | S4 | Confirmed, fixed | R11 |
-| S5 | Open, Low | A low-integrity process may create the single-instance mutex first, so the settings program would bring another window to the front instead of opening; it gains a lookalike window, not data. Fix: check the window's process before bringing it forward. Not done (needs Windows work), [suspicions](#suspicions-not-confirmed) |
+| S5 | Confirmed, fixed | R15 |
 | S6 | Part of O5 | Not run |
 | S7 | Dismissed | The live thread's inputs are the user's own typing; the neural lane's verification runs under `catch_unwind`; a randomized test exercises the policy |
 | S8 | Dismissed as a vulnerability | Only the process itself or the user can deactivate the service while the menu is open. Holding a reference across the menu is hardening |
 | S9 | Dismissed | The host reads `TSUBAME_DICT` only without `--dict`, and the text service always passes it; an elevated host keeps no user data. Hardening: pass the worker a fixed environment from `GetSystemWindowsDirectoryW` |
 | S10 | Dismissed | Shown on a processor without AVX2: a build for x86-64-v3 started, refused at the check, and ended without an illegal instruction (Linux, GCC; MSVC not run) |
-| S11 | Open, Low | A restricted token whose restricting SIDs include the user can open the ordinary pipe and hold a slot for two seconds before it is refused; Chromium-style tokens cannot. Denial of service by a process whose parent could do the same. Recommendation: count connections only once identified |
+| S11 | Open, Low | A restricted token whose restricting SIDs include the user can open the ordinary pipe and hold a slot for two seconds before it is refused; Chromium-style tokens cannot. Denial of service by a process whose parent could do the same. Recommendation: count connections only once identified. Not a small change: a slot is taken when a pipe instance is accepted, before the client is known, so the accept loop would have to identify first or keep instances aside; proposed as its own issue (T4) |
 | S12 | Dismissed | Nothing a less trusted party controls makes the relabel fail |
 | S13 | Confirmed, fixed | R12; N1 |
 | S14 | Dismissed | No throw reachable from page text found: special tokens are not parsed, the text is the last 40 characters, ids are checked. An exception would end the sandboxed process, which the host restarts |
@@ -377,14 +430,22 @@ Unchanged from round 1, with what this review learned:
   as described.
 - **O5** (crash reports): unchanged; nothing was run.
 - **O2** belongs to TSU-64; N6 is new for it.
+- **The dictionary's limits** (R6): 1,024 words under one reading and
+  1,000,000 characters of readings are this review's numbers. What a
+  user sees beyond them is in R6: an import stops at the first word over
+  either and says the dictionary is full. Recommendation: let both
+  imports count such words and go on, with a message of their own (the
+  host would need an error of its own for them, a protocol change), and
+  make adding under one reading linear so the limit can be well above
+  emoticon collections.
 
 New:
 
 | # | Severity | What | Recommendation |
 |---|---|---|---|
 | N1 | Low | The MSI installs the test probe in `tools\`, which runs elevated in CI and for testers | Leave the probes out of the MSI; keep them in the CI package |
-| N2 | Low | The development scripts that run elevated (`install.ps1`, `uninstall.ps1`, `diagnose.ps1`) trust the user's environment and PowerShell profile | Say plainly that daily-use machines install with the MSI only; add `-NoProfile` to the documented elevated command lines |
-| N3 | Low | A tag `v*` on any commit, or a run by hand with `attest=true` from any branch, makes a release attestation | A tag ruleset for `v*`, and a release job that refuses a commit not on main |
+| N2 | Low | The development scripts that run elevated (`install.ps1`, `uninstall.ps1`, `diagnose.ps1`) trust the user's environment and PowerShell profile | Done in #68: the documents say plainly that daily-use machines install with the MSI only, and the documented elevated command lines carry `-NoProfile`. The scripts still read the user's environment; nothing in them can stop that |
+| N3 | Low | A tag `v*` on any commit, or a run by hand with `attest=true` from any branch, makes a release attestation | The release job refuses a commit not on main: done in #68. Left: a ruleset for `v*` tags (a repository setting) |
 | N4 | Low | Sandboxed apps together may take eight processors' worth of the host's time | One budget for all sandboxed connections together |
 | N5 | Low | The publisher's name is printed in two release steps' logs once the variable is set | Accept (it is public in every signed file), or keep it as a secret until the first release |
 | N6 | Low, with O2 | The job that makes attestations (`id-token: write`) also builds cargo-cyclonedx from source | Make the attestations in their own job, with O2's signing job |
@@ -404,8 +465,8 @@ read only HKLM, so the MSI is not affected.
 |---|---|---|---|---|
 | T1 | 3 | A sandboxed frontend identifies the host at the sandboxed endpoint by the server's process id; a low-integrity process could create a pipe instance from a short-lived child and hope a medium process reuses its id | 5 | Which process id Windows records for a pipe instance; a design that does not rest on the id (a nonce the host proves) |
 | T2 | 3 | Reconversion and lookups by a sandboxed connection do their work before the size check | 5 | Measure the most expensive request within the budget |
-| T3 | 7 | S5 above | 5 | A low-integrity process creating the mutex on Windows |
-| T4 | 3 | S11 above | 4 | A restricted token holding ordinary slots on Windows |
+| T3 | 7 | S5 above | settled | Confirmed and fixed: R15 |
+| T4 | 3 | S11 above | 4 | A restricted token holding ordinary slots on Windows. Proposed issue: count a connection against the limits only once it is identified, with a CI test that holds slots from such a token |
 | T5 | 1 | `build-installer.ps1` checks the custom-action table by kinds, not row by row | 5 | Compare the table with an exact list (hardening of a build check) |
 | T6 | 5 | Two hosts of one user in two sessions share the data directory; clearing in one can be undone by the other's next write | 4 | Clear in one session while typing in another |
 | T7 | 4 | llama.cpp's `std::regex` tokenizer on a long run of punctuation from the user's own reconversion | 3 | Fuzz the shim's tokenizer with long inputs |
@@ -445,8 +506,16 @@ read only HKLM, so the MSI is not affected.
   by a marker, not checked file by file; verifying an attestation against
   the release workflow and the tag; the publisher's name; the trigger
   table lists the release and MSIX workflows.
-- This pull request also corrects claims found stale in passing (listed in
-  its description).
+- `release.md`, `ci.md`: only a commit on `main` is released (#68).
+- `windows-testing.md`, `packaging/windows/README.txt` and the scripts'
+  own help: `-NoProfile` in the elevated command lines, the install
+  directory written out rather than taken from the environment, and that
+  a daily-use machine installs with the MSI only (N2, #68).
+- `windows-frontend.md`: a field closed for a while is decided again when
+  it opens; which window a second request brings forward, and what a
+  program holding the name can still do (#68).
+- #67 also corrects claims found stale in passing (listed in its
+  description).
 
 ## What was not examined
 
@@ -454,7 +523,8 @@ read only HKLM, so the MSI is not affected.
   third-party crates, all from crates.io), llama.cpp beyond loading and
   tokenizing, the model.
 - **Windows beyond CI**: no Process Monitor, page heap or real AppContainer
-  attack; the text-service fix (R10) has no automated test.
+  attack; of the text-service fix (R10), only the decision at a key is
+  tested, not a real field switched in place.
 - **Whether a pinned action's commit belongs to its repository** (an
   "imposter commit" from a fork has a valid hash): checked once by hand
   against each tag, not by a scheduled check.

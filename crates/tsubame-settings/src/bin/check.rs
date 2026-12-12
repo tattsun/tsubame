@@ -89,13 +89,14 @@ mod check {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenMutexW,
-        OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
-        WaitForSingleObject,
+        CreateMutexW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+        OpenMutexW, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+        SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
@@ -108,12 +109,13 @@ mod check {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
-        EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, IDOK, IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL,
-        LB_SETCURSEL, LBN_SELCHANGE, PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG,
-        SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW,
-        SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT,
-        WM_GETTEXTLENGTH, WM_SETTEXT,
+        CreateWindowExW, DestroyWindow, EnumWindows, FindWindowExW, GetDlgCtrlID, GetDlgItem,
+        GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IDOK,
+        IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
+        PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST,
+        SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW, SetForegroundWindow,
+        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     const LANG: Lang = Lang::Ja;
@@ -1352,6 +1354,82 @@ mod check {
             }
         }
 
+        /// The one settings window. A process that is not the program,
+        /// holding the name the program claims its window by and showing a
+        /// window of the same title (as a low-integrity process could),
+        /// does not keep the program from opening, and its window is not
+        /// the one brought forward; a second start of the program itself
+        /// still brings the first one's window forward and opens none
+        /// (second security review).
+        fn single(&mut self) {
+            let title = t(T::SettingsTitle);
+            let name = wide("Local\\tsubame-settings-main");
+            let class = wide("#32770");
+            let text = wide(title);
+            // SAFETY: a named mutex and a window of the system's dialog
+            // class, made by this thread and closed and destroyed below.
+            let (mutex, impostor) = unsafe {
+                let mutex = CreateMutexW(null(), 0, name.as_ptr());
+                let window = CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    40,
+                    40,
+                    320,
+                    200,
+                    null_mut(),
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+                (mutex, window)
+            };
+            if mutex.is_null() || impostor.is_null() {
+                self.check(
+                    "single/impostor",
+                    false,
+                    "the impostor's name or window could not be made",
+                );
+            } else if let Some(opened) = self.open("single/impostor", &[], None, title) {
+                match self.start(&[], None) {
+                    Ok(mut second) => {
+                        let mut status = None;
+                        let ended = wait_for(Duration::from_secs(10), || {
+                            status = second.try_wait().ok().flatten();
+                            status.is_some()
+                        });
+                        let own = windows_titled(title)
+                            .iter()
+                            .filter(|(_, pid)| *pid == second.id())
+                            .count();
+                        self.check(
+                            "single/again",
+                            ended && own == 0,
+                            format!(
+                                "a second start ended ({status:?}) with {own} window(s) of its own"
+                            ),
+                        );
+                        if !ended {
+                            let _ = second.kill();
+                        }
+                    }
+                    Err(error) => self.check("single/again", false, error.to_string()),
+                }
+                self.close(opened, "single");
+            }
+            // SAFETY: made above by this thread (null ones are skipped).
+            unsafe {
+                if !impostor.is_null() {
+                    DestroyWindow(impostor);
+                }
+                if !mutex.is_null() {
+                    CloseHandle(mutex);
+                }
+            }
+        }
+
         fn settings(&mut self) {
             let Some(opened) = self.open("settings", &[], None, t(T::SettingsTitle)) else {
                 return;
@@ -2228,6 +2306,7 @@ mod check {
         }
 
         check.welcome();
+        check.single();
         check.settings();
         check.word();
         check.dictionary(None);

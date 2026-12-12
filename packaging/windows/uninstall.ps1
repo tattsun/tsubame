@@ -1,6 +1,6 @@
 # Removes tsubame from this machine. Run from an elevated Windows PowerShell:
 #
-#     powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\tsubame\uninstall.ps1"
+#     powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\uninstall.ps1"
 #
 # It unregisters the text service (64-bit and 32-bit), removes the sign-in
 # entry of the engine host (and the firewall rules that versions before the
