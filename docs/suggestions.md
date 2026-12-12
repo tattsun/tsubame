@@ -392,7 +392,7 @@ What suggestions cost per keystroke, from those two columns:
   the Windows ones.
 
 The sync lane's goal is a p95 under 2 ms for readings of up to 30 kana
-([README](../README.md#latency)): the cost is at most 0.4% of it.
+([benchmarks.md](benchmarks.md#latency)): the cost is at most 0.4% of it.
 
 Whether a keystroke *without* suggestions got slower cannot be read from
 the Linux runs, which landed on different processors. The Windows runs
@@ -416,7 +416,7 @@ probe's runs, 48658468303 for main and 48659558464 for this change), the
 host converted its first keys 14 to 22 ms later after its launch than
 main's did (204 and 212 ms against 190 ms), and used 3.5 MiB more memory
 when ready (71.6 against 68.1 MiB). Since the parts of that verification
-run at the same time (README, "Host start-up"), the index is built in the
+run at the same time ([benchmarks.md](benchmarks.md#host-start-up)), the index is built in the
 lane that checks the trie it walks, after that check, while the checksum
 is still running: the start waits for it only if that lane finishes after
 the checksum. The host's log gives both times (`prediction index` and

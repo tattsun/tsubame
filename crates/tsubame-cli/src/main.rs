@@ -396,7 +396,7 @@ fn dict_path(args: &Args) -> String {
 fn open_dict(args: &Args) -> Result<(String, Arc<Dictionary>), String> {
     let path = dict_path(args);
     let dict = Dictionary::open(&path).map_err(|e| {
-        format!("{path}: {e}\n(build one with `tsubame dict build`, see the README)")
+        format!("{path}: {e}\n(build one with `tsubame dict build`, see docs/development.md)")
     })?;
     Ok((path, Arc::new(dict)))
 }
@@ -821,7 +821,7 @@ fn hosted_launch(args: &Args, budget_ms: Option<u64>) -> Result<bench::hosted::L
         });
     if !std::path::Path::new(&model).is_file() {
         return Err(format!(
-            "{model}: no such file\n(download the model with scripts/fetch-model.sh, see the README)"
+            "{model}: no such file\n(download the model with scripts/fetch-model.sh, see docs/development.md)"
         ));
     }
     let threads = match args.get("threads") {

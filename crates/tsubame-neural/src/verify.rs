@@ -7,8 +7,8 @@
 //! is searched again for the best path that starts with it
 //! ([`Session::candidates_with_prefix`]). The new draft is read again, and so
 //! on until the model agrees or the request has used its allowance of
-//! forward passes. This is the Zenzai scheme of the azooKey project; see the
-//! README for the reference.
+//! forward passes. This is the Zenzai scheme of the azooKey project; see
+//! docs/architecture.md ("Two lanes") for the reference.
 //!
 //! Every result is a path through the lattice, so it is consistent with the
 //! reading by construction: the model only chooses between ways the
@@ -73,15 +73,16 @@ pub struct VerifyOptions {
     /// gains nothing on average and disturbs the display. On the KNB dev set
     /// values from 0 to 2 gave the same accuracy within noise, while the
     /// number of drafts that were right and became wrong fell with each
-    /// step; 1 is the default for that reason. See the README.
+    /// step; 1 is the default for that reason. See docs/architecture.md
+    /// ("Near-ties are left alone") and docs/benchmarks.md.
     pub min_margin: f32,
     /// Start from the confirmed part of the previous result when the new
     /// reading continues the previous one.
     pub carry: bool,
     /// When no path spells what the model wants directly after constraints
     /// it was just granted, take those constraints back as well (see
-    /// "Dead ends" in the README). Off, only the constraint that failed is
-    /// refused and the half-followed draft stands.
+    /// "Dead ends" in docs/architecture.md). Off, only the constraint that
+    /// failed is refused and the half-followed draft stands.
     pub rollback: bool,
     /// A dead end is remembered for later keystrokes only if the word it is
     /// in ends at least this many kana before the end of the reading. Nearer

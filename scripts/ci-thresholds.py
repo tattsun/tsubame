@@ -51,7 +51,7 @@ CHECKS = {
         accuracy("accuracy.txt", "AJIMEE-Bench, dictionary lane", 53, "54.0%"),
         accuracy("accuracy-knbc-dev.txt", "KNB corpus dev, dictionary lane", 46, "46.5%"),
         accuracy("accuracy-knbc-heldout.txt", "KNB corpus held-out, dictionary lane (main only)",
-                 48, "49.9% (README)"),
+                 48, "49.9% (docs/benchmarks.md)"),
         {
             "file": "learning-knbc-dev.txt",
             "what": "Learning from commits, KNB corpus dev: gain of learning + class",
@@ -147,7 +147,7 @@ CHECKS = {
         accuracy("neural-ajimee.txt", "AJIMEE-Bench, with verification", 78, "86.5%"),
         accuracy("neural-knbc-dev.txt", "KNB corpus dev, with verification", 53, "57.4%"),
         accuracy("neural-knbc-heldout.txt", "KNB corpus held-out, with verification (main only)",
-                 57, "61.1% (README)"),
+                 57, "61.1% (docs/benchmarks.md)"),
         accuracy("neural-oracle-ajimee.txt", "AJIMEE-Bench, oracle for a model (what the lattice allows)",
                  98, "99.0%"),
         accuracy("neural-oracle-knbc-dev.txt", "KNB corpus dev, oracle for a model (what the lattice allows)",

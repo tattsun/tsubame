@@ -76,7 +76,7 @@
                  Condition="UPDATES &lt;&gt; &quot;0&quot; AND UPDATES &lt;&gt; &quot;1&quot; AND TSUBAME_UPDATES_FOUND = &quot;#0&quot;" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tattsun/tsubame" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/tattsun/tsubame/blob/main/docs/windows-testing.md" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/tattsun/tsubame/blob/main/README.md" />
 
     <!-- The installation directory cannot be changed: tsubame in the
          system's Program Files, where only administrators can write. Its Id

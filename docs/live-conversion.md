@@ -32,7 +32,7 @@ conversion yet.
   sentences at 120 ms per key with the model at the speed of a CI runner:
   text that was already shown converted is rewritten **96.7 times per 100
   kana with `raw`, 49.1 with drafts kept to the verified words (`held`, what
-  the README suggested so far), and 5.6 with `steady`**. The rewrites reach
+  the README of the time suggested), and 5.6 with `steady`**. The rewrites reach
   back 11.5, 1.7 and 3.5 characters on average. The price: a character that
   needs converting is first shown converted 377 ms after it was typed
   (median) instead of at once.
@@ -250,7 +250,7 @@ The presets:
 | **`steady`** (default) | | One word behind the cursor, as the model read it |
 | **`eager`** | `tail=draft`, `hold=0`, `min=1`, `keep-last=on` | Everything at once from the dictionary's draft; the model corrects afterwards |
 | **`calm`** | `hold=2` | Two words behind the cursor; hardly ever changes what it has shown |
-| `held` | `tail=draft`, `hold=0`, `min=1`, `window=off`, `stale=drop`, `interrupt=on`, `budget=off`, `patience=off`, `burst=off`, `adapt=off` | Baseline: the draft on every key, kept to the verified words. What the README suggested before there was a policy |
+| `held` | `tail=draft`, `hold=0`, `min=1`, `window=off`, `stale=drop`, `interrupt=on`, `budget=off`, `patience=off`, `burst=off`, `adapt=off` | Baseline: the draft on every key, kept to the verified words. What the README of the time suggested before there was a policy |
 | `raw` | `held` with `keep=off` | Baseline: both lanes shown as they come |
 
 ## How it is measured
@@ -1070,7 +1070,7 @@ switching it off changes one sentence of the 120, for the better
 sentences of the KNB dev set (2,167 items, compared item by item) it also
 changes one, for the worse: 1,243 right (57.4%) with the rule, 1,242 without
 it; none fixed, one broken, exact sign test p = 1.0. The rule exists for a
-specific ugly result (`4十五`, see the README) that a unit test reproduces,
+specific ugly result (`4十五`, see [architecture.md](architecture.md#the-neural-lane), *Dead ends*) that a unit test reproduces,
 costs nothing, and the aggregate cannot tell the two apart; it stays.
 
 **"Settled after 12 kana": keep as it is; do not shorten it.** The rule
@@ -1290,7 +1290,7 @@ in short:
 # Without a model: every preset, dictionary lane only.
 target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60
 
-# With the model (build with --features neural, see the README):
+# With the model (build with --features neural, see docs/development.md):
 target/release/tsubame bench typing --data data/ajimee/evaluation_items.json --items 60 \
     --neural --no-timings --score-cache answers.tsv \
     --policy steady --policy steady,hold=2 --pace 120,bursty --model-speed 1,4,10,none
