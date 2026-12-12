@@ -41,6 +41,19 @@
 #                                   uninstallation by uninstall.ps1 must
 #                                   leave (the same checks), and no
 #                                   directory, no keyboard, no entry
+#   -Step pages -Msi <package>      the installer's pages, clicked through
+#     -Earlier <package>            with UI Automation as a person would: in
+#                                   English (cancelled, then the earlier
+#                                   build installed with automatic updates
+#                                   off) and in Japanese (the newer build
+#                                   over it, updates turned on, then
+#                                   removed); each page's texts are the
+#                                   package's for the display language, the
+#                                   pages are kept as pictures
+#
+# The key that holds the machine's answer about automatic updates
+# (docs/updater.md) has its access list in every step that installs, and
+# the answer is kept across an upgrade and a repair (Test-UpdateKey below).
 #
 # Windows Error Reporting leaves tsubame's programs out while the package is
 # installed (rollback, install, upgrade, repair, uninstall): the values are
@@ -64,9 +77,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'type', 'uninstall')]
+    [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'type', 'uninstall', 'pages')]
     [string]$Step,
     [string]$Msi = '',
+    [string]$Earlier = '',
     [string]$Package = ''
 )
 
@@ -132,18 +146,30 @@ function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     return $code
 }
 
-function Get-ProductCode([string]$Path) {
+# The rows of a query on a package, each an array of its columns' text.
+function Get-MsiRows([string]$Path, [string]$Query, [int]$Columns) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($Path, 0))
-    $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database,
-        @("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'"))
+    $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @([string]$Path, 0))
+    $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @($Query))
     [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
-    $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-    $code = $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @(1))
+    $rows = @()
+    while ($true) {
+        $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+        if (-not $record) { break }
+        $row = @()
+        for ($i = 1; $i -le $Columns; $i++) {
+            $row += $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @($i))
+        }
+        $rows += , $row
+    }
     [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
-    return $code
+    return , $rows
+}
+
+function Get-ProductCode([string]$Path) {
+    return (Get-MsiRows $Path "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'" 1)[0][0]
 }
 
 # The installed products named tsubame, from Settings > Apps' list. Callers
@@ -356,6 +382,70 @@ function Test-NotExcluded([string]$When) {
     Check ($values.ContainsKey($WerCanary)) "$When, the other program's exclusion is still there"
 }
 
+# The machine's answer about automatic updates (docs/updater.md), as
+# "kind:data", 'none' without one, 'no key' without the key.
+$UpdateKey = 'SOFTWARE\tsubame\Update'
+function Get-UpdateAnswer {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $base.OpenSubKey($UpdateKey)
+        if (-not $key) { return 'no key' }
+        try {
+            $value = $key.GetValue('Automatic')
+            if ($null -eq $value) { return 'none' }
+            return "$($key.GetValueKind('Automatic')):$value"
+        } finally {
+            $key.Close()
+        }
+    } finally {
+        $base.Close()
+    }
+}
+
+function Set-UpdateAnswer([int]$Value) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $base.OpenSubKey($UpdateKey, $true)
+        $key.SetValue('Automatic', $Value, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $key.Close()
+    } finally {
+        $base.Close()
+    }
+}
+
+# The answer is as expected, and the key's access list is the package's:
+# protected (nothing inherited from HKLM\SOFTWARE), all of it for the
+# system account and administrators, reading and setting values (no
+# subkeys, no links, no change of the access list) for users.
+function Test-UpdateKey([string]$When, [string]$Expected) {
+    $answer = Get-UpdateAnswer
+    Check ($answer -eq $Expected) "$When, the machine's answer about automatic updates is $Expected ($answer)"
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $base.OpenSubKey($UpdateKey)
+        if (-not $key) { Check $false "$When, the update key is there"; return }
+        $security = $key.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+        $key.Close()
+    } finally {
+        $base.Close()
+    }
+    $wanted = @{ 'S-1-5-18' = 0xF003F; 'S-1-5-32-544' = 0xF003F; 'S-1-5-32-545' = 0x2001B }
+    $rules = @($security.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $seen = @{}
+    $wrong = @()
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Value
+        $rights = [int]$rule.RegistryRights
+        $seen[$sid] = $true
+        if ($rule.AccessControlType -ne 'Allow' -or -not $wanted.ContainsKey($sid) -or $wanted[$sid] -ne $rights -or $rule.IsInherited) {
+            $wrong += ('{0} {1} 0x{2:x}' -f $rule.AccessControlType, $sid, $rights)
+        }
+    }
+    $absent = @($wanted.Keys | Where-Object { -not $seen.ContainsKey($_) })
+    Check ($security.AreAccessRulesProtected -and $wrong.Count -eq 0 -and $absent.Count -eq 0) `
+        "$When, the update key's access list is the package's ($($security.GetSecurityDescriptorSddlForm('Access')))"
+}
+
 # An entry of a directory as it is, without following a junction.
 function Test-Junction([string]$Path) {
     try {
@@ -453,6 +543,320 @@ function Start-OtherHost {
     return Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
 }
 
+# The installer's pages, through UI Automation (the pages step). Windows
+# Installer's pages are ordinary windows of msiexec's process; their
+# controls are found by what they say, which is the package's text for
+# the display language: the English in the Property table, the Japanese
+# in the actions that set the same properties (pages.wxs).
+function Get-PageTexts([string]$Path) {
+    $texts = @{}
+    foreach ($row in (Get-MsiRows $Path 'SELECT `Property`, `Value` FROM `Property`' 2)) {
+        if ($row[0] -cmatch '^Tsu[A-Z]') { $texts[$row[0]] = @{ en = $row[1]; ja = $row[1] } }
+    }
+    foreach ($row in (Get-MsiRows $Path 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 4)) {
+        if ($row[0] -like 'TsuJa*' -and $texts.ContainsKey($row[2])) { $texts[$row[2]].ja = $row[3] }
+    }
+    return $texts
+}
+
+# What a person reads: no accelerator marks, one space between words.
+function Get-Plainer([string]$Text) {
+    return (($Text -replace '&', '') -replace '\s+', ' ').Trim()
+}
+
+$script:Clicks = @()
+$script:Recoded = 0
+$script:Timeouts = 0
+
+# Text as a person reads it. A window made with Windows' ANSI functions
+# holds the package's Japanese as Shift JIS bytes (code page 932, the
+# database's), and Windows hands them to a reader converted from this
+# machine's ANSI code page (1252 on the runner): Latin letters where the
+# Japanese was. Such text is read back as code page 932 when that gives
+# Japanese; how the page draws it is in its picture.
+$Latin = [Text.Encoding]::GetEncoding(1252)
+$ShiftJis = [Text.Encoding]::GetEncoding(932, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+function Get-Readable([string]$Text) {
+    if ($Text -notmatch '[\u0080-\u00ff]' -or $Text -match '[\u3040-\u30ff\u4e00-\u9fff]') { return $Text }
+    try {
+        $decoded = $ShiftJis.GetString($Latin.GetBytes($Text))
+        if ($decoded -match '[\u3040-\u30ff\u4e00-\u9fff]') {
+            $script:Recoded++
+            return $decoded
+        }
+    } catch {
+        # Not Shift JIS after all.
+    }
+    return $Text
+}
+
+# Text with everything but printable ASCII as \uXXXX: what was read,
+# whatever it is.
+function Get-Escaped([string]$Text) {
+    $out = New-Object System.Text.StringBuilder
+    foreach ($c in $Text.ToCharArray()) {
+        if ([int]$c -ge 0x20 -and [int]$c -lt 0x7F) { [void]$out.Append($c) } else { [void]$out.AppendFormat('\u{0:X4}', [int]$c) }
+    }
+    return $out.ToString()
+}
+
+# What a control of Windows' own is, from its window class and style:
+# UI Automation shows every control of Windows Installer's pages as a pane
+# (seen on the runner), so the kind is read from the window itself.
+function Get-Kind([IntPtr]$Handle, [string]$Fallback) {
+    if ($Handle -eq [IntPtr]::Zero) { return $Fallback }
+    $name = New-Object System.Text.StringBuilder 64
+    [void][TsubamePages.Native]::GetClassName($Handle, $name, 64)
+    $class = $name.ToString()
+    # GWL_STYLE; the low four bits are a button's kind.
+    $style = [TsubamePages.Native]::GetWindowLong($Handle, -16) -band 0xF
+    if ($class -eq 'Button') {
+        # BS_CHECKBOX, BS_AUTOCHECKBOX, BS_3STATE, BS_AUTO3STATE
+        if (@(2, 3, 5, 6) -contains $style) { return 'CheckBox' }
+        # BS_RADIOBUTTON, BS_AUTORADIOBUTTON; BS_GROUPBOX
+        if (@(4, 9) -contains $style) { return 'RadioButton' }
+        if ($style -eq 7) { return 'Group' }
+        return 'Button'
+    }
+    if ($class -like 'RichEdit*' -or $class -eq 'Edit') { return 'Document' }
+    if ($class -eq 'Static') { return 'Text' }
+    return $Fallback
+}
+
+# The visible controls of a window: kind, text, whether enabled, window.
+function Get-Controls($Window) {
+    $controls = @()
+    $all = $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($element in $all) {
+        try {
+            $current = $element.Current
+            if ($current.IsOffscreen) { continue }
+            $handle = [IntPtr]$current.NativeWindowHandle
+            $controls += New-Object PSObject -Property @{
+                Type = Get-Kind $handle ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+                Name = Get-Plainer (Get-Readable $current.Name)
+                Raw = $current.Name
+                Enabled = $current.IsEnabled
+                Element = $element
+                Handle = $handle
+            }
+        } catch {
+            # Gone while being read: the page changed.
+        }
+    }
+    return , $controls
+}
+
+# The window of the process that shows the given text (a page's heading),
+# waiting for it; $null if none does in time. Pages that may come first
+# ($Meanwhile, each: its heading, a name for its picture, the button to
+# press or '') are kept as pictures once each, and answered.
+function Wait-Page([int]$ProcessId, [string]$Text, [int]$Seconds, $Meanwhile = @()) {
+    $wanted = Get-Plainer $Text
+    $seen = @{}
+    $condition = New-Object System.Windows.Automation.PropertyCondition ($Automation::ProcessIdProperty, $ProcessId)
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        foreach ($window in $Automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
+            $controls = Get-Controls $window
+            $names = @($controls | ForEach-Object { $_.Name })
+            $page = New-Object PSObject -Property @{ Window = $window; Controls = $controls }
+            if ($names -contains $wanted) { return $page }
+            foreach ($other in $Meanwhile) {
+                $heading = Get-Plainer $other[0]
+                if ($names -contains $heading -and -not $seen.ContainsKey($heading)) {
+                    $seen[$heading] = $true
+                    Write-Host "on the way: $($other[1])"
+                    Write-Page $page $other[1]
+                    Save-Page $page $other[1]
+                    if ($other[2]) { Invoke-Control (Find-Control $page 'Button' $other[2]) }
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    # Not shown in time: what the process shows instead, kept as evidence.
+    $script:Timeouts++
+    $name = "page-timeout-$($script:Timeouts)"
+    $lines = @("waited for: $(Get-Escaped $wanted)")
+    foreach ($window in $Automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
+        $controls = Get-Controls $window
+        $lines += "window: $(Get-Escaped $window.Current.Name) ($($window.Current.ClassName))"
+        foreach ($control in $controls) { $lines += "  $($control.Type): $(Get-Escaped $control.Raw) -> $(Get-Escaped $control.Name)" }
+        Save-Page (New-Object PSObject -Property @{ Window = $window; Controls = $controls }) $name
+    }
+    $lines | ForEach-Object { Write-Host $_ }
+    Write-Evidence "$name.txt" $lines
+    return $null
+}
+
+function Find-Control($Page, [string]$Type, [string]$Text) {
+    $wanted = Get-Plainer $Text
+    return @($Page.Controls | Where-Object { $_.Type -eq $Type -and $_.Name -eq $wanted }) | Select-Object -First 1
+}
+
+# Clicks a button or a check box: BM_CLICK, posted (a click that opens a
+# page of its own, Cancel, is handled only when that page closes), with the
+# page brought to the front first, as a click by a person would. Through
+# UI Automation for a control without a window of its own, on another
+# thread for the same reason.
+function Invoke-Control($Control) {
+    if (-not $Control) { Check $false 'the control to press is on the page'; return }
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        # GA_ROOT: the page.
+        [void][TsubamePages.Native]::SetForegroundWindow([TsubamePages.Native]::GetAncestor($Control.Handle, 2))
+        # BM_CLICK
+        [void][TsubamePages.Native]::PostMessage($Control.Handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        return
+    }
+    $shell = [PowerShell]::Create()
+    [void]$shell.AddScript({
+            param($element)
+            $pattern = $null
+            if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                $pattern.Invoke()
+            } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+                $pattern.Toggle()
+            }
+        }.ToString()).AddArgument($Control.Element)
+    $script:Clicks += , @($shell, $shell.BeginInvoke())
+}
+
+function Get-Toggle($Control) {
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        $state = [IntPtr]::Zero
+        # BM_GETCHECK; SMTO_ABORTIFHUNG
+        [void][TsubamePages.Native]::SendMessageTimeout($Control.Handle, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$state)
+        switch ([int]$state) { 0 { return 'Off' } 1 { return 'On' } default { return 'Indeterminate' } }
+    }
+    $pattern = $Control.Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    return "$($pattern.Current.ToggleState)"
+}
+
+# Waits up to a few seconds for a control to be enabled (or not).
+function Wait-Enabled($Control, [bool]$Enabled) {
+    for ($i = 0; $i -lt 40; $i++) {
+        $now = $Control.Element.Current.IsEnabled
+        if ($Control.Handle -ne [IntPtr]::Zero) { $now = [TsubamePages.Native]::IsWindowEnabled($Control.Handle) }
+        if ($now -eq $Enabled) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
+function Wait-Toggle($Control, [string]$State) {
+    for ($i = 0; $i -lt 40; $i++) {
+        if ((Get-Toggle $Control) -eq $State) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
+# The text of the licence: the rich edit control's, through its text
+# pattern (or its value).
+function Get-LongText($Control) {
+    if ($Control.Handle -ne [IntPtr]::Zero) {
+        $length = [IntPtr]::Zero
+        # WM_GETTEXTLENGTH, then WM_GETTEXT; SMTO_ABORTIFHUNG
+        [void][TsubamePages.Native]::SendMessageTimeout($Control.Handle, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$length)
+        $text = New-Object System.Text.StringBuilder ([int]$length + 1)
+        $copied = [IntPtr]::Zero
+        [void][TsubamePages.Native]::SendMessageTimeoutText($Control.Handle, 0x000D, [IntPtr]([int]$length + 1), $text, 2, 2000, [ref]$copied)
+        return $text.ToString()
+    }
+    $pattern = $null
+    if ($Control.Element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        return $pattern.DocumentRange.GetText(-1)
+    }
+    if ($Control.Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.Value
+    }
+    return ''
+}
+
+# A picture of the page, drawn by the window itself (whatever covers it).
+function Save-Page($Page, [string]$Name) {
+    try {
+        $handle = [IntPtr]$Page.Window.Current.NativeWindowHandle
+        $bounds = $Page.Window.Current.BoundingRectangle
+        $bitmap = New-Object System.Drawing.Bitmap ([int]$bounds.Width), ([int]$bounds.Height)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $hdc = $graphics.GetHdc()
+        # PW_RENDERFULLCONTENT
+        $drawn = [TsubamePages.Native]::PrintWindow($handle, $hdc, 2)
+        $graphics.ReleaseHdc($hdc)
+        $graphics.Dispose()
+        if ($drawn) { $bitmap.Save((Join-Path $Evidence "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
+        $bitmap.Dispose()
+        Write-Host "picture of the page: $Name.png ($drawn)"
+    } catch {
+        Write-Host "no picture of the page $Name ($($_.Exception.Message))"
+    }
+}
+
+# What a page says, kept with the pictures.
+function Write-Page($Page, [string]$Name) {
+    $lines = @($Page.Controls | ForEach-Object {
+            $state = ''
+            if (-not $_.Enabled) { $state = ' (disabled)' }
+            if ($_.Type -eq 'CheckBox') { $state += " [$(Get-Toggle $_)]" }
+            "$($_.Type)$state`: $($_.Name)"
+        })
+    Write-Evidence "$Name.txt" $lines
+}
+
+function Start-Setup([string]$Name, [string[]]$Arguments) {
+    $log = Join-Path $Logs "$Name.log"
+    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+    $all = @($Arguments) + @('/l*v', ('"' + $log + '"'))
+    Write-Host "msiexec $($Arguments -join ' ') (with its pages)"
+    $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $all -PassThru
+    # Read now: Windows PowerShell 5.1 loses the exit code of a process
+    # whose handle was never asked for.
+    $null = $process.Handle
+    return $process
+}
+
+# Waits for msiexec to end; its exit code, or 'still running' (then it is
+# stopped).
+function Wait-Setup($Process, [string]$Name) {
+    if ($Process.WaitForExit(120000)) {
+        $code = $Process.ExitCode
+    } else {
+        try { Stop-Process -Id $Process.Id -Force } catch { }
+        $code = 'still running'
+        Start-Sleep -Seconds 2
+    }
+    $log = Join-Path $Logs "$Name.log"
+    $kept = @("msiexec exit code: $code")
+    if (Test-Path -LiteralPath $log) {
+        # And which language the pages took (pages.wxs) and which were shown.
+        $pattern = 'tsubame setup:|Return value 3|Error \d{4}\.|Product: tsubame|success or error status|TsuJa property|TsuMode property|Dialog created'
+        foreach ($line in @(Get-Content -LiteralPath $log)) {
+            if ($line -match $pattern) { $kept += (Get-Plain $line) }
+        }
+    }
+    Write-Evidence "$Name.txt" $kept
+    return $code
+}
+
+# Each heading and text of a page in the language expected, and nothing of
+# the other language on it.
+function Test-PageSays($Page, [string]$Language, [string[]]$Names, [string]$What) {
+    $other = 'en'
+    if ($Language -eq 'en') { $other = 'ja' }
+    foreach ($name in $Names) {
+        $text = $PageTexts[$name].$Language
+        $found = @($Page.Controls | Where-Object { $_.Name -eq (Get-Plainer $text) }).Count -gt 0
+        Check $found "$What says $name in its language ($Language)"
+        $otherText = $PageTexts[$name].$other
+        if ($otherText -ne $text) {
+            $wrong = @($Page.Controls | Where-Object { $_.Name -eq (Get-Plainer $otherText) }).Count -gt 0
+            Check (-not $wrong) "$What does not say $name in the other language ($other)"
+        }
+    }
+}
+
 switch ($Step) {
     'script-uninstall' {
         # The development script runs elevated, as the MSI package's
@@ -538,6 +942,8 @@ switch ($Step) {
         Check ([bool](Get-RunEntry)) 'the engine host starts when a user signs in'
         Test-Excluded 'installed'
         Test-KeptAtRestart 'installed'
+        # Silent and without UPDATES: nobody answered, so tsubame asks.
+        Test-UpdateKey 'installed silently without UPDATES' 'none'
     }
 
     'upgrade' {
@@ -567,6 +973,9 @@ switch ($Step) {
             Start-Sleep -Seconds 3
             Check (-not $engine.HasExited) 'the engine host runs from the installation'
 
+            # A user answered no since (as in the settings program): the
+            # upgrade, given no UPDATES, keeps that.
+            Set-UpdateAnswer 0
             $code = Invoke-Msiexec 'upgrade' @('/i', ('"' + $Msi + '"'))
             # 0, not 3010 (success, restart required): nothing asks for a
             # restart.
@@ -581,6 +990,7 @@ switch ($Step) {
             Check (Test-Enabled) "tsubame is still among the user's keyboards"
             Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
             Test-Excluded 'upgraded'
+            Test-UpdateKey 'upgraded' 'DWord:0'
             foreach ($kind in 'x64', 'x86') {
                 $installed = Join-Path $Dir "$kind\tsubame_tsf.dll"
                 Check (Test-Path -LiteralPath $installed) "a new $kind text service is in place"
@@ -633,6 +1043,7 @@ switch ($Step) {
         Check (Test-Enabled) "tsubame is still among the user's keyboards"
         Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
         Test-Excluded 'repaired'
+        Test-UpdateKey 'repaired' 'DWord:0'
         Test-KeptAtRestart 'repaired'
         Test-Canary 'repaired' $links
     }
@@ -788,6 +1199,191 @@ switch ($Step) {
         Check ($kept.Count -eq 0) "no file is left in the installation directory but for deletion when Windows next starts ($($left.Count) left, $($kept.Count) not to be deleted)"
         Check (-not (Test-Path -LiteralPath $Dir) -or $left.Count -gt 0) 'the installation directory is gone unless files in use are'
         Test-Canary 'uninstalled' $links
+    }
+
+    'pages' {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+        Add-Type -Namespace TsubamePages -Name Native -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
+public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int count);
+[DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+public static extern int GetWindowLong(IntPtr hwnd, int index);
+[DllImport("user32.dll")]
+public static extern bool IsWindowEnabled(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+[DllImport("user32.dll", EntryPoint = "PostMessageW")]
+public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+public static extern IntPtr SendMessageTimeoutText(IntPtr hwnd, uint message, IntPtr w, System.Text.StringBuilder l, uint flags, uint timeout, out IntPtr result);
+'@
+        $Automation = [System.Windows.Automation.AutomationElement]
+        $PageTexts = Get-PageTexts $Msi
+        # Nothing of tsubame installed, as the uninstall step leaves it
+        # (if that step failed, what is left goes first).
+        foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'pages-before' @('/x', $product)) }
+        Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is installed before the pages are tried'
+        # The display language the pages go by is the user's (Settings >
+        # Time & language > Language > Windows display language), set here
+        # for each run and put back at the end.
+        $desktop = 'HKCU:\Control Panel\Desktop'
+        $saved = (Get-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -ErrorAction SilentlyContinue)
+        if ($saved) { $saved = @($saved.PreferredUILanguages) }
+        try {
+            # English: cancelled on the first page.
+            Set-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -Value @('en-US') -Type MultiString
+            $setup = Start-Setup 'pages-cancel' @('/i', ('"' + $Earlier + '"'))
+            $page = Wait-Page $setup.Id $PageTexts.TsuLicenceHead.en 120
+            Check ([bool]$page) 'the first page is shown (English)'
+            if ($page) {
+                Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuCancelButton.en)
+                $question = Wait-Page $setup.Id $PageTexts.TsuCancelQuestion.en 30
+                Check ([bool]$question) 'Cancel asks whether to cancel'
+                if ($question) {
+                    Save-Page $question 'page-en-cancel'
+                    Invoke-Control (Find-Control $question 'Button' $PageTexts.TsuYesButton.en)
+                    $page = Wait-Page $setup.Id $PageTexts.TsuCancelledHead.en 60
+                    Check ([bool]$page) 'Yes ends on the page that says it was cancelled'
+                    if ($page) {
+                        Test-PageSays $page 'en' @('TsuCancelledHead', 'TsuCancelledText') 'the cancelled page'
+                        Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuFinishButton.en)
+                    }
+                }
+            }
+            $code = Wait-Setup $setup 'pages-cancel'
+            # 1602: the user cancelled the installation.
+            Check ($code -eq 1602) "a cancelled setup ends as cancelled (exit code $code)"
+            Check (@(Get-Products).Count -eq 0) 'nothing is installed after cancelling'
+
+            # English: the earlier build installed, automatic updates off.
+            $setup = Start-Setup 'pages-install' @('/i', ('"' + $Earlier + '"'))
+            $page = Wait-Page $setup.Id $PageTexts.TsuLicenceHead.en 120
+            Check ([bool]$page) 'the first page is shown again (English)'
+            if ($page) {
+                Write-Page $page 'page-en-licence'
+                Test-PageSays $page 'en' @('TsuLicenceHead', 'TsuLicenceIntro', 'TsuUpdatesNote') 'the first page'
+                $licence = @($page.Controls | Where-Object { $_.Type -eq 'Document' -or $_.Type -eq 'Edit' })
+                $text = ''
+                if ($licence.Count -eq 1) { $text = Get-LongText $licence[0] }
+                Check ($licence.Count -eq 1 -and $text.Contains('MIT License') -and $text.Contains('CC BY-SA 4.0') -and
+                    $text -notmatch '[\u3040-\u30ff]') "one licence text is shown, in English ($($licence.Count) shown, $($text.Length) characters)"
+                $accept = Find-Control $page 'CheckBox' $PageTexts.TsuAccept.en
+                $updates = Find-Control $page 'CheckBox' $PageTexts.TsuUpdatesLabel.en
+                $install = Find-Control $page 'Button' $PageTexts.TsuInstallButton.en
+                Check ([bool]$accept -and [bool]$updates -and [bool]$install) 'it has the two boxes and Install'
+                if ($accept -and $updates -and $install) {
+                    Check ((Get-Toggle $updates) -eq 'On') "automatic updates are ticked when nobody answered yet ($(Get-Toggle $updates))"
+                    Check (-not $install.Element.Current.IsEnabled) 'Install waits for the terms to be accepted'
+                    Save-Page $page 'page-en-licence'
+                    Invoke-Control $accept
+                    Check (Wait-Toggle $accept 'On') 'the terms are accepted'
+                    Check (Wait-Enabled $install $true) 'then Install can be pressed'
+                    Invoke-Control $updates
+                    Check (Wait-Toggle $updates 'Off') 'automatic updates are cleared'
+                    Invoke-Control $install
+                    $page = Wait-Page $setup.Id $PageTexts.TsuDoneInstall.en 300 @(
+                        , @($PageTexts.TsuProgressInstall.en, 'page-en-progress', ''))
+                    Check ([bool]$page) 'the last page is shown'
+                    if ($page) {
+                        Write-Page $page 'page-en-installed'
+                        Save-Page $page 'page-en-installed'
+                        Test-PageSays $page 'en' @('TsuDoneInstall', 'TsuDoneInstallText') 'the last page'
+                        Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuFinishButton.en)
+                    }
+                }
+            }
+            $code = Wait-Setup $setup 'pages-install'
+            Check ($code -eq 0) "installed through its pages (exit code $code)"
+            Check (@(Get-Products).Count -eq 1) 'one product named tsubame is installed'
+            Check (Test-Enabled) "tsubame is among the user's keyboards"
+            Test-UpdateKey 'installed with automatic updates cleared on the first page' 'DWord:0'
+
+            # Japanese: the newer build over it, automatic updates turned
+            # on (the box shows the machine's answer, no), then removed.
+            Set-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -Value @('ja-JP') -Type MultiString
+            $setup = Start-Setup 'pages-update' @('/i', ('"' + $Msi + '"'))
+            $page = Wait-Page $setup.Id $PageTexts.TsuLicenceHead.ja 120
+            Check ([bool]$page) 'the first page is shown in Japanese'
+            if ($page) {
+                Write-Page $page 'page-ja-licence'
+                Test-PageSays $page 'ja' @('TsuLicenceHead', 'TsuLicenceIntro', 'TsuUpdatesNote') 'the first page'
+                $licence = @($page.Controls | Where-Object { $_.Type -eq 'Document' -or $_.Type -eq 'Edit' })
+                $text = ''
+                if ($licence.Count -eq 1) { $text = Get-LongText $licence[0] }
+                Check ($licence.Count -eq 1 -and $text.Contains('MIT License') -and $text.Contains('CC BY-SA 4.0') -and
+                    $text -match '[\u3040-\u30ff]') "one licence text is shown, in Japanese ($($licence.Count) shown, $($text.Length) characters)"
+                $accept = Find-Control $page 'CheckBox' $PageTexts.TsuAccept.ja
+                $updates = Find-Control $page 'CheckBox' $PageTexts.TsuUpdatesLabel.ja
+                $install = Find-Control $page 'Button' $PageTexts.TsuInstallButton.ja
+                Check ([bool]$accept -and [bool]$updates -and [bool]$install) 'it has the two boxes and Install, in Japanese'
+                if ($accept -and $updates -and $install) {
+                    Check ((Get-Toggle $updates) -eq 'Off') "the box shows the machine's answer, no ($(Get-Toggle $updates))"
+                    Save-Page $page 'page-ja-licence'
+                    Invoke-Control $accept
+                    Check (Wait-Enabled $install $true) 'Install can be pressed once the terms are accepted'
+                    Invoke-Control $updates
+                    Check (Wait-Toggle $updates 'On') 'automatic updates are ticked'
+                    Invoke-Control $install
+                    # A program with a window that has the text service
+                    # loaded brings the page of programs in use: Continue.
+                    $page = Wait-Page $setup.Id $PageTexts.TsuDoneUpdate.ja 300 @(
+                        @($PageTexts.TsuProgressUpdate.ja, 'page-ja-progress', ''),
+                        @($PageTexts.TsuInUseHead.ja, 'page-ja-in-use', $PageTexts.TsuContinueButton.ja))
+                    Check ([bool]$page) 'the last page says tsubame is updated'
+                    if ($page) {
+                        Write-Page $page 'page-ja-updated'
+                        Save-Page $page 'page-ja-updated'
+                        Test-PageSays $page 'ja' @('TsuDoneUpdate', 'TsuDoneUpdateText') 'the last page'
+                        Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuFinishButton.ja)
+                    }
+                }
+            }
+            $code = Wait-Setup $setup 'pages-update'
+            Check ($code -eq 0) "updated through its pages (exit code $code)"
+            $now = @(Get-Products)
+            Check ($now.Count -eq 1 -and $now[0] -eq (Get-ProductCode $Msi)) "the newer build replaced the earlier ($($now -join ', '))"
+            Test-UpdateKey 'updated with automatic updates ticked on the first page' 'DWord:1'
+
+            $setup = Start-Setup 'pages-remove' @('/i', ('"' + $Msi + '"'))
+            $page = Wait-Page $setup.Id $PageTexts.TsuMaintHead.ja 120
+            Check ([bool]$page) 'run again, it offers to repair or remove (Japanese)'
+            if ($page) {
+                Write-Page $page 'page-ja-maintenance'
+                Save-Page $page 'page-ja-maintenance'
+                Test-PageSays $page 'ja' @('TsuMaintHead', 'TsuMaintText') 'the maintenance page'
+                Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuRemoveButton.ja)
+                $page = Wait-Page $setup.Id $PageTexts.TsuDoneRemove.ja 300 @(
+                    @($PageTexts.TsuProgressRemove.ja, 'page-ja-progress-remove', ''),
+                    @($PageTexts.TsuInUseHead.ja, 'page-ja-in-use-remove', $PageTexts.TsuContinueButton.ja))
+                Check ([bool]$page) 'the last page says tsubame is removed'
+                if ($page) {
+                    Write-Page $page 'page-ja-removed'
+                    Save-Page $page 'page-ja-removed'
+                    Test-PageSays $page 'ja' @('TsuDoneRemove', 'TsuDoneRemoveText') 'the last page'
+                    Invoke-Control (Find-Control $page 'Button' $PageTexts.TsuFinishButton.ja)
+                }
+            }
+            $code = Wait-Setup $setup 'pages-remove'
+            Check ($code -eq 0) "removed through its pages (exit code $code)"
+            Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is installed'
+            Check (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame')) "the machine's settings key is gone, the update answer with it"
+            Write-Host "texts read from code page 1252 back as 932 (Get-Readable): $($script:Recoded)"
+        } finally {
+            if ($saved) {
+                Set-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -Value $saved -Type MultiString
+            } else {
+                Remove-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -ErrorAction SilentlyContinue
+            }
+            Get-Process -Name 'msiexec' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
+                ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
+            foreach ($click in $script:Clicks) { try { $click[0].Dispose() } catch { } }
+        }
     }
 }
 

@@ -6,7 +6,8 @@
   except the custom actions of `tsubame_setup.dll` (packaging/windows/setup,
   tsubame's own code) and two Windows programs it runs (regsvr32). No
   extension of WiX is used, so nothing of WiX's own code is in the package;
-  CI checks the package's CustomAction and Binary tables for that.
+  CI checks the package's CustomAction and Binary tables for that. The
+  pages a person sees are in pages.wxs, made of the same tables.
 
   scripts/build-installer.ps1 compiles it together with a fragment it
   generates, the component group "Payload": one component for each file of
@@ -17,6 +18,8 @@
                  compares only those)
     SetupDll     tsubame_setup.dll
     Manufacturer the publisher's name shown in Settings > Apps
+    LicenceJa, LicenceEn
+                 the licence page's text, RTF (pages.wxs)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- Code page 932: the Start menu shortcuts have Japanese names. Windows
@@ -54,6 +57,21 @@
     <!-- 1: do not start the engine host when a user signs in; the text
          service starts it when first used instead. -->
     <Property Id="NOAUTOSTART" Secure="yes" />
+    <!-- Automatic updates (docs/updater.md), the machine's answer: 1 yes,
+         0 no; anything else, or nothing, is no answer, and tsubame asks at
+         its first start. The installer's first page sets it from its box.
+         Given nothing, an installation keeps the answer the machine has:
+         read before the older version (and the key with it) is removed,
+         and written again with the new one. -->
+    <Property Id="UPDATES" Secure="yes" />
+    <Property Id="TSUBAME_UPDATES_FOUND">
+      <RegistrySearch Id="UpdatesAnswered" Root="HKLM" Key="SOFTWARE\tsubame\Update" Name="Automatic" Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <SetProperty Action="KeepUpdatesOn" Id="UPDATES" Value="1" After="AppSearch" Sequence="execute"
+                 Condition="UPDATES &lt;&gt; &quot;0&quot; AND UPDATES &lt;&gt; &quot;1&quot; AND TSUBAME_UPDATES_FOUND = &quot;#1&quot;" />
+    <SetProperty Action="KeepUpdatesOff" Id="UPDATES" Value="0" After="AppSearch" Sequence="execute"
+                 Condition="UPDATES &lt;&gt; &quot;0&quot; AND UPDATES &lt;&gt; &quot;1&quot; AND TSUBAME_UPDATES_FOUND = &quot;#0&quot;" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tattsun/tsubame" />
     <Property Id="ARPHELPLINK" Value="https://github.com/tattsun/tsubame/blob/main/docs/windows-testing.md" />
@@ -79,7 +97,34 @@
       <ComponentRef Id="Autostart" />
       <ComponentRef Id="Shortcuts" />
       <ComponentRef Id="ErrorReporting" />
+      <ComponentRef Id="UpdateKey" />
+      <ComponentRef Id="UpdateAnswer" />
     </Feature>
+
+    <UIRef Id="TsubamePages" />
+
+    <!-- Where the answer about automatic updates is kept (docs/updater.md):
+         a key that users may read and set values in, and nothing else (no
+         subkeys, no links, no change of its access list); the system
+         account and administrators have it all. Protected: nothing is
+         inherited from HKLM\SOFTWARE. Reading is KEY_READ (0x20019), not
+         KEY_QUERY_VALUE alone as the first security review suggested, so
+         that a key opened for reading the usual way can be read: the pages
+         run as the user even when the installation is elevated, and a
+         search that fails would show the box ticked over an answer of no.
+         Setting is KEY_SET_VALUE (0x2). -->
+    <Component Id="UpdateKey" Directory="InstallDir">
+      <RegistryKey Root="HKLM" Key="SOFTWARE\tsubame\Update" ForceCreateOnInstall="yes">
+        <PermissionEx Sddl="D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;0x2001b;;;BU)" />
+      </RegistryKey>
+      <RegistryValue Root="HKLM" Key="SOFTWARE\tsubame\Installer" Name="UpdateKey" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <!-- The answer, when there is one: from the first page, UPDATES on a
+         command line, or the machine's answer kept across an upgrade. -->
+    <Component Id="UpdateAnswer" Directory="InstallDir"
+               Condition="UPDATES = &quot;0&quot; OR UPDATES = &quot;1&quot;">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\tsubame\Update" Name="Automatic" Type="integer" Value="[UPDATES]" KeyPath="yes" />
+    </Component>
 
     <!-- "Nothing leaves the machine" includes crash reports (the owner's
          decision of 2026-12-12 on the first security review's O5): Windows

@@ -1069,6 +1069,16 @@ jobs:
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step uninstall
           exit $LASTEXITCODE
+      # Then as a person who double-clicks the package sees it: its pages,
+      # pressed through with UI Automation, in English and in Japanese
+      # (pictures of them in evidence/installer).
+      - name: "Installer: its pages, in English and Japanese"
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step pages -Msi "$PWD\dist\tsubame.msi" -Earlier "$env:RUNNER_TEMP\installer\earlier.msi"
+          exit $LASTEXITCODE
 
       - name: Put the Visual C++ runtime back
         if: ${{ always() && steps.hide.outcome != 'skipped' }}

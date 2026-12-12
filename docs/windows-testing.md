@@ -131,6 +131,32 @@ installation. It does not run `install.ps1`'s checks first; if anything
 fails, it takes everything back, and `install.log` says where (search for
 `Return value 3`). [installer.md](installer.md) has the details.
 
+Double-clicked, it shows its pages: the terms of use with a box to accept
+them and a box *Check for updates automatically* (ticked; nothing checks
+for updates yet), progress, and a last page saying what happened. In
+Japanese when Windows' display language is Japanese, English otherwise.
+CI presses through them in both languages and keeps pictures of each page
+in the **windows-probe-evidence** artifact (`installer/page-*.png`). What
+only a person can judge:
+
+- **How the Japanese reads**: no boxes or question marks, nothing cut off
+  at an edge or hidden behind another line, on every page and in the
+  licence text. And the same in English with another display language.
+- **Without a mouse**: Tab goes through the licence text, the two boxes
+  and the buttons; Space ticks a box; Enter presses *Install* once the
+  terms are accepted; Esc asks whether to cancel. With Narrator
+  (Ctrl+Win+Enter): the headings, the boxes and the buttons are read out.
+- **Over an older build, with programs open you typed in** (Notepad, a
+  browser): whether a page *Programs are using tsubame* comes, and whether
+  *Continue* goes on without closing them; the last page says they use
+  the new version after a restart. Is that true when you type in them
+  again, and after you restart them? If you cleared *Check for updates
+  automatically* when you installed the older build, the box is cleared
+  this time too (as a standard user approving with an administrator's
+  password, too: CI's account is an administrator).
+- **Run it again**: *Repair*, then *Remove*. After *Remove*, install again:
+  your own words and settings are still there.
+
 ## If the installation fails
 
 The install script says why, in words, and leaves the machine as it was: if

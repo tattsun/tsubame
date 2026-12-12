@@ -20,6 +20,8 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    # GetUserDefaultUILanguage: the language of the installer's pages.
+    "Win32_Globalization",
     "Win32_Security",
     # DeleteAppContainerProfile: the profiles that the installing user's
     # engine hosts left behind, removed as that user.
