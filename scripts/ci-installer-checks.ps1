@@ -590,6 +590,18 @@ function Invoke-AsUser([string]$File, [string[]]$Arguments) {
     return $process.ExitCode
 }
 
+# Opens a file by its full path as the standard user and reads it, as the
+# settings program does (no listing of its directory, which `cmd /c type`
+# would need: it looks the name up). 0 when it could.
+function Read-AsUser([string]$Path) {
+    $quoted = $Path -replace "'", "''"
+    $command = "try { `$text = [IO.File]::ReadAllText('$quoted'); Write-Output ('read ' + `$text.Length + ' characters'); exit 0 } " +
+        "catch { Write-Output `$_.Exception.GetBaseException().Message; exit 1 }"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    return Invoke-AsUser $powershell @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
+}
+
 # An entry of a directory as it is, without following a junction.
 function Test-Junction([string]$Path) {
     try {
@@ -1361,12 +1373,14 @@ switch ($Step) {
             Check ($wrong.Count -eq 0) "status.txt has its own access list: users read it ($($wrong -join '; '))"
             Check ($status -match '(?m)^checked \d{4}-' -and $status -match '(?m)^outcome check-failed' -and
                 $status -notmatch '(?m)^(sequence|failures) ') "status.txt says what the settings show, and nothing the updater decides by: $($status -replace '\s+', ' ')"
-            $code = Invoke-AsUser (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/c', 'type', ('"' + $statusFile + '"'))
-            $lines += "a standard user reading status.txt: exit code $code"
+            # By full path, as the settings program opens it; users may
+            # not list the directory.
+            $code = Read-AsUser $statusFile
+            $lines += "a standard user reading status.txt: exit code $code; $script:AsUserOutput"
             Check ($code -eq 0) "a standard user can read status.txt (exit code $code; $script:AsUserOutput)"
-            $code = Invoke-AsUser (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/c', 'type', ('"' + (Join-Path $updates 'state.txt') + '"'))
-            $lines += "a standard user reading state.txt: exit code $code"
-            Check ($code -ne 0) "a standard user cannot read state.txt (exit code $code)"
+            $code = Read-AsUser (Join-Path $updates 'state.txt')
+            $lines += "a standard user reading state.txt: exit code $code; $script:AsUserOutput"
+            Check ($code -ne 0 -and $script:AsUserOutput -match 'denied') "a standard user cannot read state.txt (exit code $code; $script:AsUserOutput)"
             Remove-NetFirewallRule -Name $rule
             if ($firewall.Count) { Set-NetFirewallProfile -Name $firewall -Enabled False; $firewall = @() }
 
