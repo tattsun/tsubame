@@ -1,0 +1,9 @@
+tsubame: terms of use
+
+tsubame is open-source software. You may use, copy, change and share it under either the MIT License or the Apache License, Version 2.0, at your option. Both texts follow; they are also installed in the folder "licenses" of the installation.
+
+A release's installer includes the language model zenz-v3.2-small by Miwa-Keita, unchanged. The model is licensed under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/). If you share the model, or a model derived from it, credit its author, link to the licence, say what you changed, and share what you derived under the same licence.
+
+The dictionary is built from Mozc's open-source dictionary data (under Mozc's licence, with the notices of the IPAdic data it builds on) and from Japan Post's postal code data. These and the other third-party materials, with the notices their licences require, are listed in THIRD_PARTY_NOTICES in the same folder.
+
+All of it is provided "as is", without warranty of any kind.

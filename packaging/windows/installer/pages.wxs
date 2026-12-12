@@ -1,0 +1,345 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The installer's pages (TSU-61, docs/installer.md "The pages"): the terms of
+  use with the question about automatic updates, progress, and a last page;
+  a page for an installation that is there already (repair, remove); and the
+  dialogs Windows Installer itself asks for (cancel, an error, files in use,
+  a failure, a cancelled installation).
+
+  Written here, in the package's own Dialog, Control and ControlEvent tables,
+  not taken from WiX's UI extension: its WixUI_Minimal puts a custom action
+  DLL of WiX's (uica.dll, for the licence page's Print button) and bitmaps
+  into the package (WiX 5.0.2, src/ext/UI/wixlib). Nothing on these pages
+  runs code: no DoAction event, no Binary row; build-installer.ps1 checks
+  both.
+
+  Japanese where the display language is Japanese, English elsewhere. Every
+  text is a property: English in the Property table, set to the Japanese
+  text by a SetProperty action (a custom action that only sets a property)
+  when the display language is Japanese. Dialog titles are "tsubame" in both.
+
+  The licence texts are RTF files build-installer.ps1 makes (LicenceJa,
+  LicenceEn) from licence-ja.txt and licence-en.txt here and the licences in
+  the package.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <!-- The display language, as Windows decides it (GetUserDefaultUILanguage):
+         the user's choice, else the machine's, else the language Windows was
+         installed in. A list of languages reads as "[~]"-separated text. -->
+    <Property Id="TSUBAME_UI_USER">
+      <RegistrySearch Id="UiLanguagesOfUser" Root="HKCU" Key="Control Panel\Desktop" Name="PreferredUILanguages" Type="raw" />
+    </Property>
+    <Property Id="TSUBAME_UI_MACHINE">
+      <RegistrySearch Id="UiLanguagesOfMachine" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\MUI\Settings"
+                      Name="PreferredUILanguages" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="TSUBAME_UI_INSTALLED">
+      <RegistrySearch Id="UiLanguageInstalled" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Nls\Language"
+                      Name="InstallLanguage" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Action="TsuJaPick" Id="TsuJa" Value="1" After="AppSearch" Sequence="ui"
+                 Condition="TSUBAME_UI_USER ~&lt;&lt; &quot;ja&quot; OR TSUBAME_UI_USER ~&lt;&lt; &quot;[~]ja&quot; OR (NOT TSUBAME_UI_USER AND (TSUBAME_UI_MACHINE ~&lt;&lt; &quot;ja&quot; OR TSUBAME_UI_MACHINE ~&lt;&lt; &quot;[~]ja&quot;)) OR (NOT TSUBAME_UI_USER AND NOT TSUBAME_UI_MACHINE AND TSUBAME_UI_INSTALLED = &quot;0411&quot;)" />
+
+    <!-- What this run does, for the texts that differ: install (a first
+         installation), update (over an older version), repair, remove. The
+         page for an installation that is there already sets it too. -->
+    <Property Id="TsuMode" Value="install" />
+    <SetProperty Action="TsuModeUpdate" Id="TsuMode" Value="update" After="TsuJaPick" Sequence="ui"
+                 Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
+    <SetProperty Action="TsuModeRemove" Id="TsuMode" Value="remove" After="TsuJaPick" Sequence="ui"
+                 Condition="Installed AND REMOVE = &quot;ALL&quot;" />
+    <SetProperty Action="TsuModeRepair" Id="TsuMode" Value="repair" After="TsuJaPick" Sequence="ui"
+                 Condition="Installed AND REINSTALL AND REMOVE &lt;&gt; &quot;ALL&quot;" />
+
+    <!-- The box for automatic updates starts ticked, unless UPDATES=0 was
+         given or the machine's answer is no (tsubame.wxs reads it:
+         TSUBAME_UPDATES_FOUND). -->
+    <SetProperty Action="TsuUpdatesBoxOn" Id="TsuUpdatesBox" Value="1" After="TsuJaPick" Sequence="ui"
+                 Condition="UPDATES = &quot;1&quot; OR (UPDATES &lt;&gt; &quot;0&quot; AND TSUBAME_UPDATES_FOUND &lt;&gt; &quot;#0&quot;)" />
+
+    <!-- The texts: English, then Japanese. -->
+    <Property Id="TsuInstallButton" Value="&amp;Install" />
+    <SetProperty Action="TsuJaInstallButton" Id="TsuInstallButton" Value="インストール(&amp;I)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuCancelButton" Value="Cancel" />
+    <SetProperty Action="TsuJaCancelButton" Id="TsuCancelButton" Value="キャンセル" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuFinishButton" Value="&amp;Finish" />
+    <SetProperty Action="TsuJaFinishButton" Id="TsuFinishButton" Value="完了(&amp;F)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuRepairButton" Value="&amp;Repair" />
+    <SetProperty Action="TsuJaRepairButton" Id="TsuRepairButton" Value="修復(&amp;R)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuRemoveButton" Value="Re&amp;move" />
+    <SetProperty Action="TsuJaRemoveButton" Id="TsuRemoveButton" Value="削除(&amp;M)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuYesButton" Value="&amp;Yes" />
+    <SetProperty Action="TsuJaYesButton" Id="TsuYesButton" Value="はい(&amp;Y)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuNoButton" Value="&amp;No" />
+    <SetProperty Action="TsuJaNoButton" Id="TsuNoButton" Value="いいえ(&amp;N)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuOkButton" Value="OK" />
+    <Property Id="TsuRetryButton" Value="&amp;Retry" />
+    <SetProperty Action="TsuJaRetryButton" Id="TsuRetryButton" Value="再試行(&amp;R)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuIgnoreButton" Value="&amp;Ignore" />
+    <SetProperty Action="TsuJaIgnoreButton" Id="TsuIgnoreButton" Value="無視(&amp;I)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuAbortButton" Value="&amp;Abort" />
+    <SetProperty Action="TsuJaAbortButton" Id="TsuAbortButton" Value="中止(&amp;A)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuContinueButton" Value="&amp;Continue" />
+    <SetProperty Action="TsuJaContinueButton" Id="TsuContinueButton" Value="続行(&amp;C)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <Property Id="TsuLicenceHead" Value="Terms of use" />
+    <SetProperty Action="TsuJaLicenceHead" Id="TsuLicenceHead" Value="使用条件" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuLicenceIntro" Value="tsubame is a Japanese input method. Please read its terms before you install it." />
+    <SetProperty Action="TsuJaLicenceIntro" Id="TsuLicenceIntro" Value="tsubame は日本語を入力するためのソフトウェアです。インストールする前に、使用条件をお読みください。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuAccept" Value="I &amp;accept these terms" />
+    <SetProperty Action="TsuJaAccept" Id="TsuAccept" Value="使用条件に同意します(&amp;A)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuUpdatesLabel" Value="Check for &amp;updates automatically" />
+    <SetProperty Action="TsuJaUpdatesLabel" Id="TsuUpdatesLabel" Value="更新を自動で確認する(&amp;U)" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuUpdatesNote" Value="Once a day, tsubame asks github.com whether there is a newer version, and installs it. Nothing that identifies this computer or you is sent. This applies to everyone on this computer and can be changed later in the settings." />
+    <SetProperty Action="TsuJaUpdatesNote" Id="TsuUpdatesNote" Value="1 日に 1 回 github.com に新しいバージョンがあるかを問い合わせ、あればインストールします。このコンピューターやあなたを識別する情報は送りません。このコンピューターのすべてのユーザーに適用され、あとで設定から変えられます。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <Property Id="TsuMaintHead" Value="tsubame is installed" />
+    <SetProperty Action="TsuJaMaintHead" Id="TsuMaintHead" Value="tsubame はインストールされています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuMaintText" Value="Repair puts back what is missing of tsubame. Remove takes tsubame off this computer; your dictionary, what tsubame learned and your settings stay." />
+    <SetProperty Action="TsuJaMaintText" Id="TsuMaintText" Value="修復すると、足りないファイルや設定を元に戻します。削除すると、このコンピューターから tsubame を削除します。あなたの辞書、学習した内容と設定は残ります。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <Property Id="TsuProgressInstall" Value="Installing tsubame" />
+    <SetProperty Action="TsuJaProgressInstall" Id="TsuProgressInstall" Value="tsubame をインストールしています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuProgressUpdate" Value="Updating tsubame" />
+    <SetProperty Action="TsuJaProgressUpdate" Id="TsuProgressUpdate" Value="tsubame を更新しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuProgressRemove" Value="Removing tsubame" />
+    <SetProperty Action="TsuJaProgressRemove" Id="TsuProgressRemove" Value="tsubame を削除しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuProgressRepair" Value="Repairing tsubame" />
+    <SetProperty Action="TsuJaProgressRepair" Id="TsuProgressRepair" Value="tsubame を修復しています" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuProgressText" Value="This takes a minute or so. Programs you type in can stay open." />
+    <SetProperty Action="TsuJaProgressText" Id="TsuProgressText" Value="1 分ほどかかります。文字を入力しているプログラムは開いたままでかまいません。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <Property Id="TsuDoneInstall" Value="tsubame is installed" />
+    <SetProperty Action="TsuJaDoneInstall" Id="TsuDoneInstall" Value="インストールが完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneUpdate" Value="tsubame is updated" />
+    <SetProperty Action="TsuJaDoneUpdate" Id="TsuDoneUpdate" Value="更新が完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneRemove" Value="tsubame is removed" />
+    <SetProperty Action="TsuJaDoneRemove" Id="TsuDoneRemove" Value="削除が完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneRepair" Value="tsubame is repaired" />
+    <SetProperty Action="TsuJaDoneRepair" Id="TsuDoneRepair" Value="修復が完了しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneInstallText" Value="tsubame was added to your keyboards: switch to it with the Windows key + Space to type Japanese (if it is not in the list, add it in Settings &gt; Time &amp; language &gt; Language &amp; region &gt; Japanese &gt; Language options). Programs that were already open may need to be restarted before they can use it." />
+    <SetProperty Action="TsuJaDoneInstallText" Id="TsuDoneInstallText" Value="tsubame をキーボードに追加しました。Windows キー + Space で切り替えて、日本語を入力できます (一覧にないときは 設定 &gt; 時刻と言語 &gt; 言語と地域 &gt; 日本語 &gt; 言語のオプション で追加します)。開いていたプログラムでは、再起動するまで使えないことがあります。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneNotAddedText" Value="tsubame was not added to your keyboards. To type Japanese with it, add it in Settings &gt; Time &amp; language &gt; Language &amp; region &gt; Japanese &gt; Language options, then switch to it with the Windows key + Space." />
+    <SetProperty Action="TsuJaDoneNotAddedText" Id="TsuDoneNotAddedText" Value="tsubame はキーボードに追加していません。使うときは、設定 &gt; 時刻と言語 &gt; 言語と地域 &gt; 日本語 &gt; 言語のオプション で追加し、Windows キー + Space で切り替えてください。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneUpdateText" Value="Programs that were already open use the new version after they are restarted; until then they go on typing with the previous one." />
+    <SetProperty Action="TsuJaDoneUpdateText" Id="TsuDoneUpdateText" Value="すでに開いていたプログラムは、再起動すると新しいバージョンを使います。それまでは前のバージョンのまま入力できます。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneRemoveText" Value="Your dictionary, what tsubame learned and your settings were kept. Programs that were already open may keep tsubame loaded until they are restarted; its last files are deleted when Windows next starts." />
+    <SetProperty Action="TsuJaDoneRemoveText" Id="TsuDoneRemoveText" Value="あなたの辞書、学習した内容と設定は残しています。すでに開いていたプログラムは、再起動するまで tsubame を読み込んだままのことがあります。残ったファイルは、次に Windows を起動したときに削除されます。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuDoneRepairText" Value="Programs that were already open use the repaired files after they are restarted." />
+    <SetProperty Action="TsuJaDoneRepairText" Id="TsuDoneRepairText" Value="すでに開いていたプログラムは、再起動すると修復したファイルを使います。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <Property Id="TsuFatalHead" Value="Setup did not finish" />
+    <SetProperty Action="TsuJaFatalHead" Id="TsuFatalHead" Value="セットアップを完了できませんでした" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuFatalText" Value="An error stopped it, and Windows Installer put everything back as it was. To see why, run it again with a log: msiexec /i tsubame.msi /l*v setup.log" />
+    <SetProperty Action="TsuJaFatalText" Id="TsuFatalText" Value="エラーのため中断し、Windows Installer がすべてを元に戻しました。原因を調べるときは、記録を取りながらもう一度実行してください: msiexec /i tsubame.msi /l*v setup.log" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuCancelledHead" Value="Setup was cancelled" />
+    <SetProperty Action="TsuJaCancelledHead" Id="TsuCancelledHead" Value="セットアップを中止しました" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuCancelledText" Value="Nothing was changed: everything is as it was before." />
+    <SetProperty Action="TsuJaCancelledText" Id="TsuCancelledText" Value="何も変わっていません。すべて元のままです。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuCancelQuestion" Value="Cancel the setup of tsubame?" />
+    <SetProperty Action="TsuJaCancelQuestion" Id="TsuCancelQuestion" Value="tsubame のセットアップを中止しますか?" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuInUseHead" Value="Programs are using tsubame" />
+    <SetProperty Action="TsuJaInUseHead" Id="TsuInUseHead" Value="tsubame を使っているプログラムがあります" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+    <Property Id="TsuInUseText" Value="These programs have tsubame loaded. You can continue without closing them: they keep the version they have until they are restarted." />
+    <SetProperty Action="TsuJaInUseText" Id="TsuInUseText" Value="次のプログラムが tsubame を読み込んでいます。閉じずに続行できます。これらのプログラムは、再起動するまで今のバージョンを使います。" After="TsuJaPick" Sequence="ui" Condition="TsuJa" />
+
+    <UI Id="TsubamePages">
+      <TextStyle Id="TsuText" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="TsuHead" FaceName="Segoe UI" Size="12" />
+      <Property Id="DefaultUIFont" Value="TsuText" />
+      <Property Id="ErrorDialog" Value="TsuErrorDlg" />
+
+      <!-- The first page: the terms, the answer about updates, Install. -->
+      <Dialog Id="TsuLicenceDlg" Width="370" Height="270" Title="tsubame">
+        <Control Id="LicenceJa" Type="ScrollableText" X="20" Y="56" Width="330" Height="106" Sunken="yes" TabSkip="no"
+                 Hidden="yes" ShowCondition="TsuJa">
+          <Text SourceFile="$(LicenceJa)" />
+        </Control>
+        <Control Id="LicenceEn" Type="ScrollableText" X="20" Y="56" Width="330" Height="106" Sunken="yes" TabSkip="no"
+                 Hidden="yes" ShowCondition="NOT TsuJa">
+          <Text SourceFile="$(LicenceEn)" />
+        </Control>
+        <Control Id="Accept" Type="CheckBox" X="20" Y="166" Width="330" Height="14" Property="TsuAccepted" CheckBoxValue="1"
+                 Text="[TsuAccept]" />
+        <Control Id="Updates" Type="CheckBox" X="20" Y="186" Width="330" Height="14" Property="TsuUpdatesBox" CheckBoxValue="1"
+                 Text="[TsuUpdatesLabel]" />
+        <Control Id="Install" Type="PushButton" X="212" Y="243" Width="80" Height="17" Default="yes" ElevationShield="yes"
+                 Text="[TsuInstallButton]" DisableCondition="TsuAccepted &lt;&gt; &quot;1&quot;" EnableCondition="TsuAccepted = &quot;1&quot;">
+          <!-- The answer goes to the installation as UPDATES, as from a
+               command line (tsubame.wxs writes it). -->
+          <Publish Property="UPDATES" Value="1" Condition="TsuUpdatesBox = &quot;1&quot;" Order="1" />
+          <Publish Property="UPDATES" Value="0" Condition="TsuUpdatesBox &lt;&gt; &quot;1&quot;" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Condition="TsuAccepted = &quot;1&quot;" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="[TsuCancelButton]">
+          <Publish Event="SpawnDialog" Value="TsuCancelDlg" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="{\TsuHead}[TsuLicenceHead]" />
+        <Control Id="Intro" Type="Text" X="20" Y="34" Width="330" Height="20" NoPrefix="yes" Text="[TsuLicenceIntro]" />
+        <Control Id="UpdatesNote" Type="Text" X="33" Y="201" Width="317" Height="30" NoPrefix="yes" Text="[TsuUpdatesNote]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <!-- tsubame of this package is installed already: repair or remove. -->
+      <Dialog Id="TsuMaintenanceDlg" Width="370" Height="270" Title="tsubame">
+        <Control Id="Repair" Type="PushButton" X="140" Y="243" Width="76" Height="17" Default="yes" ElevationShield="yes"
+                 Text="[TsuRepairButton]">
+          <Publish Property="TsuMode" Value="repair" Order="1" />
+          <Publish Event="ReinstallMode" Value="ecmus" Order="2" />
+          <Publish Event="Reinstall" Value="ALL" Order="3" />
+          <Publish Event="EndDialog" Value="Return" Order="4" />
+        </Control>
+        <Control Id="Remove" Type="PushButton" X="220" Y="243" Width="76" Height="17" ElevationShield="yes"
+                 Text="[TsuRemoveButton]">
+          <Publish Property="TsuMode" Value="remove" Order="1" />
+          <Publish Event="Remove" Value="ALL" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="[TsuCancelButton]">
+          <Publish Event="SpawnDialog" Value="TsuCancelDlg" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="{\TsuHead}[TsuMaintHead]" />
+        <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="60" NoPrefix="yes" Text="[TsuMaintText]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <!-- While Windows Installer works. -->
+      <Dialog Id="TsuProgressDlg" Width="370" Height="270" Title="tsubame" Modeless="yes">
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="[TsuCancelButton]">
+          <Publish Event="SpawnDialog" Value="TsuCancelDlg" />
+        </Control>
+        <Control Id="HeadInstall" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuProgressInstall]" ShowCondition="TsuMode = &quot;install&quot;" />
+        <Control Id="HeadUpdate" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuProgressUpdate]" ShowCondition="TsuMode = &quot;update&quot;" />
+        <Control Id="HeadRemove" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuProgressRemove]" ShowCondition="TsuMode = &quot;remove&quot;" />
+        <Control Id="HeadRepair" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuProgressRepair]" ShowCondition="TsuMode = &quot;repair&quot;" />
+        <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="30" NoPrefix="yes" Text="[TsuProgressText]" />
+        <Control Id="ProgressBar" Type="ProgressBar" X="20" Y="80" Width="330" Height="12" ProgressBlocks="yes">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <!-- The last page. -->
+      <Dialog Id="TsuExitDlg" Width="370" Height="270" Title="tsubame">
+        <Control Id="Finish" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="[TsuFinishButton]">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="HeadInstall" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuDoneInstall]" ShowCondition="TsuMode = &quot;install&quot;" />
+        <Control Id="HeadUpdate" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuDoneUpdate]" ShowCondition="TsuMode = &quot;update&quot;" />
+        <Control Id="HeadRemove" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuDoneRemove]" ShowCondition="TsuMode = &quot;remove&quot;" />
+        <Control Id="HeadRepair" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes" Hidden="yes"
+                 Text="{\TsuHead}[TsuDoneRepair]" ShowCondition="TsuMode = &quot;repair&quot;" />
+        <Control Id="TextInstall" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
+                 Text="[TsuDoneInstallText]" ShowCondition="TsuMode = &quot;install&quot; AND ENABLEFORUSER = &quot;1&quot;" />
+        <Control Id="TextNotAdded" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
+                 Text="[TsuDoneNotAddedText]" ShowCondition="TsuMode = &quot;install&quot; AND ENABLEFORUSER &lt;&gt; &quot;1&quot;" />
+        <Control Id="TextUpdate" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
+                 Text="[TsuDoneUpdateText]" ShowCondition="TsuMode = &quot;update&quot;" />
+        <Control Id="TextRemove" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
+                 Text="[TsuDoneRemoveText]" ShowCondition="TsuMode = &quot;remove&quot;" />
+        <Control Id="TextRepair" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Hidden="yes"
+                 Text="[TsuDoneRepairText]" ShowCondition="TsuMode = &quot;repair&quot;" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <!-- An error ended it (and Windows Installer rolled back). -->
+      <Dialog Id="TsuFatalDlg" Width="370" Height="270" Title="tsubame">
+        <Control Id="Finish" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="[TsuFinishButton]">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="{\TsuHead}[TsuFatalHead]" />
+        <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="80" NoPrefix="yes" Text="[TsuFatalText]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <!-- The user cancelled it. -->
+      <Dialog Id="TsuUserExitDlg" Width="370" Height="270" Title="tsubame">
+        <Control Id="Finish" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="[TsuFinishButton]">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="{\TsuHead}[TsuCancelledHead]" />
+        <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="40" NoPrefix="yes" Text="[TsuCancelledText]" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      </Dialog>
+
+      <Dialog Id="TsuCancelDlg" Width="260" Height="85" Title="tsubame">
+        <Control Id="No" Type="PushButton" X="132" Y="57" Width="56" Height="17" Default="yes" Cancel="yes" Text="[TsuNoButton]">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Yes" Type="PushButton" X="72" Y="57" Width="56" Height="17" Text="[TsuYesButton]">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Text" Type="Text" X="15" Y="15" Width="230" Height="30" NoPrefix="yes" Text="[TsuCancelQuestion]" />
+      </Dialog>
+
+      <!-- Windows Installer's messages (the ErrorDialog property names it):
+           its text, and one button per answer it may offer. -->
+      <Dialog Id="TsuErrorDlg" Width="270" Height="105" Title="tsubame" ErrorDialog="yes">
+        <Control Id="ErrorText" Type="Text" X="15" Y="15" Width="240" Height="60" TabSkip="no" NoPrefix="yes" Text="-" />
+        <Control Id="Y" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuYesButton]">
+          <Publish Event="EndDialog" Value="ErrorYes" />
+        </Control>
+        <Control Id="A" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuAbortButton]">
+          <Publish Event="EndDialog" Value="ErrorAbort" />
+        </Control>
+        <Control Id="C" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuCancelButton]">
+          <Publish Event="EndDialog" Value="ErrorCancel" />
+        </Control>
+        <Control Id="I" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuIgnoreButton]">
+          <Publish Event="EndDialog" Value="ErrorIgnore" />
+        </Control>
+        <Control Id="N" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuNoButton]">
+          <Publish Event="EndDialog" Value="ErrorNo" />
+        </Control>
+        <Control Id="O" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuOkButton]">
+          <Publish Event="EndDialog" Value="ErrorOk" />
+        </Control>
+        <Control Id="R" Type="PushButton" X="100" Y="80" Width="70" Height="17" TabSkip="yes" Text="[TsuRetryButton]">
+          <Publish Event="EndDialog" Value="ErrorRetry" />
+        </Control>
+      </Dialog>
+
+      <!-- Windows Installer shows the dialog named FilesInUse when a file it
+           replaces is held by a program with a window (the Restart Manager
+           is off: tsubame.wxs). The text service is loaded into every
+           program a user types in and is set aside, not replaced in place,
+           so continuing is the answer this page offers first. -->
+      <Dialog Id="FilesInUse" Width="370" Height="270" Title="tsubame" KeepModeless="yes">
+        <Control Id="Continue" Type="PushButton" X="166" Y="243" Width="66" Height="17" Default="yes" Text="[TsuContinueButton]">
+          <Publish Event="EndDialog" Value="Ignore" />
+        </Control>
+        <Control Id="Retry" Type="PushButton" X="236" Y="243" Width="64" Height="17" Text="[TsuRetryButton]">
+          <Publish Event="EndDialog" Value="Retry" />
+        </Control>
+        <Control Id="Exit" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="[TsuCancelButton]">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Head" Type="Text" X="20" Y="12" Width="330" Height="20" Transparent="yes" NoPrefix="yes"
+                 Text="{\TsuHead}[TsuInUseHead]" />
+        <Control Id="Text" Type="Text" X="20" Y="36" Width="330" Height="40" NoPrefix="yes" Text="[TsuInUseText]" />
+        <Control Id="List" Type="ListBox" X="20" Y="80" Width="330" Height="146" Property="FileInUseProcess" Sunken="yes" TabSkip="yes" />
+      </Dialog>
+
+      <InstallUISequence>
+        <Show Dialog="TsuLicenceDlg" After="CostFinalize" Condition="NOT Installed" />
+        <Show Dialog="TsuMaintenanceDlg" After="TsuLicenceDlg" Condition="Installed AND NOT REMOVE AND NOT REINSTALL AND NOT PATCH" />
+        <Show Dialog="TsuProgressDlg" Before="ExecuteAction" />
+        <Show Dialog="TsuExitDlg" OnExit="success" />
+        <Show Dialog="TsuFatalDlg" OnExit="error" />
+        <Show Dialog="TsuUserExitDlg" OnExit="cancel" />
+      </InstallUISequence>
+    </UI>
+  </Fragment>
+</Wix>

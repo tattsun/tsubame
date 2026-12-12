@@ -98,6 +98,7 @@ $Output = [IO.Path]::GetFullPath($Output)
 if (-not $Work) { $Work = Join-Path (Split-Path -Parent $Output) 'installer-work' }
 $Work = [IO.Path]::GetFullPath($Work)
 $definition = Join-Path $root 'packaging\windows\installer\tsubame.wxs'
+$pages = Join-Path $root 'packaging\windows\installer\pages.wxs'
 
 if (-not $Version) {
     $inWorkspace = $false
@@ -149,6 +150,63 @@ if ($Model) {
 }
 
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
+
+# The licence page's text, one RTF file per language: the words in
+# packaging\windows\installer\licence-<language>.txt, then the MIT and
+# Apache licences as the package installs them. The lines of a paragraph
+# are joined (the page wraps them). Every character outside ASCII is an RTF
+# \u escape, so the text means the same whatever the package's code page,
+# and so are the square brackets, which Windows Installer would otherwise
+# take for property names in the control's text.
+function Get-Paragraphs([string]$Text) {
+    $paragraphs = @()
+    $current = @()
+    foreach ($line in ($Text -replace "`r", '').Split("`n")) {
+        if ($line.Trim() -eq '') {
+            if ($current.Count) { $paragraphs += ($current -join ' '); $current = @() }
+        } else {
+            $current += $line.Trim()
+        }
+    }
+    if ($current.Count) { $paragraphs += ($current -join ' ') }
+    return , $paragraphs
+}
+function ConvertTo-Rtf([string[]]$Paragraphs, [string]$Font) {
+    $out = New-Object System.Text.StringBuilder
+    [void]$out.Append('{\rtf1\ansi\deff0\uc1{\fonttbl{\f0\fnil ').Append($Font).Append(';}}\f0\fs18 ')
+    foreach ($paragraph in $Paragraphs) {
+        foreach ($c in $paragraph.ToCharArray()) {
+            $code = [int]$c
+            if ($c -eq '\' -or $c -eq '{' -or $c -eq '}') {
+                [void]$out.Append('\').Append($c)
+            } elseif ($code -ge 32 -and $code -lt 127 -and $c -ne '[' -and $c -ne ']') {
+                [void]$out.Append($c)
+            } else {
+                if ($code -gt 32767) { $code -= 65536 }
+                [void]$out.Append('\u').Append($code).Append('?')
+            }
+        }
+        [void]$out.Append("\par\par`r`n")
+    }
+    [void]$out.Append('}')
+    return $out.ToString()
+}
+$licences = @()
+foreach ($name in 'LICENSE-MIT', 'LICENSE-APACHE') {
+    $path = Join-Path $Package "licenses\$name"
+    if (-not (Test-Path -LiteralPath $path)) { Fail "the package has no licenses\$name" }
+    $licences += , (Get-Paragraphs ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)))
+}
+$licenceRtf = @{}
+foreach ($language in 'ja', 'en') {
+    $words = Join-Path $root "packaging\windows\installer\licence-$language.txt"
+    $paragraphs = @(Get-Paragraphs ([IO.File]::ReadAllText($words, [Text.Encoding]::UTF8)))
+    foreach ($licence in $licences) { $paragraphs += '----------'; $paragraphs += $licence }
+    $font = 'Segoe UI'
+    if ($language -eq 'ja') { $font = 'Yu Gothic UI' }
+    $licenceRtf[$language] = Join-Path $Work "licence-$language.rtf"
+    [IO.File]::WriteAllText($licenceRtf[$language], (ConvertTo-Rtf $paragraphs $font), (New-Object System.Text.ASCIIEncoding))
+}
 
 # The generated fragment: a directory element for each directory, a
 # component for each file (the file is the component's key path; WiX
@@ -232,8 +290,9 @@ if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Force }
 Write-Host "building tsubame $Version with WiX Toolset $WixVersion"
 $code = Invoke-Wix @('build', '-nologo', '-arch', 'x64', '-dcl', $Compression,
     '-d', "Version=$Version", '-d', "SetupDll=$SetupDll", '-d', "Manufacturer=$Manufacturer",
+    '-d', "LicenceJa=$($licenceRtf['ja'])", '-d', "LicenceEn=$($licenceRtf['en'])",
     '-intermediatefolder', (Join-Path $Work 'obj'), '-pdb', (Join-Path $Work 'tsubame.wixpdb'),
-    '-o', $built, $definition, $payload)
+    '-o', $built, $definition, $pages, $payload)
 if ($code) { Fail "wix build failed (exit code $code)" }
 
 # Windows Installer's own consistency checks (ICE), with the rules WiX
@@ -251,8 +310,10 @@ if ($code) { Fail "the package fails Windows Installer's consistency checks (exi
 # profile or registry must run as that user (impersonated); see "What runs
 # elevated" in docs/installer.md. Also read back: that the installation
 # directory and those under it cannot be set from a command line (their
-# Ids are private properties), and that the switches meant for the command
-# line are secure (passed on when Windows elevates the installation).
+# Ids are private properties), that the switches meant for the command
+# line are secure (passed on when Windows elevates the installation), that
+# the pages are there in both languages and start no custom action, and
+# the one access list the package sets (the update key's).
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($built, 0))
 function Get-Rows([string]$Query, [int]$Columns) {
@@ -302,11 +363,67 @@ foreach ($row in (Get-Rows 'SELECT `Directory`, `Directory_Parent` FROM `Directo
 Write-Host 'Secure properties:'
 $secure = @((Get-Rows 'SELECT `Value` FROM `Property` WHERE `Property` = ''SecureCustomProperties''' 1) |
     ForEach-Object { $_[0] -split ';' })
-foreach ($name in 'ENABLEFORUSER', 'NOAUTOSTART') {
+foreach ($name in 'ENABLEFORUSER', 'NOAUTOSTART', 'UPDATES') {
     $mark = 'ok'
     if ($secure -notcontains $name) { $mark = 'NOT SECURE'; $bad++ }
     Write-Host "  $mark  $name"
 }
+Write-Host 'Pages (packaging/windows/installer/pages.wxs):'
+$expectedDialogs = @('TsuLicenceDlg', 'TsuMaintenanceDlg', 'TsuProgressDlg', 'TsuExitDlg', 'TsuFatalDlg',
+    'TsuUserExitDlg', 'TsuCancelDlg', 'TsuErrorDlg', 'FilesInUse')
+$dialogs = @((Get-Rows 'SELECT `Dialog` FROM `Dialog`' 1) | ForEach-Object { $_[0] })
+foreach ($name in $expectedDialogs) {
+    $mark = 'ok'
+    if ($dialogs -notcontains $name) { $mark = 'MISSING'; $bad++ }
+    Write-Host "  $mark  dialog $name"
+}
+foreach ($name in @($dialogs | Where-Object { $expectedDialogs -notcontains $_ })) {
+    $bad++
+    Write-Host "  NOT EXPECTED  dialog $name"
+}
+$errorDialog = @((Get-Rows 'SELECT `Value` FROM `Property` WHERE `Property` = ''ErrorDialog''' 1) | ForEach-Object { $_[0] })
+$mark = 'ok'
+if ($errorDialog -notcontains 'TsuErrorDlg') { $mark = 'WRONG'; $bad++ }
+Write-Host "  $mark  ErrorDialog = $($errorDialog -join ', ')"
+# A control event that starts a custom action runs code from a page (the
+# Print button of WiX's own pages does): none.
+$starts = @((Get-Rows 'SELECT `Dialog_`, `Control_`, `Event` FROM `ControlEvent`' 3) | Where-Object { $_[2] -eq 'DoAction' })
+foreach ($row in $starts) { Write-Host "  NOT ALLOWED  $($row[0]).$($row[1]) starts a custom action" }
+$bad += $starts.Count
+Write-Host "  control events that start a custom action: $($starts.Count)"
+# Every text has its Japanese: the English is in the Property table, the
+# Japanese in an action that sets the same property (kind 51).
+$japanese = @{}
+foreach ($row in (Get-Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 4)) {
+    if ((([int]$row[1]) -band 0x3F) -eq 51 -and $row[3] -match '[^\x00-\x7F]') { $japanese[$row[2]] = $row[3] }
+}
+$texts = @((Get-Rows 'SELECT `Property`, `Value` FROM `Property`' 2) |
+    Where-Object { $_[0] -cmatch '^Tsu[A-Z]' -and $_[0] -ne 'TsuMode' })
+$same = @('TsuOkButton')
+$missing = @($texts | Where-Object { -not $japanese.ContainsKey($_[0]) -and $same -notcontains $_[0] } | ForEach-Object { $_[0] })
+$mark = 'ok'
+if ($texts.Count -lt 40 -or $missing.Count) { $mark = 'MISSING'; $bad++ }
+Write-Host "  $mark  $($texts.Count) texts in English, $($japanese.Count) in Japanese; without Japanese: $($missing -join ', ')"
+$licencePages = @(Get-Rows 'SELECT `Dialog_`, `Control`, `Text` FROM `Control` WHERE `Type` = ''ScrollableText''' 3)
+foreach ($row in $licencePages) {
+    $text = $row[2]
+    $ok = $row[0] -eq 'TsuLicenceDlg' -and $text.StartsWith('{\rtf1') -and $text.Contains('MIT License') -and
+        $text.Contains('Apache License') -and $text.Contains('CC BY-SA 4.0') -and -not $text.Contains('[')
+    if ($row[1] -eq 'LicenceJa') { $ok = $ok -and $text.Contains('\u') }
+    $mark = 'ok'
+    if (-not $ok) { $mark = 'WRONG'; $bad++ }
+    Write-Host "  $mark  $($row[0]).$($row[1]): $($text.Length) characters of RTF"
+}
+if ($licencePages.Count -ne 2) { $bad++; Write-Host "  expected two licence texts; found $($licencePages.Count)" }
+Write-Host 'Access lists the package sets:'
+$locks = @(Get-Rows 'SELECT `LockObject`, `Table`, `SDDLText` FROM `MsiLockPermissionsEx`' 3)
+$updateKey = 'D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;0x2001b;;;BU)'
+foreach ($row in $locks) {
+    $mark = 'ok'
+    if ($row[1] -ne 'Registry' -or $row[2] -ne $updateKey) { $mark = 'NOT EXPECTED'; $bad++ }
+    Write-Host "  $mark  $($row[1]) $($row[0]): $($row[2])"
+}
+if ($locks.Count -ne 1) { $bad++; Write-Host "  expected one, the update key's; found $($locks.Count)" }
 Write-Host 'Binaries:'
 foreach ($row in (Get-Rows 'SELECT `Name` FROM `Binary`' 1)) {
     $mark = 'ok'

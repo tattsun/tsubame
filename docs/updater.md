@@ -4,9 +4,10 @@ A design, not code. Nothing in tsubame updates itself yet. The decisions
 it depends on are listed at the end, all decided on 2026-12-12.
 
 Fixed by the owner and not reopened here: the installer bundles the model;
-the neural lane is on from installation; automatic updates are asked about
-at first start, with yes as the default; the engine, the engine host and
-the text service contain no network code, ever. An earlier decision that
+the neural lane is on from installation; automatic updates are asked about,
+with yes as the default (by the installer since TSU-61, and at first start
+only when nobody answered there); the engine, the engine host and the text
+service contain no network code, ever. An earlier decision that
 the Store updates Store installations met a fact found while writing this
 ([The Store](#the-store)); the owner replaced it on 2026-12-12: the Store
 lists the same MSI, and this updater updates it.
@@ -197,22 +198,44 @@ If the installation fails, Windows Installer rolls back to the version that
 was there; the updater logs the failure, tries again the next day, and
 after three failures in a row only on *Check now*.
 
-## The question at first start, and where the answer goes
+## The question, and where the answer goes
 
-Asked in the welcome window, which the text service already opens the
-first time a user types with tsubame: "Update tsubame automatically? It
-checks github.com once a day; nothing else is sent." Yes is selected.
+Asked by the installer, on its first page
+([installer.md](installer.md#the-pages)): *Check for updates
+automatically* (*更新を自動で確認する*), ticked, under the terms of use, with
+what it means: once a day tsubame asks github.com whether there is a newer
+version and installs it; nothing that identifies the computer or the user
+is sent; it applies to everyone on the computer and can be changed later
+in the settings. (The owner moved the question there from the first start,
+TSU-61.)
 
-- Until someone answers, the updater does not touch the network. Closing
-  the window without answering asks again at the next start.
-- The answer is the machine's (one installation, one update setting). It
-  is stored in `HKLM\SOFTWARE\tsubame\Update` (`Automatic`, `AskedAt`), a
-  key the installer creates with an access list that lets users set those
-  values and nothing else, and keeps across upgrades. (Today the installer
-  removes `HKLM\SOFTWARE\tsubame` with the older version on every upgrade;
-  the change that adds the updater has to make that uninstall-only.)
-- An administrator who installs silently answers in advance:
-  `msiexec /i tsubame.msi /qn UPDATES=1` (or `0`). Then nobody is asked.
+- An administrator who installs silently answers on the command line:
+  `msiexec /i tsubame.msi /qn UPDATES=1` (or `0`).
+- Only when nobody answered (a silent installation without `UPDATES`)
+  does tsubame ask, in the welcome window the text service already opens
+  the first time a user types with tsubame: "Update tsubame automatically?
+  It checks github.com once a day; nothing else is sent." Yes is selected.
+  Closing the window without answering asks again at the next start.
+- Until there is an answer, the updater does not touch the network.
+- The answer is the machine's (one installation, one update setting): the
+  value `Automatic` (a DWORD, `1` or `0`; absent: no answer) in
+  `HKLM\SOFTWARE\tsubame\Update`. The installer creates that key with an
+  access list of its own that inherits nothing: the system account and
+  administrators have it all; users may read it and set its values, not
+  make subkeys or links in it or change the access list (`KEY_READ` and
+  `KEY_SET_VALUE`). Reading is `KEY_READ`, not `KEY_QUERY_VALUE` alone as
+  the first security review suggested, so that whatever opens the key for
+  reading the usual way can read it, the installer's pages included,
+  which run as the user even in an elevated installation; the rights
+  added only read. Anything but a DWORD of 0 or 1 is no answer. (An
+  earlier version of this design also kept `AskedAt`; nothing needs it.)
+- Upgrades keep it. The older version's removal, inside the upgrade,
+  removes `HKLM\SOFTWARE\tsubame`; the new installation reads the answer
+  before that and writes it again, unless `UPDATES` or the first page
+  gives another. The box on the first page shows the machine's answer.
+  Uninstalling removes it. So nothing else the updater keeps may live
+  under `HKLM\SOFTWARE\tsubame`: what must survive an upgrade (the last
+  manifest's sequence number) goes elsewhere (TSU-65).
 - Any user can change it later in the settings program.
 
 ## Switching it off
@@ -223,7 +246,8 @@ checks github.com once a day; nothing else is sent." Yes is selected.
   `1` on; the settings program shows the switch greyed out with "set by
   your organisation". Read before any network access. An ADMX template for
   Group Policy and Intune comes with it.
-- **At installation**: `UPDATES=0`, as above.
+- **At installation**: the box on the installer's first page, or
+  `UPDATES=0`, as above.
 
 ## Dictionary, postal codes and the model
 
@@ -285,11 +309,13 @@ keys.
    `rsa-sha2-512` in OpenSSH's signature format, a spare key kept apart,
    key replacement from the first version.
 4. **Whose answer counts.** Decided: the machine's, from whoever answers
-   first, changeable by any user, overridden by policy. (Per user does not
+   first (since TSU-61 usually whoever installs), changeable by any user,
+   overridden by policy. (Per user does not
    fit a per-machine installation: one user's "no" would not stop another's
    "yes".)
 5. **No answer.** Decided: no network until answered, asked again at the
-   next start.
+   next start. Later (TSU-61): asked by the installer, so only a silent
+   installation without `UPDATES` leaves it unanswered.
 6. **How it installs.** Decided: the system account's scheduled task.
    (Asking for an administrator each time fails for standard users and
    teaches people to click through consent prompts.)

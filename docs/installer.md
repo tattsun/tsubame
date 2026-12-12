@@ -12,12 +12,11 @@ Why MSI and not MSIX: [msix.md](msix.md).
 
 ## Installing
 
-Double-click `tsubame.msi`. Windows asks for an administrator's consent
-(UAC); a progress window follows and closes by itself. The package has no
-dialogs of its own yet: no licence page, no final message (see
-[Decisions](#decisions-for-the-owner)). The installation directory is
-always `tsubame` in Program Files and cannot be changed, not even from the
-command line ([why](#what-runs-elevated)).
+Double-click `tsubame.msi`: the terms of use and the question about
+automatic updates, then Windows asks for an administrator's consent (UAC),
+then progress and a last page ([The pages](#the-pages)). The installation
+directory is always `tsubame` in Program Files and cannot be changed, not
+even from the command line ([why](#what-runs-elevated)).
 
 Silently, from an elevated prompt or by management software:
 
@@ -29,8 +28,9 @@ msiexec /i tsubame.msi /qn /l*v install.log
 |---|---|---|
 | `ENABLEFORUSER` | `1` | Add tsubame to the keyboards of the user who installs it (first installation only). `0` leaves every user's keyboards alone. |
 | `NOAUTOSTART` | empty | `1`: do not start the engine host at sign-in; the text service starts it when first used. |
+| `UPDATES` | the machine's answer, else empty | `1`: check for updates automatically; `0`: do not. The machine's answer ([updater.md](updater.md#the-question-and-where-the-answer-goes)); the box on the first page sets it. Given nothing, an installation keeps the answer the machine has, and a first installation leaves it unanswered: then tsubame asks when it first starts, and nothing goes on the network until someone answers. |
 
-Both are *secure* properties: Windows Installer passes them on when it
+All three are *secure* properties: Windows Installer passes them on when it
 elevates an installation started by a user (CI checks the package for
 it).
 
@@ -49,6 +49,49 @@ administrator's keyboards, not the user's. The user adds it by hand in
 that case: Settings > Time & language > Language & region > Japanese >
 Language options > Add a keyboard. The same holds for an installation
 from a prompt opened as another account.
+
+### The pages
+
+In Japanese when the display language of Windows is Japanese (the user's
+choice in Settings > Time & language > Language & region, else the
+machine's, else the language Windows was installed in), in English
+otherwise. Each page is titled `tsubame`.
+
+- **The terms of use**, first: tsubame's licence (MIT or Apache 2.0, at
+  the user's choice) and the notice of the model's licence
+  (CC BY-SA 4.0, with its author and a link) in one scrolling text, a box
+  to accept them, and the question about updates: *Check for updates
+  automatically* (*更新を自動で確認する*), ticked, with what it does (once a
+  day, github.com, nothing identifying sent, for everyone on the machine,
+  changeable in the settings). The box shows the machine's answer when
+  there is one (an upgrade). *Install* (with the administrator shield)
+  waits for the terms to be accepted.
+- **Progress**: *Installing*, *Updating*, *Removing* or *Repairing
+  tsubame*, a bar, and *Cancel*.
+- **The last page**, which says what happened: after a first installation,
+  that tsubame was added to the user's keyboards, that Windows key + Space
+  switches to it, where to add it if it is not listed, and that programs
+  already open may need a restart; after an upgrade, that programs already
+  open use the new version after they are restarted and type with the
+  previous one until then; after a removal, that the user's dictionary,
+  learning and settings were kept.
+- **Run again when installed**: *Repair* or *Remove*.
+- Windows Installer's own: *Cancel the setup?*, its error messages, a page
+  for programs in use (offered only when a file being replaced is held by
+  a program with a window; *Continue* is the first answer, as the text
+  service is set aside, not replaced in place), and the pages after a
+  failure and after cancelling.
+
+`msiexec /qn` shows none of them and asks nothing; the properties above
+answer instead. The pages are the package's own tables
+([`pages.wxs`](../packaging/windows/installer/pages.wxs)), not WiX's
+`WixUI` pages, which would put a custom action DLL of WiX's and its
+bitmaps into the package ([The tool](#the-tool-and-what-runs-on-users-machines)).
+Nothing on them runs code. The licence page's text is made by
+`build-installer.ps1` from
+[`licence-ja.txt`](../packaging/windows/installer/licence-ja.txt) or
+[`licence-en.txt`](../packaging/windows/installer/licence-en.txt) and the
+licences the package installs (`licenses\`).
 
 What it does, in order:
 
@@ -77,9 +120,16 @@ What it does, in order:
    them.
 4. The engine host's sign-in entry (`HKLM\...\Run`, as `install.ps1`),
    three shortcuts in the Start menu for all users: the settings, the
-   dictionary tool, word registration; and tsubame's programs excluded
+   dictionary tool, word registration; tsubame's programs excluded
    from Windows Error Reporting for all users
-   ([below](#no-crash-reports-of-tsubames-programs)).
+   ([below](#no-crash-reports-of-tsubames-programs)); and the key that
+   holds the machine's answer about automatic updates,
+   `HKLM\SOFTWARE\tsubame\Update`, with the answer when there is one
+   (value `Automatic`, a DWORD, 1 or 0). Its access list is the package's
+   own and inherits nothing: the system account and administrators have
+   it all; users may read it and set its values (anyone may change the
+   answer, as decided in [updater.md](updater.md#decisions-for-the-owner)),
+   not make subkeys or links in it or change who may.
 5. Registers the text service, 64-bit and 32-bit, with `regsvr32`: the
    DLL's own `DllRegisterServer`, which calls
    `ITfInputProcessorProfileMgr::RegisterProfile` as Microsoft's
@@ -180,12 +230,14 @@ service until they are restarted; it starts the new engine host when it
 next needs one, and the host still speaks the old text service's protocol
 version ([ipc-protocol.md](ipc-protocol.md#handshake-and-versions)), so
 typing goes on. Programs started after the upgrade load the new DLL. The
-installer says none of this, because it has no dialogs; the release notes
-and the updater ([updater.md](updater.md)) should.
+last page says so; a silent upgrade (as by the updater,
+[updater.md](updater.md)) says nothing.
 
 The machine-wide settings key `HKLM\SOFTWARE\tsubame` (the trace switch of
 `diagnose.ps1`) is removed with the older version, so tracing is off again
-after an upgrade.
+after an upgrade. The answer about automatic updates in it is kept: the
+installation reads it before the older version goes and writes it again
+(unless `UPDATES` or the first page gives another).
 
 CI upgrades an earlier build while a 64-bit and a 32-bit program have the
 DLL loaded and the engine host runs, and checks each point above (step
@@ -202,7 +254,7 @@ the registration (`regsvr32 /u`, then, as `uninstall.ps1` does, the
 class's and the text service's keys if anything of them is left; CI found
 the latter left after `regsvr32 /u`), stops tsubame's programs, removes the files (those still
 loaded when Windows next starts), the Start menu folder, the sign-in entry,
-`HKLM\SOFTWARE\tsubame`, the four exclusions from Windows Error Reporting
+`HKLM\SOFTWARE\tsubame` (with the answer about automatic updates), the four exclusions from Windows Error Reporting
 (and no other program's) and the left-overs of step 7 (the uninstalling
 user's own profiles, as that user; not other users'). The user's own data
 (`%LOCALAPPDATA%\tsubame`: user dictionary, learning, settings) stays, as
@@ -306,14 +358,15 @@ runtime, a search path of Windows' own directories) after the
 
 | Step | Checks |
 |---|---|
-| Build | the custom actions DLL passes clippy and the import allow-list (`msi.dll` allowed for it alone); three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; tsubame's actions that work in a user's profile run as the user; no directory can be set from a command line; `ENABLEFORUSER` and `NOAUTOSTART` are secure; a model is in a package exactly when one was given |
+| Build | the custom actions DLL passes clippy and the import allow-list (`msi.dll` allowed for it alone); three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; tsubame's actions that work in a user's profile run as the user; no directory can be set from a command line; `ENABLEFORUSER`, `NOAUTOSTART` and `UPDATES` are secure; the pages are all there, no control on them starts a custom action, every text has its Japanese, the licence texts are RTF with both licences and the model's notice; the only access list the package sets is the update key's; a model is in a package exactly when one was given |
 | A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut, keyboard or exclusion from Windows Error Reporting |
-| Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; the four exclusions from Windows Error Reporting, each as `WerAddExcludedApplication` writes it; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact |
-| Upgrade | as above, and the profile of a running host stays |
-| Repair | a missing file and a deleted exclusion from Windows Error Reporting are back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the canary is intact |
+| Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; the four exclusions from Windows Error Reporting, each as `WerAddExcludedApplication` writes it; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact; the update key with its access list and no answer (nobody answered) |
+| Upgrade | as above, the profile of a running host stays, and an answer given since (no) is kept |
+| Repair | a missing file and a deleted exclusion from Windows Error Reporting are back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the answer about updates; the canary is intact |
 | What it installed | every installed file is the staged package's, byte for byte, and every file of the package is installed but the test probes and the scripts and readme of `install.ps1` (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
 | Type through it | no probe was installed; the CI package's probes, copied into a folder of their own in Program Files for the run (where AppContainers may run them) and removed after it, in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |
 | Uninstall | as above, and every profile the steps before left for the installing user is gone; none of the four exclusions from Windows Error Reporting is left and the made-up program's is; the canary is intact |
+| Pages | pressed through with UI Automation, the display language set for the user: in English, *Cancel* asks, *Yes* ends on the cancelled page and nothing is installed (1602); the earlier build installed through its pages (licence text in English with both licences and the model's notice, the updates box ticked, *Install* disabled until the terms are accepted, the box cleared: answer 0), the last page's text; in Japanese, the newer build over it (the box shows no, ticked: answer 1, the last page says it was updated), then run again, *Remove* (removed, the key gone). Each page's texts are the package's for that language and none of the other's. Pictures of the pages and their texts are kept as evidence (`page-*.png`, `page-*.txt`) |
 
 The 64-bit elevated and 32-bit elevated typing runs are not repeated for
 the installer: they load the same files through the same registration as
@@ -347,7 +400,9 @@ nuget.org.
   file's SHA-512 was compared with nuget.org's own record of the package.
 - It runs on the build machine only. No WiX extension is used, so no code
   of WiX's is in the package (its UI and utility extensions would add
-  custom action DLLs). `build-installer.ps1` reads the package's
+  custom action DLLs: `WixUI_Minimal`'s licence page has a *Print* button
+  that runs `WixUIPrintEula` from WiX's `uica.dll`). The installer's pages
+  are written in the package's own tables instead ([The pages](#the-pages)). `build-installer.ps1` reads the package's
   `CustomAction` and `Binary` tables back after every build and fails on
   anything else.
 - Why not a newer WiX: version 6 introduced the
@@ -399,10 +454,13 @@ Decided items keep their date; what is still open says so.
    that.
 3. **A minimal user interface** (a licence page and a last page that says
    programs already running use the new version after they are
-   restarted). WiX's `WixUI_Minimal` adds no custom action code to the
-   package but needs WiX's UI extension at build time, a second pinned
-   package. Decided (2026-12-12): wanted, before the first release; not
-   built yet (TSU-61).
+   restarted). Decided (2026-12-12): wanted, before the first release,
+   with the question about automatic updates on it. Built (TSU-61):
+   [The pages](#the-pages). Not with WiX's `WixUI_Minimal`, which this
+   document earlier said added no code: its licence page's *Print* button
+   runs a custom action DLL of WiX's, and it brings WiX's bitmaps; the
+   pages are the package's own tables, and the package still runs no code
+   but tsubame's, `regsvr32` and Windows Installer's.
 4. **Enabling for the installing user by default** (`ENABLEFORUSER=1`), as
    Mozc does and Microsoft recommends. Open; recommendation: keep.
 5. **The upgrade code** `34A2FC1E-0A10-48B1-8FE7-86661EFFA227` identifies
