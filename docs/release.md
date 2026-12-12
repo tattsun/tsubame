@@ -23,8 +23,9 @@ commit of it), so that only what a review merged is released:
    nothing.
    `scripts/check-workflows.py` fails CI if the job that runs `windows.yml`
    does not need it or if its check is taken out. It cannot stop someone
-   who may push to `main` or move a tag; a ruleset for `v*` tags is the
-   owner's to set (second security review, N3).
+   who may push to `main` or move a tag; who may create, move or delete a
+   `v*` tag is a ruleset's to say
+   ([Protecting the release tags](#protecting-the-release-tags)).
 1. **`windows.yml`, whole**, on the same commit: build, the import check,
    the fresh-machine installation, typing through it, the installer's own
    tests, uninstalling. What is released is what passed, except the
@@ -85,6 +86,53 @@ condition, or if a job of `release.yml` itself has such a step.
 `actions/checkout`, `actions/download-artifact`, `actions/upload-artifact`,
 `actions/attest`, and, only with signing on, `azure/login` and
 `Azure/artifact-signing-action`.
+
+## Protecting the release tags
+
+A tag `v*` starts a release, and `gh attestation verify --source-ref`
+(below) trusts what was built from it, so only the repository's
+administrators may create, move or delete one: the owner's decision of
+2026-12-12 on N3 of the
+[second security review](security-review-2026-12-12-round2.md). This is a
+*ruleset*, a setting of the repository, not of a workflow. The agent that
+did the rest of that work could not create it: GitHub refused its token
+("Resource not accessible by personal access token"), and it was not
+worked around. **Until the owner sets it, it is not set.** The steps, in
+GitHub's web interface, as someone who administers the repository:
+
+1. The repository → **Settings** → in the sidebar, under "Code and
+   automation", **Rules** → **Rulesets**.
+2. **New ruleset** → **New tag ruleset**.
+3. "Ruleset name": `Release tags`.
+4. "Enforcement status": it starts as **Disabled**; choose **Active**.
+5. "Bypass list": **Add bypass** → search for *Repository admin*, select
+   it under "Suggestions" → **Add Selected**. Next to it, "Always allow"
+   stays as it is. Add nothing else: not the *Write* or *Maintain* role,
+   no app.
+6. "Target tags": **Add a target** → **Include by pattern** → `v*` →
+   **Add Inclusion pattern**. No exclusions.
+7. "Tag protections": tick **Restrict creations** and **Restrict
+   updates**. **Restrict deletions** is ticked already (and **Block force
+   pushes**, if it is): keep them.
+8. **Create**.
+
+To check it afterwards, from a clone with the GitHub CLI:
+
+```
+gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | [.id, .name, .target, .enforcement] | @tsv'
+gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '.conditions, .rules, .bypass_actors'
+```
+
+The first must show a `tag` ruleset, `active`; the second, `refs/tags/v*`
+included, the rules `creation`, `update` and `deletion` (and
+`non_fast_forward` for the blocked force pushes), and one bypass actor of
+type `RepositoryRole`. Do not push a `v*` tag to try it: a tag
+on a commit of `main` starts a release.
+
+What it changes: `release.yml` makes a draft release from a tag that
+exists (`gh release create --verify-tag`) and creates no tag, so it is not
+affected. A collaborator with write access, and any workflow's token, can
+no longer create or move a `v*` tag; the administrators can, as before.
 
 ## Checking a release
 
@@ -266,3 +314,9 @@ All decided by the owner on 2026-12-12.
 4. **The `release` environment with required reviewers.** Yes. Set up
    together with signing (steps 11 and 14 above); `release.yml` gets
    `environment: release` in that change.
+5. **A ruleset for `v*` tags** (second security review, N3). Yes: only the
+   repository's administrators create, move or delete them. The owner's
+   to set: [Protecting the release tags](#protecting-the-release-tags).
+6. **The publisher's name in the release steps' logs** (second security
+   review, N5). Accepted: it stays a variable, printed once it is set; it
+   is public in every signed file.
