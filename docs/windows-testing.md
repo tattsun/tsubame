@@ -122,7 +122,10 @@ The same run has the artifact **tsubame-windows-installer**: `tsubame.msi`,
 built from the same files. Unblock it (see above) and double-click it, or
 run `msiexec /i tsubame.msi /l*v install.log` from an elevated prompt. It
 installs what `install.ps1 -AddToLanguageList` installs, for the account
-that runs it, and puts tsubame in *Settings → Apps* for uninstalling.
+that runs it, but for the test probes ([Diagnostics](#diagnostics) says
+how to run them from the package), excludes tsubame's programs from
+Windows' crash reports ([user-data.md](user-data.md#crash-reports)), and
+puts tsubame in *Settings → Apps* for uninstalling.
 Running it over an installation made by `install.ps1` replaces that
 installation. It does not run `install.ps1`'s checks first; if anything
 fails, it takes everything back, and `install.log` says where (search for
@@ -1007,7 +1010,17 @@ contain any: they are states, counts and timings.
   with a debug-output viewer such as Sysinternals DebugView (Capture → Capture
   Win32). The lines start with `tsubame:` and consist of a fixed message and a
   number (an error code, usually). `-Trace Off` switches it off again.
-* `C:\Program Files\tsubame\tools\tsubame-tsf-probe.exe run --host
+* The test probe, `tools\tsubame-tsf-probe.exe`, repeats CI's tests on
+  your machine. `install.ps1` installs it to `C:\Program Files\tsubame\tools`;
+  the installer (`tsubame.msi`) does not, since it is a test tool: take it
+  from the package **tsubame-windows** of the same run. Its `sandboxed --as
+  appcontainer` run needs it where AppContainers may run it: from an
+  elevated PowerShell in the extracted package, `Copy-Item .\tools
+  "C:\Program Files\tsubame-probe" -Recurse`, run it from there, and delete
+  that folder afterwards. `C:\Program Files\tsubame-probe` stands for
+  wherever it is in the commands below (with `install.ps1`, `C:\Program
+  Files\tsubame\tools`).
+* `C:\Program Files\tsubame-probe\tsubame-tsf-probe.exe run --host
   "C:\Program Files\tsubame\tsubame-host.exe"` repeats the test that CI
   runs, on your machine: it opens a small window, types into it by itself
   for a few minutes (do not touch the keyboard or the mouse meanwhile), and
@@ -1018,7 +1031,7 @@ contain any: they are states, counts and timings.
   words it adds to your user dictionary. If you interrupt it, check with
   `tsubame.exe learning status` (and `learning on`) and `tsubame.exe
   userdict list`.
-* `C:\Program Files\tsubame\tools\tsubame-tsf-probe.exe sandboxed --as
+* `C:\Program Files\tsubame-probe\tsubame-tsf-probe.exe sandboxed --as
   appcontainer` (or `--as low`), from an ordinary PowerShell, repeats CI's
   test of sandboxed applications: it starts itself in an AppContainer (or at
   low integrity), checks there what a sandboxed application may and may not

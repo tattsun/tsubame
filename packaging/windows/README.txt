@@ -33,6 +33,7 @@ Contents
   x64\tsubame_tsf.dll          the text service for 64-bit programs
   x86\tsubame_tsf.dll          the text service for 32-bit programs
   tools\                       the command-line tool and the test probe
+                               (the MSI installs the tool, not the probe)
   unsupported\arm64\           an ARM64 build of the text service that has
                                never been loaded by anything; not installed
   licenses\                    tsubame's licenses and the notices of the

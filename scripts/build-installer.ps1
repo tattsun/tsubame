@@ -53,8 +53,12 @@ $WixSha256 = 'f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173'
 
 # What the staged package has that the installer does not install: the
 # scripts that install and uninstall without it, the readme that explains
-# them, and the ARM64 text service (not supported yet).
-$NotInstalled = @('install.ps1', 'uninstall.ps1', 'README.txt')
+# them, the test probes (CI and testers take them from the staged package:
+# a test tool that runs elevated has no place on a daily-use machine,
+# second security review, N1), and the ARM64 text service (not supported
+# yet). The command-line tool in tools\ is installed.
+$NotInstalled = @('install.ps1', 'uninstall.ps1', 'README.txt',
+    'tools\tsubame-tsf-probe.exe', 'tools\x86\tsubame-tsf-probe.exe')
 $NotInstalledDirs = @('unsupported')
 
 # Files the installer definition refers to by Id.
@@ -309,6 +313,9 @@ foreach ($row in (Get-Rows 'SELECT `Name` FROM `Binary`' 1)) {
     if ($row[0] -ne 'SetupActions') { $mark = 'NOT ALLOWED'; $bad++ }
     Write-Host "  $mark  $($row[0])"
 }
+$probes = @((Get-Rows 'SELECT `FileName` FROM `File`' 1) | Where-Object { $_[0] -like '*tsubame-tsf-probe.exe' })
+Write-Host "test probes in the package: $($probes.Count)"
+if ($probes.Count -ne 0) { $bad++; Write-Host '  a test probe is in the package' }
 $models = @((Get-Rows 'SELECT `FileName` FROM `File`' 1) | Where-Object { $_[0] -like '*.gguf' })
 Write-Host "model files in the package: $($models.Count)"
 if ($Model -and $models.Count -ne 1) { $bad++; Write-Host '  the model is not in the package' }

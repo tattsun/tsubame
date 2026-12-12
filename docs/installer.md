@@ -61,16 +61,25 @@ What it does, in order:
    readme that explains them are removed.
 3. Copies the files to `C:\Program Files\tsubame`: what `install.ps1`
    installs (the programs, both text service DLLs, the dictionary, the
-   tools, licences, `diagnose.ps1`, `fetch-model.ps1`), but not the two
-   scripts that install and uninstall without the installer, their readme,
-   or the ARM64 DLL that is not supported yet. A release build also has
+   command-line tool `tools\tsubame.exe`, licences, `diagnose.ps1`,
+   `fetch-model.ps1`), but not the two scripts that install and uninstall
+   without the installer, their readme, the test probes
+   (`tools\tsubame-tsf-probe.exe`, 64-bit and 32-bit), or the ARM64 DLL
+   that is not supported yet. The probes are test tools, run elevated by
+   CI and by testers, with no use on a machine for daily typing; they stay
+   in the CI package `tsubame-windows` (owner's decision on N1 of the
+   [second security review](security-review-2026-12-12-round2.md));
+   [windows-testing.md](windows-testing.md#diagnostics) says how
+   to run them against an installation. A release build also has
    the model, `models\zenz-v3.2-small.gguf`, checked against
    `models.lock` when the package is built; test builds from pull
    requests and `main` have none, and `fetch-model.ps1` is installed with
    them.
-4. The engine host's sign-in entry (`HKLM\...\Run`, as `install.ps1`), and
+4. The engine host's sign-in entry (`HKLM\...\Run`, as `install.ps1`),
    three shortcuts in the Start menu for all users: the settings, the
-   dictionary tool, word registration.
+   dictionary tool, word registration; and tsubame's programs excluded
+   from Windows Error Reporting for all users
+   ([below](#no-crash-reports-of-tsubames-programs)).
 5. Registers the text service, 64-bit and 32-bit, with `regsvr32`: the
    DLL's own `DllRegisterServer`, which calls
    `ITfInputProcessorProfileMgr::RegisterProfile` as Microsoft's
@@ -99,6 +108,48 @@ The files inherit their access list from `C:\Program Files`, which lets
 AppContainers (sandboxed applications) read and execute them. `install.ps1`
 grants that on the two DLLs explicitly if an administrator has taken it
 away; the installer does not, and CI checks the inherited list.
+
+### No crash reports of tsubame's programs
+
+When a program crashes, Windows Error Reporting can send a report to
+Microsoft, and a report can carry a dump of the program's memory. The
+programs of tsubame that hold what is typed or the user's words are
+excluded from it for the whole machine (owner's decision on O5 of the
+[security review](security-review-2026-12-12.md)):
+
+| Program | Holds |
+|---|---|
+| `tsubame-host.exe`, the engine host | the text being composed, the user dictionary, learning, the input history |
+| `tsubame-infer.exe`, the inference process | the text it converts |
+| `tsubame-settings.exe`, the settings and word registration | the user dictionary while it is shown |
+| `tools\tsubame.exe`, the command-line tool | the user dictionary it lists or imports, the text it converts |
+
+`tsubame_setup.dll` (the installer's actions) is not among them: it runs
+inside Windows Installer and handles no text. The text service DLL runs
+inside the applications the user types in; their crash reports are the
+applications' own, which an installer cannot change
+([user-data.md](user-data.md#crash-reports)).
+
+How: the exclusion is the one Windows' own
+[`WerAddExcludedApplication`](https://learn.microsoft.com/en-us/windows/win32/api/werapi/nf-werapi-weraddexcludedapplication)
+makes with `bAllUsers` set, a value named by the program's file name under
+`HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications`
+(Microsoft documents the key in
+[WER Settings](https://learn.microsoft.com/en-us/windows/win32/wer/wer-settings)).
+The installer writes these four values with Windows Installer's own
+Registry table, not with a custom action: they are installed, repaired
+and rolled back with the rest, and the uninstallation removes exactly
+these four values, not the key and not other programs' values in it. An
+installation by `install.ps1` does not add them.
+
+What CI checks: before installing, CI excludes a made-up program name
+with `WerAddExcludedApplication` itself; after installing, upgrading and
+repairing (with one of the values deleted beforehand), each of tsubame's
+four values must be there with the same type and data as the made-up
+program's; after uninstalling, and after the installation that fails and
+is rolled back, none of them, and the made-up program's value is still
+there. Whether Windows then really sends nothing
+when one of these programs crashes is not tested: CI crashes no program.
 
 ## Upgrading while tsubame is in use
 
@@ -151,7 +202,8 @@ the registration (`regsvr32 /u`, then, as `uninstall.ps1` does, the
 class's and the text service's keys if anything of them is left; CI found
 the latter left after `regsvr32 /u`), stops tsubame's programs, removes the files (those still
 loaded when Windows next starts), the Start menu folder, the sign-in entry,
-`HKLM\SOFTWARE\tsubame` and the left-overs of step 7 (the uninstalling
+`HKLM\SOFTWARE\tsubame`, the four exclusions from Windows Error Reporting
+(and no other program's) and the left-overs of step 7 (the uninstalling
 user's own profiles, as that user; not other users'). The user's own data
 (`%LOCALAPPDATA%\tsubame`: user dictionary, learning, settings) stays, as
 with `uninstall.ps1`. Other users' keyboard lists can keep an entry for
@@ -191,7 +243,8 @@ care: it is fixed to Program Files, where only administrators can write.
 | `RemoveOwnProfiles` | the installing user | that user's AppContainer profiles named `tsubame.inference.*` whose engine host does not run, removed by Windows (`DeleteAppContainerProfile`) |
 
 Windows Installer's own tables add the files, the sign-in entry (`HKLM`),
-the Start menu shortcuts for all users and the entry in Settings > Apps.
+the exclusions from Windows Error Reporting (`HKLM`), the Start menu
+shortcuts for all users and the entry in Settings > Apps.
 
 **The installation directory cannot be changed.** Its identifier in the
 package, `InstallDir`, has lower-case letters, which makes it a private
@@ -254,13 +307,13 @@ runtime, a search path of Windows' own directories) after the
 | Step | Checks |
 |---|---|
 | Build | the custom actions DLL passes clippy and the import allow-list (`msi.dll` allowed for it alone); three packages are built from the staged package; each passes Windows Installer's validation (ICE) and contains no custom action or binary but tsubame's DLL, `regsvr32` and property settings; tsubame's actions that work in a user's profile run as the user; no directory can be set from a command line; `ENABLEFORUSER` and `NOAUTOSTART` are secure; a model is in a package exactly when one was given |
-| A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut or keyboard |
-| Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact |
+| A failed installation | a package whose 64-bit DLL needs the Visual C++ runtime fails with 1603 and leaves no file, registration, entry, shortcut, keyboard or exclusion from Windows Error Reporting |
+| Install | for a user without Japanese among their languages: silent; in Program Files although the command line names another directory; registered in both views at the installed files; in the installing user's keyboards (what that adds to the user's languages is kept as evidence); sign-in entry; the four exclusions from Windows Error Reporting, each as `WerAddExcludedApplication` writes it; no installed file is to be deleted when Windows next starts; the installing user's profile left behind is removed; the canary is intact |
 | Upgrade | as above, and the profile of a running host stays |
-| Repair | a missing file is back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the canary is intact |
-| What it installed | every installed file is the staged package's, byte for byte (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
-| Type through it | the probe in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |
-| Uninstall | as above, and every profile the steps before left for the installing user is gone; the canary is intact |
+| Repair | a missing file and a deleted exclusion from Windows Error Reporting are back; no left-over action ran; the installing user's profile left behind stays; registration, keyboard, sign-in entry; the canary is intact |
+| What it installed | every installed file is the staged package's, byte for byte, and every file of the package is installed but the test probes and the scripts and readme of `install.ps1` (so the import check and everything tested through `install.ps1` holds for it); AppContainers may read the DLLs and no more; three shortcuts with intact Japanese names opening the right windows; the sign-in entry; Settings > Apps; `diagnose.ps1` |
+| Type through it | no probe was installed; the CI package's probes, copied into a folder of their own in Program Files for the run (where AppContainers may run them) and removed after it, in an ordinary program (the full run), an AppContainer, at low integrity, and a 32-bit program at low integrity |
+| Uninstall | as above, and every profile the steps before left for the installing user is gone; none of the four exclusions from Windows Error Reporting is left and the made-up program's is; the canary is intact |
 
 The 64-bit elevated and 32-bit elevated typing runs are not repeated for
 the installer: they load the same files through the same registration as
