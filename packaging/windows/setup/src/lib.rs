@@ -17,9 +17,9 @@
 //! * **enabling tsubame for the user who installs it** (`InstallLayoutOrTip`,
 //!   as Microsoft's requirements for input methods recommend), and taking it
 //!   out of that user's keyboards when uninstalling;
-//! * **the language of the installer's pages**: Japanese when the display
-//!   language of Windows is (`GetUserDefaultUILanguage`), which Windows
-//!   Installer's own registry search cannot tell (see [`is_japanese`]);
+//! * **the language of the installer's pages**: Japanese when the user's
+//!   display language is, which Windows Installer's own registry search
+//!   cannot tell (see [`japanese_pages`]);
 //! * **what an engine host can leave behind**: the AppContainer profiles of
 //!   inference processes whose host was killed at the wrong moment, for the
 //!   user who installs or uninstalls, as that user; and the firewall rules
@@ -83,15 +83,36 @@ pub const PROGRAMS: [&str; 3] = [
     "tsubame-settings.exe",
 ];
 
-/// Whether a language identifier (`LANGID`, as `GetUserDefaultUILanguage`
-/// returns it) is Japanese, of any region: its primary language is
-/// `LANG_JAPANESE` (0x11), the low ten bits.
+/// Whether the installer's pages are in Japanese (`PickLanguage`): the
+/// display language the user chose, the first of the list Settings records
+/// (`HKCU\Control Panel\Desktop`, `PreferredUILanguages`), when there is
+/// one; else the display language Windows uses (`GetUserDefaultUILanguage`,
+/// which also follows a policy, the machine's choice and the language
+/// Windows was installed in). Windows reads the user's choice when they
+/// sign in; the installer reads it at once, so a choice made since counts.
 ///
-/// The installer's pages are in Japanese when the display language is
-/// (`PickLanguage`). Windows Installer cannot find that out by itself: the
-/// user's and the machine's choices are lists (`REG_MULTI_SZ`), which a
-/// registry search hands to a property as text that starts with a NUL, so
-/// a condition sees nothing.
+/// Windows Installer cannot find this out by itself: the choices are lists
+/// (`REG_MULTI_SZ`), which a registry search hands to a property as text
+/// that starts with a NUL, so a condition sees nothing.
+pub fn japanese_pages(choice: Option<&str>, display: u16) -> bool {
+    match choice {
+        Some(name) => is_japanese_name(name),
+        None => is_japanese(display),
+    }
+}
+
+/// Whether a language name (`ja-JP`) is Japanese, of any region.
+pub fn is_japanese_name(name: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case("ja")
+        || name
+            .get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case("ja-"))
+}
+
+/// Whether a language identifier (`LANGID`, as `GetUserDefaultUILanguage`
+/// returns it) is Japanese, of any region: its primary language, the low
+/// ten bits, is `LANG_JAPANESE` (0x11).
 pub fn is_japanese(language: u16) -> bool {
     language & 0x3FF == 0x11
 }
@@ -136,6 +157,29 @@ mod tests {
         assert!(!is_japanese(0x0000));
         // A primary language (ten bits) that shares only its low byte.
         assert!(!is_japanese(0x0011 | 0x0200 | 0x0001));
+    }
+
+    #[test]
+    fn japanese_names() {
+        assert!(is_japanese_name("ja-JP"));
+        assert!(is_japanese_name("JA-jp"));
+        assert!(is_japanese_name("ja"));
+        assert!(is_japanese_name("ja-Latn-JP"));
+        assert!(!is_japanese_name("jv-Latn-ID"));
+        assert!(!is_japanese_name("en-US"));
+        assert!(!is_japanese_name("jam"));
+        assert!(!is_japanese_name("j"));
+        assert!(!is_japanese_name(""));
+    }
+
+    /// The user's choice comes first; Windows' display language only when
+    /// there is none.
+    #[test]
+    fn the_users_choice_first() {
+        assert!(japanese_pages(Some("ja-JP"), 0x0409));
+        assert!(!japanese_pages(Some("en-US"), 0x0411));
+        assert!(japanese_pages(None, 0x0411));
+        assert!(!japanese_pages(None, 0x0409));
     }
 
     /// The prefix must be the one the engine host uses.

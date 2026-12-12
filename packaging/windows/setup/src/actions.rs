@@ -44,8 +44,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser,
+    RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -388,20 +389,22 @@ pub extern "system" fn DisableForUser(handle: MSIHANDLE) -> u32 {
 }
 
 /// Immediate, in the pages' sequence only (as the user who runs the
-/// installer, before the first page): sets `TsuJa` when the display
-/// language of Windows is Japanese, which puts the pages in Japanese
-/// (`pages.wxs`). The display language is `GetUserDefaultUILanguage`'s: the
-/// user's choice, else the machine's, else the language Windows was
-/// installed in. See [`crate::is_japanese`] for why Windows Installer's
-/// own search cannot do this.
+/// installer, before the first page): sets `TsuJa` when the user's display
+/// language is Japanese, which puts the pages in Japanese (`pages.wxs`).
+/// See [`crate::japanese_pages`] for what counts, and why Windows
+/// Installer's own search cannot do this. It only reads.
 #[unsafe(no_mangle)]
 pub extern "system" fn PickLanguage(handle: MSIHANDLE) -> u32 {
     run(handle, "PickLanguage", |install| {
+        let choice = Key::current_user()
+            .and_then(|user| user.strings(r"Control Panel\Desktop", "PreferredUILanguages"))
+            .and_then(|names| names.into_iter().next());
         // SAFETY: no arguments; it only reads.
-        let language = unsafe { GetUserDefaultUILanguage() };
-        let japanese = crate::is_japanese(language);
+        let display = unsafe { GetUserDefaultUILanguage() };
+        let japanese = crate::japanese_pages(choice.as_deref(), display);
         install.log(&format!(
-            "display language {language:#06x} (the user's list: {}): the pages in {}",
+            "the user's choice {}; Windows' display language {display:#06x} ({}): the pages in {}",
+            choice.as_deref().unwrap_or("none"),
             preferred_languages(),
             if japanese { "Japanese" } else { "English" }
         ));
@@ -689,6 +692,39 @@ impl Key {
             String::from_utf16_lossy(&buffer[..length])
                 .trim_end_matches('\0')
                 .to_string(),
+        )
+    }
+
+    /// A list of strings (`REG_MULTI_SZ`), its empty entries left out, if
+    /// there is one.
+    fn strings(&self, subkey: &str, name: &str) -> Option<Vec<String>> {
+        let subkey = wide(subkey);
+        let name = wide(name);
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: the strings are NUL-terminated; the buffer is `size`
+        // bytes long.
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_MULTI_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let length = (size as usize / 2).min(buffer.len());
+        Some(
+            buffer[..length]
+                .split(|&unit| unit == 0)
+                .filter(|entry| !entry.is_empty())
+                .map(String::from_utf16_lossy)
+                .collect(),
         )
     }
 
