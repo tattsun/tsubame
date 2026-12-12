@@ -35,14 +35,18 @@ network through tsubame.
 
 Round 1's conditions stand, in its order (MSI rather than the development
 scripts; Store apps can learn dictionary words, O1; only packages traceable
-to CI; another user can stop Japanese input, O4; crash reports, O5). New:
+to CI; another user can stop Japanese input, O4; crash reports, O5). The
+owner decided O1, O4 and O5 on 2026-12-12: O1 and O4 stay as they are
+(since #70 sandboxed replies tell texts and their order only), and since
+#71 the MSI keeps tsubame's programs out of Windows' crash reports
+([Left for the owner](#left-for-the-owner)). New:
 
 - **Until a build with #65: R1 above.** If you type secrets into elevated
   programs on a machine where programs you do not trust run as you, wait
   for that build.
 - **Do not run the test tools in `tools\` elevated** on a daily-use
-  machine (R12, fixed in #67; N1 asks whether they belong in the MSI at
-  all).
+  machine (R12, fixed in #67). Since #71 the MSI does not install the
+  test probes (N1); they stay in the CI package.
 
 ## Scope and method
 
@@ -431,11 +435,21 @@ Unchanged from round 1, with what this review learned:
 - **O1** (sandboxed apps can read the dictionary by probing): unchanged.
   R9's fix keeps sandboxed conversions as they are outside private mode;
   O1's recommendation would also make them the same in and out of it.
+  *Decided* (2026-12-12): round 1's smaller step, in #70. Sandboxed
+  programs keep converting with the user's words and what was learned, as
+  with Microsoft's input method and Google Japanese Input; their replies
+  tell the candidates' texts and their order and nothing else. Probing
+  stays possible, as with those input methods: the owner's decision.
 - **O4** (pipe-name squatting): unchanged. CI showed that the pipes'
   label already refuses lower-integrity opens for attributes only, and
   that a server cannot claim another process id; the squatting itself is
-  as described.
-- **O5** (crash reports): unchanged; nothing was run.
+  as described. *Decided* (2026-12-12): accepted as it is.
+- **O5** (crash reports): unchanged; nothing was run. *Decided*
+  (2026-12-12): the MSI excludes the engine host, the inference process,
+  the settings program and the command-line tool from Windows Error
+  Reporting for all users, and uninstalling removes exactly those
+  exclusions (#71). The crash reports of the applications the text
+  service is loaded into are theirs and cannot be excluded.
 - **O2** belongs to TSU-64; N6 is new for it.
 - **The dictionary's limits** (R6): 1,024 words under one reading and
   1,000,000 characters of readings are this review's numbers; an import
@@ -443,7 +457,7 @@ Unchanged from round 1, with what this review learned:
   whether to raise them. Recommendation: make adding under one reading
   linear (it compares each new word with the others under its reading),
   so that the limit can be well above what an emoticon collection holds
-  under one reading.
+  under one reading. *Decided* (2026-12-12): the limits stay as they are.
 
 New:
 
@@ -455,6 +469,35 @@ New:
 | N4 | Low | Sandboxed apps together may take eight processors' worth of the host's time | One budget for all sandboxed connections together |
 | N5 | Low | The publisher's name is printed in two release steps' logs once the variable is set | Accept (it is public in every signed file), or keep it as a secret until the first release |
 | N6 | Low, with O2 | The job that makes attestations (`id-token: write`) also builds cargo-cyclonedx from source | Make the attestations in their own job, with O2's signing job |
+
+**Decided by the owner on 2026-12-12:**
+
+- **N1**: the probes leave the MSI and stay in the CI package
+  `tsubame-windows` (#71). The build fails if a probe is in the MSI,
+  CI checks that none was installed, and CI's typing through the MSI
+  installation uses the CI package's probes. The command-line tool
+  `tools\tsubame.exe` is still installed.
+- **N3**: a ruleset for `v*` tags that lets only the repository's
+  administrators create, move or delete one. It is a setting of the
+  repository; the agent that did the work was not allowed to create it
+  (GitHub refused its token), so the owner sets it by hand:
+  [release.md](release.md#protecting-the-release-tags) has the steps.
+- **N4**: one share of the host for all sandboxed connections together,
+  on top of each connection's quarter and each application's four
+  connections: one processor's worth (one second of host time per
+  second, with one second of burst), in #70. One processor because that
+  is what one application could take before; the share keeps several
+  applications, or many processes of one sandbox, to that. A processor
+  for ordinary typing is left on any machine that runs Windows 11 (two
+  cores at least). The price: while one sandboxed application uses the
+  whole share, the others' requests wait their turn; ordinary
+  connections are not held. Tested in simulated time, and through a real
+  host with four sandboxed connections.
+  [ipc-security.md](ipc-security.md#sandboxed-processes).
+- **N5**: accepted. The publisher's name stays a variable and is printed
+  in the two steps' logs once it is set; it is public in every signed
+  file.
+- N2 was done in #68; N6 goes with O2 (TSU-64).
 
 **N2 in more detail.** An elevated PowerShell started by the user gets the
 user's environment (`HKCU\Environment`) and runs the user's profile, which
