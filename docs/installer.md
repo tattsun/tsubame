@@ -55,7 +55,10 @@ from a prompt opened as another account.
 In Japanese when the display language of Windows is Japanese (the user's
 choice in Settings > Time & language > Language & region, else the
 machine's, else the language Windows was installed in), in English
-otherwise. Each page is titled `tsubame`.
+otherwise. Each page is titled `tsubame`. The setup DLL's `PickLanguage`
+asks Windows (`GetUserDefaultUILanguage`): Windows Installer's registry
+search hands a list of languages to the package as text that starts with
+a NUL, so a condition cannot read the choice.
 
 - **The terms of use**, first: tsubame's licence (MIT or Apache 2.0, at
   the user's choice) and the notice of the model's licence
@@ -293,6 +296,7 @@ care: it is fixed to Program Files, where only administrators can write.
 | `RemoveOldFiles` | system | files in the installation directory (deleted, or deleted when Windows next starts, which `HKLM` records) |
 | `EnableForUser`, `DisableForUser` | the installing user | that user's keyboards (`InstallLayoutOrTip`) |
 | `RemoveOwnProfiles` | the installing user | that user's AppContainer profiles named `tsubame.inference.*` whose engine host does not run, removed by Windows (`DeleteAppContainerProfile`) |
+| `PickLanguage` | the user who runs the installer, before its first page | nothing: it reads the display language (`GetUserDefaultUILanguage`) and puts the pages in Japanese when it is Japanese |
 
 Windows Installer's own tables add the files, the sign-in entry (`HKLM`),
 the exclusions from Windows Error Reporting (`HKLM`), the Start menu

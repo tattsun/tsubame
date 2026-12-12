@@ -17,6 +17,9 @@
 //! * **enabling tsubame for the user who installs it** (`InstallLayoutOrTip`,
 //!   as Microsoft's requirements for input methods recommend), and taking it
 //!   out of that user's keyboards when uninstalling;
+//! * **the language of the installer's pages**: Japanese when the display
+//!   language of Windows is (`GetUserDefaultUILanguage`), which Windows
+//!   Installer's own registry search cannot tell (see [`is_japanese`]);
 //! * **what an engine host can leave behind**: the AppContainer profiles of
 //!   inference processes whose host was killed at the wrong moment, for the
 //!   user who installs or uninstalls, as that user; and the firewall rules
@@ -80,6 +83,19 @@ pub const PROGRAMS: [&str; 3] = [
     "tsubame-settings.exe",
 ];
 
+/// Whether a language identifier (`LANGID`, as `GetUserDefaultUILanguage`
+/// returns it) is Japanese, of any region: its primary language is
+/// `LANG_JAPANESE` (0x11), the low ten bits.
+///
+/// The installer's pages are in Japanese when the display language is
+/// (`PickLanguage`). Windows Installer cannot find that out by itself: the
+/// user's and the machine's choices are lists (`REG_MULTI_SZ`), which a
+/// registry search hands to a property as text that starts with a NUL, so
+/// a condition sees nothing.
+pub fn is_japanese(language: u16) -> bool {
+    language & 0x3FF == 0x11
+}
+
 /// The firewall rules that test builds before the inference process ran in
 /// an AppContainer added (install.ps1 removes them too).
 pub const OLD_FIREWALL_RULES: [&str; 2] = ["tsubame-infer-out", "tsubame-infer-in"];
@@ -108,6 +124,18 @@ mod tests {
         assert_eq!(host_of("other.inference.1.1"), None);
         assert_eq!(host_of("tsubame.infer"), None);
         assert_eq!(host_of("tsubame.inférence.1.1"), None);
+    }
+
+    #[test]
+    fn japanese_of_any_region() {
+        assert!(is_japanese(0x0411));
+        assert!(is_japanese(0x0011));
+        assert!(!is_japanese(0x0409));
+        assert!(!is_japanese(0x0809));
+        assert!(!is_japanese(0x0412));
+        assert!(!is_japanese(0x0000));
+        // A primary language (ten bits) that shares only its low byte.
+        assert!(!is_japanese(0x0011 | 0x0200 | 0x0001));
     }
 
     /// The prefix must be the one the engine host uses.

@@ -25,6 +25,9 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Globalization::{
+    GetUserDefaultUILanguage, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
@@ -32,7 +35,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLMESSAGE_INFO, MSIHANDLE, MsiCloseHandle, MsiCreateRecord, MsiGetPropertyW,
-    MsiProcessMessage, MsiRecordSetStringW,
+    MsiProcessMessage, MsiRecordSetStringW, MsiSetPropertyW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -85,6 +88,16 @@ impl Install {
                 return String::new();
             }
             return String::from_utf16_lossy(&buffer[..length as usize]);
+        }
+    }
+
+    /// Sets a property; only immediate actions can.
+    fn set_property(&self, name: &str, value: &str) {
+        let (name_w, value_w) = (wide(name), wide(value));
+        // SAFETY: both strings are NUL-terminated.
+        let status = unsafe { MsiSetPropertyW(self.0, name_w.as_ptr(), value_w.as_ptr()) };
+        if status != ERROR_SUCCESS {
+            self.log(&format!("could not set {name} (error {status})"));
         }
     }
 
@@ -372,6 +385,62 @@ pub extern "system" fn EnableForUser(handle: MSIHANDLE) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn DisableForUser(handle: MSIHANDLE) -> u32 {
     run(handle, "DisableForUser", |install| enable(install, false))
+}
+
+/// Immediate, in the pages' sequence only (as the user who runs the
+/// installer, before the first page): sets `TsuJa` when the display
+/// language of Windows is Japanese, which puts the pages in Japanese
+/// (`pages.wxs`). The display language is `GetUserDefaultUILanguage`'s: the
+/// user's choice, else the machine's, else the language Windows was
+/// installed in. See [`crate::is_japanese`] for why Windows Installer's
+/// own search cannot do this.
+#[unsafe(no_mangle)]
+pub extern "system" fn PickLanguage(handle: MSIHANDLE) -> u32 {
+    run(handle, "PickLanguage", |install| {
+        // SAFETY: no arguments; it only reads.
+        let language = unsafe { GetUserDefaultUILanguage() };
+        let japanese = crate::is_japanese(language);
+        install.log(&format!(
+            "display language {language:#06x} (the user's list: {}): the pages in {}",
+            preferred_languages(),
+            if japanese { "Japanese" } else { "English" }
+        ));
+        if japanese {
+            install.set_property("TsuJa", "1");
+        }
+    })
+}
+
+/// The user's display languages by name, in order, for the log.
+fn preferred_languages() -> String {
+    let mut count = 0u32;
+    let mut length = 0u32;
+    // SAFETY: a null buffer with a zero length asks for the length needed.
+    let asked = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, null_mut(), &mut length)
+    };
+    if asked == 0 || length == 0 {
+        return "unknown".to_string();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    // SAFETY: the buffer is as long as announced, in characters.
+    let read = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if read == 0 {
+        return "unknown".to_string();
+    }
+    let names: Vec<String> = buffer
+        .split(|&unit| unit == 0)
+        .filter(|name| !name.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect();
+    names.join(", ")
 }
 
 /// Whether this code runs as the local system account: an installation
