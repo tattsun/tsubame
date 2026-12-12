@@ -31,13 +31,20 @@ The conditions, in order of how much they matter:
    use tsubame with your user dictionary and what it learned, so a
    malicious app could probe them one reading at a time. If you register
    an address or phone number as a dictionary word, assume an app you
-   install from the Store could find it.
+   install from the Store could find it. The owner decided to keep this,
+   as with Microsoft's input method and Google Japanese Input
+   (2026-12-12): since #70 such an app is told the candidates' texts and
+   their order only, nothing that says which are the user's.
 3. **Install only a package you can trace to this repository's CI**
    (checksum and attestation): releases are not code-signed yet.
 4. **On a shared machine, another user can stop your Japanese input**
-   (O4, denial of service only, detected and reported, documented).
+   (O4, denial of service only, detected and reported, documented;
+   accepted by the owner on 2026-12-12).
 5. **Crash reports**: if the engine host crashes, Windows' error report
-   may contain what was being typed (O5, documented).
+   may contain what was being typed (O5, documented). Since #71 the MSI
+   excludes tsubame's programs that hold typed text from Windows Error
+   Reporting (owner's decision of 2026-12-12); the crash reports of the
+   applications you type in are those applications' own.
 
 Linux is a development platform; there the inference process is confined
 only when the kernel offers Landlock or seccomp (O3).
@@ -342,7 +349,9 @@ Each rule has an example in `--self-test`.
 ## Left for the owner
 
 Each of these needs a decision: a change users notice, a cost, or a
-recorded decision. Recommendations are the reviewer's.
+recorded decision. Recommendations are the reviewer's. The owner decided
+O1, O4 and O5 on 2026-12-12 (*Decided* under each); O3 and O6 were taken
+up by the second review (its R3 and R5), O2 by TSU-64.
 
 | # | Severity | What | Recommendation |
 |---|---|---|---|
@@ -376,6 +385,18 @@ choices.**
   - A smaller step that changes nothing visible: leave costs and the
     known flags out of sandboxed replies. This slows the walk but does not
     close it.
+- **Decided** (2026-12-12): the smaller step. Sandboxed programs keep
+  converting with the user dictionary and what was learned, as with
+  Microsoft's input method and Google Japanese Input. Since #70 every
+  reply to a sandboxed connection tells the candidates' texts and their
+  order and nothing else: each cost is the candidate's place in the list,
+  a candidate's words are one word marked known, and there are no
+  suggestions; phrases and reconversion carried texts only already. An
+  app can still probe readings for the user's words, and learned choices
+  by the order of the candidates, as with those input methods: the
+  owner's decision. Tested through a real host: a registered word and a
+  learned choice differ from a system word in their texts and places
+  only. [ipc-security.md](ipc-security.md#sandboxed-processes).
 
 **O2. The release job that will sign also builds.**
 
@@ -417,6 +438,7 @@ choices.**
 - Documented in [ipc-security.md](ipc-security.md#name-squatting).
 - Recommendation: accept it for now. Against other users, a random part in
   the pipe name kept in the user's own profile would stop it.
+- **Decided** (2026-12-12): accepted as it is.
 
 **O5. Crash reports.**
 
@@ -429,6 +451,16 @@ choices.**
   crash reports. If it does, the installer excludes the host from error
   reporting (`WerAddExcludedApplication`), at the cost of Windows'
   reports of host crashes.
+- **Decided** (2026-12-12): it does. Since #71 the MSI excludes, for all
+  users, the programs that hold what is typed or the user's words: the
+  engine host, the inference process, the settings program and the
+  command-line tool. They are the values `WerAddExcludedApplication`
+  writes, in Windows Installer's own tables, so uninstalling removes
+  exactly them; CI compares them with what that function writes. The
+  crash reports of the applications the text service is loaded into are
+  those applications' own, and no input method can exclude them
+  ([user-data.md](user-data.md#crash-reports)). S6, whether Windows sends
+  such a report, was still not run.
 
 **O6. No memory limit on the inference process.**
 
