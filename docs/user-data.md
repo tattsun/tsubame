@@ -451,7 +451,10 @@ comment (Mozc's limit), 100,000 entries, 1,024 words under one reading,
 and 1,000,000 characters of readings over all entries (a word under a
 reading counts its reading once more), so that a file cannot make the
 in-memory index grow without bound; an entry beyond them is refused as a
-full dictionary is. A reading may not start with `#`
+full dictionary is, with the same message, and an import (the dictionary
+tool's, or `tsubame userdict import`) stops at it as it stops at a full
+dictionary, adding nothing after it (the second security review lists
+this for a decision, R6). A reading may not start with `#`
 or `!` (half-width): the line would read back as a comment and the entry
 would be lost, so the host refuses such an entry (`InvalidSetting`).
 Typing never produces such a reading; Japanese input gives `＃` and `！`.
