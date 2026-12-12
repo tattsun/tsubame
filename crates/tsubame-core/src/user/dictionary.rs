@@ -321,7 +321,10 @@ pub struct ImportReport {
     /// Lines that are not an entry: too few fields, an empty or over-long
     /// field, a control character.
     pub invalid_lines: usize,
-    /// Entries left out because the dictionary was full.
+    /// Entries left out at one of the dictionary's limits ([`MAX_ENTRIES`],
+    /// [`MAX_ENTRIES_PER_READING`], [`MAX_READING_CHARS`]); the import goes
+    /// on with the next, as the settings program's and `tsubame userdict
+    /// import` do.
     pub over_limit: usize,
     /// Of the entries added, how many are kept but not used (`サジェストのみ`).
     pub unused: usize,

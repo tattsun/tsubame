@@ -8,7 +8,7 @@
 //! `&` in a label marks the access key (Alt + the letter), as in Win32;
 //! a window layer for a toolkit that marks it differently converts it.
 
-use tsubame_core::user::dictionary::MAX_ENTRIES;
+use tsubame_core::user::dictionary::{MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_READING_CHARS};
 use tsubame_core::user::import::{ImportFile, OtherFormat, ReadError, Source};
 
 use crate::dictionary::{Column, EditError};
@@ -631,7 +631,11 @@ pub fn host_error(lang: Lang, error: HostError) -> &'static str {
             "動いているエンジン(tsubame-host)が古く、この操作に対応していません。\
              サインインし直すと新しいエンジンが起動します。"
         }
-        (Lang::Ja, HostError::Full) => "ユーザー辞書がいっぱいです(100,000 語まで)。",
+        // The numbers are the core's limits; a test holds them together.
+        (Lang::Ja, HostError::Full) => {
+            "ユーザー辞書の上限を超えるため追加できません\
+             (全体で 100,000 語、1 つの読みに 1,024 語、読みの合計 1,000,000 文字まで)。"
+        }
         (Lang::Ja, HostError::Refused) => "エンジンがこの単語を受け付けませんでした。",
         (Lang::Ja, HostError::Lost) => "エンジンとの接続が切れました。もう一度お試しください。",
         (Lang::Ja, HostError::Other) => "エンジンでエラーが起きました。もう一度お試しください。",
@@ -786,10 +790,14 @@ pub fn import_outcome(lang: Lang, outcome: &Outcome, left: usize) -> Vec<String>
             number(outcome.refused)
         ));
     }
-    if outcome.full {
+    if outcome.over_limit > 0 {
         lines.push(format!(
-            "ユーザー辞書がいっぱいになったため、残りの {} 語は追加していません。",
-            number(left)
+            "{} 語は、ユーザー辞書の上限を超えるため追加していません\
+             (全体で {} 語、1 つの読みに {} 語、読みの合計 {} 文字まで)。",
+            number(outcome.over_limit),
+            number(MAX_ENTRIES),
+            number(MAX_ENTRIES_PER_READING),
+            number(MAX_READING_CHARS)
         ));
     }
     if let Some(error) = outcome.failed {
@@ -1200,6 +1208,15 @@ mod tests {
         assert_eq!(number(1000), "1,000");
         assert_eq!(number(100_000), "100,000");
         assert_eq!(number(1_234_567), "1,234,567");
+    }
+
+    /// A refused word names the dictionary's limits as the core has them.
+    #[test]
+    fn the_limits_named_are_the_dictionarys() {
+        let said = host_error(Lang::Ja, HostError::Full);
+        for limit in [MAX_ENTRIES, MAX_ENTRIES_PER_READING, MAX_READING_CHARS] {
+            assert!(said.contains(&number(limit)), "{limit} in {said}");
+        }
     }
 
     #[test]
