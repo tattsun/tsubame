@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "product": "tsubame",
+  "sequence": 7,
+  "version": "0.2.0",
+  "minimum_version": "0.1.0",
+  "installers": [
+    {
+      "arch": "x64",
+      "name": "tsubame-0.2.0-x64.msi",
+      "url": "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-x64.msi",
+      "size": 123456789,
+      "sha256": "abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "arch": "arm64",
+      "name": "tsubame-0.2.0-arm64.msi",
+      "url": "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-arm64.msi",
+      "size": 120000000,
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "authenticode": false,
+  "keys": {
+    "signing": "SHA256:xWlOaXBk+4ZoxdlQeIsyRh2lU/XtdaZo87K3N4vY78I",
+    "spare": "SHA256:2bsOnSEZBv0cKLwokN+elbFmilPMbbXwcfTIXdFZQBg"
+  }
+}

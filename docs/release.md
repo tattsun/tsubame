@@ -2,7 +2,10 @@
 
 [`release.yml`](../.github/workflows/release.yml) builds a release: the
 installer with the language model, `SHA256SUMS`, a software bill of
-materials, and build provenance. No release has been made yet.
+materials, build provenance, and the manifest the updater reads. The owner
+signs that manifest by hand and publishes the release
+([Publishing a release](#publishing-a-release)). No release has been made
+yet.
 
 ## How it runs
 
@@ -49,12 +52,20 @@ commit of it), so that only what a review merged is released:
      pinned SHA-256; and, from the files that pin them, llama.cpp, the
      model, Mozc's dictionary data, Japan Post's edition, and the tools
      that built it ([`scripts/release-sbom.py`](../scripts/release-sbom.py));
-   - `SHA256SUMS` of the installer and the SBOM;
+   - `tsubame-update.json`, the update manifest
+     ([updater.md](updater.md#the-manifest)), unsigned: the version, and
+     the installer's address, size and SHA-256
+     ([`scripts/release-manifest.py`](../scripts/release-manifest.py)),
+     read back by the release's own updater; and a check that the
+     updater requires Authenticode signatures exactly when the workflow
+     signs ([Signing](#signing));
+   - `SHA256SUMS` of the installer, the SBOM and the manifest;
    - on a tag, or by hand with `attest=true`: GitHub attestations, the
      build provenance of the installer and the SBOM bound to it;
    - the files as a workflow artifact, kept 14 days.
-3. **A tag only**: a *draft* release with those files. A person reads it and
-   publishes it; nothing in the workflow publishes.
+3. **A tag only**: a *draft* release with those files. The owner signs the
+   manifest, reads the draft and publishes it; nothing in the workflow
+   publishes, and nothing in it can sign the manifest.
 
 Why attestations are not made on every run by hand: they are signed through
 Sigstore and recorded in its public transparency log, permanently, with
@@ -133,6 +144,74 @@ What it changes: `release.yml` makes a draft release from a tag that
 exists (`gh release create --verify-tag`) and creates no tag, so it is not
 affected. A collaborator with write access, and any workflow's token, can
 no longer create or move a `v*` tag; the administrators can, as before.
+
+## Publishing a release
+
+The release workflow makes a draft. The updater installs a release only
+when its manifest carries the owner's signature
+([updater.md](updater.md#authenticity)), so the owner signs the manifest
+before publishing. On the owner's own machine, never in CI.
+
+**Once, before the first release:**
+
+- `gh`, signed in (`gh auth login`) with access to the repository.
+- OpenSSH 8.1 or later (`ssh -V` says the version). Windows 11 has it
+  (`C:\Windows\System32\OpenSSH\ssh-keygen.exe`); so has macOS.
+- The password manager's SSH agent, on, with the signing key in it.
+  - Windows: Windows' own `ssh-keygen` talks to the agent through the pipe
+    `\\.\pipe\openssh-ssh-agent`. If Windows' "OpenSSH Authentication
+    Agent" service runs, stop it and set it to disabled, so that the pipe
+    is the password manager's.
+  - macOS and Linux: `SSH_AUTH_SOCK` points at the password manager's
+    agent.
+- A clone of this repository. The script reads the public keys from it.
+
+**For each release:**
+
+1. Make the tag on a commit of `main` and push it:
+   `git tag v0.1.0 <commit>`, then `git push origin v0.1.0`. Wait until the
+   release workflow has finished. It makes a draft release.
+2. Check out the tag (`git checkout v0.1.0`) and run, in the clone:
+   - Windows (PowerShell):
+     `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-update-manifest.ps1 -Tag v0.1.0`
+   - macOS or Linux: `scripts/sign-update-manifest.sh v0.1.0`
+
+   The script downloads the draft's manifest, installers and
+   `SHA256SUMS`, and checks them: the release is a draft; the manifest is
+   for this version; each installer has the manifest's name, size and
+   SHA-256 and is in `SHA256SUMS`; GitHub's provenance of each installer
+   verifies (built by this repository's release workflow for this tag,
+   as in [Checking a release](#checking-a-release)); the manifest
+   names this clone's keys. It shows the manifest, and asks the agent to
+   sign it (`ssh-keygen -Y sign -n tsubame-update`). **The password
+   manager asks for approval: approve only a signature you started just
+   now.** Then the script verifies the signature and uploads
+   `tsubame-update.json.sig` to the draft. At the first problem it stops,
+   says why, and uploads nothing.
+3. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
+   `tsubame-<version>-x64.cdx.json`, `SHA256SUMS`, `tsubame-update.json`
+   and `tsubame-update.json.sig`. Write the release notes.
+4. Publish it as an ordinary release, marked *latest*. **Not as a
+   pre-release**: the updater asks GitHub for the latest release, and
+   GitHub never counts a pre-release as the latest.
+5. Check it from a computer with an earlier version installed and updates
+   on: *Check now* in the settings (*Updates*), or
+   `"C:\Program Files\tsubame\tsubame-update.exe" check` in an
+   administrator's terminal. It names the new version.
+
+Good to know:
+
+- The script never signs anything but the draft's `tsubame-update.json`,
+  and the private key never leaves the password manager: `ssh-keygen` gets
+  the public key and the agent signs.
+- A release with a mistake is not taken back by deleting it: updaters that
+  installed it keep it, and they never install an older version. Publish
+  a fixed version with a higher number.
+- A release that changes keys is signed with the spare key (`-Spare`,
+  `--spare`; [updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
+- Without `tsubame-update.json.sig` the updater offers nothing ("not
+  signed (yet)"); a release published unsigned can be signed afterwards
+  only by making a new one, because the script signs drafts only.
 
 ## Checking a release
 
@@ -262,7 +341,15 @@ GitHub.
 
 14. In `release.yml`: `SIGNING: "azure"`, and `environment: release` on
     the release job. From then on the release job waits for a reviewer's
-    approval, and runs only for tags.
+    approval, and runs only for tags. In the same pull request, the
+    updater ([updater.md](updater.md#authenticity)): `REQUIRE_AUTHENTICODE`
+    in `crates/tsubame-update/src/lib.rs` set to `true`, and the
+    updater's build in `windows.yml` given `TSUBAME_PUBLISHER` from
+    `PUBLISHER_NAME` when the release workflow runs it. The release
+    workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree, or if
+    the updater was built without the publisher's name. The manifest of a
+    signed release says `"authenticode": true`, so updaters of unsigned
+    versions check the signature of the first signed installer too.
 15. The first tag's run is the first signed build: its log lists each file
     as signed by the publisher, or fails. To try signing before a tag,
     allow the pull request's branch in the environment for that one run by

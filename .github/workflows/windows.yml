@@ -131,13 +131,13 @@ jobs:
       - name: Clippy (x64 and x86)
         run: |
           for target in x86_64-pc-windows-msvc i686-pc-windows-msvc; do
-            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc -p tsubame-settings \
+            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc -p tsubame-settings -p tsubame-update \
               --all-targets --locked --target "$target" -- -D warnings
           done
-      - name: "Build (x64: text service, probe, host, command-line tool, settings program)"
+      - name: "Build (x64: text service, probe, host, command-line tool, settings program, updater)"
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc \
-            -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings
+            -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings -p tsubame-update
       - name: "Build (x86: text service, probe)"
         run: cargo build --release --locked --target i686-pc-windows-msvc -p tsubame-tsf
       # On demand: the text service of the version keys are timed against
@@ -239,6 +239,9 @@ jobs:
           arm64=target/aarch64-pc-windows-msvc/release
           mkdir -p "$out"/{x64,x86,tools/x86,licenses,docs,unsupported/arm64}
           cp "$x64/tsubame-host.exe" "$x64/tsubame-infer.exe" "$x64/tsubame-settings.exe" data/tsubame.dic "$out/"
+          # The updater (docs/updater.md): the one program with network
+          # code. Inert in this package; the installer registers its task.
+          cp "$x64/tsubame-update.exe" "$out/"
           # The list of models the programs accept, with the address and the
           # SHA-256 fetch-model.ps1 downloads and checks. The model itself
           # is not in the package.
@@ -357,6 +360,20 @@ jobs:
           & .\scripts\build-installer.ps1 -Package $broken -SetupDll $dll `
             -Output "$work\broken.msi" -Work "$work\broken" -Compression none -WixPackage $wix
           exit $LASTEXITCODE
+      # The update manifest the release workflow writes for an installer
+      # (scripts/release-manifest.py), read by this build's updater as it
+      # reads a downloaded one once its signature has checked.
+      - name: "Updater: it reads the manifest a release of this installer would have"
+        if: ${{ steps.msi.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          temp="$(cygpath -u "$RUNNER_TEMP")/manifest"
+          mkdir -p "$temp"
+          cp dist/tsubame.msi "$temp/tsubame-$version-x64.msi"
+          python -I scripts/release-manifest.py --version "$version" --authenticode off \
+            --output "$temp/tsubame-update.json" "$temp/tsubame-$version-x64.msi" > /dev/null
+          dist/tsubame-windows/tsubame-update.exe read-manifest "$temp/tsubame-update.json"
 
       # From here to "Put the Visual C++ runtime back", this machine is made
       # to look like a fresh Windows in the one respect that broke the first
@@ -1054,6 +1071,15 @@ jobs:
         run: |
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step installed -Package "$PWD\dist\tsubame-windows"
+          exit $LASTEXITCODE
+      # The one step that goes on the network: a check by the updater asks
+      # GitHub's latest release (it downloads and installs nothing here).
+      - name: "Installer: the updater and its scheduled task"
+        if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step updater
           exit $LASTEXITCODE
       - name: "Installer: type through what it installed"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}

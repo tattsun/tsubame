@@ -1,0 +1,49 @@
+[package]
+name = "tsubame-update"
+description = "tsubame's updater: the one program of tsubame that uses the network (docs/updater.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The library is what can be tested anywhere: reading the manifest and its
+# signature, the keys, the decision whether and what to install, and the
+# updater's state. `src/win` (Windows only) is everything that touches the
+# system: WinHTTP, Windows' cryptography (CNG), files, the registry,
+# msiexec. No dependency beyond Microsoft's raw bindings, which the rest
+# of tsubame uses already (same version, nothing new is downloaded).
+
+[[bin]]
+# `tsubame-update.exe`, run by the scheduled task "\tsubame\Update" as the
+# local system account. Elsewhere it says so and exits.
+name = "tsubame-update"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    # HTTPS through Windows' own stack: TLS, certificates and the proxy are
+    # Windows'. The only program of tsubame allowed to import it
+    # (scripts/check-pe-imports.py).
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    # The access list of the download directory, and who owns it.
+    "Win32_Security_Authorization",
+    # SHA-256, SHA-512 and RSA (CNG); certificate names for Authenticode.
+    "Win32_Security_Cryptography",
+    # The signer of a file WinVerifyTrust checked (the helpers that read it
+    # are declared with these two).
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    # Authenticode: WinVerifyTrust.
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

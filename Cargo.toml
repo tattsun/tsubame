@@ -10,6 +10,7 @@ members = [
     "crates/tsubame-frontend",
     "crates/tsubame-tsf",
     "crates/tsubame-settings",
+    "crates/tsubame-update",
     # The custom actions of the Windows installer (not installed).
     "packaging/windows/setup",
 ]

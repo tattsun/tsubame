@@ -218,7 +218,27 @@ jobs:
             Write-Host "$($signature.Status)  $($file.Name)  signed by $publisher"
             if ($signature.Status -ne 'Valid' -or $name -cne $env:PUBLISHER) { $bad++ }
           }
+          # The updater checks installers against the publisher it was built
+          # with (TSUBAME_PUBLISHER; crates/tsubame-update/src/lib.rs).
+          $latin1 = [Text.Encoding]::GetEncoding(28591)
+          $updater = $latin1.GetString([IO.File]::ReadAllBytes("$PWD\release\sign\package\tsubame-update.exe"))
+          $wanted = $latin1.GetString([Text.Encoding]::UTF8.GetBytes($env:PUBLISHER))
+          if (-not $updater.Contains($wanted)) { Write-Host 'the updater was not built with the publisher (TSUBAME_PUBLISHER)'; $bad++ }
           if ($bad) { exit 1 }
+
+      # The updater requires the installer's Authenticode signature exactly
+      # when releases are signed: REQUIRE_AUTHENTICODE in
+      # crates/tsubame-update/src/lib.rs is switched in the same reviewed
+      # change as SIGNING above (docs/release.md, "Signing").
+      - name: The updater's Authenticode switch agrees with SIGNING
+        run: |
+          set -euo pipefail
+          required="$(sed -n 's/^pub const REQUIRE_AUTHENTICODE: bool = \(true\|false\);$/\1/p' crates/tsubame-update/src/lib.rs)"
+          case "$SIGNING:$required" in
+            off:false) echo "unsigned: the updater checks the manifest's signature and the installer's size and SHA-256" ;;
+            off:* | *:false | *:) echo "::error::SIGNING is $SIGNING, REQUIRE_AUTHENTICODE is '$required'"; exit 1 ;;
+            *:true) echo "signed: the updater also requires the installer's Authenticode signature" ;;
+          esac
 
       # A bill of materials of the installer: the Rust dependencies of every
       # crate whose code is in it (cargo-cyclonedx, built from its crates.io
@@ -250,11 +270,26 @@ jobs:
             crates/tsubame-infer/tsubame-infer.cdx.json crates/tsubame-settings/tsubame-settings.cdx.json \
             crates/tsubame-cli/tsubame-cli.cdx.json packaging/windows/setup/tsubame-setup.cdx.json
 
+      # The update manifest (docs/updater.md), unsigned: the owner checks
+      # and signs it by hand before publishing the draft (docs/release.md,
+      # scripts/sign-update-manifest.ps1). Read back by this release's
+      # updater.
+      - name: The update manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          authenticode=on
+          if [ "$SIGNING" = off ]; then authenticode=off; fi
+          python -I scripts/release-manifest.py --version "$VERSION" --authenticode "$authenticode" \
+            --output release/out/tsubame-update.json "release/out/tsubame-$VERSION-x64.msi"
+          release/sign/package/tsubame-update.exe read-manifest release/out/tsubame-update.json
+
       - name: Checksums
         run: |
           set -euo pipefail
           cd release/out
-          sha256sum -- *.msi *.cdx.json > SHA256SUMS
+          sha256sum -- *.msi *.cdx.json tsubame-update.json > SHA256SUMS
           cat SHA256SUMS
           {
             echo '### Release files'

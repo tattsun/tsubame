@@ -97,14 +97,16 @@ in the tables):
 1. Settings, word registration and the dictionary tool are plain Windows
    dialogs that only automation has opened. Nearly every setting tsubame
    has is in the window (romaji or kana input, the key preset, live
-   conversion, suggestions, learning, private mode, the user dictionary),
+   conversion, suggestions, learning, private mode, the user dictionary,
+   automatic updates),
    but there is less to set than in the others, and the romaji table and
    the user's own key table are files read in, not edited there.
 
 1. tsubame is absent from the Start menu's search box and from Store
    applications.
 
-1. Its installer is unsigned, and nothing updates it.
+1. Its installer is unsigned. It brings an updater, but no release offers
+   updates yet, so nothing has been updated by it.
 
 The items on the mode, on widths and Latin words, and on editing inside
 the composition describe the first milestone of the Windows frontend. Its
@@ -608,7 +610,7 @@ measured against.
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ❌ none; an updater is designed, not built | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. No release offers updates yet; while releases are unsigned it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
@@ -852,11 +854,11 @@ candidate window and has not been tried on a real machine.)
     service through the documented calls and enables it for the user; then
     an update mechanism as a separate program. TSU-21: the MSI package
     ([installer.md](installer.md)), the release workflow with signing
-    designed in and switched off ([release.md](release.md)), the updater as
-    a design ([updater.md](updater.md)). Decided by the owner (2026-12-11
+    designed in and switched off ([release.md](release.md)), the updater
+    ([updater.md](updater.md), built in TSU-65). Decided by the owner (2026-12-11
     and 12): signing with Microsoft's service under the organisation's
     name; automatic updates by a program of their own, asked at first
-    start. *Depends on:* the owner's signing account
+    start (later moved to the installer's first page, TSU-61). *Depends on:* the owner's signing account
     ([release.md](release.md#signing) lists the steps).
 
 1. <a id="next-store-applications"></a>**Store applications and the Start menu.** Done in TSU-15: *immersive
