@@ -565,6 +565,40 @@ function Get-Plainer([string]$Text) {
 }
 
 $script:Clicks = @()
+$script:Recoded = 0
+$script:Timeouts = 0
+
+# Text as a person reads it. A window made with Windows' ANSI functions
+# holds the package's Japanese as Shift JIS bytes (code page 932, the
+# database's), and Windows hands them to a reader converted from this
+# machine's ANSI code page (1252 on the runner): Latin letters where the
+# Japanese was. Such text is read back as code page 932 when that gives
+# Japanese; how the page draws it is in its picture.
+$Latin = [Text.Encoding]::GetEncoding(1252)
+$ShiftJis = [Text.Encoding]::GetEncoding(932, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+function Get-Readable([string]$Text) {
+    if ($Text -notmatch '[\u0080-\u00ff]' -or $Text -match '[\u3040-\u30ff\u4e00-\u9fff]') { return $Text }
+    try {
+        $decoded = $ShiftJis.GetString($Latin.GetBytes($Text))
+        if ($decoded -match '[\u3040-\u30ff\u4e00-\u9fff]') {
+            $script:Recoded++
+            return $decoded
+        }
+    } catch {
+        # Not Shift JIS after all.
+    }
+    return $Text
+}
+
+# Text with everything but printable ASCII as \uXXXX: what was read,
+# whatever it is.
+function Get-Escaped([string]$Text) {
+    $out = New-Object System.Text.StringBuilder
+    foreach ($c in $Text.ToCharArray()) {
+        if ([int]$c -ge 0x20 -and [int]$c -lt 0x7F) { [void]$out.Append($c) } else { [void]$out.AppendFormat('\u{0:X4}', [int]$c) }
+    }
+    return $out.ToString()
+}
 
 # What a control of Windows' own is, from its window class and style:
 # UI Automation shows every control of Windows Installer's pages as a pane
@@ -600,7 +634,8 @@ function Get-Controls($Window) {
             $handle = [IntPtr]$current.NativeWindowHandle
             $controls += New-Object PSObject -Property @{
                 Type = Get-Kind $handle ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
-                Name = Get-Plainer $current.Name
+                Name = Get-Plainer (Get-Readable $current.Name)
+                Raw = $current.Name
                 Enabled = $current.IsEnabled
                 Element = $element
                 Handle = $handle
@@ -640,6 +675,18 @@ function Wait-Page([int]$ProcessId, [string]$Text, [int]$Seconds, $Meanwhile = @
         }
         Start-Sleep -Milliseconds 250
     }
+    # Not shown in time: what the process shows instead, kept as evidence.
+    $script:Timeouts++
+    $name = "page-timeout-$($script:Timeouts)"
+    $lines = @("waited for: $(Get-Escaped $wanted)")
+    foreach ($window in $Automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
+        $controls = Get-Controls $window
+        $lines += "window: $(Get-Escaped $window.Current.Name) ($($window.Current.ClassName))"
+        foreach ($control in $controls) { $lines += "  $($control.Type): $(Get-Escaped $control.Raw) -> $(Get-Escaped $control.Name)" }
+        Save-Page (New-Object PSObject -Property @{ Window = $window; Controls = $controls }) $name
+    }
+    $lines | ForEach-Object { Write-Host $_ }
+    Write-Evidence "$name.txt" $lines
     return $null
 }
 
@@ -773,15 +820,18 @@ function Start-Setup([string]$Name, [string[]]$Arguments) {
 # Waits for msiexec to end; its exit code, or 'still running' (then it is
 # stopped).
 function Wait-Setup($Process, [string]$Name) {
-    if (-not $Process.WaitForExit(120000)) {
+    if ($Process.WaitForExit(120000)) {
+        $code = $Process.ExitCode
+    } else {
         try { Stop-Process -Id $Process.Id -Force } catch { }
-        return 'still running'
+        $code = 'still running'
+        Start-Sleep -Seconds 2
     }
-    $code = $Process.ExitCode
     $log = Join-Path $Logs "$Name.log"
     $kept = @("msiexec exit code: $code")
     if (Test-Path -LiteralPath $log) {
-        $pattern = 'tsubame setup:|Return value 3|Error \d{4}\.|Product: tsubame|success or error status'
+        # And which language the pages took (pages.wxs) and which were shown.
+        $pattern = 'tsubame setup:|Return value 3|Error \d{4}\.|Product: tsubame|success or error status|TSUBAME_UI_\w+ property|TsuJa property|TsuMode property|Dialog created'
         foreach ($line in @(Get-Content -LiteralPath $log)) {
             if ($line -match $pattern) { $kept += (Get-Plain $line) }
         }
@@ -1323,6 +1373,7 @@ public static extern IntPtr SendMessageTimeoutText(IntPtr hwnd, uint message, In
             Check ($code -eq 0) "removed through its pages (exit code $code)"
             Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is installed'
             Check (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame')) "the machine's settings key is gone, the update answer with it"
+            Write-Host "texts read from code page 1252 back as 932 (Get-Readable): $($script:Recoded)"
         } finally {
             if ($saved) {
                 Set-ItemProperty -LiteralPath $desktop -Name 'PreferredUILanguages' -Value $saved -Type MultiString
