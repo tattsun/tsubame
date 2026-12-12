@@ -24,6 +24,7 @@ on:
       - crates/tsubame-neural/src/wire.rs
       - crates/tsubame-host/src/**
       - crates/tsubame-core/src/user/**
+      - crates/tsubame-update/src/**
       - fuzz/**
       - .github/workflows/fuzz.yml
 

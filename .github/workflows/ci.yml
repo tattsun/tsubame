@@ -112,6 +112,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The owner's signing scripts read SIGNING and MINIMUM_VERSION from
+      # release.yml (docs/release.md, "Publishing a release"): with each
+      # value release.yml may have, both scripts (the .ps1 in Windows
+      # PowerShell, as the owner runs it) must say the same, and refuse a
+      # value they do not know.
+      - name: The signing scripts read the release workflow
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          minimum="$(sed -n -E 's/^  MINIMUM_VERSION: "([0-9.]+)"$/\1/p' .github/workflows/release.yml)"
+          for case in off:false azure:true unknown:refused; do
+            value="${case%%:*}"; expected="${case#*:}"
+            file="$temp/release-$value.yml"
+            sed -E "s/^  SIGNING: \"[a-z0-9-]+\"$/  SIGNING: \"$value\"/" .github/workflows/release.yml > "$file"
+            grep -q "^  SIGNING: \"$value\"$" "$file"
+            sh_out="$(sh scripts/sign-update-manifest.sh --check-workflow "$file" 2>&1)" && sh_code=0 || sh_code=$?
+            ps_out="$(powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-update-manifest.ps1 \
+              -CheckWorkflow "$(cygpath -w "$file")" 2>&1 | tr -d '\r')" && ps_code=0 || ps_code=$?
+            echo "SIGNING \"$value\": sh ($sh_code) $sh_out; ps1 ($ps_code) $ps_out"
+            if [ "$expected" = refused ]; then
+              [ "$sh_code" -ne 0 ] && [ "$ps_code" -ne 0 ] || { echo "::error::SIGNING \"$value\" was not refused"; exit 1; }
+            else
+              wanted="signing $value, authenticode $expected, minimum version $minimum"
+              [ "$sh_code" -eq 0 ] && [ "$sh_out" = "$wanted" ] && [ "$ps_code" -eq 0 ] && [ "$ps_out" = "$wanted" ] ||
+                { echo "::error::SIGNING \"$value\": expected \"$wanted\" from both scripts"; exit 1; }
+            fi
+          done
       - name: Install the pinned toolchain
         run: scripts/ci-install-rust.sh
       - name: Build

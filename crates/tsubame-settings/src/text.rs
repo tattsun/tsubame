@@ -15,7 +15,7 @@ use crate::dictionary::{Column, EditError};
 use crate::host::HostError;
 use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
-use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle};
+use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle, Updates};
 use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
 use crate::word::FormError;
 use tsubame_core::romaji::{
@@ -46,6 +46,7 @@ pub enum T {
     PageSuggest,
     PageDictionary,
     PageNeural,
+    PageUpdates,
     /// The accessible name of the list of pages.
     Pages,
     /// What a switch says beside it.
@@ -54,6 +55,12 @@ pub enum T {
     GroupDictionary,
     GroupLearning,
     GroupNeural,
+    GroupUpdates,
+    UpdatesToggle,
+    UpdatesHelp,
+    CheckForUpdates,
+    CheckStarted,
+    CheckNotStarted,
     GroupPrivateMode,
     PrivateModeToggle,
     PrivateModeHelp,
@@ -189,12 +196,27 @@ impl T {
             T::PageSuggest => "サジェスト",
             T::PageDictionary => "辞書と学習",
             T::PageNeural => "言語モデル",
+            T::PageUpdates => "更新",
             T::Pages => "設定のページ",
             T::SwitchOn => "オン",
             T::SwitchOff => "オフ",
             T::GroupDictionary => "ユーザー辞書",
             T::GroupLearning => "学習",
             T::GroupNeural => "言語モデルによる確認",
+            T::GroupUpdates => "自動更新",
+            // As on the installer's first page (packaging/windows/installer/pages.wxs).
+            T::UpdatesToggle => "更新を自動で確認する(&U)",
+            T::UpdatesHelp => {
+                "1 日に 1 回 github.com に新しいバージョンがあるかを問い合わせ、あればインストールします。\
+                 このコンピューターやあなたを識別する情報は送りません。\
+                 このコンピューターのすべてのユーザーに適用されます。"
+            }
+            T::CheckForUpdates => "今すぐ確認する(&C)",
+            T::CheckStarted => {
+                "確認を始めました。終わると、結果がこのページに表示されます。\
+                 新しいバージョンがあれば、そのままインストールされます。"
+            }
+            T::CheckNotStarted => "確認を始められませんでした。",
             T::GroupPrivateMode => "プライベート モード",
             T::PrivateModeToggle => "プライベート モードにする(&P)",
             T::PrivateModeHelp => {
@@ -485,13 +507,15 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Action(Action::RomajiTable) => T::RomajiTable,
         Item::Action(Action::KeyTable) => T::KeyTable,
         Item::Action(Action::ClearHistory) => T::ClearHistory,
+        Item::Action(Action::CheckForUpdates) => T::CheckForUpdates,
+        Item::Updates => T::UpdatesToggle,
         Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
         Item::Choice(Choice::LivePreset) => T::LivePresetLabel,
         Item::Choice(Choice::LiveEnter) => T::LiveEnterLabel,
         Item::Choice(Choice::InputMethod) => T::InputMethodLabel,
         Item::Choice(Choice::SuggestCount) => T::SuggestCountLabel,
         Item::Choice(Choice::SuggestMinChars) => T::SuggestMinCharsLabel,
-        Item::Count(_) | Item::NeuralLane => return "",
+        Item::Count(_) | Item::NeuralLane | Item::UpdateStatus => return "",
     };
     t.get(lang)
 }
@@ -551,6 +575,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Choice(Choice::InputMethod) => Some(T::InputMethodHelp.get(lang)),
         Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
+        Item::Updates => Some(T::UpdatesHelp.get(lang)),
         _ => None,
     }
 }
@@ -563,6 +588,65 @@ pub fn count(lang: Lang, count: Count, value: Option<u32>) -> String {
         (Lang::Ja, Count::Lessons) => format!("学習した読みと表記の組: {value} 組"),
         (Lang::Ja, Count::History) => format!("入力履歴: {value} 件"),
     }
+}
+
+/// The state of automatic updates, a few lines: the installed version,
+/// who decides, and what the updater last found (`None`: not read yet).
+pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> String {
+    let Lang::Ja = lang;
+    let mut lines = vec![format!("インストールされているバージョン: {installed}")];
+    let Some(updates) = updates else {
+        return lines.join("\n");
+    };
+    if !updates.installed {
+        lines.push(
+            "この方法で入れた tsubame には自動更新がありません(インストーラーで入れると使えます)。"
+                .to_string(),
+        );
+        return lines.join("\n");
+    }
+    match (updates.policy, updates.answer) {
+        (Some(true), _) => lines.push("組織のポリシーでオンに設定されています。".to_string()),
+        (Some(false), _) => lines.push("組織のポリシーでオフに設定されています。".to_string()),
+        (None, None) => lines.push(
+            "まだ誰も答えていません。答えがあるまで、tsubame は何も問い合わせません。".to_string(),
+        ),
+        (None, Some(_)) => {}
+    }
+    let Some(last) = &updates.last else {
+        lines.push("最後の確認: まだありません".to_string());
+        return lines.join("\n");
+    };
+    let version = last.version.as_deref().unwrap_or("");
+    let result = &last.result;
+    let found = match last.outcome.as_str() {
+        "up-to-date" => "最新です。".to_string(),
+        "updated" => format!(
+            "{version} に更新しました。開いていたプログラムは、起動し直すと新しいバージョンを使います。"
+        ),
+        "available" => format!("{version} があります。"),
+        "no-release" => "更新を配布しているリリースはまだありません。".to_string(),
+        "not-signed" => "最新のリリースはまだ署名されていないため、何もしませんでした。".to_string(),
+        "check-failed" => format!("問い合わせられませんでした({result})。"),
+        "refused" => format!("受け取った情報が確かめられないため、何もしませんでした({result})。"),
+        "not-installed" => format!("{version} をインストールしませんでした({result})。"),
+        "install-failed" => {
+            format!("{version} のインストールに失敗しました。元のバージョンのままです。")
+        }
+        "waiting" => {
+            "更新が 3 回続けて失敗したため、毎日の確認は止まっています。「今すぐ確認する」で再び試します。"
+                .to_string()
+        }
+        "broken" => format!("更新用のフォルダーに問題があります({result})。"),
+        _ => result.clone(),
+    };
+    // 2026-12-12T10:00:00Z -> 2026-12-12 10:00 (UTC)
+    let when = match (last.checked.get(..10), last.checked.get(11..16)) {
+        (Some(day), Some(time)) => format!("{day} {time} (UTC)"),
+        _ => last.checked.clone(),
+    };
+    lines.push(format!("最後の確認: {when} — {found}"));
+    lines.join("\n")
 }
 
 /// The neural lane's state in one line (`None`: the host did not say).

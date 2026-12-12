@@ -68,6 +68,7 @@ $KnownIds = @{
     'tsubame-host.exe'    = 'HostExe'
     'tsubame-settings.exe' = 'SettingsExe'
     'tsubame.dic'         = 'Dictionary'
+    'tsubame-update.exe'  = 'UpdateExe'
 }
 
 function Fail([string]$Message) {
@@ -208,6 +209,40 @@ foreach ($language in 'ja', 'en') {
     [IO.File]::WriteAllText($licenceRtf[$language], (ConvertTo-Rtf $paragraphs $font), (New-Object System.Text.ASCIIEncoding))
 }
 
+# The updater's scheduled task (update-task.xml, registered by the package
+# with schtasks.exe): what it runs, as whom and who may run it, checked
+# here; then written in UTF-16 with a byte order mark, the encoding of
+# Windows' own task files, so that schtasks.exe has no doubt about it. The
+# task names the updater by its path in the installation directory.
+if (-not (Test-Path -LiteralPath (Join-Path $Package 'tsubame-update.exe'))) { Fail 'the package has no tsubame-update.exe' }
+$taskSource = Join-Path $root 'packaging\windows\installer\update-task.xml'
+$taskText = [IO.File]::ReadAllText($taskSource, [Text.Encoding]::UTF8)
+$task = New-Object Xml.XmlDocument
+$task.LoadXml($taskText)
+$taskNames = New-Object Xml.XmlNamespaceManager($task.NameTable)
+$taskNames.AddNamespace('t', 'http://schemas.microsoft.com/windows/2004/02/mit/task')
+$taskExpected = [ordered]@{
+    '/t:Task/t:Principals/t:Principal/t:UserId'         = 'S-1-5-18'
+    '/t:Task/t:Actions/t:Exec/t:Command'                = '"%ProgramFiles%\tsubame\tsubame-update.exe"'
+    '/t:Task/t:Actions/t:Exec/t:Arguments'              = 'scheduled'
+    '/t:Task/t:RegistrationInfo/t:SecurityDescriptor'   = 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)'
+    '/t:Task/t:Settings/t:MultipleInstancesPolicy'      = 'IgnoreNew'
+}
+foreach ($path in $taskExpected.Keys) {
+    $nodes = $task.SelectNodes($path, $taskNames)
+    $value = $null
+    if ($nodes.Count -eq 1) { $value = $nodes[0].InnerText }
+    if ($value -cne $taskExpected[$path]) { Fail "update-task.xml: $path is '$value', not '$($taskExpected[$path])'" }
+}
+if ($task.SelectNodes('/t:Task/t:Actions/*', $taskNames).Count -ne 1 -or
+        $task.SelectNodes('/t:Task/t:Principals/*', $taskNames).Count -ne 1) {
+    Fail 'update-task.xml: the task must have one principal and one action'
+}
+$updateTask = Join-Path $Work 'update-task.xml'
+$taskUtf16 = $taskText.Replace('<?xml version="1.0" encoding="UTF-8"?>', '<?xml version="1.0" encoding="UTF-16"?>')
+if ($taskUtf16 -ceq $taskText) { Fail 'update-task.xml does not start with the expected XML declaration' }
+[IO.File]::WriteAllText($updateTask, $taskUtf16, (New-Object System.Text.UnicodeEncoding($false, $true)))
+
 # The generated fragment: a directory element for each directory, a
 # component for each file (the file is the component's key path; WiX
 # derives the component's GUID from the directory and the file name).
@@ -290,7 +325,7 @@ if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Force }
 Write-Host "building tsubame $Version with WiX Toolset $WixVersion"
 $code = Invoke-Wix @('build', '-nologo', '-arch', 'x64', '-dcl', $Compression,
     '-d', "Version=$Version", '-d', "SetupDll=$SetupDll", '-d', "Manufacturer=$Manufacturer",
-    '-d', "LicenceJa=$($licenceRtf['ja'])", '-d', "LicenceEn=$($licenceRtf['en'])",
+    '-d', "LicenceJa=$($licenceRtf['ja'])", '-d', "LicenceEn=$($licenceRtf['en'])", '-d', "UpdateTask=$updateTask",
     '-intermediatefolder', (Join-Path $Work 'obj'), '-pdb', (Join-Path $Work 'tsubame.wixpdb'),
     '-o', $built, $definition, $pages, $payload)
 if ($code) { Fail "wix build failed (exit code $code)" }
@@ -305,8 +340,9 @@ if ($code) { Fail "the package fails Windows Installer's consistency checks (exi
 
 # What the package will run: every custom action and every binary, read
 # back from the package. Allowed: tsubame's own DLL, regsvr32 of Windows,
-# and the kinds of custom action that run no code (setting a property or
-# a directory, showing an error). tsubame's actions that work in a user's
+# schtasks of Windows with exactly the commands that register and remove
+# the updater's task, and the kinds of custom action that run no code
+# (setting a property or a directory, showing an error). tsubame's actions that work in a user's
 # profile or registry must run as that user (impersonated); see "What runs
 # elevated" in docs/installer.md. Also read back: that the installation
 # directory and those under it cannot be set from a command line (their
@@ -334,6 +370,10 @@ function Get-Rows([string]$Query, [int]$Columns) {
 }
 $bad = 0
 $asUser = @('EnableForUser', 'DisableForUser', 'RemoveOwnProfiles')
+$taskCommands = @(
+    '"[System64Folder]schtasks.exe" /Create /TN tsubame-update /XML "[#UpdateTaskXml]" /F',
+    '"[System64Folder]schtasks.exe" /Create /TN tsubame-update /XML "[InstallDir]update-task.xml" /F',
+    '"[System64Folder]schtasks.exe" /Delete /TN tsubame-update /F')
 Write-Host 'Custom actions:'
 foreach ($row in (Get-Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 4)) {
     $action, $type, $source, $target = $row
@@ -343,6 +383,7 @@ foreach ($row in (Get-Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `Cu
     $ok = $false
     if ($kind -eq 1 -and $source -eq 'SetupActions') { $ok = -not ($elevated -and $asUser -contains $target) }
     if ($kind -eq 34 -and ($target -like '"`[System64Folder`]regsvr32.exe" *' -or $target -like '"`[SystemFolder`]regsvr32.exe" *')) { $ok = $true }
+    if ($kind -eq 34 -and $source -eq 'System64Folder' -and $taskCommands -ccontains $target) { $ok = $elevated }
     if ($kind -eq 19 -or $kind -eq 35 -or $kind -eq 51) { $ok = $true }
     $mark = 'ok'
     if (-not $ok) { $mark = 'NOT ALLOWED'; $bad++ }

@@ -1,4 +1,5 @@
-# Fuzz targets for the decoders of both IPC formats. Run with cargo-fuzz; see
+# Fuzz targets for the decoders of both IPC formats, the dictionary import
+# and the updater's readers. Run with cargo-fuzz; see
 # README.md here.
 #
 # This is a workspace of its own on purpose: the fuzzing runtime
@@ -27,6 +28,9 @@ tsubame-neural = { path = "../crates/tsubame-neural" }
 # Both pure Rust, no new third-party crates.
 tsubame-core = { path = "../crates/tsubame-core" }
 tsubame-host = { path = "../crates/tsubame-host" }
+# The updater's readers of what it downloads (manifest, signature,
+# redirects). Pure Rust apart from its Windows-only module.
+tsubame-update = { path = "../crates/tsubame-update" }
 
 [[bin]]
 name = "decode_reply"
@@ -59,6 +63,27 @@ bench = false
 [[bin]]
 name = "sandboxed_session"
 path = "fuzz_targets/sandboxed_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_address"
+path = "fuzz_targets/update_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_signature"
+path = "fuzz_targets/update_signature.rs"
 test = false
 doc = false
 bench = false

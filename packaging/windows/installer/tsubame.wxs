@@ -4,7 +4,8 @@
   build.ps1 with WiX Toolset 5 (docs/installer.md says why this tool and
   this version). Everything here is a table of Windows Installer itself,
   except the custom actions of `tsubame_setup.dll` (packaging/windows/setup,
-  tsubame's own code) and two Windows programs it runs (regsvr32). No
+  tsubame's own code) and the Windows programs it runs (regsvr32, and
+  schtasks for the updater's task). No
   extension of WiX is used, so nothing of WiX's own code is in the package;
   CI checks the package's CustomAction and Binary tables for that. The
   pages a person sees are in pages.wxs, made of the same tables.
@@ -20,6 +21,7 @@
     Manufacturer the publisher's name shown in Settings > Apps
     LicenceJa, LicenceEn
                  the licence page's text, RTF (pages.wxs)
+    UpdateTask   update-task.xml in UTF-16, the updater's scheduled task
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- Code page 932: the Start menu shortcuts have Japanese names. Windows
@@ -99,6 +101,7 @@
       <ComponentRef Id="ErrorReporting" />
       <ComponentRef Id="UpdateKey" />
       <ComponentRef Id="UpdateAnswer" />
+      <ComponentRef Id="UpdateTask" />
     </Feature>
 
     <UIRef Id="TsubamePages" />
@@ -124,6 +127,14 @@
     <Component Id="UpdateAnswer" Directory="InstallDir"
                Condition="UPDATES = &quot;0&quot; OR UPDATES = &quot;1&quot;">
       <RegistryValue Root="HKLM" Key="SOFTWARE\tsubame\Update" Name="Automatic" Type="integer" Value="[UPDATES]" KeyPath="yes" />
+    </Component>
+
+    <!-- The updater's scheduled task (docs/updater.md), as schtasks.exe
+         registers it below. Kept in the installation directory, where only
+         administrators can write, for as long as tsubame is installed: the
+         rollback of an uninstallation registers it again from there. -->
+    <Component Id="UpdateTask" Directory="InstallDir">
+      <File Id="UpdateTaskXml" Name="update-task.xml" Source="$(UpdateTask)" KeyPath="yes" />
     </Component>
 
     <!-- "Nothing leaves the machine" includes crash reports (the owner's
@@ -265,6 +276,22 @@
     <SetProperty Id="SetAsideFilesRemoving" Value="[InstallDir]|[ProductCode]" Before="InstallInitialize" Sequence="execute" />
     <SetProperty Id="StopProgramsRemoving" Value="[InstallDir]" Before="InstallInitialize" Sequence="execute" />
     <SetProperty Id="RemoveAllFiles" Value="[InstallDir]|uninstall" Before="InstallInitialize" Sequence="execute" />
+    <!-- The updater's scheduled task, "tsubame-update" (update-task.xml):
+         registered (or replaced) when installing, upgrading and repairing;
+         deleted when the user uninstalls, not when a newer version replaces
+         this one (which registers its own). Undone only when it was new:
+         a failed upgrade leaves the task of the version that stays. The
+         system's schtasks.exe, run as the local system account. -->
+    <CustomAction Id="RegisterUpdateTaskRollback" Directory="System64Folder" Execute="rollback" Impersonate="no"
+                  Return="ignore" ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /Delete /TN tsubame-update /F" />
+    <CustomAction Id="RegisterUpdateTask" Directory="System64Folder" Execute="deferred" Impersonate="no"
+                  Return="check"
+                  ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /Create /TN tsubame-update /XML &quot;[#UpdateTaskXml]&quot; /F" />
+    <CustomAction Id="RemoveUpdateTaskRollback" Directory="System64Folder" Execute="rollback" Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /Create /TN tsubame-update /XML &quot;[InstallDir]update-task.xml&quot; /F" />
+    <CustomAction Id="RemoveUpdateTask" Directory="System64Folder" Execute="deferred" Impersonate="no"
+                  Return="ignore" ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /Delete /TN tsubame-update /F" />
     <!-- Also what regsvr32 /u left of the registration (as uninstall.ps1). -->
     <SetProperty Id="RemoveLeftoversRemoving" Value="uninstall" Before="InstallInitialize" Sequence="execute" />
 
@@ -289,7 +316,11 @@
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="Register32Rollback" Before="Unregister32"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="Unregister32" Before="StopProgramsRemoving"
+      <Custom Action="Unregister32" Before="RemoveUpdateTaskRollback"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveUpdateTaskRollback" Before="RemoveUpdateTask"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveUpdateTask" Before="StopProgramsRemoving"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="StopProgramsRemoving" Before="PutBackFilesRemoving" Condition="REMOVE=&quot;ALL&quot;" />
       <Custom Action="PutBackFilesRemoving" Before="SetAsideFilesRemoving" Condition="REMOVE=&quot;ALL&quot;" />
@@ -314,6 +345,9 @@
       <Custom Action="RemoveLeftovers" After="EnableForUser" Condition="NOT Installed" />
       <Custom Action="RemoveOwnProfiles" After="RemoveLeftovers" Condition="NOT Installed" />
       <Custom Action="RemoveOldFiles" After="RemoveOwnProfiles" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="RegisterUpdateTaskRollback" After="RemoveOldFiles"
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="RegisterUpdateTask" After="RegisterUpdateTaskRollback" Condition="NOT REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

@@ -57,6 +57,7 @@ const ID_NEURAL_STATE: u16 = 91;
 const ID_FETCH_COMMAND: u16 = 92;
 const ID_NAV: u16 = 93;
 const ID_NAV_LABEL: u16 = 94;
+const ID_UPDATE_STATE: u16 = 95;
 const FIRST_ITEM: u16 = 100;
 /// Labels get identifiers from here, so that a page can show and hide
 /// them.
@@ -72,6 +73,7 @@ const PAGE_ICONS: &[char] = &[
     '\u{EA80}', // Lightbulb
     '\u{E82D}', // Dictionary
     '\u{E99A}', // Robot
+    '\u{E895}', // Sync
 ];
 
 fn item_icon(item: Item) -> char {
@@ -93,6 +95,9 @@ fn item_icon(item: Item) -> char {
         Item::Action(Action::ImportDictionary) => '\u{E8B5}',                     // Import
         Item::Toggle(Toggle::Learning) | Item::Count(Count::Lessons) => '\u{E7BE}', // Education
         Item::NeuralLane => '\u{E99A}',                                           // Robot
+        Item::Updates => '\u{E895}',                                              // Sync
+        Item::UpdateStatus => '\u{E946}',                                         // Info
+        Item::Action(Action::CheckForUpdates) => '\u{E72C}',                      // Refresh
     }
 }
 
@@ -363,7 +368,10 @@ impl Window {
                 width,
                 height,
             );
-            let chevron = !matches!(action, Action::ClearHistory | Action::ClearLearning);
+            let chevron = !matches!(
+                action,
+                Action::ClearHistory | Action::ClearLearning | Action::CheckForUpdates
+            );
             t.controls[at].look = Look::CardButton { icon, chevron };
             return height;
         }
@@ -378,7 +386,7 @@ impl Window {
                     .unwrap_or(0);
                 (widest + 11 + 32 + 4).clamp(160, width / 2)
             }
-            Item::Toggle(_) => {
+            Item::Toggle(_) | Item::Updates => {
                 [T::SwitchOn, T::SwitchOff]
                     .iter()
                     .map(|t| m.width(TextKind::Body, ui.t(*t)))
@@ -429,7 +437,7 @@ impl Window {
                 );
                 control = Some(at);
             }
-            Item::Toggle(_) => {
+            Item::Toggle(_) | Item::Updates => {
                 let shown = crate::draw::shown_label(label);
                 let h = m.height(TextKind::Body, &shown, text_width);
                 let at = t.add(STATIC, &shown, 0, label_style(), 0, 0, text_width, h);
@@ -450,6 +458,28 @@ impl Window {
                     STATIC,
                     &state,
                     ID_NEURAL_STATE,
+                    label_style(),
+                    0,
+                    0,
+                    text_width,
+                    h,
+                );
+                texts.push((at, h));
+            }
+            Item::UpdateStatus => {
+                let state = text::updates_state(
+                    ui.lang,
+                    self.settings.updates(),
+                    env!("CARGO_PKG_VERSION"),
+                );
+                // Three lines at least, four when nobody answered yet.
+                let h = m
+                    .height(TextKind::Body, &state, text_width)
+                    .max(4 * m.line(TextKind::Body));
+                let at = t.add(
+                    STATIC,
+                    &state,
+                    ID_UPDATE_STATE,
                     label_style(),
                     0,
                     0,
@@ -489,7 +519,7 @@ impl Window {
             );
             field = Some(at);
         }
-        if let Item::Toggle(_) = item {
+        if let Item::Toggle(_) | Item::Updates = item {
             // The switch: a check box, so that UI Automation, Space and
             // the access key work as for any check box; its text is the
             // item's label, with the access key.
@@ -538,6 +568,9 @@ impl Window {
     }
 
     fn refresh(&mut self, ui: &Ui) {
+        // The machine's, whether or not the host answers.
+        self.settings
+            .set_updates(super::updates::read(ui.install_dir.as_deref()));
         match ui.host() {
             Ok(host) => {
                 self.settings.refresh(&*host);
@@ -584,6 +617,21 @@ impl Window {
                         dialog,
                         ID_NEURAL_STATE,
                         &text::neural_state(ui.lang, self.settings.neural()),
+                    );
+                }
+                Item::Updates => {
+                    let on = self.settings.updates().is_some_and(|u| u.on());
+                    set_checked(dialog, shown.id, on);
+                }
+                Item::UpdateStatus => {
+                    set_text(
+                        dialog,
+                        ID_UPDATE_STATE,
+                        &text::updates_state(
+                            ui.lang,
+                            self.settings.updates(),
+                            env!("CARGO_PKG_VERSION"),
+                        ),
                     );
                 }
                 Item::Action(_) => {}
@@ -747,7 +795,21 @@ impl Handler for Window {
                 super::import::show(ui, dialog, None);
                 self.refresh(ui);
             }
-            Item::Count(_) | Item::NeuralLane => {}
+            Item::Updates => {
+                if let Err(why) = super::updates::set_answer(checked(dialog, id)) {
+                    tell(ui, dialog, ui.t(T::SettingsTitle), &why);
+                }
+                self.refresh(ui);
+            }
+            Item::Action(Action::CheckForUpdates) => {
+                let said = match super::updates::check_now() {
+                    Ok(()) => ui.t(T::CheckStarted).to_string(),
+                    Err(why) => format!("{}\n{why}", ui.t(T::CheckNotStarted)),
+                };
+                tell(ui, dialog, ui.t(T::SettingsTitle), &said);
+                self.refresh(ui);
+            }
+            Item::Count(_) | Item::NeuralLane | Item::UpdateStatus => {}
         }
         self.update(ui, dialog);
         true

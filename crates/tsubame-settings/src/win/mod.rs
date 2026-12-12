@@ -21,6 +21,7 @@ mod look;
 mod settings;
 mod table;
 mod theme;
+mod updates;
 mod welcome;
 mod word;
 
