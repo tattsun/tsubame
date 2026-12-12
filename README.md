@@ -343,7 +343,9 @@ background shows nothing; its output appears when redirected, for example
   password field) on its connection, and nothing typed there is learned or
   stored. [`docs/user-data.md`](docs/user-data.md).
 * **Privacy.** The host has no log statement that can carry typed or
-  converted text, in any build. No network code.
+  converted text, in any build. No network code. The installer excludes
+  tsubame's programs from Windows' crash reports
+  ([`docs/user-data.md`](docs/user-data.md#crash-reports)).
 
 `tsubame-ipc` is the crate a frontend uses (`Client`, `Supervisor`).
 

@@ -22,19 +22,25 @@
 //!   that connection only.
 //! * **No other process.** Nothing of a sandboxed connection reaches the
 //!   neural lane's inference process or a source of late updates.
+//! * **Replies tell text and position only** ([`neutral`]): no cost, no
+//!   "known" flag and no split into words, nothing from which it can be
+//!   told whether a candidate is the user's word, a learned choice or a
+//!   word of the system dictionary.
 //! * **Limits** ([`MAX_CONNECTIONS`], [`MAX_PER_APPLICATION`],
-//!   [`ACCEPTS_PER_SECOND`], [`MAX_READING_BYTES`], [`Budget`]), so that
-//!   sandboxed processes cannot take what ordinary typing needs: they have
-//!   connection slots of their own, cannot open them fast, and each
-//!   connection gets a bounded share of the host's time.
+//!   [`ACCEPTS_PER_SECOND`], [`MAX_READING_BYTES`], [`Budget`], [`SHARE`]),
+//!   so that sandboxed processes cannot take what ordinary typing needs:
+//!   they have connection slots of their own, cannot open them fast, each
+//!   connection gets a bounded share of the host's time, and all of them
+//!   together one processor's worth.
 //!
 //! The reasoning, and what an attacker in a sandbox still gets, are in
 //! `docs/ipc-security.md` ("Sandboxed processes").
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use tsubame_ipc::proto::{Request, Setting};
+use tsubame_ipc::proto::{Candidate, Reply, Request, Segment, Setting};
 use tsubame_ipc::settings::{INPUT_METHOD, KEYS_PRESET, KEYS_TABLE};
 
 /// Whether a sandboxed connection may make `request`.
@@ -120,6 +126,100 @@ pub(crate) fn may(request: &Request) -> bool {
 /// a sandbox, and a sandboxed text service does not ask.
 pub(crate) const READABLE_SETTINGS: &[&str] = &[KEYS_PRESET, KEYS_TABLE, INPUT_METHOD];
 
+/// What a sandboxed connection is sent in place of `reply`: the same
+/// reply, with nothing in it from which the source of a candidate can be
+/// told (the owner's decision on the first security review's O1,
+/// 2026-12-12).
+///
+/// Sandboxed applications convert with the user dictionary and what was
+/// learned, as they do with Microsoft's input method and Google Japanese
+/// Input; so they can learn by asking whether the user has a word for a
+/// reading, or chose one spelling over another, as with those. What they
+/// must not get is more than that: in an ordinary reply, the cost of each
+/// candidate tells a word of the user's (which has a cost of its own) and
+/// a learned choice (whose cost a lesson lowered) from a word of the
+/// system dictionary; the "known" flag of a word tells a word the user
+/// registered or taught (known) from the same text made up for a reading
+/// no dictionary has (not known); and the split into words tells a
+/// registered word, which is one word, from the same text made of
+/// several. So here
+/// [`neutral_candidates`] makes each candidate's cost its place in the
+/// list and its words one word, the whole of it; the protocol's form is
+/// unchanged. No text service uses either: it shows the candidates' texts
+/// in their order, and phrases from [`Reply::Phrases`].
+///
+/// Every reply is classified here, without a catch-all: a reply added to
+/// the protocol does not compile until somebody has decided what it may
+/// carry to a sandbox.
+pub(crate) fn neutral(reply: &Reply) -> Cow<'_, Reply> {
+    match reply {
+        Reply::Composition(composition) => {
+            let mut composition = composition.clone();
+            neutral_candidates(&mut composition.candidates);
+            // A sandboxed connection is refused suggestions (`may`), whose
+            // source says where each comes from; none is ever sent.
+            composition.suggestions.clear();
+            Cow::Owned(Reply::Composition(composition))
+        }
+        Reply::Candidates(list) => {
+            let mut list = list.clone();
+            neutral_candidates(&mut list.candidates);
+            Cow::Owned(Reply::Candidates(list))
+        }
+        // Not sent to a sandboxed connection (no late updates reach one);
+        // made neutral all the same.
+        Reply::Update(update) => {
+            let mut update = update.clone();
+            neutral_candidates(&mut update.candidates);
+            Cow::Owned(Reply::Update(update))
+        }
+        // Texts, readings and where they are, and nothing about where a
+        // text comes from: the phrases of a conversion or a reconversion,
+        // the ways to write a phrase and their pages.
+        Reply::Phrases(_) | Reply::Texts(_) | Reply::Reconversion(_) | Reply::TextPage(_) => {
+            Cow::Borrowed(reply)
+        }
+        // Nothing about candidates.
+        Reply::HelloAck { .. }
+        | Reply::Status(_)
+        | Reply::Ack { .. }
+        | Reply::Setting(_)
+        | Reply::Error(_) => Cow::Borrowed(reply),
+        // Replies to requests a sandboxed connection is refused (`may`),
+        // and live conversion's displays, which only its refused requests
+        // start: never sent to one.
+        Reply::Count { .. }
+        | Reply::Entries(_)
+        | Reply::UserData(_)
+        | Reply::NeuralStatus(_)
+        | Reply::LiveStatus(_)
+        | Reply::Display(_)
+        | Reply::Suggestions(_) => Cow::Borrowed(reply),
+    }
+}
+
+/// Makes candidates tell their text and their place in the list, and
+/// nothing else: each one's cost is its place (0 for the first; lower is
+/// still better), and its words, if they were asked for, are one word with
+/// the whole reading and text, known. A candidate without words keeps none.
+pub(crate) fn neutral_candidates(candidates: &mut [Candidate]) {
+    for (place, candidate) in candidates.iter_mut().enumerate() {
+        candidate.cost = place as i32;
+        if !candidate.segments.is_empty() {
+            let reading: String = candidate
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect();
+            candidate.segments = vec![Segment {
+                reading,
+                surface: candidate.text.clone(),
+                known: true,
+            }];
+        }
+    }
+}
+
 /// Most sandboxed connections open at once, in addition to the ordinary
 /// ones (which they cannot take the place of). Counted once a connection is
 /// known to belong to an application (its first read): connections that
@@ -153,35 +253,79 @@ pub(crate) const MAX_READING_BYTES: usize = 1536;
 /// While the bucket is in debt the connection's next request is not read.
 ///
 /// One sandboxed connection therefore uses a quarter of one processor at
-/// most, after a burst of one second; [`MAX_CONNECTIONS`] and
-/// [`MAX_PER_APPLICATION`] bound how many such shares there are. Ordinary
-/// connections have no budget, and none of their time is counted here.
+/// most, after a burst of one second; [`MAX_PER_APPLICATION`] connections,
+/// one processor. All sandboxed connections together are held to [`SHARE`]
+/// as well, by one more bucket of this kind that every request is charged
+/// to ([`Budgets::wait_all`]). Ordinary connections have no budget, and
+/// none of their time is counted here.
 #[derive(Debug)]
 pub(crate) struct Budget {
-    /// Seconds of work the connection may still do; negative in debt.
+    /// Seconds of work that may still be done; negative in debt.
     balance: f64,
     last: Instant,
+    /// Seconds of work earned per second.
+    rate: f64,
+    /// Most seconds of work that can be saved up.
+    burst: f64,
 }
 
+/// Seconds of the host's time per second that all sandboxed connections
+/// together may use: one processor's worth, what one application could
+/// already use with its four connections (security review of 2026-12-12,
+/// round 2, N4).
+///
+/// Without it, 32 connections at a quarter each were eight processors'
+/// worth: more than many machines have, so that sandboxed programs
+/// together could make the host, and typing everywhere, slow. One
+/// processor is what the limits per connection and per application were
+/// meant to hold one sandboxed program to; with this, several programs, or
+/// a sandbox that starts many processes (low-integrity ones are counted per
+/// process), take no more than one could. Windows 11 needs a processor of
+/// at least two cores, so ordinary typing keeps at least one; and typing
+/// in a sandboxed program takes a few milliseconds of the host's time a
+/// key, a few hundredths of this share at a fast typist's pace.
+///
+/// The price: one program that uses its whole share leaves none for other
+/// sandboxed programs, whose requests then wait their turn with its own (a
+/// slower reply, as under any time budget). Ordinary connections are not
+/// affected.
+pub(crate) const SHARE: f64 = 1.0;
+
+/// Most seconds of work that all sandboxed connections together can save
+/// up: one second, as one connection can.
+pub(crate) const SHARE_BURST: f64 = 1.0;
+
 impl Budget {
-    /// Seconds of work earned per second.
+    /// Seconds of work one connection earns per second.
     const RATE: f64 = 0.25;
-    /// Most seconds of work that can be saved up.
+    /// Most seconds of work one connection can save up.
     const BURST: f64 = 1.0;
     /// Least a request costs, in seconds.
     const MIN_CHARGE: f64 = 0.001;
 
+    /// The budget of one connection, full.
     pub(crate) fn new(now: Instant) -> Self {
+        Self::filling(now, Self::RATE, Self::BURST)
+    }
+
+    /// The budget of all sandboxed connections together, full.
+    pub(crate) fn shared(now: Instant) -> Self {
+        Self::filling(now, SHARE, SHARE_BURST)
+    }
+
+    fn filling(now: Instant, rate: f64, burst: f64) -> Self {
         Budget {
-            balance: Self::BURST,
+            balance: burst,
             last: now,
+            rate,
+            burst,
         }
     }
 
     fn refill(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now.max(self.last);
-        self.balance = (self.balance + elapsed * Self::RATE).min(Self::BURST);
+        self.balance = (self.balance + elapsed * self.rate).min(self.burst);
     }
 
     /// How long the connection must wait before its next request.
@@ -190,7 +334,7 @@ impl Budget {
         if self.balance >= 0.0 {
             return Duration::ZERO;
         }
-        Duration::from_secs_f64(-self.balance / Self::RATE)
+        Duration::from_secs_f64(-self.balance / self.rate)
     }
 
     /// Takes the cost of one request.
@@ -202,22 +346,45 @@ impl Budget {
     /// Whether the bucket has filled up again.
     fn is_full(&mut self, now: Instant) -> bool {
         self.refill(now);
-        self.balance >= Self::BURST
+        self.balance >= self.burst
     }
 }
 
+/// The time budgets of sandboxed connections that are not a connection's
+/// own: the one they all share, and what closed connections left.
+///
 /// What closed connections of sandboxed applications had left of their
-/// [`Budget`], kept until it has filled up again. A new connection of the
+/// [`Budget`] is kept until it has filled up again. A new connection of the
 /// same application starts with the emptiest of them: closing a connection
 /// and opening another must not give an application a full bucket, or
 /// [`MAX_PER_APPLICATION`] connections that reconnect would keep as many
 /// processors busy instead of one (security review of 2026-12-12).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Budgets {
     kept: HashMap<Application, Vec<Budget>>,
+    /// Every sandboxed request is charged here too: [`SHARE`].
+    all: Budget,
 }
 
 impl Budgets {
+    pub(crate) fn new(now: Instant) -> Self {
+        Budgets {
+            kept: HashMap::new(),
+            all: Budget::shared(now),
+        }
+    }
+
+    /// How long any sandboxed connection must wait before its next request,
+    /// because all of them together have used their share.
+    pub(crate) fn wait_all(&mut self, now: Instant) -> Duration {
+        self.all.wait(now)
+    }
+
+    /// Takes the cost of one sandboxed request from the share of all.
+    pub(crate) fn charge_all(&mut self, now: Instant, cost: Duration) {
+        self.all.charge(now, cost);
+    }
+
     /// The budget for a new connection of `application`.
     pub(crate) fn take(&mut self, application: Application, now: Instant) -> Budget {
         self.forget_full(now);
@@ -628,7 +795,7 @@ mod tests {
     #[test]
     fn a_new_connection_of_an_application_inherits_what_the_last_left() {
         let start = Instant::now();
-        let mut budgets = Budgets::default();
+        let mut budgets = Budgets::new(start);
         let app = Application::Package(1);
         let other = Application::Package(2);
         let mut budget = budgets.take(app, start);
@@ -661,6 +828,111 @@ mod tests {
             budgets.give_back(app, spent, later);
         }
         assert_eq!(budgets.kept[&app].len(), MAX_PER_APPLICATION);
+    }
+
+    /// Sandboxed connections as `conn::read_loop` and `conn::pace` serve
+    /// them, in simulated time (steps of a millisecond): each waits until
+    /// its own budget and, if `shared`, the share of all are out of debt,
+    /// then handles a request that takes `cost`, and is charged when it
+    /// ends, so that requests that started together all run. `busy`
+    /// connections ask again at once; the `quiet` one asks every 100 ms for
+    /// a request of a millisecond, as typing does. Returns the seconds of
+    /// work each busy connection did, and the longest the quiet one waited.
+    fn serve(
+        busy: usize,
+        quiet: bool,
+        cost: Duration,
+        seconds: u64,
+        shared: bool,
+    ) -> (Vec<f64>, Duration) {
+        let start = Instant::now();
+        let end = start + Duration::from_secs(seconds);
+        let mut all = Budgets::new(start);
+        let count = busy + usize::from(quiet);
+        let mut own: Vec<Budget> = (0..count).map(|_| Budget::new(start)).collect();
+        // When each connection's request in progress ends, and what it costs.
+        let mut running: Vec<Option<(Instant, Duration)>> = vec![None; count];
+        let mut done = vec![0.0; busy];
+        let mut asked = start;
+        let mut longest = Duration::ZERO;
+        let mut now = start;
+        while now < end {
+            for i in 0..count {
+                if let Some((ends, took)) = running[i] {
+                    if ends > now {
+                        continue;
+                    }
+                    own[i].charge(now, took);
+                    all.charge_all(now, took);
+                    running[i] = None;
+                }
+                let is_quiet = i == busy;
+                if is_quiet && asked > now {
+                    continue;
+                }
+                let mut wait = own[i].wait(now);
+                if shared {
+                    wait = wait.max(all.wait_all(now));
+                }
+                if !wait.is_zero() {
+                    continue;
+                }
+                if is_quiet {
+                    longest = longest.max(now - asked);
+                    asked = now + Duration::from_millis(100);
+                    running[i] = Some((now + Duration::from_millis(1), Duration::from_millis(1)));
+                } else {
+                    done[i] += cost.as_secs_f64();
+                    running[i] = Some((now + cost, cost));
+                }
+            }
+            now += Duration::from_millis(1);
+        }
+        (done, longest)
+    }
+
+    /// N4 of the second security review: 32 sandboxed connections of eight
+    /// applications took eight processors' worth of the host's time; with
+    /// one share for all of them, they take one.
+    #[test]
+    fn all_sandboxed_connections_together_get_one_share() {
+        let cost = Duration::from_millis(10);
+        let seconds = 10;
+        let busy = MAX_CONNECTIONS;
+
+        // Without the share: a quarter of a processor each, eight in all,
+        // after a second's burst each.
+        let (before, _) = serve(busy, false, cost, seconds, false);
+        let total: f64 = before.iter().sum();
+        assert!(total > 7.0 * seconds as f64, "{total}");
+
+        // With it: one processor's worth, after one second's burst, and
+        // what the connections had started when the share ran out.
+        let (after, _) = serve(busy, false, cost, seconds, true);
+        let total: f64 = after.iter().sum();
+        let most = SHARE_BURST + SHARE * seconds as f64 + busy as f64 * cost.as_secs_f64();
+        assert!(total <= most, "{total} > {most}");
+        assert!(total > SHARE * seconds as f64 * 0.9, "{total}");
+        // Each connection is still held to its own budget, and gets a part.
+        for (i, &work) in after.iter().enumerate() {
+            assert!(work <= 1.0 + 0.25 * seconds as f64 + 0.01, "{i}: {work}");
+            assert!(work > 0.0, "connection {i} was never served");
+        }
+    }
+
+    /// While busy applications use the whole share, a sandboxed program
+    /// that types is served in turn with them: slower, never shut out.
+    #[test]
+    fn a_program_that_types_waits_its_turn_while_others_use_the_share() {
+        let cost = Duration::from_millis(10);
+        let (_, alone) = serve(0, true, cost, 5, true);
+        assert_eq!(alone, Duration::ZERO);
+        let (_, crowded) = serve(MAX_CONNECTIONS, true, cost, 10, true);
+        // The connections that started together end within their cost of
+        // each other: the debt they leave is paid off at the share's rate.
+        let bound =
+            Duration::from_secs_f64((MAX_CONNECTIONS as f64 * cost.as_secs_f64() + 0.01) / SHARE);
+        assert!(crowded <= bound, "{crowded:?} > {bound:?}");
     }
 
     #[test]

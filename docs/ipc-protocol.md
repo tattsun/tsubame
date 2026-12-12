@@ -994,6 +994,14 @@ is the same, every version included; what differs is what the host does:
   recorded in the input history, a commit after `RECONVERT` included; the left context they leave is the
   connection's own, as always. `UNDO_COMMIT` answers `ACK` and has nothing
   to unlearn.
+* **Candidates: texts in their order.** Conversions use the user's words
+  and lessons, but nothing in a reply tells a candidate's source: each
+  candidate's `cost` is its place in the list (0, 1, 2, …; lower is still
+  better), and its segments, if asked for, are one segment with the whole
+  reading and text, `known` 1. The form is the same as on any connection.
+  `PHRASE_LIST`, `TEXT_LIST`, `TEXT_PAGE` and `RECONVERSION` carry readings
+  and texts only and are as on any connection. Why:
+  [ipc-security.md](ipc-security.md#the-contract-of-a-sandboxed-connection).
 * **Updates.** Late updates can be switched on, and never come: nothing of
   a sandboxed connection is passed to the neural lane.
 * **No live conversion** (version 7): `LIVE_STATUS`, `EDIT`, `DECIDE` and
@@ -1007,9 +1015,11 @@ is the same, every version included; what differs is what the host does:
   connections per application and 32 in all, in a room of their own that
   ordinary connections do not share (further ones are closed at once
   without a reply); new ones are accepted at 20 per second on average,
-  the rest wait; and each connection gets a quarter of a second of the
-  host's time per second (saved up to one second). A connection that has
-  used more is not read until it has earned its next request, which a
+  the rest wait; each connection gets a quarter of a second of the
+  host's time per second (saved up to one second), and all sandboxed
+  connections together one second per second (saved up to one second). A
+  connection that has used more of its own, or whose requests find the
+  share of all used up, is not read until there is time again, which a
   frontend sees as a slower reply.
 
 The error code is new without a new protocol version: frontends treat an

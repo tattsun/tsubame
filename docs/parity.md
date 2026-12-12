@@ -505,7 +505,7 @@ dictionary has to come along in one step.
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
 | Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (the settings window, or `tsubame suggest off`) | P3 | Z `protocol/config.proto`; R-suggestions |
-| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme |
+| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code, and the installer excludes tsubame's programs from Windows' crash reports (an application's own crash reports are the application's: [user-data.md](user-data.md#crash-reports)) | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme |
 
 <a id="row-removing-learned-item"></a>**Removing one learned item**:
 Ctrl+Delete removes a phrase from the input history; what was learned for
@@ -550,7 +550,12 @@ menu's search box, Settings (AppContainer)**: claims *immersive support*;
 the user's host serves sandboxed processes through a second pipe:
 conversions with the user dictionary and lessons, reconversion, the user's
 key table and kana input, but their commits teach nothing and they cannot
-list or edit the user's data or change a setting (Mozc learns from them). No
+list or edit the user's data or change a setting (Mozc learns from them).
+What the host tells them is the candidates' texts in their order, as the
+user sees them, without the costs and the word-by-word detail an ordinary
+connection gets, which would set the user's words and lessons apart (the
+owner's decision of 2026-12-12; an application can still find the user's
+words by asking about readings, as with the other two). No
 suggestions there: the list would show the input history. **Gap against the
 requirement of the same conversions: the language model does not check
 conversions there**, as it does everywhere else. Its inference process runs

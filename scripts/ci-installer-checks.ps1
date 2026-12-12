@@ -27,18 +27,26 @@
 #   -Step repair    -Msi <package>  a repair puts back a missing file and
 #                                   cleans up nothing
 #   -Step installed -Package <dir>  what is installed is the staged package,
-#                                   file for file; sandboxed applications
-#                                   may read the text service; the
-#                                   shortcuts, the sign-in entry, the entry
-#                                   in Settings > Apps; diagnose.ps1
-#   -Step type                      the probe types through what is
-#                                   installed: an ordinary program, an
+#                                   file for file, but for the test probes;
+#                                   sandboxed applications may read the
+#                                   text service; the shortcuts, the
+#                                   sign-in entry, the entry in Settings >
+#                                   Apps; diagnose.ps1
+#   -Step type      -Package <dir>  the probe of the staged package (the
+#                                   installer has none) types through what
+#                                   is installed: an ordinary program, an
 #                                   AppContainer, low integrity, and a
 #                                   32-bit program at low integrity
 #   -Step uninstall                 silent uninstallation leaves what the
 #                                   uninstallation by uninstall.ps1 must
 #                                   leave (the same checks), and no
 #                                   directory, no keyboard, no entry
+#
+# Windows Error Reporting leaves tsubame's programs out while the package is
+# installed (rollback, install, upgrade, repair, uninstall): the values are
+# there exactly when they should be and look as Windows' own function makes
+# them, and another program's exclusion is never touched (Set-WerCanary
+# below).
 #
 # Around install, upgrade, repair and uninstall (and uninstall.ps1): the AppContainer profiles
 # that the installing user's engine hosts left behind go (installing,
@@ -264,6 +272,10 @@ public static extern int CreateAppContainerProfile(string name, string display, 
 public static extern IntPtr FreeSid(IntPtr sid);
 [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
 public static extern int CreateProfile(string sid, string user, System.Text.StringBuilder path, uint size);
+[DllImport("wer.dll", CharSet = CharSet.Unicode)]
+public static extern int WerAddExcludedApplication(string exeName, bool allUsers);
+[DllImport("wer.dll", CharSet = CharSet.Unicode)]
+public static extern int WerRemoveExcludedApplication(string exeName, bool allUsers);
 '@
 # HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
 $AlreadyExists = -2147024713
@@ -287,6 +299,61 @@ function Test-LeftProfile([string]$Name) {
     $registered = @(Get-ChildItem -LiteralPath $Mappings -ErrorAction SilentlyContinue |
         Where-Object { "$($_.GetValue('Moniker'))" -eq $Name }).Count -gt 0
     return ($folder -or $registered)
+}
+
+# Windows Error Reporting's list of programs it leaves out for all users,
+# where WerAddExcludedApplication writes it with bAllUsers (HKLM, the
+# 64-bit view), and the programs the package puts on it: those of tsubame
+# that hold what is typed or the user's words (docs/installer.md).
+$WerKey = 'SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
+$Excluded = @('tsubame-host.exe', 'tsubame-infer.exe', 'tsubame-settings.exe', 'tsubame.exe')
+# Another program's exclusion, made by Windows' own function before the
+# first installation: the installer must leave it alone, and its own values
+# must look like it.
+$WerCanary = 'tsubame-ci-canary.exe'
+
+# Every value on that list, as "kind:data" by name.
+function Get-Exclusions {
+    $values = @{}
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $base.OpenSubKey($WerKey)
+        if ($key) {
+            try {
+                foreach ($name in $key.GetValueNames()) {
+                    $values[$name] = "$($key.GetValueKind($name)):$($key.GetValue($name))"
+                }
+            } finally {
+                $key.Close()
+            }
+        }
+    } finally {
+        $base.Close()
+    }
+    return $values
+}
+
+function Set-WerCanary {
+    if ((Get-Exclusions).ContainsKey($WerCanary)) { return }
+    $hr = [TsubameInstaller.Native]::WerAddExcludedApplication($WerCanary, $true)
+    Check ($hr -eq 0) ('another program is excluded from error reporting by WerAddExcludedApplication, for all users (0x{0:x8})' -f $hr)
+}
+
+function Test-Excluded([string]$When) {
+    $values = Get-Exclusions
+    $reference = $values[$WerCanary]
+    Check ([bool]$reference) "$When, the other program's exclusion is in HKLM\$WerKey ($reference)"
+    foreach ($name in $Excluded) {
+        Check ($values.ContainsKey($name) -and $values[$name] -eq $reference) `
+            "$When, $name is excluded from error reporting as WerAddExcludedApplication excludes a program ($($values[$name]))"
+    }
+}
+
+function Test-NotExcluded([string]$When) {
+    $values = Get-Exclusions
+    $left = @($Excluded | Where-Object { $values.ContainsKey($_) })
+    Check ($left.Count -eq 0) "$When, no program of tsubame is excluded from error reporting (left: $($left -join ', '))"
+    Check ($values.ContainsKey($WerCanary)) "$When, the other program's exclusion is still there"
 }
 
 # An entry of a directory as it is, without following a junction.
@@ -413,6 +480,7 @@ switch ($Step) {
     }
 
     'rollback' {
+        Set-WerCanary
         $before = @()
         if (Test-Path -LiteralPath $Dir) {
             $before = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object { $_.FullName })
@@ -428,6 +496,7 @@ switch ($Step) {
         Check (-not (Test-Path -LiteralPath $StartMenu)) 'no Start menu folder'
         Check (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame')) 'no machine settings key'
         Check (-not (Test-Enabled)) "not among the user's keyboards"
+        Test-NotExcluded 'after the failure'
         $after = @()
         if (Test-Path -LiteralPath $Dir) {
             $after = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object { $_.FullName })
@@ -450,6 +519,7 @@ switch ($Step) {
         $before = @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
         Write-Host "the user's languages before: $($before -join ', ')"
         $links = Set-Canary
+        Set-WerCanary
         New-LeftProfile 'tsubame.inference.10.0'
         # The installation directory cannot be changed: neither its own
         # (private) name nor the usual public one moves it.
@@ -466,6 +536,7 @@ switch ($Step) {
         Write-Evidence 'languages.txt' (@('before: ' + ($before -join ', ')) + @($after | ForEach-Object { "after: $_" }))
         Check (Test-Enabled) "tsubame is among the installing user's keyboards ($Tip)"
         Check ([bool](Get-RunEntry)) 'the engine host starts when a user signs in'
+        Test-Excluded 'installed'
         Test-KeptAtRestart 'installed'
     }
 
@@ -509,6 +580,7 @@ switch ($Step) {
             Test-Registered 'upgraded'
             Check (Test-Enabled) "tsubame is still among the user's keyboards"
             Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
+            Test-Excluded 'upgraded'
             foreach ($kind in 'x64', 'x86') {
                 $installed = Join-Path $Dir "$kind\tsubame_tsf.dll"
                 Check (Test-Path -LiteralPath $installed) "a new $kind text service is in place"
@@ -548,6 +620,9 @@ switch ($Step) {
         Check ($products.Count -eq 1) "one product to repair ($($products.Count))"
         $missing = Join-Path $Dir 'diagnose.ps1'
         Remove-Item -LiteralPath $missing -Force
+        # An exclusion gone too: a repair writes the machine's registry
+        # entries again (the m of omus).
+        Remove-ItemProperty -LiteralPath "HKLM:\$WerKey" -Name 'tsubame.exe'
         $code = Invoke-Msiexec 'repair' @('/fomus', ('"' + $Msi + '"'))
         Check ($code -eq 0) "repaired silently (exit code $code)"
         Check (Test-Path -LiteralPath $missing) 'the missing file is back'
@@ -557,6 +632,7 @@ switch ($Step) {
         Test-Registered 'repaired'
         Check (Test-Enabled) "tsubame is still among the user's keyboards"
         Check ([bool](Get-RunEntry)) 'the sign-in entry is there'
+        Test-Excluded 'repaired'
         Test-KeptAtRestart 'repaired'
         Test-Canary 'repaired' $links
     }
@@ -564,7 +640,8 @@ switch ($Step) {
     'installed' {
         # File for file: what the installer installs is the package that was
         # tested above through install.ps1 (and checked for its imports).
-        $notInstalled = @('install.ps1', 'uninstall.ps1', 'README.txt')
+        $notInstalled = @('install.ps1', 'uninstall.ps1', 'README.txt',
+            'tools\tsubame-tsf-probe.exe', 'tools\x86\tsubame-tsf-probe.exe')
         $expected = @{}
         foreach ($item in @(Get-ChildItem -LiteralPath $Package -Recurse -File -Force)) {
             $relative = $item.FullName.Substring($Package.Length).TrimStart('\')
@@ -636,23 +713,37 @@ switch ($Step) {
     }
 
     'type' {
+        # The installer installs no probe (a test tool that runs elevated
+        # has no place on a daily-use machine). The staged package's tools
+        # are copied where Program Files' access list lets AppContainers
+        # read and run them, as the installed ones could, and removed
+        # afterwards; the probe finds the command-line tool next to it.
+        Check (-not (Test-Path -LiteralPath (Join-Path $Dir 'tools\tsubame-tsf-probe.exe'))) 'the installer installed no 64-bit probe'
+        Check (-not (Test-Path -LiteralPath (Join-Path $Dir 'tools\x86'))) 'the installer installed no 32-bit probe'
+        $tools = Join-Path $env:ProgramFiles 'tsubame-ci-probe'
+        if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $Package 'tools') -Destination $tools -Recurse
         $hostExe = Join-Path $Dir 'tsubame-host.exe'
         $runs = @(
-            @('medium', (Join-Path $Dir 'tools\tsubame-tsf-probe.exe'), @('run', '--integrity', 'medium', '--host', $hostExe)),
-            @('appcontainer', (Join-Path $Dir 'tools\tsubame-tsf-probe.exe'),
+            @('medium', (Join-Path $tools 'tsubame-tsf-probe.exe'), @('run', '--integrity', 'medium', '--host', $hostExe)),
+            @('appcontainer', (Join-Path $tools 'tsubame-tsf-probe.exe'),
                 @('sandboxed', '--as', 'appcontainer', '--integrity', 'medium', '--host', $hostExe)),
-            @('low', (Join-Path $Dir 'tools\tsubame-tsf-probe.exe'), @('sandboxed', '--as', 'low', '--integrity', 'medium', '--host', $hostExe)),
-            @('x86-low', (Join-Path $Dir 'tools\x86\tsubame-tsf-probe.exe'),
+            @('low', (Join-Path $tools 'tsubame-tsf-probe.exe'), @('sandboxed', '--as', 'low', '--integrity', 'medium', '--host', $hostExe)),
+            @('x86-low', (Join-Path $tools 'x86\tsubame-tsf-probe.exe'),
                 @('sandboxed', '--as', 'low', '--integrity', 'medium', '--host', $hostExe))
         )
-        foreach ($run in $runs) {
-            $name, $probe, $arguments = $run
-            Write-Host "== probe: $name"
-            $log = New-Object IO.StreamWriter -ArgumentList (Join-Path $Evidence "probe-$name.txt") -Property @{ AutoFlush = $true; NewLine = "`n" }
-            & $probe @arguments | ForEach-Object { $log.WriteLine($_); $_ }
-            $code = $LASTEXITCODE
-            $log.Close()
-            Check ($code -eq 0) "the probe typed through what the installer installed: $name (exit code $code)"
+        try {
+            foreach ($run in $runs) {
+                $name, $probe, $arguments = $run
+                Write-Host "== probe: $name"
+                $log = New-Object IO.StreamWriter -ArgumentList (Join-Path $Evidence "probe-$name.txt") -Property @{ AutoFlush = $true; NewLine = "`n" }
+                & $probe @arguments | ForEach-Object { $log.WriteLine($_); $_ }
+                $code = $LASTEXITCODE
+                $log.Close()
+                Check ($code -eq 0) "the probe typed through what the installer installed: $name (exit code $code)"
+            }
+        } finally {
+            Remove-Item -LiteralPath $tools -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -684,6 +775,10 @@ switch ($Step) {
             'no firewall rule of an earlier version'
         Check (-not (Test-Path -LiteralPath $StartMenu)) 'the Start menu folder is gone'
         Check (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\tsubame')) "the machine's settings key is gone"
+        Test-NotExcluded 'uninstalled'
+        # The other program's exclusion goes as it came, through Windows.
+        $hr = [TsubameInstaller.Native]::WerRemoveExcludedApplication($WerCanary, $true)
+        Check ($hr -eq 0 -and -not (Get-Exclusions).ContainsKey($WerCanary)) ('the other program''s exclusion is removed by WerRemoveExcludedApplication (0x{0:x8})' -f $hr)
         $left = @()
         if (Test-Path -LiteralPath $Dir) {
             $left = @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -File | ForEach-Object { $_.FullName })
