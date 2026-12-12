@@ -550,7 +550,12 @@ menu's search box, Settings (AppContainer)**: claims *immersive support*;
 the user's host serves sandboxed processes through a second pipe:
 conversions with the user dictionary and lessons, reconversion, the user's
 key table and kana input, but their commits teach nothing and they cannot
-list or edit the user's data or change a setting (Mozc learns from them). No
+list or edit the user's data or change a setting (Mozc learns from them).
+What the host tells them is the candidates' texts in their order, as the
+user sees them, without the costs and the word-by-word detail an ordinary
+connection gets, which would set the user's words and lessons apart (the
+owner's decision of 2026-12-12; an application can still find the user's
+words by asking about readings, as with the other two). No
 suggestions there: the list would show the input history. **Gap against the
 requirement of the same conversions: the language model does not check
 conversions there**, as it does everywhere else. Its inference process runs

@@ -24,6 +24,7 @@
 //! A connection from the sandboxed endpoint is untrusted and has further
 //! rules: see [`crate::sandbox`].
 
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
@@ -359,11 +360,23 @@ impl Conn {
         self.closed.load(Ordering::SeqCst) || self.revision.load(Ordering::SeqCst) != revision
     }
 
+    /// What this connection may be sent of `reply`: all of it, or for a
+    /// sandboxed connection the reply without what would tell where its
+    /// candidates come from ([`sandbox::neutral`]). Every frame goes
+    /// through here.
+    fn told<'a>(&self, reply: &'a Reply) -> Cow<'a, Reply> {
+        if self.sandboxed {
+            sandbox::neutral(reply)
+        } else {
+            Cow::Borrowed(reply)
+        }
+    }
+
     /// Encodes and writes one frame. Returns false, and closes the
     /// connection, if that fails.
     pub(crate) fn send(&self, seq: u32, reply: &Reply, timeout: Duration) -> bool {
         let mut frame = Vec::new();
-        if encode_reply(seq, reply, &mut frame).is_err() {
+        if encode_reply(seq, &self.told(reply), &mut frame).is_err() {
             self.close();
             return false;
         }
@@ -382,7 +395,7 @@ impl Conn {
     /// not hold up the others. Returns false if nothing was sent.
     pub(crate) fn push(&self, reply: &Reply, timeout: Duration) -> bool {
         let mut frame = Vec::new();
-        if encode_reply(PUSH_SEQ, reply, &mut frame).is_err() {
+        if encode_reply(PUSH_SEQ, &self.told(reply), &mut frame).is_err() {
             return false;
         }
         let deadline = Instant::now() + timeout;
@@ -962,6 +975,11 @@ impl State {
             truncated: false,
             suggestions,
         };
+        if conn.sandboxed {
+            // Before the candidates are fitted to a frame, so that how many
+            // fit depends on their texts alone; sending does it again.
+            sandbox::neutral_candidates(&mut composition.candidates);
+        }
         let overhead = composition_overhead(&composition);
         composition.truncated = fit_candidates(&mut composition.candidates, overhead);
         Outcome {
@@ -1496,6 +1514,10 @@ impl State {
                     .into_iter()
                     .map(|c| to_wire(c, want.segments))
                     .collect();
+                if conn.sandboxed {
+                    // As in a composition: before fitting.
+                    sandbox::neutral_candidates(&mut candidates);
+                }
                 let truncated = fit_candidates(&mut candidates, LIST_OVERHEAD);
                 Outcome::reply(Reply::Candidates(CandidateList {
                     revision: self.revision,
@@ -2253,14 +2275,17 @@ pub(crate) fn serve(shared: &Shared, conn: &Arc<Conn>) {
     });
 }
 
-/// Waits until a sandboxed connection may make its next request. Returns
-/// false if the connection or the host closed meanwhile.
+/// Waits until a sandboxed connection may make its next request: until
+/// both its own budget and the one all sandboxed connections share
+/// ([`sandbox::SHARE`]) are out of debt. Returns false if the connection or
+/// the host closed meanwhile.
 fn pace(shared: &Shared, conn: &Conn, budget: &mut Budget) -> bool {
     loop {
         if conn.closed.load(Ordering::SeqCst) || shared.is_stopping() {
             return false;
         }
-        let wait = budget.wait(Instant::now());
+        let now = Instant::now();
+        let wait = budget.wait(now).max(shared.sandboxed_wait(now));
         if wait.is_zero() {
             return true;
         }
@@ -2376,7 +2401,10 @@ fn read_loop(shared: &Shared, conn: &Arc<Conn>, budget: &mut Option<Budget>) -> 
             let started = Instant::now();
             let next = handle_frame(shared, conn, body);
             if let Some(budget) = budget.as_mut() {
-                budget.charge(Instant::now(), started.elapsed());
+                let now = Instant::now();
+                let took = now.saturating_duration_since(started);
+                budget.charge(now, took);
+                shared.charge_sandboxed(now, took);
             }
             match next {
                 // Only frames of a frontend that has said hello get this
