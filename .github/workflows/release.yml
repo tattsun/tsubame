@@ -44,12 +44,14 @@ env:
   SIGNING: "off"
   # The publisher shown in Settings > Apps (the organisation's name exactly
   # as in the certificate profile) comes from the repository variable
-  # PUBLISHER_NAME, and only to the three steps that use it: a step's
+  # PUBLISHER_NAME, and only to the steps that use it: a step's
   # environment is printed at the top of its log, and the run logs of this
   # public repository are public. Empty: build-installer.ps1's default.
-  # With signing on, it must be set and match the certificate; the update
-  # manifest then names it, and updaters require it of the installer's
-  # Authenticode signature (docs/updater.md, "The Authenticode check").
+  # With signing on, it must be set and match the certificate; the updater
+  # is built with it (windows.yml's `publisher`) and requires it of every
+  # installer's Authenticode signature, and the update manifest names it
+  # for the updaters of unsigned versions (docs/updater.md, "The
+  # Authenticode check").
   # The oldest version a release updates (the manifest's minimum_version):
   # the signing scripts check the manifest against this line.
   MINIMUM_VERSION: "0.1.0"
@@ -64,11 +66,18 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      signing: ${{ steps.signing.outputs.signing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      # SIGNING for the next job's inputs, where the workflow's env is not
+      # available.
+      - name: Signing
+        id: signing
+        run: echo "signing=$SIGNING" >> "$GITHUB_OUTPUT"
       - name: The commit is main or an ancestor of it
         run: |
           set -euo pipefail
@@ -85,6 +94,9 @@ jobs:
     uses: ./.github/workflows/windows.yml
     with:
       without-caches: true
+      # Signed releases' updaters require this name of the installers they
+      # install, whatever a manifest signed by the main key says.
+      publisher: ${{ needs.on-main.outputs.signing != 'off' && vars.PUBLISHER_NAME || '' }}
     permissions:
       contents: read
 
@@ -223,6 +235,14 @@ jobs:
             Write-Host "$($signature.Status)  $($file.Name)  signed by $publisher"
             if ($signature.Status -ne 'Valid' -or $name -cne $env:PUBLISHER) { $bad++ }
           }
+          # The updater checks installers against the publisher it was built
+          # with (TSUBAME_PUBLISHER, from windows.yml's `publisher`;
+          # crates/tsubame-update/src/lib.rs), not the manifest's.
+          $latin1 = [Text.Encoding]::GetEncoding(28591)
+          $updater = $latin1.GetString([IO.File]::ReadAllBytes("$PWD\release\sign\package\tsubame-update.exe"))
+          $wanted = $latin1.GetString([Text.Encoding]::UTF8.GetBytes($env:PUBLISHER))
+          if ($updater.Contains($wanted)) { Write-Host 'the updater was built with the publisher' }
+          else { Write-Host 'the updater was not built with the publisher (TSUBAME_PUBLISHER)'; $bad++ }
           if ($bad) { exit 1 }
 
       # The updater requires the installer's Authenticode signature exactly

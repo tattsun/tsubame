@@ -20,6 +20,14 @@ on:
         description: "Restore and save no cache (release builds)"
         type: boolean
         default: false
+      # Signed releases only: the publisher's name the updater requires of
+      # an installer's Authenticode signature (TSUBAME_PUBLISHER,
+      # crates/tsubame-update/src/lib.rs). release.yml passes the
+      # repository variable PUBLISHER_NAME when its SIGNING is not off.
+      publisher:
+        description: "The publisher's name compiled into the updater (signed releases)"
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       compare:
@@ -135,6 +143,8 @@ jobs:
               --all-targets --locked --target "$target" -- -D warnings
           done
       - name: "Build (x64: text service, probe, host, command-line tool, settings program, updater)"
+        env:
+          TSUBAME_PUBLISHER: ${{ inputs.publisher }}
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc \
             -p tsubame-tsf -p tsubame-host -p tsubame-cli -p tsubame-settings -p tsubame-update

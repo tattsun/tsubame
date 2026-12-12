@@ -23,8 +23,9 @@ runs on the result (`tsubame-update.exe read-manifest`).
 - `authenticode`: whether the updater must check the installer's
   Authenticode signature (on when the release workflow signs, `SIGNING`),
   and `publisher`: the name that signature must have, for updaters built
-  without one (the release workflow's `PUBLISHER_NAME`; empty, and only
-  empty, when `authenticode` is off).
+  without one, and for any updater when the spare key signed the manifest
+  (the release workflow's `PUBLISHER_NAME`; empty, and only empty, when
+  `authenticode` is off).
 - `keys`: the fingerprints of the two keys the offered version trusts, as
   compiled into it (crates/tsubame-update/src/keys.rs). An updater that
   trusts other keys accepts the change only under the rules in

@@ -156,9 +156,13 @@ once releases are signed:
    manifest's.
 2. **The installer's Authenticode signature**, once there is a
    code-signing certificate ([release.md](release.md#signing)): valid,
-   timestamped, and with the publisher's name the signed manifest gives
-   ([below](#the-authenticode-check)). Not checked while releases are
-   unsigned (the start of this document says what that leaves).
+   timestamped, and with the publisher's name compiled into the updater
+   of every signed release ([below](#the-authenticode-check)), which the
+   main key cannot change. Not checked while releases are unsigned (the
+   start of this document says what that leaves). The updaters of the
+   unsigned versions, built without a name, take it from the signed
+   manifest: for them the two checks are not independent until they have
+   updated to a signed release.
 
 The manifest's version must be higher than the installed one: an attacker
 who can replay an old manifest can at worst keep machines where they are,
@@ -296,13 +300,23 @@ Built in, switched off while releases are unsigned. When on, the
 installer must have a valid Authenticode signature (WinVerifyTrust; no
 revocation check over the network: the updater connects to nothing but
 GitHub), with a timestamp, whose certificate's name (its CN) is exactly
-the publisher's name: the one the updater was built with, if any
-(`TSUBAME_PUBLISHER` at build time; release builds have none), or else
-the manifest's `publisher`, which the release workflow writes from the
-repository variable `PUBLISHER_NAME` when it signs and which the owner's
-signature covers. A manifest that asks for the check without naming a
-publisher, to an updater built without one, is refused before anything
-is downloaded. Two points to settle before signing is switched on (does
+the publisher's name the updater was built with (`TSUBAME_PUBLISHER`):
+with signing on, the release workflow builds the updater with the
+repository variable `PUBLISHER_NAME` and fails if the updater it releases
+does not contain it. So a stolen main key and any valid code-signing
+certificate in another name do not pass. The manifest's `publisher`
+(which the release workflow writes from the same variable when it signs,
+and the owner's signature covers) counts only:
+
+- for an updater built without a name: the unsigned versions, which
+  check the first signed installers against it (for them, that check
+  stands or falls with the manifest key);
+- when the spare key signed the manifest and it names one: a certificate
+  under a new name (another signing service, a renamed organisation),
+  which only the key kept apart can bring in.
+
+A manifest that asks for the check with no name either way is refused
+before anything is downloaded. Two points to settle before signing is switched on (does
 WinVerifyTrust report an RFC 3161 timestamp as the check expects, and
 whether to pin more than the name) are in
 [release.md](release.md#before-switching-on-the-updaters-authenticode-check).
@@ -318,7 +332,7 @@ It is on when either says so, and neither can switch the other off:
   owner's signature: the release workflow writes them whenever it signs.
   So updaters of the unsigned versions check the signature of the first
   signed installer, and of every one after, against the name the owner
-  signed.
+  signed; once updated, against the name built in.
 
 Only a reviewed change of the source, or the owner's key, can turn it off,
 and only for versions to come.
@@ -426,7 +440,10 @@ clock ([The manifest](#the-manifest)), so the spare-signed manifest that
 follows needs only a sequence at least as high as the thief's last
 one that machines remembered, which its time of writing gives a day
 later. Moving to hardware keys is an
-ordinary key change, signed by the current key: if the hardware keys hold
+ordinary key change, signed by a key the updaters trust now (the signing
+scripts take it from the release published last,
+[release.md](release.md#publishing-a-release)): the current signing key
+if the spare stays, the current spare if it moves too. If the hardware keys hold
 RSA keys usable through an SSH agent the format stays; otherwise the
 updater that brings them also brings their format.
 

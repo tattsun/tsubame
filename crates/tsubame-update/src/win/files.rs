@@ -494,3 +494,45 @@ pub fn copy_in(source: &Path, updates: &Path) -> Result<Held, String> {
     fs::rename(&part, &path).map_err(|error| format!("{}: {error}", path.display()))?;
     hold(path, size, &hasher.finish()).map_err(|(_, why)| why)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The updater's own hold, without msiexec: while it lasts, the
+    /// installer can be read (msiexec reads it) and not written, renamed or
+    /// deleted; once it ends, it can be written again. (CI's test of an
+    /// update probes the hold while msiexec runs, when msiexec's own handle
+    /// could be what refuses a writer.)
+    #[test]
+    fn a_held_installer_refuses_writers_until_it_is_released() {
+        let dir = std::env::temp_dir().join(format!("tsubame-update-hold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let updates = dir.join("updates");
+        fs::create_dir_all(&updates).unwrap();
+        let source = dir.join("tsubame-test.msi");
+        fs::write(&source, b"an installer").unwrap();
+
+        let held = copy_in(&source, &updates).unwrap();
+        let path = held.path.clone();
+        assert_eq!(path, updates.join("tsubame-test.msi"));
+        assert!(!updates.join("tsubame-test.msi.part").exists());
+        assert_eq!(fs::read(&path).unwrap(), b"an installer");
+        let writer = OpenOptions::new().write(true).open(&path);
+        assert_eq!(
+            writer.map(drop).map_err(|error| error.raw_os_error()),
+            Err(Some(SHARING_VIOLATION))
+        );
+        assert!(fs::remove_file(&path).is_err());
+        assert!(fs::rename(&path, dir.join("moved.msi")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"an installer");
+
+        drop(held);
+        let mut writer = OpenOptions::new().write(true).open(&path).unwrap();
+        writer.write_all(b"changed").unwrap();
+        drop(writer);
+        clean(&updates);
+        assert!(!path.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

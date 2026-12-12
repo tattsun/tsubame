@@ -166,8 +166,9 @@ before publishing. On the owner's own machine, never in CI.
     is the password manager's.
   - macOS and Linux: `SSH_AUTH_SOCK` points at the password manager's
     agent.
-- A clone of this repository. The script reads the public keys and the
-  release workflow from it, at the tag's commit.
+- A clone of this repository, with its tags. The script reads the public
+  keys and the release workflow from it at the tag's commit, and the key
+  to sign with at the tag of the release published last (below).
 
 **For each release:**
 
@@ -185,8 +186,10 @@ before publishing. On the owner's own machine, never in CI.
    draft's manifest, installers and `SHA256SUMS`, and checks:
    - the release is a draft, and the manifest is for this version;
    - the manifest names the commit's keys, its `MINIMUM_VERSION`, and
-     `authenticode` as its `SIGNING` says; a `publisher` only with signing
-     on (the script shows it: is it the name in the certificate?);
+     `authenticode` on exactly when its `SIGNING` is not `off` (the
+     scripts know `off` and `azure`, and stop at any other value); a
+     `publisher` only with signing on (the script shows it: is it the
+     name in the certificate?);
    - the manifest's `sequence` (when it was written) is between a day
      before the draft was made and now, and above the sequence of the
      manifest of the release published last;
@@ -200,8 +203,15 @@ before publishing. On the owner's own machine, never in CI.
      whose files someone else built, from another commit or with another
      workflow, is refused, even if the tag was moved and moved back.
 
-   It shows the manifest with the commit it was made from, and asks the
-   agent to sign it (`ssh-keygen -Y sign -n tsubame-update`). **The
+   It signs with a key the installed updaters trust: the public key comes
+   from `keys.rs` at the tag of the release published last (in your
+   clone; `-KeyFrom <ref>`, `--key-from <ref>` names another commit),
+   not from the new commit, whose keys a release that changes keys has
+   replaced. A release that names another spare key must be signed with
+   the spare (`-Spare`, `--spare`); the script stops otherwise. It shows
+   the manifest with the commit it was made from, says which key and
+   whose `keys.rs`, and asks the agent to sign it (`ssh-keygen -Y sign -n
+   tsubame-update`). **The
    password manager asks for approval: approve only a signature you
    started just now.** Then the script verifies the signature and uploads
    `tsubame-update.json.sig` to the draft. At the first problem it stops,
@@ -228,8 +238,12 @@ Good to know:
 - A release with a mistake is not taken back by deleting it: updaters that
   installed it keep it, and they never install an older version. Publish
   a fixed version with a higher number.
-- A release that changes keys is signed with the spare key (`-Spare`,
-  `--spare`; [updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
+- A release that changes keys is signed with a key the installed updaters
+  trust now, which the script takes from the release published last
+  ([updater.md](updater.md#replacing-keys-from-the-updaters-first-version)):
+  the signing key when only the signing key changes and it is not lost
+  or stolen; the spare (`-Spare`, `--spare`) when the spare changes too,
+  or the signing key is lost or stolen.
 - `MINIMUM_VERSION` at the top of the release workflow is the oldest
   version a release updates; older installations are told to install by
   hand. Raise it in a reviewed change when a release cannot update from
@@ -283,8 +297,10 @@ downloads; the Store requires signed MSI files
 What switching signing on also switches on is the updater's Authenticode
 check of every installer it downloads
 ([updater.md](updater.md#the-authenticode-check)), against the
-`publisher` the signed manifest names. Two points from the review of the
-updater (TSU-65) to settle in the signing work (TSU-64) before that:
+publisher's name built into the updater (`PUBLISHER_NAME`), or, for the
+updaters of unsigned versions, the `publisher` the signed manifest names.
+Two points from the review of the updater (TSU-65) to settle in the
+signing work (TSU-64) before that:
 
 - **Does WinVerifyTrust count an RFC 3161 timestamp?** The check requires
   a timestamp and reads it as a counter signer (`csCounterSigners` in
@@ -299,8 +315,10 @@ updater (TSU-65) to settle in the signing work (TSU-64) before that:
 - **The publisher is compared by its name alone.** The check compares the
   certificate's simple display name (its CN) and does not check
   revocation, so a certificate with the same name from any authority the
-  machine trusts passes. This check is the defence against a stolen
-  manifest key, so decide whether to pin more: the issuing CA's name
+  machine trusts passes. For signed releases' updaters, which have the
+  name built in, this check is the defence against a stolen manifest key
+  (the updaters of unsigned versions take the name from the manifest, so
+  for them it is not), so decide whether to pin more: the issuing CA's name
   (Microsoft's "Microsoft ID Verified CS ..." family for Artifact
   Signing), the full subject (O, L, S and C besides CN), or an EKU or
   policy OID of the service. A thumbprint cannot be pinned: Artifact
@@ -317,10 +335,11 @@ Japan; individuals only in the United States or Canada). The validated
 name is the publisher Windows shows, and the installer's publisher in
 Settings > Apps must be the same: it reaches the build from the
 repository variable `PUBLISHER_NAME` (the name is not written in the
-repository, but the two steps that use it print it at the top of their
-logs, which are public: once the variable is set, the name is public, as
-it will be in every signed file), and with signing on the workflow refuses
-to finish if a signature is not by that name.
+repository, but the steps that use it print it at the top of their logs,
+which are public: once the variable is set, the name is public, as it
+will be in every signed file), and with signing on the workflow refuses
+to finish if a signature is not by that name, or if the updater it
+releases was not built with it.
 
 **What the owner does, in order.** Names of the Azure portal as in
 Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)
@@ -404,13 +423,19 @@ GitHub.
     approval, and runs only for tags. In the same pull request, the
     updater ([updater.md](updater.md#authenticity)): `REQUIRE_AUTHENTICODE`
     in `crates/tsubame-update/src/lib.rs` set to `true`. The release
-    workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree. The
-    manifest of a signed release says `"authenticode": true` and names
-    `PUBLISHER_NAME` as its `publisher` (both covered by the owner's
-    signature), so updaters of unsigned versions, which were built
-    without a publisher's name, check the first signed installer's
-    signature against that name; before downloading, an updater refuses
-    a manifest that asks for Authenticode without naming a publisher.
+    workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree. With
+    signing on, the release workflow builds the updater with
+    `PUBLISHER_NAME` (`windows.yml`'s `publisher` input) and fails if the
+    updater it releases does not contain it: signed releases' updaters
+    check every installer against the name built in, which a manifest
+    signed by the main key cannot change (one signed by the spare key
+    can: a certificate under a new name). The manifest of a signed
+    release says `"authenticode": true` and names `PUBLISHER_NAME` as its
+    `publisher` (both covered by the owner's signature), so updaters of
+    unsigned versions, which were built without a publisher's name,
+    check the first signed installer's signature against that name;
+    before downloading, an updater refuses a manifest that asks for
+    Authenticode with no name to check.
     Settle the two points in
     [Before switching on](#before-switching-on-the-updaters-authenticode-check)
     first.

@@ -3,11 +3,17 @@
 # machine: the same as sign-update-manifest.ps1, for macOS and Linux
 # (docs/release.md, "Signing the update manifest").
 #
-#     scripts/sign-update-manifest.sh [--spare] [--force] v0.1.0
+#     scripts/sign-update-manifest.sh [--spare] [--key-from <ref>] [--force] v0.1.0
+#     scripts/sign-update-manifest.sh --check-workflow <release.yml>
 #
-#     --spare   sign with the spare key instead of the signing key (only for
-#               a release that changes keys)
-#     --force   replace a signature the draft has already
+#     --spare             sign with the spare key instead of the signing key
+#                         (only for a release that changes keys)
+#     --key-from <ref>    take the key to sign with from keys.rs at this ref
+#                         of your clone, instead of at the release published
+#                         last (the keys the installed updaters trust)
+#     --force             replace a signature the draft has already
+#     --check-workflow    only read SIGNING and MINIMUM_VERSION from a
+#                         release workflow and say what they mean (CI)
 #
 # Run it in your own clone, with the tag you reviewed checked out
 # (git checkout v0.1.0): what it signs must have been built from that
@@ -25,23 +31,45 @@ set -eu
 repository=tattsun/tsubame
 namespace=tsubame-update
 key=SIGNING
+key_from=
 force=
+usage() { echo "usage: $0 [--spare] [--key-from <ref>] [--force] v1.2.3 | --check-workflow <release.yml>" >&2; exit 2; }
+fail() { echo "error: $*" >&2; exit 1; }
+
+# SIGNING and MINIMUM_VERSION of a release workflow ($1; $2 says which):
+# the Authenticode check is on whenever signing is not off.
+read_workflow() {
+    signing_mode=$(sed -n -E 's/^  SIGNING: "([a-z0-9-]+)"$/\1/p' "$1")
+    minimum=$(sed -n -E 's/^  MINIMUM_VERSION: "([0-9.]+)"$/\1/p' "$1")
+    [ -n "$signing_mode" ] && [ -n "$minimum" ] || fail "release.yml $2 has no SIGNING or MINIMUM_VERSION"
+    case "$signing_mode" in
+        off) authenticode=false ;;
+        azure) authenticode=true ;;
+        *) fail "release.yml $2 has SIGNING \"$signing_mode\", which this script does not know (off, azure)" ;;
+    esac
+}
+
+if [ $# -eq 2 ] && [ "$1" = --check-workflow ]; then
+    read_workflow "$2" "($2)"
+    echo "signing $signing_mode, authenticode $authenticode, minimum version $minimum"
+    exit 0
+fi
 while [ $# -gt 1 ]; do
     case "$1" in
         --spare) key=SPARE ;;
         --force) force=1 ;;
+        --key-from) [ $# -gt 2 ] || usage; key_from=$2; shift ;;
         *) echo "error: unknown option $1" >&2; exit 2 ;;
     esac
     shift
 done
-[ $# -eq 1 ] || { echo "usage: $0 [--spare] [--force] v1.2.3" >&2; exit 2; }
+[ $# -eq 1 ] || usage
 tag=$1
 case "$tag" in
     v[0-9]*.[0-9]*.[0-9]*) version=${tag#v} ;;
     *) echo "error: $tag is not a tag of the form v1.2.3" >&2; exit 2 ;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
-fail() { echo "error: $*" >&2; exit 1; }
 
 # 0. This clone: the tag's commit, checked out. The tag is read here, not
 # on GitHub, and everything below must come from this commit.
@@ -55,13 +83,13 @@ gh attestation verify --help 2>&1 | grep -q -- '--source-digest' ||
 work=$(mktemp -d)
 git -C "$root" show "$commit:crates/tsubame-update/src/keys.rs" > "$work/keys.rs"
 git -C "$root" show "$commit:.github/workflows/release.yml" > "$work/release.yml"
+# A constant of keys.rs: $1, from the copy $2 (default: this commit's).
 constant() {
-    sed -n "s/^pub const $1: &str = \"\\([^\"]*\\)\";\$/\\1/p" "$work/keys.rs" | grep . || fail "no $1 in keys.rs at $commit"
+    sed -n "s/^pub const $1: &str = \"\\([^\"]*\\)\";\$/\\1/p" "${2:-$work/keys.rs}" | grep . ||
+        fail "no $1 in ${2:-keys.rs at $commit}"
 }
-signing_on=$(sed -n -E 's/^  SIGNING: "(on|off)"$/\1/p' "$work/release.yml")
-minimum=$(sed -n -E 's/^  MINIMUM_VERSION: "([0-9.]+)"$/\1/p' "$work/release.yml")
-[ -n "$signing_on" ] && [ -n "$minimum" ] || fail "release.yml at $commit has no SIGNING or MINIMUM_VERSION"
-echo "the tag $tag is commit $commit (checked out); signing in its release workflow: $signing_on"
+read_workflow "$work/release.yml" "at $commit"
+echo "the tag $tag is commit $commit (checked out); signing in its release workflow: $signing_mode"
 
 # 1. The draft and its files.
 draft=$(gh release view "$tag" -R "$repository" --json isDraft,assets \
@@ -78,14 +106,23 @@ created=$(gh release view "$tag" -R "$repository" --json createdAt --jq .created
 echo "downloading the draft's files into $work"
 gh release download "$tag" -R "$repository" -D "$work" -p tsubame-update.json -p SHA256SUMS -p '*.msi'
 manifest="$work/tsubame-update.json"
-# The manifest of the release published last, if it has one.
+# The release published last (none only if GitHub says so: its keys sign
+# below) and its manifest, if it has one.
 published=none
-latest=$(gh release view -R "$repository" --json tagName --jq .tagName 2>/dev/null || true)
+if ! latest=$(gh release view -R "$repository" --json tagName --jq .tagName 2> "$work/latest.err"); then
+    grep -qi 'not found' "$work/latest.err" ||
+        fail "GitHub did not say which release was published last: $(cat "$work/latest.err")"
+    latest=
+fi
 if [ -n "$latest" ]; then
     mkdir "$work/published"
-    if gh release download "$latest" -R "$repository" -D "$work/published" -p tsubame-update.json 2>/dev/null; then
-        published="$work/published/tsubame-update.json"
-    fi
+    assets=$(gh release view "$latest" -R "$repository" --json assets --jq '[.assets[].name] | join(" ")')
+    case " $assets " in
+        *" tsubame-update.json "*)
+            gh release download "$latest" -R "$repository" -D "$work/published" -p tsubame-update.json ||
+                fail "could not download the manifest of $latest, the release published last"
+            published="$work/published/tsubame-update.json" ;;
+    esac
 fi
 
 # 2. The manifest against the draft's files (names, sizes, SHA-256,
@@ -95,9 +132,10 @@ fi
 signing=$(constant SIGNING_FINGERPRINT)
 spare=$(constant SPARE_FINGERPRINT)
 installers=$(python3 -I - "$manifest" "$version" "$tag" "$repository" "$work" "$signing" "$spare" \
-    "$signing_on" "$minimum" "$created" "$published" <<'EOF'
+    "$signing_mode" "$authenticode" "$minimum" "$created" "$published" <<'EOF'
 import datetime, hashlib, json, os, re, sys, time
-path, version, tag, repository, work, signing, spare, signing_on, minimum, created, published = sys.argv[1:]
+path, version, tag, repository, work, signing, spare, signing_mode, authenticode, minimum, created, published = sys.argv[1:]
+signed = authenticode == "true"
 def fail(message):
     sys.exit("error: " + message)
 with open(path, "rb") as file:
@@ -110,10 +148,10 @@ if manifest.get("keys") != {"signing": signing, "spare": spare}:
     fail(f"the manifest names the keys {manifest.get('keys')}, this commit {signing} and {spare}")
 if manifest.get("minimum_version") != minimum:
     fail(f"the manifest's minimum version is {manifest.get('minimum_version')}, the release workflow's {minimum}")
-if manifest.get("authenticode") is not (signing_on == "on"):
-    fail(f"the manifest's authenticode is {manifest.get('authenticode')}, but signing is {signing_on} at this commit")
+if manifest.get("authenticode") is not signed:
+    fail(f"the manifest's authenticode is {manifest.get('authenticode')}, but signing is {signing_mode} at this commit")
 publisher = manifest.get("publisher")
-if not isinstance(publisher, str) or (publisher != "") != (signing_on == "on"):
+if not isinstance(publisher, str) or (publisher != "") != signed:
     fail(f"the manifest's publisher is {publisher!r}: a name exactly when signing is on")
 sequence = manifest.get("sequence")
 start = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() - 24 * 60 * 60
@@ -174,9 +212,33 @@ done
 provenance "$manifest"
 echo "ok: tsubame-update.json was written by the release workflow from $commit"
 
-# 3. The key to sign with, by its fingerprint.
-fingerprint=$(constant "${key}_FINGERPRINT")
-constant "$key" > "$work/key.pub"
+# 3. The key to sign with: one the installed updaters trust, so from
+# keys.rs at the release published last (or at --key-from), not at this
+# commit, whose keys may be new. A release that names another spare key
+# is signed by the spare they trust (docs/updater.md, "Replacing keys").
+if [ -n "$key_from" ]; then
+    key_commit=$(git -C "$root" rev-parse --verify --quiet "$key_from^{commit}") ||
+        fail "this clone has no $key_from (--key-from)"
+    key_source="$key_from ($key_commit)"
+elif [ -n "$latest" ]; then
+    key_commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$latest^{commit}") ||
+        fail "this clone has no tag $latest, the release published last: fetch the tags, or name the trusted keys' commit with --key-from"
+    key_source="$latest, the release published last ($key_commit)"
+else
+    key_commit=$commit
+    key_source="$tag itself (no release published yet)"
+fi
+git -C "$root" show "$key_commit:crates/tsubame-update/src/keys.rs" > "$work/trusted.rs"
+trusted_signing=$(constant SIGNING_FINGERPRINT "$work/trusted.rs")
+trusted_spare=$(constant SPARE_FINGERPRINT "$work/trusted.rs")
+if [ "$trusted_spare" != "$spare" ] && [ "$key" != SPARE ]; then
+    fail "this release names the spare key $spare, the updaters of $key_source trust $trusted_spare: sign with --spare"
+fi
+if [ "$trusted_signing" != "$signing" ] || [ "$trusted_spare" != "$spare" ]; then
+    echo "this release changes keys: it is signed with a key the updaters of $key_source trust"
+fi
+fingerprint=$(constant "${key}_FINGERPRINT" "$work/trusted.rs")
+constant "$key" "$work/trusted.rs" > "$work/key.pub"
 ssh-keygen -l -E sha256 -f "$work/key.pub" | grep -qF " $fingerprint " ||
     fail "the key's fingerprint is not $fingerprint"
 
@@ -184,9 +246,9 @@ ssh-keygen -l -E sha256 -f "$work/key.pub" | grep -qF " $fingerprint " ||
 echo
 echo "the manifest, made from commit $commit ($tag):"
 cat "$manifest"
-echo "signing with the $(echo "$key" | tr 'A-Z' 'a-z') key $fingerprint; the agent asks for approval"
+echo "signing with the $(echo "$key" | tr 'A-Z' 'a-z') key $fingerprint, from keys.rs at $key_source; the agent asks for approval"
 ssh-keygen -Y sign -n "$namespace" -f "$work/key.pub" "$manifest"
-printf '%s %s\n' "$namespace" "$(constant "$key")" > "$work/allowed_signers"
+printf '%s %s\n' "$namespace" "$(constant "$key" "$work/trusted.rs")" > "$work/allowed_signers"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I "$namespace" -n "$namespace" -s "$manifest.sig" < "$manifest"
 
 # 5. Upload.

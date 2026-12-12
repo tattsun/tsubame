@@ -53,8 +53,8 @@ pub const SIGNATURE_LIMIT: u64 = 8 * 1024;
 pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// Whether every installer must carry a valid Authenticode signature by
-/// the publisher ([`PUBLISHER`], or else the manifest's), whatever the
-/// manifest says. Off while releases are not
+/// the publisher ([`PUBLISHER`], which says when the manifest's name
+/// counts), whatever the manifest says. Off while releases are not
 /// signed (docs/release.md, "Signing"); switched on by a reviewed change
 /// of this line in the same pull request that turns `SIGNING` on in
 /// `.github/workflows/release.yml` (the release workflow fails when the
@@ -64,10 +64,15 @@ pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
 pub const REQUIRE_AUTHENTICODE: bool = false;
 
 /// The publisher an Authenticode signature must name, if the build was
-/// given one (`TSUBAME_PUBLISHER`). Release builds are not: they take the
-/// name from the manifest's `publisher`, which the owner's signature
-/// covers ([`decide`]); a manifest that asks for Authenticode without one
-/// is refused before anything is downloaded.
+/// given one (`TSUBAME_PUBLISHER`): release builds are once releases are
+/// signed (`release.yml` passes the repository variable `PUBLISHER_NAME`
+/// to `windows.yml`, and checks that the updater it releases contains the
+/// name). So the Authenticode check does not depend on the manifest key.
+/// The manifest's `publisher` (covered by the owner's signature) counts
+/// only for an updater built without a name, the unsigned versions, and
+/// when the spare key signed the manifest ([`decide`]). A manifest that
+/// asks for Authenticode with no name either way is refused before
+/// anything is downloaded.
 pub const PUBLISHER: &str = match option_env!("TSUBAME_PUBLISHER") {
     Some(name) => name,
     None => "",

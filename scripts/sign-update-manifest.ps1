@@ -5,10 +5,15 @@
 #
 #     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-update-manifest.ps1 -Tag v0.1.0
 #
-#     -Tag <vX.Y.Z>   the draft release
-#     -Spare          sign with the spare key instead of the signing key
-#                     (only for a release that changes keys)
-#     -Force          replace a signature the draft has already
+#     -Tag <vX.Y.Z>       the draft release
+#     -Spare              sign with the spare key instead of the signing key
+#                         (only for a release that changes keys)
+#     -KeyFrom <ref>      take the key to sign with from keys.rs at this ref
+#                         of your clone, instead of at the release published
+#                         last (the keys the installed updaters trust)
+#     -Force              replace a signature the draft has already
+#     -CheckWorkflow <f>  only read SIGNING and MINIMUM_VERSION from a
+#                         release workflow and say what they mean (CI)
 #
 # Run it in your own clone, with the tag you reviewed checked out
 # (git checkout v0.1.0): what it signs must have been built from that
@@ -26,15 +31,19 @@
 #      SHA256SUMS are downloaded into a new temporary directory, with the
 #      manifest of the release published last, if it has one;
 #   2. the manifest is for this version, with the commit's keys, minimum
-#      version (MINIMUM_VERSION) and Authenticode (SIGNING), a publisher
-#      exactly when signing is on, and a sequence number between a day
+#      version (MINIMUM_VERSION) and Authenticode (on whenever SIGNING is
+#      not off), a publisher exactly when signing is on, and a sequence
+#      number between a day
 #      before the draft was made and now, above the published manifest's;
 #      every installer it names is in the draft with the manifest's size
 #      and SHA-256, and in SHA256SUMS; GitHub's provenance of each
 #      installer and of the manifest verifies (gh attestation verify:
 #      made by this repository's release workflow as it is at the commit,
 #      from the commit, for the tag, on GitHub's own runners);
-#   3. the key to sign with has the fingerprint written next to it;
+#   3. the key to sign with comes from keys.rs at the release published
+#      last (or -KeyFrom), the keys installed updaters trust, not from this
+#      commit, whose keys may be new; a release that names another spare
+#      key needs -Spare; the key has the fingerprint written next to it;
 #   4. the manifest is shown, signed (ssh-keygen -Y sign -n tsubame-update)
 #      and the signature verified (ssh-keygen -Y verify);
 #   5. tsubame-update.json.sig is uploaded to the draft.
@@ -44,9 +53,11 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Tag,
+    [string]$Tag,
     [switch]$Spare,
-    [switch]$Force
+    [string]$KeyFrom,
+    [switch]$Force,
+    [string]$CheckWorkflow
 )
 
 Set-StrictMode -Version 2
@@ -89,6 +100,26 @@ function Get-Sha256([string]$Path) {
     }
 }
 
+# SIGNING and MINIMUM_VERSION of a release workflow's text ($Where says
+# which): the Authenticode check is on whenever signing is not off.
+function Read-Workflow([string]$Text, [string]$Where) {
+    $found = @([regex]::Matches($Text, '(?m)^  SIGNING: "([a-z0-9-]+)"\r?$'))
+    if ($found.Count -ne 1) { Fail "release.yml $Where has no SIGNING (or more than one)" }
+    $mode = $found[0].Groups[1].Value
+    $minimumFound = @([regex]::Matches($Text, '(?m)^  MINIMUM_VERSION: "([0-9.]+)"\r?$'))
+    if ($minimumFound.Count -ne 1) { Fail "release.yml $Where has no MINIMUM_VERSION (or more than one)" }
+    if ($mode -ceq 'off') { $on = $false }
+    elseif ($mode -ceq 'azure') { $on = $true }
+    else { Fail "release.yml $Where has SIGNING `"$mode`", which this script does not know (off, azure)" }
+    return @{ Mode = $mode; Authenticode = $on; Minimum = $minimumFound[0].Groups[1].Value }
+}
+
+if ($CheckWorkflow) {
+    $read = Read-Workflow ([IO.File]::ReadAllText($CheckWorkflow)) "($CheckWorkflow)"
+    Write-Host "signing $($read.Mode), authenticode $($read.Authenticode.ToString().ToLower()), minimum version $($read.Minimum)"
+    exit 0
+}
+if (-not $Tag) { Fail 'usage: -Tag v1.2.3 [-Spare] [-KeyFrom <ref>] [-Force], or -CheckWorkflow <release.yml>' }
 if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') { Fail "$Tag is not a tag of the form v1.2.3" }
 $version = $Matches[1]
 $gh = (Get-Command gh -ErrorAction SilentlyContinue)
@@ -114,11 +145,11 @@ $help = ($help + $script:ErrorOutput) -join "`n"
 if (-not $help.Contains('--source-digest')) { Fail 'this gh cannot check which commit built a file (no --source-digest): update gh' }
 $keys = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:crates/tsubame-update/src/keys.rs")) -join "`n"
 $workflow = (Invoke-Tool $git.Source @('-C', $root, 'show', "${commit}:.github/workflows/release.yml")) -join "`n"
-if ($workflow -notmatch '(?m)^  SIGNING: "(on|off)"\r?$') { Fail "release.yml at $commit has no SIGNING" }
-$signingOn = $Matches[1]
-if ($workflow -notmatch '(?m)^  MINIMUM_VERSION: "([0-9.]+)"\r?$') { Fail "release.yml at $commit has no MINIMUM_VERSION" }
-$minimum = $Matches[1]
-Write-Host "the tag $Tag is commit $commit (checked out); signing in its release workflow: $signingOn"
+$read = Read-Workflow $workflow "at $commit"
+$signingMode = $read.Mode
+$authenticode = $read.Authenticode
+$minimum = $read.Minimum
+Write-Host "the tag $Tag is commit $commit (checked out); signing in its release workflow: $signingMode"
 
 # 1. The draft and its files.
 $draft = Invoke-Tool $gh.Source @('release', 'view', $Tag, '-R', $Repository, '--json', 'isDraft,assets')
@@ -138,20 +169,29 @@ $manifestPath = Join-Path $work 'tsubame-update.json'
 $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
 $createdText = (Invoke-Tool $gh.Source @('release', 'view', $Tag, '-R', $Repository, '--json', 'createdAt', '--jq', '.createdAt')) -join ''
 $created = [DateTimeOffset]::Parse($createdText, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
-# The manifest of the release published last, if it has one.
+# The release published last (none only if GitHub says so: its keys sign
+# below) and its manifest, if it has one.
 $published = $null
 $latest = (Invoke-Quiet $gh.Source @('release', 'view', '-R', $Repository, '--json', 'tagName', '--jq', '.tagName')) -join ''
-if ($LASTEXITCODE -eq 0 -and $latest) {
+if ($LASTEXITCODE -ne 0) {
+    $why = $script:ErrorOutput -join ' '
+    if ($why -notmatch 'not found') { Fail "GitHub did not say which release was published last: $why" }
+    $latest = ''
+}
+if ($latest) {
     $before = Join-Path $work 'published'
     New-Item -ItemType Directory -Path $before | Out-Null
-    Invoke-Quiet $gh.Source @('release', 'download', $latest, '-R', $Repository, '-D', $before, '-p', 'tsubame-update.json') | Out-Null
-    if ($LASTEXITCODE -eq 0) { $published = [IO.File]::ReadAllText((Join-Path $before 'tsubame-update.json')) | ConvertFrom-Json }
+    $latestAssets = (Invoke-Tool $gh.Source @('release', 'view', $latest, '-R', $Repository, '--json', 'assets')) -join "`n" | ConvertFrom-Json
+    if (@($latestAssets.assets | ForEach-Object { $_.name }) -contains 'tsubame-update.json') {
+        Invoke-Tool $gh.Source @('release', 'download', $latest, '-R', $Repository, '-D', $before, '-p', 'tsubame-update.json') | Out-Null
+        $published = [IO.File]::ReadAllText((Join-Path $before 'tsubame-update.json')) | ConvertFrom-Json
+    }
 }
 
 # 2. The manifest against this commit, the draft's date, the published
 # manifest, and the draft's files.
-function Get-Constant([string]$Name) {
-    if ($keys -notmatch "pub const ${Name}: &str = `"([^`"]+)`";") { Fail "no $Name in keys.rs at $commit" }
+function Get-Constant([string]$Name, [string]$From = $keys, [string]$Where = "keys.rs at $commit") {
+    if ($From -notmatch "pub const ${Name}: &str = `"([^`"]+)`";") { Fail "no $Name in $Where" }
     return $Matches[1]
 }
 $signingFingerprint = Get-Constant 'SIGNING_FINGERPRINT'
@@ -162,11 +202,11 @@ if ($manifest.keys.signing -cne $signingFingerprint -or $manifest.keys.spare -cn
     Fail "the manifest names the keys $($manifest.keys.signing) and $($manifest.keys.spare), this commit $signingFingerprint and $spareFingerprint"
 }
 if ($manifest.minimum_version -cne $minimum) { Fail "the manifest's minimum version is $($manifest.minimum_version), the release workflow's $minimum" }
-if (-not ($manifest.authenticode -is [bool]) -or $manifest.authenticode -ne ($signingOn -eq 'on')) {
-    Fail "the manifest's authenticode is $($manifest.authenticode), but signing is $signingOn at this commit"
+if (-not ($manifest.authenticode -is [bool]) -or $manifest.authenticode -ne $authenticode) {
+    Fail "the manifest's authenticode is $($manifest.authenticode), but signing is $signingMode at this commit"
 }
 $publisher = $manifest.publisher
-if (-not ($publisher -is [string]) -or (($publisher -ne '') -ne ($signingOn -eq 'on'))) {
+if (-not ($publisher -is [string]) -or (($publisher -ne '') -ne $authenticode)) {
     Fail "the manifest's publisher is '$publisher': a name exactly when signing is on"
 }
 $sequence = [int64]$manifest.sequence
@@ -216,15 +256,42 @@ foreach ($installer in $installers) {
 Test-Provenance $manifestPath
 Write-Host "ok: tsubame-update.json was written by the release workflow from $commit"
 
-# 3. The key to sign with.
+# 3. The key to sign with: one the installed updaters trust, so from
+# keys.rs at the release published last (or at -KeyFrom), not at this
+# commit, whose keys may be new. A release that names another spare key
+# is signed by the spare they trust (docs/updater.md, "Replacing keys").
+if ($KeyFrom) {
+    $keyCommit = (Invoke-Quiet $git.Source @('-C', $root, 'rev-parse', '--verify', '--quiet', "$KeyFrom^{commit}")) -join ''
+    if ($LASTEXITCODE -ne 0 -or $keyCommit -notmatch '^[0-9a-f]{40}$') { Fail "this clone has no $KeyFrom (-KeyFrom)" }
+    $keySource = "$KeyFrom ($keyCommit)"
+} elseif ($latest) {
+    $keyCommit = (Invoke-Quiet $git.Source @('-C', $root, 'rev-parse', '--verify', '--quiet', "refs/tags/$latest^{commit}")) -join ''
+    if ($LASTEXITCODE -ne 0 -or $keyCommit -notmatch '^[0-9a-f]{40}$') {
+        Fail "this clone has no tag $latest, the release published last: fetch the tags, or name the trusted keys' commit with -KeyFrom"
+    }
+    $keySource = "$latest, the release published last ($keyCommit)"
+} else {
+    $keyCommit = $commit
+    $keySource = "$Tag itself (no release published yet)"
+}
+$trusted = (Invoke-Tool $git.Source @('-C', $root, 'show', "${keyCommit}:crates/tsubame-update/src/keys.rs")) -join "`n"
+$trustedWhere = "keys.rs at $keyCommit"
+$trustedSigning = Get-Constant 'SIGNING_FINGERPRINT' $trusted $trustedWhere
+$trustedSpare = Get-Constant 'SPARE_FINGERPRINT' $trusted $trustedWhere
+if ($trustedSpare -cne $spareFingerprint -and -not $Spare) {
+    Fail "this release names the spare key $spareFingerprint, the updaters of $keySource trust ${trustedSpare}: sign with -Spare"
+}
+if ($trustedSigning -cne $signingFingerprint -or $trustedSpare -cne $spareFingerprint) {
+    Write-Host "this release changes keys: it is signed with a key the updaters of $keySource trust"
+}
 $keyName = 'SIGNING'
-$fingerprint = $signingFingerprint
+$fingerprint = $trustedSigning
 if ($Spare) {
     $keyName = 'SPARE'
-    $fingerprint = $spareFingerprint
+    $fingerprint = $trustedSpare
 }
 $publicKey = Join-Path $work 'key.pub'
-[IO.File]::WriteAllText($publicKey, (Get-Constant $keyName) + "`n", (New-Object System.Text.ASCIIEncoding))
+[IO.File]::WriteAllText($publicKey, (Get-Constant $keyName $trusted $trustedWhere) + "`n", (New-Object System.Text.ASCIIEncoding))
 $listed = (Invoke-Tool $keygen @('-l', '-E', 'sha256', '-f', $publicKey)) -join ' '
 if (-not $listed.Contains(" $fingerprint ")) { Fail "the $($keyName.ToLower()) key's fingerprint is not $fingerprint ($listed)" }
 
@@ -232,12 +299,12 @@ if (-not $listed.Contains(" $fingerprint ")) { Fail "the $($keyName.ToLower()) k
 Write-Host ''
 Write-Host "the manifest, made from commit $commit (${Tag}):"
 Write-Host ([IO.File]::ReadAllText($manifestPath))
-Write-Host "signing with the $($keyName.ToLower()) key $fingerprint; the agent asks for approval"
+Write-Host "signing with the $($keyName.ToLower()) key $fingerprint, from keys.rs at $keySource; the agent asks for approval"
 $signature = "$manifestPath.sig"
 Invoke-Tool $keygen @('-Y', 'sign', '-n', $Namespace, '-f', $publicKey, $manifestPath) | Out-Null
 if (-not (Test-Path -LiteralPath $signature)) { Fail 'ssh-keygen made no signature' }
 $allowed = Join-Path $work 'allowed_signers'
-[IO.File]::WriteAllText($allowed, "$Namespace " + (Get-Constant $keyName) + "`n", (New-Object System.Text.ASCIIEncoding))
+[IO.File]::WriteAllText($allowed, "$Namespace " + (Get-Constant $keyName $trusted $trustedWhere) + "`n", (New-Object System.Text.ASCIIEncoding))
 $check = Start-Process -FilePath $keygen -NoNewWindow -Wait -PassThru -RedirectStandardInput $manifestPath `
     -RedirectStandardOutput (Join-Path $work 'verify.txt') -RedirectStandardError (Join-Path $work 'verify-errors.txt') `
     -ArgumentList @('-Y', 'verify', '-f', ('"' + $allowed + '"'), '-I', $Namespace, '-n', $Namespace, '-s', ('"' + $signature + '"'))

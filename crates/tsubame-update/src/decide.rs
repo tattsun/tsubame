@@ -140,8 +140,15 @@ pub fn decide<'a>(
     {
         Some(installer) => {
             let authenticode = situation.require_authenticode || manifest.authenticode;
-            // The name built in, or else the one the owner signed.
-            let publisher = if situation.publisher.is_empty() {
+            // The name built in (signed releases' updaters have one). The
+            // manifest's, which the owner signed, only for an updater built
+            // without one (the unsigned versions, for the first signed
+            // installers), or when the spare key signed it and names one:
+            // a certificate under another name, which only the key kept
+            // apart can bring in.
+            let publisher = if situation.publisher.is_empty()
+                || (situation.signed_by == Role::Spare && !manifest.publisher.is_empty())
+            {
                 manifest.publisher.as_str()
             } else {
                 situation.publisher
@@ -222,6 +229,48 @@ mod tests {
         ));
         assert!(matches!(
             decide(&asking, &built).0,
+            Decision::Install {
+                publisher: "Built",
+                ..
+            }
+        ));
+    }
+
+    /// The main key cannot change the name built in; the spare key can.
+    #[test]
+    fn only_the_spare_key_names_another_publisher() {
+        let trusted = Trusted::compiled();
+        let mut renamed = example();
+        renamed.authenticode = true;
+        renamed.publisher = "Renamed".into();
+        let built = Situation {
+            require_authenticode: true,
+            publisher: "Built",
+            ..situation(&trusted)
+        };
+        assert!(matches!(
+            decide(&renamed, &built).0,
+            Decision::Install {
+                publisher: "Built",
+                ..
+            }
+        ));
+        let by_spare = Situation {
+            signed_by: Role::Spare,
+            ..built
+        };
+        assert!(matches!(
+            decide(&renamed, &by_spare).0,
+            Decision::Install {
+                publisher: "Renamed",
+                ..
+            }
+        ));
+        // A spare-signed manifest that names none keeps the name built in.
+        let mut unnamed = renamed.clone();
+        unnamed.publisher = String::new();
+        assert!(matches!(
+            decide(&unnamed, &by_spare).0,
             Decision::Install {
                 publisher: "Built",
                 ..
