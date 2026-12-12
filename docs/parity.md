@@ -102,8 +102,11 @@ in the tables):
    but there is less to set than in the others, and the romaji table and
    the user's own key table are files read in, not edited there.
 
-1. tsubame is absent from the Start menu's search box and from Store
-   applications.
+1. ~~tsubame is absent from the Start menu's search box and from Store
+   applications.~~ Built for them, as far as automation can tell (in a
+   sandbox of its own making); nobody has tried it in a real Store
+   application or the Start menu's search box yet
+   ([windows-frontend.md](windows-frontend.md#sandboxed-applications)).
 
 1. Its installer is unsigned. It brings an updater, but no release offers
    updates yet, so nothing has been updated by it.
@@ -500,7 +503,7 @@ dictionary has to come along in one step.
 
 | Feature | Microsoft IME | Google / Mozc | macOS | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see README). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
+| Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see [benchmarks.md](benchmarks.md#learning-from-commits)). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine, command line and the settings window: what was learned (辞書と学習) and the input history (サジェスト), each with its button | — | M-policy-eaime; G-help (166765); A-settings; R-user-data |
 | Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ [note](#row-removing-learned-item) | P3 | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions |
@@ -508,7 +511,7 @@ dictionary has to come along in one step.
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
 | Hiding suggestions while presenting | ❓ | ✅ presentation mode | ❓ | ❌ only switching them off (the settings window, or `tsubame suggest off`) | P3 | Z `protocol/config.proto`; R-suggestions |
-| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | nothing; there is no network code, and the installer excludes tsubame's programs from Windows' crash reports (an application's own crash reports are the application's: [user-data.md](user-data.md#crash-reports)) | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme |
+| What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | typed text never: the engine, the host and the text service have no network code. The updater, when the machine's answer is yes, asks this project's GitHub Releases once a day for a newer version, sending nothing that identifies the machine or the user ([updater.md](updater.md#what-it-contacts-and-what-it-sends)). The installer excludes tsubame's programs from Windows' crash reports (an application's own crash reports are the application's: [user-data.md](user-data.md#crash-reports)) | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme, R-updater |
 
 <a id="row-removing-learned-item"></a>**Removing one learned item**:
 Ctrl+Delete removes a phrase from the input history; what was learned for
@@ -615,7 +618,7 @@ measured against.
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
-| Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ❌ none stated; has run only on Windows Server 2025 runners | P2 | M-ime-support; G-help (166752); Z `win32/installer/installer_64bit.wxs`; R-windows-frontend |
+| Stated supported systems | supported versions of Windows | Product help: Windows 10 and later on 64-bit x86; macOS 11 and later. Mozc's installer wants Windows 10 1809 or later | — | ◐ the README states Windows 11 on 64-bit x86 for the beta, Windows 10 untested, ARM64 not supported; has run on Windows Server 2025 runners and on one person's machine | P2 | M-ime-support; G-help (166752); Z `win32/installer/installer_64bit.wxs`; R-readme, R-windows-frontend |
 | Help and settings in Japanese | ✅ | ✅ | ✅ | ◐ [note](#row-japanese-interface) | P2 | M-ime-support; G-help; A-settings; R-windows-frontend |
 
 <a id="row-previous-dictionary"></a>**Brings the previous input method's
@@ -717,12 +720,12 @@ speed or accuracy; it is a list of properties.
   the engine host a keystroke took 36.1 µs. Inside the Windows text service,
   a consumed key took 1.0 to 3.7 ms on average from the call to its return
   on the Windows runner, which is not the time until the screen changes.
-  ([README](../README.md#latency), [windows-frontend.md](windows-frontend.md#what-has-been-verified).)
+  ([benchmarks.md](benchmarks.md#latency), [windows-frontend.md](windows-frontend.md#what-has-been-verified).)
   What the other input methods take per key is not known here.
 * **A local neural model that checks the conversion**, with the effect
   measured on text that was not used for tuning: 54.0% → 86.5% on
   AJIMEE-Bench (200 items) and 49.9% → 61.1% on the held-out half of the
-  larger set ([README](../README.md#accuracy-with-the-neural-lane)). The
+  larger set ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)). The
   limits matter as much as the numbers: this runs **in the command-line
   tool only**. The engine host has a stand-in where the model will go, so
   an installed tsubame converts with the dictionary lane alone. No such
@@ -1114,7 +1117,7 @@ Guide pages are `https://support.apple.com/guide/japanese-input-method/<id>/6.3/
 | R-learning | [learning.md](learning.md) |
 | R-live-conversion | [live-conversion.md](live-conversion.md) |
 | R-msix | [msix.md](msix.md): an experiment on the CI runner on 2026-12-11, written and read by an AI model |
-| R-readme | [README](../README.md) |
+| R-readme | The top-level README until December 2026, whose sections are now [architecture.md](architecture.md), [development.md](development.md), [benchmarks.md](benchmarks.md), [supply-chain.md](supply-chain.md) and [roadmap.md](roadmap.md); and the README for users since then ([Japanese](../README.md), [English](../README.en.md)) |
 | R-reconversion | [reconversion.md](reconversion.md) |
 | R-source | Source files under `crates/` and `packaging/`, named in the cell |
 | R-special-conversions | [special-conversions.md](special-conversions.md) |

@@ -681,7 +681,7 @@ need, in order:
    never sees an ordinary connection's text; better, one per application
    package, so that one sandboxed application cannot read what is typed in
    another. That costs the model's memory once more per process (100 to 110
-   MiB each when ready, as the README measures it), unless the processes
+   MiB each when ready, as [benchmarks.md](benchmarks.md#through-the-engine-host) measures it), unless the processes
    share one read-only mapping of the model file; a process would be
    started on demand and stopped when its application has gone quiet.
 2. **The host's side.** The lane is gated off for sandboxed connections
@@ -1125,7 +1125,7 @@ the file that an elevated host hands to its inference process cannot be
 replaced by unelevated code. A file there that is not the pinned model
 costs one read of it by the inference process and is refused. The hash is
 computed on every start of the inference process, off the request path
-(the times are in the README); nothing is cached that could be made stale.
+(the times are in [benchmarks.md](benchmarks.md#through-the-engine-host)); nothing is cached that could be made stale.
 
 ### The AppContainer on Windows
 

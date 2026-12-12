@@ -161,8 +161,8 @@ in the code it is `Session::set_teaching(false)`.
 dictionary's; building the lattice walks both. A commit that agrees with
 the converter costs one extra search for the committed text; one that
 teaches costs a few. None of it touches the disk: a separate thread writes
-the file. [The README](../README.md#latency-with-the-users-data) has the
-numbers.
+the file. [benchmarks.md](benchmarks.md#latency-with-the-users-data) has
+the numbers.
 
 ## Why this model
 

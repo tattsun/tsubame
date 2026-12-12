@@ -32,6 +32,15 @@ key to verified result, contention, one and four inference threads),
 accuracy and special conversions against one process, and learning with
 verification. They are run, unchanged, on the other events.
 
+The Linux job `fmt, clippy, tests (Linux)` also checks the links between
+the Markdown files on every event ([`scripts/check-links.py`](../scripts/check-links.py),
+about a second): every relative link must name a file or directory in the
+repository, and every `#anchor` on a Markdown file one of its headings (as
+GitHub makes their ids) or an `<a id>`. External links are not fetched, so
+a page elsewhere that moves does not fail a pull request; links in code
+are skipped. Run it before pushing a change to the documents:
+`python3 -I -B scripts/check-links.py`.
+
 ## Limits
 
 Every figure below is checked by the "Thresholds" step of its job
@@ -59,7 +68,7 @@ Only the latency figures vary.
 | --- | --- | --- | --- |
 | AJIMEE-Bench, top-1 | at least 53% | 54.0% | 1 point (2 of 200 sentences) |
 | KNB corpus dev, top-1 | at least 46% | 46.5% | 0.5 points (10 of 2,167) |
-| KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run (README) | 1.9 points (36 of 1,901) |
+| KNB corpus held-out, top-1 (`main` only) | at least 48% | 49.9% at the set's first run ([benchmarks.md](benchmarks.md#accuracy-on-the-larger-evaluation-set)) | 1.9 points (36 of 1,901) |
 | Learning from commits, KNB dev: gain of learning + class | at least +2.5 points | +3.14 | 0.64 points (14 sentences) |
 | Reverse lookup, KNB dev: readings exactly right | at least 82% | 85.3% | 3.3 points |
 | Host start-up: the fastest of five starts until the host converts, divided by a reference timed on the runner just before each start (three threads at once) | at most 1.3 | 1.00 to 1.02 | 0.28 (27% over the highest) |
@@ -91,7 +100,7 @@ first candidate, both ways (the window's lines start with `window:`), and every 
 look at those items and find what moved them. Do not lower a limit to make
 the run pass. Raise a floor when the figures improve. Floors just under the current figure are meant to be raised when the
 figure improves. The held-out floor was set from the figure recorded in the
-README when the set was introduced, not from a later run: its later figures
+README (now [benchmarks.md](benchmarks.md)) when the set was introduced, not from a later run: its later figures
 were not looked at (see [evaluation.md](evaluation.md)). The start-up limit
 is a ratio of two times taken on the same runner; it is explained below.
 Latency of the dictionary lane has no limit.
@@ -102,7 +111,7 @@ Latency of the dictionary lane has no limit.
 | --- | --- | --- | --- |
 | AJIMEE-Bench with verification, top-1 | at least 78% | 86.5% | 8.5 points (17 sentences) |
 | KNB dev with verification, top-1 | at least 53% | 57.4% (1,244) | 4.4 points (95 sentences) |
-| KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run (README) | 4.1 points (78 sentences) |
+| KNB held-out with verification, top-1 (`main` only) | at least 57% | 61.1% at its first run ([benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)) | 4.1 points (78 sentences) |
 | AJIMEE-Bench, oracle for a model, top-1 | at least 98% | 99.0% | 1 point (2 sentences) |
 | KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
@@ -145,8 +154,8 @@ times. Losing the reuse of the model's cache, which makes the p95 3.3 to
 3.7 times longer in the benchmark's own comparison (on its first 15
 sentences), would be seen on every runner. A 20 to 30% slowdown is not seen
 at all: it is within what the runners differ by. To measure a smaller
-difference, run both versions on one machine, alternately, as the README's
-latency sections describe. The shares of keys verified while still current
+difference, run both versions on one machine, alternately, as the latency
+sections of [benchmarks.md](benchmarks.md#latency-with-the-users-data) describe. The shares of keys verified while still current
 at one key every 120 ms catch a lane that falls behind (they were 98 to
 100%; at three busy threads beside the lane they dropped to 4.7 to 11.5%
 until TSU-32, and are 78.3 to 98.0% since).
@@ -164,7 +173,7 @@ Linux and 46.1 to 75.6% on Windows, in the runs of TSU-32).
 ### The host's start-up
 
 The engine host converts nothing until it has verified the whole dictionary
-(README, "Host start-up"), so its start is the time a user waits after
+([benchmarks.md](benchmarks.md#host-start-up)), so its start is the time a user waits after
 logging in, or after the host was restarted, before the first conversion.
 Two steps check it against a limit: "Host start-up" in `accuracy + latency
 benchmarks` on Linux, limit 1.3, and "Start-up of the installed host" in

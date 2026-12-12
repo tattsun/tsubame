@@ -1,5 +1,11 @@
 # Contributing
 
+How to build tsubame and run it from source is in
+[docs/development.md](docs/development.md); every document is listed in
+[docs/README.md](docs/README.md). The top-level README is for people who
+use tsubame, in Japanese ([English](README.en.md)): design notes and
+measurements go into `docs/`.
+
 ## Pull requests and CI
 
 A pull request runs, by itself, only what every change needs. Any further
@@ -12,7 +18,8 @@ description. A reviewer may ask for a run that is missing.
 About ten minutes, bounded by the Windows end-to-end job.
 
 * `CI`: formatting, clippy, tests and docs on Linux, and the oldest supported
-  Rust; build and tests on Windows, with the IPC round trip; the neural
+  Rust; the links between the Markdown files and their `#anchors`
+  (`scripts/check-links.py`, which you can run before pushing); build and tests on Windows, with the IPC round trip; the neural
   crates' tests, clippy with the runtime, and two short sentences typed
   through the engine host, on Linux and Windows; the dictionary-only
   benchmarks (AJIMEE-Bench and KNB dev accuracy, latency, display policies,
@@ -87,6 +94,8 @@ nothing has to be renumbered:
   `[[bin]]` in `fuzz/Cargo.toml`, seeds in `fuzz/seeds/<name>/`, and its row
   in the table of [fuzz/README.md](fuzz/README.md), the `[[bin]]` and the row
   where the name sorts.
+* **[docs/README.md](docs/README.md).** A new document gets one line in
+  its group, at the end of the group.
 * **[docs/windows-testing.md](docs/windows-testing.md).** Every item is
   written `1.` (Markdown numbers them). Add a new item at the end of its
   group (*The mode*, *Typing*, *Places*, ...), not at the end of the list.

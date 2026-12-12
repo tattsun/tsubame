@@ -178,7 +178,7 @@ mod backend {
         )
         .map_err(|e| {
             format!(
-                "{}: {e}\n(download the model with scripts/fetch-model.sh, see the README)",
+                "{}: {e}\n(download the model with scripts/fetch-model.sh, see docs/development.md)",
                 config.model_path
             )
         })
@@ -201,7 +201,7 @@ pub use backend::{describe as describe_backend, load as load_scorer};
 pub fn load_scorer(_config: &Config) -> Result<tsubame_neural::OracleScorer, String> {
     Err(
         "this binary was built without the neural lane; rebuild with `--features neural` \
-         (see the README)"
+         (see docs/development.md)"
             .to_string(),
     )
 }

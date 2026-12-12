@@ -404,7 +404,8 @@ half- and full-width forms of the numbers in the reading are words of the
 lattice. This replaces the neural crate's own admission of numerals, which did
 the same for fewer cases with its own number parser. The verifier accepts
 such a number only where a word of its draft begins, and takes it back if the
-model objects to any digit of it (`README`, "Words the lattice lacks"), so a
+model objects to any digit of it ([architecture.md](architecture.md#the-neural-lane),
+"Words the lattice lacks"), so a
 reading that happens to spell a number inside a word (`じゅうに` in
 `あすじゅうに`, 明日中に) is not turned into one. Symbols, dates, emoji and
 the other kinds are never offered to that search, so the model cannot be
@@ -565,8 +566,8 @@ start, and they stay in its memory: 63 to 64 MiB resident in that CI run,
 where `main` had 60 to 61. The keystroke path and the best candidate do not
 go through the stage. A list of ten candidates costs about 5 µs more at the
 median when the stage has nothing to add, and about 17 µs more when it does;
-the tables are in the
-[README](../README.md#latency-of-a-candidate-list-with-special-conversions).
+the tables are in
+[benchmarks.md](benchmarks.md#latency-of-a-candidate-list-with-special-conversions).
 
 **Single kanji** (added later, in their own pull request). An AI model
 compared the versions before and after item by item on a development
