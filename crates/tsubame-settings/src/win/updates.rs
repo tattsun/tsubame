@@ -19,6 +19,7 @@ use windows_sys::Win32::System::Registry::{
     RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegGetValueW, RegOpenKeyExW,
     RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use tsubame_settings::settings::{LastCheck, Updates};
@@ -74,7 +75,7 @@ pub fn read(install_dir: Option<&Path>) -> Updates {
     // Without the key, the updater was not installed with tsubame.
     let installed = answer.is_ok() || key_exists();
     let last = install_dir
-        .and_then(|dir| std::fs::read_to_string(dir.join("updates").join("state.txt")).ok())
+        .and_then(|dir| std::fs::read_to_string(dir.join("updates").join("status.txt")).ok())
         .and_then(|text| LastCheck::parse(&text));
     Updates {
         answer: yes_or_no(answer),
@@ -148,13 +149,24 @@ pub fn set_answer(on: bool) -> Result<(), String> {
     set("Automatic", u32::from(on))
 }
 
+/// Windows' own System32, from Windows rather than from the environment
+/// (which a user's settings can change, even for an elevated program).
+fn system_directory() -> Result<std::path::PathBuf, String> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: the buffer and its length in characters.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err("the system directory is not known".into());
+    }
+    Ok(std::path::PathBuf::from(String::from_utf16_lossy(
+        &buffer[..length],
+    )))
+}
+
 /// *Check now*: the request, then the task started.
 pub fn check_now() -> Result<(), String> {
     set("CheckNow", 1)?;
-    let system = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "C:\\Windows".into())
-        .join("System32");
+    let system = system_directory()?;
     let output = Command::new(system.join("schtasks.exe"))
         .args(["/Run", "/TN", TASK])
         .current_dir(&system)

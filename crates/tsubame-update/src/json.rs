@@ -99,10 +99,11 @@ impl Parser<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, Error> {
-        if depth > DEPTH {
+        self.space();
+        // Containers at depths 0 to 15: at most 16 inside each other.
+        if depth >= DEPTH && matches!(self.peek(), Some(b'{' | b'[')) {
             return self.fail("nested too deep");
         }
-        self.space();
         match self.peek() {
             Some(b'{') => self.object(depth),
             Some(b'[') => self.array(depth),
@@ -324,6 +325,16 @@ mod tests {
             parse("\"日本\"".as_bytes()),
             Ok(Value::String("日本".into()))
         );
+    }
+
+    #[test]
+    fn nests_sixteen_levels_and_no_more() {
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(parse(nested(16).as_bytes()).is_ok());
+        assert!(parse(nested(17).as_bytes()).is_err());
+        let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
+        assert!(parse(objects(16).as_bytes()).is_ok());
+        assert!(parse(objects(17).as_bytes()).is_err());
     }
 
     #[test]

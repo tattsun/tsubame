@@ -1,14 +1,10 @@
 //! What the updater remembers between runs: `updates\state.txt` in the
 //! installation directory, which only the system account and
-//! administrators can write (the updater sets that directory's access
-//! list itself), and which an upgrade leaves alone; users may read it, and
-//! the settings program shows from it when the last check was and what it
-//! found.
-//!
-//! One `name value` per line:
+//! administrators can open (the updater sets that directory's access list
+//! itself), and which an upgrade leaves alone. One `name value` per line:
 //!
 //! ```text
-//! sequence 3
+//! sequence 1797033600
 //! failures 0
 //! checked 2026-12-12T10:00:00Z
 //! outcome up-to-date
@@ -16,10 +12,11 @@
 //! result up to date (0.2.0; the latest is 0.2.0)
 //! ```
 //!
-//! `outcome` is one word of [`Outcome`], `version` the version it is
-//! about, `result` the sentence in English: the settings program, which
-//! must not link this crate, reads the file itself and words the outcome
-//! in the user's language.
+//! The last four lines are also written to `updates\status.txt`
+//! ([`State::render_status`]), the one file there users may read: the
+//! settings program, which must not link this crate, reads it and words
+//! the outcome (one word of [`Outcome`]) in the user's language. Nothing
+//! the updater decides by is in it.
 
 #![forbid(unsafe_code)]
 
@@ -109,14 +106,25 @@ impl Outcome {
 pub const FAILURES: u32 = 3;
 
 impl State {
-    /// Reads the file; whatever cannot be read is as if absent.
-    pub fn parse(text: &str) -> State {
+    /// Reads the file. A number that cannot be read is an error, not a
+    /// fresh start: the sequence number must never go back.
+    pub fn parse(text: &str) -> Result<State, String> {
         let mut state = State::default();
         for line in text.lines() {
             let (name, value) = line.split_once(' ').unwrap_or((line, ""));
             match name {
-                "sequence" => state.sequence = value.parse().ok(),
-                "failures" => state.failures = value.parse().unwrap_or(0),
+                "sequence" => {
+                    state.sequence = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("state.txt has a wrong sequence: {value:?}"))?,
+                    );
+                }
+                "failures" => {
+                    state.failures = value
+                        .parse()
+                        .map_err(|_| format!("state.txt has a wrong failures: {value:?}"))?;
+                }
                 "checked" => state.checked = Some(value.to_string()),
                 "outcome" => state.outcome = Outcome::from_word(value),
                 "version" => state.version = Some(value.to_string()),
@@ -124,15 +132,23 @@ impl State {
                 _ => {}
             }
         }
-        state
+        Ok(state)
     }
 
+    /// The whole state, for `state.txt`.
     pub fn render(&self) -> String {
         let mut text = String::new();
         if let Some(sequence) = self.sequence {
             text.push_str(&format!("sequence {sequence}\n"));
         }
         text.push_str(&format!("failures {}\n", self.failures));
+        text.push_str(&self.render_status());
+        text
+    }
+
+    /// What users may read, for `status.txt`: the last check.
+    pub fn render_status(&self) -> String {
+        let mut text = String::new();
         if let Some(checked) = &self.checked {
             text.push_str(&format!("checked {checked}\n"));
         }
@@ -190,7 +206,7 @@ mod tests {
             version: Some("0.2.0".into()),
             result: Some("failed:\nline".into()),
         };
-        let back = State::parse(&state.render());
+        let back = State::parse(&state.render()).unwrap();
         assert_eq!(back.sequence, Some(7));
         assert_eq!(back.failures, 2);
         assert_eq!(back.checked.as_deref(), Some("1970-01-01T00:00:00Z"));
@@ -200,10 +216,14 @@ mod tests {
         for outcome in Outcome::ALL {
             assert_eq!(Outcome::from_word(outcome.word()), Some(outcome));
         }
-        assert_eq!(
-            State::parse("sequence x\nfailures y\nother 1"),
-            State::default()
-        );
+        assert_eq!(State::parse("other 1\n"), Ok(State::default()));
+        assert!(State::parse("sequence x\n").is_err());
+        assert!(State::parse("sequence 3\nfailures y\n").is_err());
+        assert!(State::parse("sequence -1\n").is_err());
+        // What users may read has no number the updater decides by.
+        let status = state.render_status();
+        assert!(!status.contains("sequence") && !status.contains("failures"));
+        assert!(status.starts_with("checked 1970-01-01T00:00:00Z\noutcome install-failed\n"));
     }
 
     #[test]

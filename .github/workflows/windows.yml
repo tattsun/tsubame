@@ -370,10 +370,19 @@ jobs:
           version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
           temp="$(cygpath -u "$RUNNER_TEMP")/manifest"
           mkdir -p "$temp"
+          minimum="$(sed -n 's/^  MINIMUM_VERSION: "\(.*\)"$/\1/p' .github/workflows/release.yml)"
           cp dist/tsubame.msi "$temp/tsubame-$version-x64.msi"
-          python -I scripts/release-manifest.py --version "$version" --authenticode off \
+          python -I scripts/release-manifest.py --version "$version" --minimum-version "$minimum" --authenticode off \
             --output "$temp/tsubame-update.json" "$temp/tsubame-$version-x64.msi" > /dev/null
           dist/tsubame-windows/tsubame-update.exe read-manifest "$temp/tsubame-update.json"
+          # And as a signed release's: Authenticode, by a publisher named
+          # with characters JSON escapes.
+          python -I scripts/release-manifest.py --version "$version" --minimum-version "$minimum" --authenticode on \
+            --publisher 'Example "Publisher" \ Ltd' \
+            --output "$temp/signed.json" "$temp/tsubame-$version-x64.msi" > /dev/null
+          dist/tsubame-windows/tsubame-update.exe read-manifest "$temp/signed.json" | tee "$temp/signed.txt"
+          grep -qxF 'authenticode true' "$temp/signed.txt"
+          grep -qxF 'publisher "Example \"Publisher\" \\ Ltd"' "$temp/signed.txt"
 
       # From here to "Put the Visual C++ runtime back", this machine is made
       # to look like a fresh Windows in the one respect that broke the first
@@ -1104,6 +1113,17 @@ jobs:
         run: |
           $env:PATH = $env:BARE_PATH
           & .\scripts\ci-installer-checks.ps1 -Step pages -Msi "$PWD\dist\tsubame.msi" -Earlier "$env:RUNNER_TEMP\installer\earlier.msi"
+          exit $LASTEXITCODE
+      # An update that replaces the running updater, without the network:
+      # the earlier build, then the newer one installed by the updater's own
+      # task (docs/updater.md). A few minutes, so not on pull requests: on
+      # main, for releases, and when the workflow is started by hand.
+      - name: "Installer: an update replaces the running updater"
+        if: ${{ !cancelled() && steps.msi.outcome == 'success' && github.event_name != 'pull_request' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          & .\scripts\ci-installer-checks.ps1 -Step self-update -Msi "$PWD\dist\tsubame.msi" -Earlier "$env:RUNNER_TEMP\installer\earlier.msi"
           exit $LASTEXITCODE
 
       - name: Put the Visual C++ runtime back

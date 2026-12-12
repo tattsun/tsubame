@@ -51,6 +51,15 @@
 #                                   uninstallation by uninstall.ps1 must
 #                                   leave (the same checks), and no
 #                                   directory, no keyboard, no entry
+#   -Step self-update -Msi <package> -Earlier <package>
+#                                   an update that replaces the running
+#                                   updater, without the network: the
+#                                   earlier build installed, the newer one
+#                                   installed by the updater's own task as
+#                                   the system account (install-file); the
+#                                   installer held against writing, the
+#                                   running updater set aside, the task
+#                                   registered again; then removed
 #   -Step pages -Msi <package>      the installer's pages, clicked through
 #     -Earlier <package>            with UI Automation as a person would: in
 #                                   English (cancelled, then the earlier
@@ -91,7 +100,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('script-uninstall', 'rollback', 'install', 'upgrade', 'repair', 'installed', 'updater', 'type', 'uninstall',
-        'pages')]
+        'pages', 'self-update')]
     [string]$Step,
     [string]$Msi = '',
     [string]$Earlier = '',
@@ -521,6 +530,24 @@ function Test-UpdateTask([string]$When, [bool]$Present = $true) {
         $wrong += ('{0} 0x{1:x}' -f $who, $ace.AccessMask)
     }
     Check ($usersRun -and $wrong.Count -eq 0) "$When, users may run the updater's task and not change it; nobody else has a right ($sddl)"
+}
+
+# The rules of an access list that are not exactly $Wanted (who: rights),
+# allowed; inherited ones are right only when $Inherited is.
+function Get-WrongRules($Acl, [hashtable]$Wanted, [bool]$Inherited) {
+    $wrong = @()
+    $seen = @{}
+    foreach ($entry in @($Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+        $who = $entry.IdentityReference.Value
+        $rights = [int]$entry.FileSystemRights
+        if ($entry.AccessControlType -ne 'Allow' -or -not $Wanted.ContainsKey($who) -or $Wanted[$who] -ne $rights -or
+            $entry.IsInherited -ne $Inherited) {
+            $wrong += ('{0} {1} 0x{2:x}{3}' -f $entry.AccessControlType, $who, $rights, $(if ($entry.IsInherited) { ' inherited' } else { '' }))
+        }
+        $seen[$who] = $true
+    }
+    foreach ($who in $Wanted.Keys) { if (-not $seen.ContainsKey($who)) { $wrong += "no $who" } }
+    return $wrong
 }
 
 # Starts the task and waits until that run has ended; its result, or $null
@@ -1256,19 +1283,40 @@ switch ($Step) {
                 $state -notmatch '(?m)^failures [1-9]') "it kept the time and the result, and a failed check is no failed installation: $($state -replace '\s+', ' ')"
             Check ($log -match 'checks for updates' -and $log -match 'the check failed') 'it kept a log'
             Check ($null -eq $key.GetValue('CheckNow')) "it took the request to check now (the value is gone)"
+            # The directory and what is in it: the system's and the
+            # administrators' alone, but for status.txt, which users read.
+            $all = @{ 'S-1-5-18' = 0x1F01FF; 'S-1-5-32-544' = 0x1F01FF }
             $acl = [IO.Directory]::GetAccessControl($updates)
-            $wanted = @{ 'S-1-5-18' = 0x1F01FF; 'S-1-5-32-544' = 0x1F01FF; 'S-1-5-32-545' = 0x120089 }
-            $wrong = @()
-            foreach ($entry in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
-                $who = $entry.IdentityReference.Value
-                $rights = [int]$entry.FileSystemRights
-                if ($entry.AccessControlType -ne 'Allow' -or -not $wanted.ContainsKey($who) -or $wanted[$who] -ne $rights -or $entry.IsInherited) {
-                    $wrong += ('{0} {1} 0x{2:x}' -f $entry.AccessControlType, $who, $rights)
-                }
-            }
+            $wrong = @(Get-WrongRules $acl $all $false)
             $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
             Check ($acl.AreAccessRulesProtected -and $wrong.Count -eq 0 -and ($owner -eq 'S-1-5-18' -or $owner -eq 'S-1-5-32-544')) `
-                "the download directory is the system's and administrators', readable by users, nothing inherited ($($acl.GetSecurityDescriptorSddlForm('Owner, Access')))"
+                "the download directory is the system's and administrators', nobody else's, nothing inherited ($($acl.GetSecurityDescriptorSddlForm('Owner, Access')))"
+            foreach ($name in 'state.txt', 'update.log', 'lock') {
+                $path = Join-Path $updates $name
+                $wrong = @('missing')
+                if (Test-Path -LiteralPath $path) { $wrong = @(Get-WrongRules ([IO.File]::GetAccessControl($path)) $all $true) }
+                Check ($wrong.Count -eq 0) "$name is the system's and administrators' alone ($($wrong -join '; '))"
+            }
+            $statusFile = Join-Path $updates 'status.txt'
+            $status = ''
+            $wrong = @('missing')
+            if (Test-Path -LiteralPath $statusFile) {
+                $status = Get-Content -LiteralPath $statusFile -Raw
+                $acl = [IO.File]::GetAccessControl($statusFile)
+                $wrong = @(Get-WrongRules $acl (@{ 'S-1-5-18' = 0x1F01FF; 'S-1-5-32-544' = 0x1F01FF; 'S-1-5-32-545' = 0x120089 }) $false)
+                if (-not $acl.AreAccessRulesProtected) { $wrong += 'inherits' }
+            }
+            $lines += 'status.txt:'
+            $lines += $status
+            Check ($wrong.Count -eq 0) "status.txt has its own access list: users read it ($($wrong -join '; '))"
+            Check ($status -match '(?m)^checked \d{4}-' -and $status -match '(?m)^outcome check-failed' -and
+                $status -notmatch '(?m)^(sequence|failures) ') "status.txt says what the settings show, and nothing the updater decides by: $($status -replace '\s+', ' ')"
+            $code = Invoke-AsUser (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/c', 'type', ('"' + $statusFile + '"'))
+            $lines += "a standard user reading status.txt: exit code $code"
+            Check ($code -eq 0) "a standard user can read status.txt (exit code $code; $script:AsUserOutput)"
+            $code = Invoke-AsUser (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/c', 'type', ('"' + (Join-Path $updates 'state.txt') + '"'))
+            $lines += "a standard user reading state.txt: exit code $code"
+            Check ($code -ne 0) "a standard user cannot read state.txt (exit code $code)"
             Remove-NetFirewallRule -Name $rule
             if ($firewall.Count) { Set-NetFirewallProfile -Name $firewall -Enabled False; $firewall = @() }
 
@@ -1336,6 +1384,108 @@ switch ($Step) {
         } finally {
             Remove-Item -LiteralPath $tools -Recurse -Force -ErrorAction SilentlyContinue
         }
+    }
+
+    'self-update' {
+        # An update that replaces the running updater, without the network:
+        # the earlier build installed, then the newer one installed by the
+        # installed updater, run by its own scheduled task as the system
+        # account (install-file: what an update does once its download has
+        # checked out). So the upgrade sets the running updater aside and
+        # registers the task again (/F) while that task runs, and msiexec
+        # reads the installer while the updater holds it open for reading
+        # only.
+        foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'self-update-before' @('/x', $product)) }
+        Check (@(Get-Products).Count -eq 0) 'nothing named tsubame is installed before the update is tried'
+        $earlierCode = Get-ProductCode $Earlier
+        $newerCode = Get-ProductCode $Msi
+        Check ($earlierCode -ne $newerCode) "the two builds are two products ($earlierCode, $newerCode)"
+        $code = Invoke-Msiexec 'self-update-earlier' @('/i', ('"' + $Earlier + '"'), 'UPDATES=0')
+        Check ($code -eq 0) "the earlier build is installed (exit code $code)"
+        Check (-not (Test-Path -LiteralPath (Join-Path $Dir 'updates'))) 'no download directory yet'
+        $exe = Join-Path $Dir 'tsubame-update.exe'
+        $updates = Join-Path $Dir 'updates'
+        $folder = Join-Path $env:SystemDrive 'tsubame-ci-self-update'
+        $lines = @()
+        try {
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            $source = Join-Path $folder 'tsubame.msi'
+            Copy-Item -LiteralPath $Msi -Destination $source -Force
+            # The task, for this one run, installs that file; the upgrade
+            # registers the package's definition again.
+            $definition = [xml](Get-UpdateTask).Xml
+            $definition.Task.Actions.Exec.Arguments = "install-file `"$source`""
+            $xmlFile = Join-Path $Logs 'self-update-task.xml'
+            [IO.File]::WriteAllText($xmlFile, $definition.OuterXml, [Text.Encoding]::Unicode)
+            & $Schtasks /Create /TN $TaskName /XML $xmlFile /F | Out-Null
+            Check ($LASTEXITCODE -eq 0) 'the task is set to install the newer build from a file, for one run'
+            $logFile = Join-Path $updates 'update.log'
+            if (Test-Path -LiteralPath $logFile) { Remove-Item -LiteralPath $logFile -Force }
+
+            & $Schtasks /Run /TN $TaskName | Out-Null
+            Check ($LASTEXITCODE -eq 0) 'the task was started'
+            # While msiexec runs (its log is there; the download directory
+            # was made by this run): the installer is in the download
+            # directory and cannot be opened for writing, even by an
+            # administrator.
+            $installLog = Join-Path $updates 'install.log'
+            $deadline = (Get-Date).AddMinutes(1)
+            $seen = $false
+            $blocked = $null
+            while ((Get-Date) -lt $deadline -and $null -eq $blocked) {
+                $held = @(Get-ChildItem -LiteralPath $updates -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+                if ($held.Count -eq 1 -and (Test-Path -LiteralPath $installLog)) {
+                    $seen = $true
+                    try {
+                        $stream = [IO.File]::Open($held[0].FullName, 'Open', 'ReadWrite', 'ReadWrite')
+                        $stream.Dispose()
+                        $blocked = $false
+                    } catch [IO.IOException] {
+                        $blocked = $true
+                    } catch {
+                        $blocked = $null
+                    }
+                }
+                Start-Sleep -Milliseconds 200
+            }
+            Check $seen 'the updater copied the installer into its download directory'
+            Check ($blocked -eq $true) "while it was held, the installer could not be opened for writing ($blocked)"
+            # Then until the updater, set aside or not, has ended.
+            $deadline = (Get-Date).AddMinutes(8)
+            do {
+                Start-Sleep -Seconds 2
+                $running = @(Get-Process -Name 'tsubame-update*' -ErrorAction SilentlyContinue)
+            } while ($running.Count -gt 0 -and (Get-Date) -lt $deadline)
+            Check ($running.Count -eq 0) 'the updater ended within eight minutes'
+
+            $log = ''
+            if (Test-Path -LiteralPath $logFile) { $log = Get-Content -LiteralPath $logFile -Raw }
+            $lines += 'update.log:'
+            $lines += $log
+            Check ($log -match 'installs .*tsubame\.msi from a file' -and $log -match 'installed \(msiexec (0|3010)\)') "the updater installed it: $($log -replace '\s+', ' ')"
+            $products = @(Get-Products)
+            Check ($products.Count -eq 1 -and $products[0] -eq $newerCode) "the newer build replaced the earlier ($($products -join ', '))"
+            $install = ''
+            if (Test-Path -LiteralPath $installLog) {
+                $install = @(Get-Content -LiteralPath $installLog | Where-Object { $_ -match 'tsubame setup:|schtasks|Return value 3|success or error status' }) -join "`n"
+            }
+            $lines += 'install.log (in part):'
+            $lines += $install
+            Check ($install -match 'renamed .*tsubame-update\.exe -> .*tsubame-update\.exe\.old-') 'the upgrade set the running updater aside'
+            Check (Test-Path -LiteralPath $exe) 'the new updater is in its place'
+            $aside = @(Get-ChildItem -LiteralPath $Dir -Filter 'tsubame-update.exe.old-*' -File -ErrorAction SilentlyContinue)
+            $pending = @(Get-PendingDeletes)
+            Check (@($aside | Where-Object { $pending -notcontains $_.FullName }).Count -eq 0) `
+                "what is left of the set-aside updater is deleted when Windows next starts ($(@($aside | ForEach-Object { $_.Name }) -join ', '))"
+            Test-UpdateTask 'after the update'
+            Check (@(Get-ChildItem -LiteralPath $updates -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like '*.msi' -or $_.Name -like '*.part' }).Count -eq 0) 'no installer is left in the download directory'
+        } finally {
+            Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Evidence 'self-update.txt' @($lines | ForEach-Object { Get-Plain "$_" })
+            foreach ($product in @(Get-Products)) { [void](Invoke-Msiexec 'self-update-remove' @('/x', $product)) }
+        }
+        Check (@(Get-Products).Count -eq 0) 'removed again'
     }
 
     'uninstall' {

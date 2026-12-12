@@ -21,6 +21,7 @@
     }
   ],
   "authenticode": false,
+  "publisher": "",
   "keys": {
     "signing": "SHA256:xWlOaXBk+4ZoxdlQeIsyRh2lU/XtdaZo87K3N4vY78I",
     "spare": "SHA256:2bsOnSEZBv0cKLwokN+elbFmilPMbbXwcfTIXdFZQBg"

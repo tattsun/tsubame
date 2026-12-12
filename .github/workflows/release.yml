@@ -44,10 +44,15 @@ env:
   SIGNING: "off"
   # The publisher shown in Settings > Apps (the organisation's name exactly
   # as in the certificate profile) comes from the repository variable
-  # PUBLISHER_NAME, and only to the two steps that use it: a step's
+  # PUBLISHER_NAME, and only to the three steps that use it: a step's
   # environment is printed at the top of its log, and the run logs of this
   # public repository are public. Empty: build-installer.ps1's default.
-  # With signing on, it must be set and match the certificate.
+  # With signing on, it must be set and match the certificate; the update
+  # manifest then names it, and updaters require it of the installer's
+  # Authenticode signature (docs/updater.md, "The Authenticode check").
+  # The oldest version a release updates (the manifest's minimum_version):
+  # the signing scripts check the manifest against this line.
+  MINIMUM_VERSION: "0.1.0"
 
 jobs:
   # Only a commit that a review merged is released: a tag on any other
@@ -218,12 +223,6 @@ jobs:
             Write-Host "$($signature.Status)  $($file.Name)  signed by $publisher"
             if ($signature.Status -ne 'Valid' -or $name -cne $env:PUBLISHER) { $bad++ }
           }
-          # The updater checks installers against the publisher it was built
-          # with (TSUBAME_PUBLISHER; crates/tsubame-update/src/lib.rs).
-          $latin1 = [Text.Encoding]::GetEncoding(28591)
-          $updater = $latin1.GetString([IO.File]::ReadAllBytes("$PWD\release\sign\package\tsubame-update.exe"))
-          $wanted = $latin1.GetString([Text.Encoding]::UTF8.GetBytes($env:PUBLISHER))
-          if (-not $updater.Contains($wanted)) { Write-Host 'the updater was not built with the publisher (TSUBAME_PUBLISHER)'; $bad++ }
           if ($bad) { exit 1 }
 
       # The updater requires the installer's Authenticode signature exactly
@@ -273,15 +272,17 @@ jobs:
       # The update manifest (docs/updater.md), unsigned: the owner checks
       # and signs it by hand before publishing the draft (docs/release.md,
       # scripts/sign-update-manifest.ps1). Read back by this release's
-      # updater.
+      # updater. The publisher's name only with signing on.
       - name: The update manifest
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHER: ${{ env.SIGNING != 'off' && vars.PUBLISHER_NAME || '' }}
         run: |
           set -euo pipefail
           authenticode=on
           if [ "$SIGNING" = off ]; then authenticode=off; fi
-          python -I scripts/release-manifest.py --version "$VERSION" --authenticode "$authenticode" \
+          python -I scripts/release-manifest.py --version "$VERSION" --minimum-version "$MINIMUM_VERSION" \
+            --authenticode "$authenticode" --publisher "$PUBLISHER" \
             --output release/out/tsubame-update.json "release/out/tsubame-$VERSION-x64.msi"
           release/sign/package/tsubame-update.exe read-manifest release/out/tsubame-update.json
 
@@ -318,6 +319,13 @@ jobs:
         with:
           subject-path: release/out/*.msi
           sbom-path: release/out/tsubame-${{ steps.version.outputs.version }}-x64.cdx.json
+      # The manifest too: the signing scripts verify that this workflow, on
+      # the tag's commit, wrote the manifest they sign.
+      - name: Provenance of the update manifest
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.attest }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/out/tsubame-update.json
 
       - name: Upload the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

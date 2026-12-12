@@ -4,11 +4,28 @@
 //! ```text
 //! tsubame-update scheduled             the scheduled task's run (local system
 //!                                      account only): check, download, install
-//! tsubame-update check                 check only: fetch and verify the
-//!                                      manifest and say what would happen;
-//!                                      nothing is downloaded or remembered
+//! tsubame-update check                 check only, by anyone: fetch and
+//!                                      verify the manifest and say what
+//!                                      would happen; it touches neither the
+//!                                      download directory nor the request
+//!                                      to check now, so nothing is
+//!                                      downloaded, logged or remembered,
+//!                                      and the sequence number the task
+//!                                      remembered is not known to it
 //! tsubame-update read-manifest <file>  read a manifest (no signature, no
 //!                                      network): for the release workflow
+//! tsubame-update install-file <msi>    (the local system account only)
+//!                                      install a tsubame installer from a
+//!                                      file as an update does once it has
+//!                                      checked a download: copied into the
+//!                                      download directory, held there, run
+//!                                      with msiexec. No manifest, no
+//!                                      network: for CI's test of an update
+//!                                      replacing the running updater. It
+//!                                      can do nothing an administrator
+//!                                      cannot do with msiexec, and the task
+//!                                      never passes it (its argument is
+//!                                      fixed)
 //! ```
 //!
 //! Both `scheduled` and `check` touch the network only when the machine's
@@ -26,6 +43,7 @@ use crate::state::{self, Outcome, State};
 use crate::version::Version;
 use crate::{manifest, sshsig};
 use cng::Cng;
+use files::Failed;
 use http::{Got, Session};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,8 +53,7 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const USAGE: &str =
-    "usage: tsubame-update scheduled | check | read-manifest <file>  (docs/updater.md)";
+const USAGE: &str = "usage: tsubame-update scheduled | check | read-manifest <file> | install-file <msi>  (docs/updater.md)";
 
 pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -44,6 +61,7 @@ pub fn main(args: Vec<String>) -> i32 {
         ["scheduled"] => run(true),
         ["check"] => run(false),
         ["read-manifest", path] => read_manifest(Path::new(path)),
+        ["install-file", path] => install_file(Path::new(path)),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -76,6 +94,7 @@ fn read_manifest(path: &Path) -> i32 {
                 );
             }
             println!("authenticode {}", m.authenticode);
+            println!("publisher {:?}", m.publisher);
             println!("keys signing {} spare {}", m.keys.signing, m.keys.spare);
             0
         }
@@ -86,11 +105,77 @@ fn read_manifest(path: &Path) -> i32 {
     }
 }
 
+/// `install-file`: the end of an update, from a file.
+fn install_file(source: &Path) -> i32 {
+    if !system::is_local_system() {
+        eprintln!("`tsubame-update install-file` runs as the local system account only");
+        return 2;
+    }
+    let installation = match system::own_directory() {
+        Ok(directory) => directory,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let updates = match files::prepare(&installation) {
+        Ok(updates) => updates,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let _lock = match files::lock(&updates) {
+        Ok(lock) => lock,
+        Err((code, why)) => {
+            eprintln!("the lock cannot be taken (error {code}: {why})");
+            return 1;
+        }
+    };
+    let say = |line: &str| {
+        println!("{line}");
+        files::log_line(&updates, &format!("{} {line}", now()));
+    };
+    say(&format!(
+        "tsubame {} installs {} from a file (install-file)",
+        crate::INSTALLED_VERSION,
+        source.display()
+    ));
+    let held = match files::copy_in(source, &updates) {
+        Ok(held) => held,
+        Err(why) => {
+            say(&format!("not installed: {why}"));
+            return 1;
+        }
+    };
+    let result = system::msiexec(&held.path, &updates.join("install.log"));
+    drop(held);
+    files::clean(&updates);
+    match result {
+        Ok(code @ (0 | 3010)) => {
+            say(&format!("installed (msiexec {code})"));
+            0
+        }
+        Ok(code) => {
+            say(&format!(
+                "the installation failed (msiexec {code}; updates\\install.log)"
+            ));
+            1
+        }
+        Err(why) => {
+            say(&format!("the installation failed: {why}"));
+            1
+        }
+    }
+}
+
 /// Where a run reports: the console, and with a download directory the
 /// updater's log and state there.
 struct Report {
     updates: Option<PathBuf>,
     state: State,
+    /// The sequence number read at the start: never written lower.
+    read_sequence: Option<u64>,
 }
 
 impl Report {
@@ -110,22 +195,37 @@ impl Report {
             self.state.outcome = Some(outcome);
             self.state.version = version.map(Version::to_string);
             self.state.result = Some(result.to_string());
-            if let Err(error) = files::write_text(&updates.join("state.txt"), &self.state.render())
+            self.state.sequence = self.state.sequence.max(self.read_sequence);
+            if let Err(error) =
+                files::write_text(&updates.join("state.txt"), &self.state.render(), None)
             {
                 self.say(&format!("the state could not be kept: {error}"));
+            }
+            // What the settings program shows; nothing depends on it.
+            if let Err(error) = files::write_text(
+                &updates.join("status.txt"),
+                &self.state.render_status(),
+                Some(files::STATUS_SDDL),
+            ) {
+                self.say(&format!(
+                    "the status for the settings could not be written: {error}"
+                ));
             }
         }
         code
     }
 }
 
+/// The machine's clock, in seconds since 1970.
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn now() -> String {
-    state::utc(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-    )
+    state::utc(seconds())
 }
 
 /// Whether to go on the network at all: policy first, then the answer.
@@ -171,12 +271,13 @@ fn run(scheduled: bool) -> i32 {
     let mut report = Report {
         updates: None,
         state: State::default(),
+        read_sequence: None,
     };
-    // The download directory and the state: the system account's (a check
-    // by someone else downloads nothing and remembers nothing).
+    // The download directory, the state and the request to check now: the
+    // scheduled task's alone (a check, by anyone, touches none of them).
     let _lock;
     let mut check_now = false;
-    if system {
+    if scheduled {
         let installation = match system::own_directory() {
             Ok(directory) => directory,
             Err(why) => return report.end(Outcome::Broken, None, &why, 1),
@@ -189,18 +290,58 @@ fn run(scheduled: bool) -> i32 {
         };
         _lock = match files::lock(&updates) {
             Ok(lock) => lock,
-            Err(why) => {
-                println!("{why}");
-                return 0;
+            Err((code, why)) => {
+                // Logged, not kept as the state: the run that holds the
+                // lock (or whatever does) is not interfered with.
+                let line = if code == files::SHARING_VIOLATION {
+                    format!("another run holds the lock (error {code}); this one stops")
+                } else {
+                    format!("the lock cannot be taken (error {code}: {why}); not checked")
+                };
+                println!("{line}");
+                files::log_line(&updates, &format!("{} {line}", now()));
+                return if code == files::SHARING_VIOLATION {
+                    0
+                } else {
+                    1
+                };
             }
         };
-        report.state = State::parse(&files::read_text(&updates.join("state.txt")));
+        let read =
+            files::read_text(&updates.join("state.txt")).and_then(|text| State::parse(&text));
         report.updates = Some(updates);
+        match read {
+            Ok(state) => {
+                report.read_sequence = state.sequence;
+                report.state = state;
+            }
+            Err(why) => {
+                // Not a fresh start: that would forget the sequence number.
+                // An administrator deletes state.txt to start afresh.
+                let why = format!("not checked: the state cannot be read ({why})");
+                report.updates = None;
+                let updates = installation.join("updates");
+                files::log_line(&updates, &format!("{} {why}", now()));
+                println!("{why}");
+                let shown = State {
+                    checked: Some(now()),
+                    outcome: Some(Outcome::Broken),
+                    result: Some(why),
+                    ..State::default()
+                };
+                let _ = files::write_text(
+                    &updates.join("status.txt"),
+                    &shown.render_status(),
+                    Some(files::STATUS_SDDL),
+                );
+                return 1;
+            }
+        }
         check_now = system::take_check_now();
     }
     if scheduled && !check_now && report.state.failures >= state::FAILURES {
         let why = format!(
-            "{} installations in a row failed; the daily check waits for Check now in the settings",
+            "{} updates in a row failed or were refused after the download; the daily check waits for Check now in the settings",
             report.state.failures
         );
         return report.end(Outcome::Waiting, None, &why, 0);
@@ -276,13 +417,15 @@ fn run(scheduled: bool) -> i32 {
         signed_by: role,
         trusted: &trusted,
         require_authenticode: crate::REQUIRE_AUTHENTICODE,
+        publisher: crate::PUBLISHER,
         arch: crate::ARCH,
+        now: seconds(),
     };
     let (decision, remember) = decide::decide(&offered, &situation);
     if let Some(sequence) = remember {
         report.state.sequence = Some(sequence);
     }
-    let (installer, authenticode) = match decision {
+    let (installer, authenticode, publisher) = match decision {
         Decision::UpToDate => {
             let why = format!(
                 "up to date ({installed}; the latest is {})",
@@ -297,7 +440,8 @@ fn run(scheduled: bool) -> i32 {
         Decision::Install {
             installer,
             authenticode,
-        } => (installer, authenticode),
+            publisher,
+        } => (installer, authenticode, publisher),
     };
     let updates = match (&report.updates, scheduled) {
         (Some(updates), true) => updates.clone(),
@@ -312,7 +456,16 @@ fn run(scheduled: bool) -> i32 {
     report.say(&format!("downloading {}", installer.url));
     let held = match files::download(&session, installer, &updates) {
         Ok(held) => held,
-        Err(why) => {
+        Err(Failed::Trouble(why)) => {
+            return report.end(
+                Outcome::NotInstalled,
+                Some(&offered.version),
+                &format!("not installed: {why}"),
+                1,
+            );
+        }
+        Err(Failed::Refused(why)) => {
+            report.state.failures += 1;
             return report.end(
                 Outcome::NotInstalled,
                 Some(&offered.version),
@@ -321,9 +474,12 @@ fn run(scheduled: bool) -> i32 {
             );
         }
     };
-    if authenticode && let Err(why) = trust::check(&held.path, held.handle(), crate::PUBLISHER) {
+    if authenticode && let Err(why) = trust::check(&held.path, held.handle(), publisher) {
         drop(held);
         files::clean(&updates);
+        // Refused after the whole download: counted, so that it is not
+        // downloaded again every day.
+        report.state.failures += 1;
         return report.end(
             Outcome::NotInstalled,
             Some(&offered.version),

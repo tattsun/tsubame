@@ -268,7 +268,8 @@ pub const PAGES: &[Page] = &[
 /// Automatic updates as the window finds them on the machine
 /// (docs/updater.md): the answer, which any user may change; an
 /// organisation's policy, which decides instead; and what the updater
-/// last found, from its `updates\state.txt`, which users may read.
+/// last found, from its `updates\status.txt`, the one file there users may
+/// read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Updates {
     /// The machine's answer; `None` while nobody has answered.
@@ -294,7 +295,7 @@ impl Updates {
     }
 }
 
-/// The end of the updater's last check, as its `state.txt` has it
+/// The end of the updater's last check, as its `status.txt` has it
 /// (`crates/tsubame-update/src/state.rs`, which this program does not
 /// link).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -310,7 +311,7 @@ pub struct LastCheck {
 }
 
 impl LastCheck {
-    /// Reads `state.txt`; `None` if no check has ended.
+    /// Reads `status.txt`; `None` if no check has ended.
     pub fn parse(text: &str) -> Option<LastCheck> {
         let mut last = LastCheck::default();
         for line in text.lines() {

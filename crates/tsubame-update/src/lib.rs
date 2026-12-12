@@ -53,7 +53,8 @@ pub const SIGNATURE_LIMIT: u64 = 8 * 1024;
 pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// Whether every installer must carry a valid Authenticode signature by
-/// [`PUBLISHER`], whatever the manifest says. Off while releases are not
+/// the publisher ([`PUBLISHER`], or else the manifest's), whatever the
+/// manifest says. Off while releases are not
 /// signed (docs/release.md, "Signing"); switched on by a reviewed change
 /// of this line in the same pull request that turns `SIGNING` on in
 /// `.github/workflows/release.yml` (the release workflow fails when the
@@ -62,9 +63,11 @@ pub const INSTALLER_LIMIT: u64 = 1024 * 1024 * 1024;
 /// version built with it on.
 pub const REQUIRE_AUTHENTICODE: bool = false;
 
-/// The publisher an Authenticode signature must name: the release build's
-/// `TSUBAME_PUBLISHER` (the repository variable `PUBLISHER_NAME`), empty
-/// in other builds.
+/// The publisher an Authenticode signature must name, if the build was
+/// given one (`TSUBAME_PUBLISHER`). Release builds are not: they take the
+/// name from the manifest's `publisher`, which the owner's signature
+/// covers ([`decide`]); a manifest that asks for Authenticode without one
+/// is refused before anything is downloaded.
 pub const PUBLISHER: &str = match option_env!("TSUBAME_PUBLISHER") {
     Some(name) => name,
     None => "",

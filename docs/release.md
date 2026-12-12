@@ -154,7 +154,9 @@ before publishing. On the owner's own machine, never in CI.
 
 **Once, before the first release:**
 
-- `gh`, signed in (`gh auth login`) with access to the repository.
+- `git`, and `gh` signed in (`gh auth login`) with access to the
+  repository. A `gh` recent enough that `gh attestation verify --help`
+  lists `--source-digest`; the script stops if it does not.
 - OpenSSH 8.1 or later (`ssh -V` says the version). Windows 11 has it
   (`C:\Windows\System32\OpenSSH\ssh-keygen.exe`); so has macOS.
 - The password manager's SSH agent, on, with the signing key in it.
@@ -164,7 +166,8 @@ before publishing. On the owner's own machine, never in CI.
     is the password manager's.
   - macOS and Linux: `SSH_AUTH_SOCK` points at the password manager's
     agent.
-- A clone of this repository. The script reads the public keys from it.
+- A clone of this repository. The script reads the public keys and the
+  release workflow from it, at the tag's commit.
 
 **For each release:**
 
@@ -176,16 +179,31 @@ before publishing. On the owner's own machine, never in CI.
      `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-update-manifest.ps1 -Tag v0.1.0`
    - macOS or Linux: `scripts/sign-update-manifest.sh v0.1.0`
 
-   The script downloads the draft's manifest, installers and
-   `SHA256SUMS`, and checks them: the release is a draft; the manifest is
-   for this version; each installer has the manifest's name, size and
-   SHA-256 and is in `SHA256SUMS`; GitHub's provenance of each installer
-   verifies (built by this repository's release workflow for this tag,
-   as in [Checking a release](#checking-a-release)); the manifest
-   names this clone's keys. It shows the manifest, and asks the agent to
-   sign it (`ssh-keygen -Y sign -n tsubame-update`). **The password
-   manager asks for approval: approve only a signature you started just
-   now.** Then the script verifies the signature and uploads
+   The script takes the commit from **your clone's** tag, not from
+   GitHub, and stops unless that commit is checked out. It reads the keys
+   and the release workflow from that commit. Then it downloads the
+   draft's manifest, installers and `SHA256SUMS`, and checks:
+   - the release is a draft, and the manifest is for this version;
+   - the manifest names the commit's keys, its `MINIMUM_VERSION`, and
+     `authenticode` as its `SIGNING` says; a `publisher` only with signing
+     on (the script shows it: is it the name in the certificate?);
+   - the manifest's `sequence` (when it was written) is between a day
+     before the draft was made and now, and above the sequence of the
+     manifest of the release published last;
+   - each installer has the manifest's name, size and SHA-256, and is in
+     `SHA256SUMS`;
+   - GitHub's provenance of each installer **and of the manifest**:
+     made by this repository's release workflow, as that workflow is at
+     the commit, from the commit, for the tag, on GitHub's own runners
+     (`gh attestation verify` with `--source-digest` and `--signer-digest`
+     set to the commit, and `--deny-self-hosted-runners`). So a draft
+     whose files someone else built, from another commit or with another
+     workflow, is refused, even if the tag was moved and moved back.
+
+   It shows the manifest with the commit it was made from, and asks the
+   agent to sign it (`ssh-keygen -Y sign -n tsubame-update`). **The
+   password manager asks for approval: approve only a signature you
+   started just now.** Then the script verifies the signature and uploads
    `tsubame-update.json.sig` to the draft. At the first problem it stops,
    says why, and uploads nothing.
 3. Open the draft on GitHub. It has `tsubame-<version>-x64.msi`,
@@ -195,9 +213,12 @@ before publishing. On the owner's own machine, never in CI.
    pre-release**: the updater asks GitHub for the latest release, and
    GitHub never counts a pre-release as the latest.
 5. Check it from a computer with an earlier version installed and updates
-   on: *Check now* in the settings (*Updates*), or
-   `"C:\Program Files\tsubame\tsubame-update.exe" check` in an
-   administrator's terminal. It names the new version.
+   on: *Check now* in the settings (*Updates*). The scheduled task then
+   runs at once, as it does every day: it installs the new version, and
+   the page says so. (`tsubame-update.exe check` in a terminal is no
+   substitute: it does not know the sequence number the task remembered,
+   so it cannot show a refusal of an older manifest, and it installs
+   nothing.)
 
 Good to know:
 
@@ -209,6 +230,10 @@ Good to know:
   a fixed version with a higher number.
 - A release that changes keys is signed with the spare key (`-Spare`,
   `--spare`; [updater.md](updater.md#replacing-keys-from-the-updaters-first-version)).
+- `MINIMUM_VERSION` at the top of the release workflow is the oldest
+  version a release updates; older installations are told to install by
+  hand. Raise it in a reviewed change when a release cannot update from
+  older ones.
 - Without `tsubame-update.json.sig` the updater offers nothing ("not
   signed (yet)"); a release published unsigned can be signed afterwards
   only by making a new one, because the script signs drafts only.
@@ -219,14 +244,20 @@ Good to know:
 sha256sum -c SHA256SUMS
 gh attestation verify tsubame-<version>-x64.msi --repo tattsun/tsubame \
   --signer-workflow tattsun/tsubame/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version>
+  --source-ref refs/tags/v<version> \
+  --source-digest <commit> --signer-digest <commit> --deny-self-hosted-runners
 ```
 
 The second shows which workflow run, on which commit, built the file. With
 `--repo` alone it would accept any workflow of the repository, and a run
 started by hand with `attest=true` (from `main`, or before the second
-security review from any branch): the two other options hold it to the
-release workflow run for the version's tag.
+security review from any branch): `--signer-workflow` and `--source-ref`
+hold it to the release workflow run for the version's tag. A tag can be
+moved, so `--source-digest` and `--signer-digest` hold it to the commit
+(the 40 hexadecimal digits `git rev-parse v<version>^{commit}` prints in a
+clone you trust: the certificate GitHub's attestation carries has the
+commit there exactly so, without a prefix), and `--deny-self-hosted-runners`
+to GitHub's own runners. `tsubame-update.json` is attested the same way.
 Once signing is on, Windows shows the publisher when the installer is
 opened, and `Get-AuthenticodeSignature tsubame-<version>-x64.msi` checks it.
 
@@ -246,6 +277,35 @@ is signed with a certificate from Microsoft's Trusted Root Program (or
 that Microsoft's service already knows); SmartScreen warns about unsigned
 downloads; the Store requires signed MSI files
 ([parity.md](parity.md#platform-rules-for-third-party-input-methods)).
+
+### Before switching on: the updater's Authenticode check
+
+What switching signing on also switches on is the updater's Authenticode
+check of every installer it downloads
+([updater.md](updater.md#the-authenticode-check)), against the
+`publisher` the signed manifest names. Two points from the review of the
+updater (TSU-65) to settle in the signing work (TSU-64) before that:
+
+- **Does WinVerifyTrust count an RFC 3161 timestamp?** The check requires
+  a timestamp and reads it as a counter signer (`csCounterSigners` in
+  `crates/tsubame-update/src/win/trust.rs`). The workflow signs with RFC
+  3161 timestamps (`timestamp-rfc3161`), which Windows 8 and later are
+  expected to report there, but nothing has tested it: if they are not,
+  every signed release is refused. Test `trust::signer` on a file with an
+  RFC 3161 timestamp first (any signtool-signed tool on the runner has
+  one; catalog-signed System32 files do not), or check the timestamp
+  through `WTHelperGetProvSignerFromChain` or the unauthenticated
+  attribute itself.
+- **The publisher is compared by its name alone.** The check compares the
+  certificate's simple display name (its CN) and does not check
+  revocation, so a certificate with the same name from any authority the
+  machine trusts passes. This check is the defence against a stolen
+  manifest key, so decide whether to pin more: the issuing CA's name
+  (Microsoft's "Microsoft ID Verified CS ..." family for Artifact
+  Signing), the full subject (O, L, S and C besides CN), or an EKU or
+  policy OID of the service. A thumbprint cannot be pinned: Artifact
+  Signing's certificates live for days. Revocation stays unchecked by
+  design (the updater contacts only GitHub).
 
 ### With Azure Artifact Signing (as designed in)
 
@@ -343,13 +403,17 @@ GitHub.
     the release job. From then on the release job waits for a reviewer's
     approval, and runs only for tags. In the same pull request, the
     updater ([updater.md](updater.md#authenticity)): `REQUIRE_AUTHENTICODE`
-    in `crates/tsubame-update/src/lib.rs` set to `true`, and the
-    updater's build in `windows.yml` given `TSUBAME_PUBLISHER` from
-    `PUBLISHER_NAME` when the release workflow runs it. The release
-    workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree, or if
-    the updater was built without the publisher's name. The manifest of a
-    signed release says `"authenticode": true`, so updaters of unsigned
-    versions check the signature of the first signed installer too.
+    in `crates/tsubame-update/src/lib.rs` set to `true`. The release
+    workflow fails if `SIGNING` and `REQUIRE_AUTHENTICODE` disagree. The
+    manifest of a signed release says `"authenticode": true` and names
+    `PUBLISHER_NAME` as its `publisher` (both covered by the owner's
+    signature), so updaters of unsigned versions, which were built
+    without a publisher's name, check the first signed installer's
+    signature against that name; before downloading, an updater refuses
+    a manifest that asks for Authenticode without naming a publisher.
+    Settle the two points in
+    [Before switching on](#before-switching-on-the-updaters-authenticode-check)
+    first.
 15. The first tag's run is the first signed build: its log lists each file
     as signed by the publisher, or fails. To try signing before a tag,
     allow the pull request's branch in the environment for that one run by

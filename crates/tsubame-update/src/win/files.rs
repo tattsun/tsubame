@@ -1,14 +1,18 @@
 //! The download directory, `updates` in the installation directory, and
-//! the files in it (docs/updater.md, "Where it downloads to").
+//! the files in it (docs/updater.md, "The download directory").
 //!
 //! The installation directory is in Program Files, where users can create
 //! nothing; the updater still refuses it, and `updates`, if either is a
 //! link (a reparse point) or owned by anyone but the system account or
 //! the administrators, and gives `updates` its own access list on every
-//! run: all of it for the system account and administrators, reading for
-//! users (the settings program shows the state). An installer is held
-//! open against writes and deletion from the moment its SHA-256 is checked
-//! until `msiexec` has finished with it.
+//! run: the system account and administrators only, inherited by what is
+//! made in it, so that no user can open, hold or lock the lock file, the
+//! state, the log or an installer. The one exception is `status.txt`,
+//! what the settings program shows, written with an access list of its
+//! own that lets users read it (they open it by its full path; Windows
+//! lets everyone pass through a directory they cannot list). An installer
+//! is held open against writes and deletion from the moment its SHA-256
+//! is checked until `msiexec` has finished with it.
 
 use super::cng::Hasher;
 use super::http::{Got, Session};
@@ -19,9 +23,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{
+    GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_FILE_OBJECT, SetSecurityInfo,
@@ -32,14 +39,18 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
 };
 
 /// The access list of `updates`: the system account and administrators
-/// all, users read; protected (nothing inherited).
-const UPDATES_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;BU)";
+/// all, nobody else anything; protected (nothing inherited), and handed
+/// down to what is made in it.
+const UPDATES_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// The access list of `status.txt`: the same, and users read.
+pub const STATUS_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
 
 /// A security descriptor made from SDDL, freed when dropped.
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -189,8 +200,14 @@ pub fn prepare(installation: &Path) -> Result<PathBuf, String> {
     Ok(updates)
 }
 
-/// Held for a whole run, so that two runs never download at once.
-pub fn lock(updates: &Path) -> Result<File, String> {
+/// Windows' error for a file another program has open.
+pub const SHARING_VIOLATION: i32 = 32;
+
+/// Held for a whole run, so that two runs never download at once (a file
+/// of the directory, which only the system account and administrators can
+/// open; no named object, which anyone could take first). The error: its
+/// code and what it says.
+pub fn lock(updates: &Path) -> Result<File, (i32, String)> {
     OpenOptions::new()
         .write(true)
         .create(true)
@@ -198,36 +215,83 @@ pub fn lock(updates: &Path) -> Result<File, String> {
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(updates.join("lock"))
-        .map_err(|_| "another check is running".to_string())
+        .map_err(|error| (error.raw_os_error().unwrap_or(0), error.to_string()))
 }
 
-/// Reads a small file of the directory (`state.txt`): empty when absent.
-pub fn read_text(path: &Path) -> String {
-    let mut text = String::new();
-    if let Ok(mut file) = OpenOptions::new()
+/// Reads a small file of the directory (`state.txt`): empty when there is
+/// none, and an error when there is one that cannot be read whole.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let mut file = match OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        && file
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.len() < 64 * 1024)
     {
-        let _ = file.read_to_string(&mut text);
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("{} cannot be read ({error})", path.display())),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() > 64 * 1024
+    {
+        return Err(format!("{} is not a small file", path.display()));
     }
-    text
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|error| format!("{} cannot be read ({error})", path.display()))?;
+    Ok(text)
+}
+
+/// Makes a new file with the access list `sddl`, for writing alone.
+fn create_with(path: &Path, sddl: &str) -> Result<File, String> {
+    let descriptor = Descriptor::from_sddl(sddl)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let name = wide(&path.to_string_lossy());
+    // SAFETY: a NUL-terminated path; the descriptor lives until after.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: a handle CreateFileW just opened, owned by the File from now.
+    Ok(unsafe { File::from_raw_handle(handle as _) })
 }
 
 /// Writes a small file of the directory whole: a new file, then renamed
-/// over the old one.
-pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
+/// over the old one. With `sddl`, the file has that access list instead
+/// of the directory's.
+pub fn write_text(path: &Path, text: &str, sddl: Option<&str>) -> Result<(), String> {
     let new = path.with_extension("new");
     let _ = fs::remove_file(&new);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(&new)
-        .map_err(|error| format!("{}: {error}", new.display()))?;
+    let mut file = match sddl {
+        Some(sddl) => create_with(&new, sddl)?,
+        None => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&new)
+            .map_err(|error| format!("{}: {error}", new.display()))?,
+    };
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|error| format!("{}: {error}", new.display()))?;
@@ -282,9 +346,32 @@ fn hex(bytes: &[u8]) -> String {
     crate::manifest::hex(bytes)
 }
 
+/// Why a download came to nothing.
+#[derive(Debug)]
+pub enum Failed {
+    /// The connection or this computer: may well work next time.
+    Trouble(String),
+    /// What arrived was refused (not in the release, a wrong size or
+    /// SHA-256): counted as a failed installation, so that the same
+    /// download is not made every day.
+    Refused(String),
+}
+
 /// Downloads an installer, checks its size and SHA-256 as it arrives, and
 /// again through the handle it is then held by.
-pub fn download(session: &Session, installer: &Installer, updates: &Path) -> Result<Held, String> {
+pub fn download(session: &Session, installer: &Installer, updates: &Path) -> Result<Held, Failed> {
+    fetch(session, installer, updates).map_err(|(refused, why)| {
+        if refused {
+            Failed::Refused(why)
+        } else {
+            Failed::Trouble(why)
+        }
+    })
+}
+
+fn fetch(session: &Session, installer: &Installer, updates: &Path) -> Result<Held, (bool, String)> {
+    let trouble = |why: String| (false, why);
+    let refused = |why: String| (true, why);
     clean(updates);
     let part = updates.join(format!("{}.part", installer.name));
     let path = updates.join(&installer.name);
@@ -293,62 +380,117 @@ pub fn download(session: &Session, installer: &Installer, updates: &Path) -> Res
         .create_new(true)
         .share_mode(0)
         .open(&part)
-        .map_err(|error| format!("{}: {error}", part.display()))?;
+        .map_err(|error| trouble(format!("{}: {error}", part.display())))?;
     let mut hasher = Hasher::sha256();
-    let got = session.get(&installer.url, installer.size, &mut |chunk| {
-        hasher.update(chunk);
-        file.write_all(chunk)
-            .map_err(|error| format!("writing the installer: {error}"))
-    })?;
+    let got = session
+        .get(&installer.url, installer.size, &mut |chunk| {
+            hasher.update(chunk);
+            file.write_all(chunk)
+                .map_err(|error| format!("writing the installer: {error}"))
+        })
+        .map_err(trouble)?;
     file.sync_all()
-        .map_err(|error| format!("writing the installer: {error}"))?;
+        .map_err(|error| trouble(format!("writing the installer: {error}")))?;
     drop(file);
     let size = match got {
         Got::Body(size) => size,
         Got::NotFound => {
-            return Err("the installer the manifest names is not in the release".into());
+            return Err(refused(
+                "the installer the manifest names is not in the release".into(),
+            ));
         }
     };
     if size != installer.size {
-        return Err(format!(
+        return Err(refused(format!(
             "the installer has {size} bytes, the manifest says {}",
             installer.size
-        ));
+        )));
     }
     let sum = hasher.finish();
     if sum != installer.sha256 {
-        return Err(format!(
+        return Err(refused(format!(
             "the installer's SHA-256 is {}, the manifest's {}",
             hex(&sum),
             hex(&installer.sha256)
-        ));
+        )));
     }
-    fs::rename(&part, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-    // From here until msiexec has finished: readable, not writable.
+    fs::rename(&part, &path).map_err(|error| trouble(format!("{}: {error}", path.display())))?;
+    hold(path, installer.size, &installer.sha256)
+}
+
+/// Opens a checked installer again and holds it, from here until msiexec
+/// has finished: readable, not writable, not deletable. Hashed again
+/// through that handle.
+fn hold(path: PathBuf, size: u64, sha256: &[u8]) -> Result<Held, (bool, String)> {
     let mut held = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let metadata = held.metadata().map_err(|error| error.to_string())?;
+        .map_err(|error| (false, format!("{}: {error}", path.display())))?;
+    let metadata = held
+        .metadata()
+        .map_err(|error| (false, error.to_string()))?;
     if !metadata.is_file()
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || metadata.len() != installer.size
+        || metadata.len() != size
     {
-        return Err("the installer changed after it was checked".into());
+        return Err((true, "the installer changed after it was checked".into()));
     }
     let mut again = Hasher::sha256();
     let mut buffer = vec![0u8; 1 << 20];
     loop {
-        let read = held.read(&mut buffer).map_err(|error| error.to_string())?;
+        let read = held
+            .read(&mut buffer)
+            .map_err(|error| (false, error.to_string()))?;
         if read == 0 {
             break;
         }
         again.update(&buffer[..read]);
     }
-    if again.finish() != installer.sha256 {
-        return Err("the installer changed after it was checked".into());
+    if again.finish().as_slice() != sha256 {
+        return Err((true, "the installer changed after it was checked".into()));
     }
     Ok(Held { file: held, path })
+}
+
+/// An installer from a file instead of a download (`install-file`, CI's
+/// test of an update): copied into the directory, hashed as it is copied,
+/// and held as a downloaded one is.
+pub fn copy_in(source: &Path, updates: &Path) -> Result<Held, String> {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| name.to_ascii_lowercase().ends_with(".msi"))
+        .ok_or_else(|| format!("{} is not an .msi file", source.display()))?;
+    clean(updates);
+    let part = updates.join(format!("{name}.part"));
+    let path = updates.join(name);
+    let mut from = File::open(source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let mut to = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&part)
+        .map_err(|error| format!("{}: {error}", part.display()))?;
+    let mut hasher = Hasher::sha256();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let read = from
+            .read(&mut buffer)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        to.write_all(&buffer[..read])
+            .map_err(|error| format!("{}: {error}", part.display()))?;
+        size += read as u64;
+    }
+    to.sync_all()
+        .map_err(|error| format!("{}: {error}", part.display()))?;
+    drop(to);
+    fs::rename(&part, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    hold(path, size, &hasher.finish()).map_err(|(_, why)| why)
 }

@@ -634,7 +634,7 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
             format!("{version} のインストールに失敗しました。元のバージョンのままです。")
         }
         "waiting" => {
-            "インストールが 3 回続けて失敗したため、毎日の確認は止まっています。「今すぐ確認する」で再び試します。"
+            "更新が 3 回続けて失敗したため、毎日の確認は止まっています。「今すぐ確認する」で再び試します。"
                 .to_string()
         }
         "broken" => format!("更新用のフォルダーに問題があります({result})。"),

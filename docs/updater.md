@@ -26,10 +26,15 @@ signature, because there is none: the installer is unsigned, and Windows
 shows "unknown publisher" to a person who opens it. So for these releases
 the owner's manifest key is the only thing that stands between GitHub and
 every machine with updates on: whoever has that key can install anything,
-as the system account, until the spare key replaces it
-([The spare key](#the-spare-key)). A taken-over GitHub account or
-repository alone is not enough. The Authenticode check is built in and
-switched on together with release signing
+as the system account, on every machine that checks before the owner
+reacts. The spare key recovers from a lost signing key; from a stolen one
+only on machines that receive the spare-signed change of keys before they
+install anything the thief signed. A machine that installed a thief's
+update must be reinstalled by hand: what is installed brings its own
+updater, and nothing can constrain what an installer running as the
+system account does ([The spare key](#the-spare-key)). A taken-over GitHub
+account or repository alone is not enough. The Authenticode check is
+built in and switched on together with release signing
 ([The Authenticode check](#the-authenticode-check)).
 
 ## One program, the only one on the network
@@ -37,7 +42,7 @@ switched on together with release signing
 `tsubame-update.exe`, a separate program in the installation directory.
 No other program of tsubame makes a network connection, and none of them
 starts the updater or links its code (the settings program reads the
-updater's state file itself and starts its task through Windows). CI backs
+updater's status file itself and starts its task through Windows). CI backs
 this up: its import check
 ([`scripts/check-pe-imports.py`](../scripts/check-pe-imports.py)) fails any
 program in the package that imports a networking DLL or contains the name
@@ -60,12 +65,22 @@ tsubame.
 tsubame-update scheduled             the scheduled task's run (the local
                                      system account only): check, download,
                                      install
-tsubame-update check                 check only, by an administrator or for
-                                     CI: fetch and verify the manifest and say
-                                     what would happen; nothing is downloaded
-                                     or remembered
+tsubame-update check                 check only, by anyone (an administrator,
+                                     CI): fetch and verify the manifest and
+                                     say what would happen. It touches
+                                     neither the download directory nor the
+                                     request to check now, even as the system
+                                     account: nothing is downloaded, logged or
+                                     remembered, and it does not know the
+                                     sequence number the task remembered
 tsubame-update read-manifest <file>  read a manifest (no signature, no
                                      network): for the release workflow
+tsubame-update install-file <msi>    the local system account only: install
+                                     a tsubame installer from a file as an
+                                     update does once its download has
+                                     checked out (no manifest, no network):
+                                     for CI's test of an update replacing
+                                     the running updater
 ```
 
 **The scheduled task.** The installer registers `tsubame-update` with
@@ -84,9 +99,11 @@ an administrator's password at every update.
 
 **Check now.** The settings program's *Updates* page sets the value
 `CheckNow` in the key of the answer (below) and starts the task
-(`schtasks /Run`, as any user may). The only effect of `CheckNow` is to
-let that run go ahead after three failed installations in a row; the
-updater deletes it. Nothing the user controls reaches the system account.
+(`schtasks /Run`, as any user may, with Windows' own `schtasks.exe` from
+the system directory Windows names, not from the environment). The only
+effect of `CheckNow` is to let that run go ahead after three failed
+updates in a row; the updater deletes it. Nothing the user controls
+reaches the system account.
 
 **Not done (security review, item 6, optional):** running the download
 and the checks under a restricted token, with only `msiexec` as the
@@ -135,11 +152,11 @@ once releases are signed:
    by the owner by hand ([release.md](release.md#publishing-a-release)).
    The public keys are compiled into the updater. The installer is
    downloaded to a directory only the system account and administrators
-   can write, and installed only if its size and SHA-256 are the
+   can open, and installed only if its size and SHA-256 are the
    manifest's.
 2. **The installer's Authenticode signature**, once there is a
    code-signing certificate ([release.md](release.md#signing)): valid,
-   timestamped, and with the publisher's name the updater was built with
+   timestamped, and with the publisher's name the signed manifest gives
    ([below](#the-authenticode-check)). Not checked while releases are
    unsigned (the start of this document says what that leaves).
 
@@ -147,6 +164,9 @@ The manifest's version must be higher than the installed one: an attacker
 who can replay an old manifest can at worst keep machines where they are,
 not take them back. The manifest carries a sequence number the updater
 remembers, so an older manifest is never acted on after a newer one.
+Manifests do not expire, so a taken-over account can keep machines where
+they are by removing the release or keeping an old signed one as the
+latest; an expiry date in the manifest would be the remedy, not built.
 
 ### Verify, then read
 
@@ -186,6 +206,7 @@ owner:
     }
   ],
   "authenticode": false,
+  "publisher": "",
   "keys": {
     "signing": "SHA256:xWlOaXBk+4ZoxdlQeIsyRh2lU/XtdaZo87K3N4vY78I",
     "spare": "SHA256:2bsOnSEZBv0cKLwokN+elbFmilPMbbXwcfTIXdFZQBg"
@@ -193,8 +214,14 @@ owner:
 }
 ```
 
-- `sequence`: grows with every manifest (the time it was written, in
-  seconds).
+- `sequence`: the time the release workflow wrote it, in seconds since
+  1970, so it grows with every release. The signing scripts refuse one
+  that is not between a day before the draft was made and now, or not
+  above the sequence of the manifest published last. The updater never
+  acts on a manifest older than the one it remembers, remembers a number
+  never lower than before, and never more than a day past its own clock:
+  a manifest with a sequence far in the future (a mistake, or a stolen
+  key) is acted on, but cannot hold back the real ones for years.
 - `minimum_version`: an older installation does not update itself to this
   one and says so ("install it by hand").
 - `installers`: one per architecture (`x64`, later `arm64`), each named
@@ -202,13 +229,14 @@ owner:
   updater refuses any other name or address, so a signed manifest cannot
   point it anywhere else.
 - `authenticode`: whether the installer's Authenticode signature must be
-  checked ([below](#the-authenticode-check)).
+  checked, and `publisher`: by whom ([below](#the-authenticode-check));
+  empty, and only empty, while releases are unsigned.
 - `keys`: the fingerprints of the keys the offered version trusts
   ([Replacing keys](#replacing-keys-from-the-updaters-first-version)).
 
 Members it does not know are ignored, so a later format can add some;
-duplicate names, numbers that are not whole and non-negative, and deeper
-nesting than 16 levels are refused.
+duplicate names, numbers that are not whole and non-negative, and more
+than 16 objects or arrays inside each other are refused.
 
 ### The download directory
 
@@ -218,11 +246,17 @@ in `%ProgramData%`, so a user who made `%ProgramData%\tsubame\updates`
 first, open to all or as a junction, could swap the installer between its
 check and its installation (security review, item 1). Nothing but
 administrators can create anything in the installation directory. The
-updater (as the system account) still makes sure, at every run: the
-directory is no reparse point, its owner is the system account or
-administrators, and its access list is set again, protected, to the system
-account and administrators (all) and users (read). Files it opens there it
-opens without following links. It holds a lock file while it runs.
+updater (as the scheduled task, the system account; a `check` does not
+touch the directory) still makes sure, at every run: the directory is no
+reparse point, its owner is the system account or administrators, and its
+access list is set again, protected, to the system account and
+administrators, nothing for anyone else, handed down to what is made in
+it. So no user can open, and so hold or lock, any file the updater uses
+(review of the updater, finding 3): not the lock, the state, the log, or
+an installer. Files it opens there it opens without following links. It
+holds a lock file while it runs (a file, not a named object, which anyone
+could take first); a lock it cannot take is logged with Windows' error
+code.
 
 The installer is downloaded as `<name>.part`, hashed as it arrives, checked
 for its size and SHA-256, renamed, then opened again without write or
@@ -232,37 +266,59 @@ installation. `msiexec /i <file> /qn /norestart`, with its log in
 `updates\install.log` (the same directory, the same protection). The
 installer and partial downloads are deleted afterwards.
 
-What the updater keeps there, readable by users: `state.txt` (the last
-manifest's sequence number, failed installations in a row, when the last
-check ended and what it found) and `update.log` (a line per step, started
-again past 256 KiB). The sequence number is kept here and not in the
-registry (security review, item 2): `HKLM\SOFTWARE\tsubame` goes when an
-upgrade removes the older version, and users may set values in the key of
-the answer. An upgrade leaves the directory alone (its files are not the
-package's); uninstalling removes it with the installation directory.
+What the updater keeps there, for the system account and administrators
+only: `state.txt` (the last manifest's sequence number, failed updates in
+a row, when the last check ended and what it found) and `update.log` (a
+line per step, started again past 256 KiB). A `state.txt` that is there
+but cannot be read whole ends the run as broken (said in the settings):
+starting afresh would forget the sequence number; an administrator
+deletes the file to start afresh. The one file users may read is
+`status.txt`, written with an access list of its own (system account and
+administrators all, users read): when the last check ended, what it found
+in a word, the version and the sentence, which the settings program
+shows. Nothing the updater decides by is in it, and a user holding it
+open stops only its update (logged). The sequence number is kept here and
+not in the registry (security review, item 2): `HKLM\SOFTWARE\tsubame`
+goes when an upgrade removes the older version, and users may set values
+in the key of the answer. An upgrade leaves the directory alone (its files
+are not the package's); uninstalling removes it with the installation
+directory.
+
+A download that is refused once it is complete (a wrong size or SHA-256,
+an installer not in the release, or, once releases are signed, its
+Authenticode signature) counts like a failed installation: after three in
+a row, the daily run waits for *Check now* instead of downloading the
+same installer every day. A connection that fails does not count.
 
 ### The Authenticode check
 
 Built in, switched off while releases are unsigned. When on, the
 installer must have a valid Authenticode signature (WinVerifyTrust; no
 revocation check over the network: the updater connects to nothing but
-GitHub), with a timestamp, by exactly the publisher's name the updater was
-built with (`TSUBAME_PUBLISHER` at build time; the repository variable
-`PUBLISHER_NAME`, which is not written in the repository).
+GitHub), with a timestamp, whose certificate's name (its CN) is exactly
+the publisher's name: the one the updater was built with, if any
+(`TSUBAME_PUBLISHER` at build time; release builds have none), or else
+the manifest's `publisher`, which the release workflow writes from the
+repository variable `PUBLISHER_NAME` when it signs and which the owner's
+signature covers. A manifest that asks for the check without naming a
+publisher, to an updater built without one, is refused before anything
+is downloaded. Two points to settle before signing is switched on (does
+WinVerifyTrust report an RFC 3161 timestamp as the check expects, and
+whether to pin more than the name) are in
+[release.md](release.md#before-switching-on-the-updaters-authenticode-check).
 
 It is on when either says so, and neither can switch the other off:
 
 - `REQUIRE_AUTHENTICODE` in
   [`lib.rs`](../crates/tsubame-update/src/lib.rs), compiled in: switched
   to `true` by the reviewed change that turns `SIGNING` on in the release
-  workflow. The release workflow fails when the two disagree, and when a
-  signed release's updater was built without the publisher's name. An
-  updater built with it on checks every installer, whatever a manifest
-  says.
-- `"authenticode": true` in the manifest, covered by the owner's signature:
-  the release workflow writes it whenever it signs. So updaters of the
-  unsigned versions check the signature of the first signed installer,
-  and of every one after.
+  workflow. The release workflow fails when the two disagree. An updater
+  built with it on checks every installer, whatever a manifest says.
+- `"authenticode": true` in the manifest, with `publisher`, covered by the
+  owner's signature: the release workflow writes them whenever it signs.
+  So updaters of the unsigned versions check the signature of the first
+  signed installer, and of every one after, against the name the owner
+  signed.
 
 Only a reviewed change of the source, or the owner's key, can turn it off,
 and only for versions to come.
@@ -286,9 +342,13 @@ use, which would make a compromised GitHub account enough.
 Signing a release: the owner runs
 [`scripts/sign-update-manifest.ps1`](../scripts/sign-update-manifest.ps1)
 (or `.sh`) on their own machine. It downloads the draft release's
-manifest, installers and checksums, checks them (sizes, SHA-256,
-`gh attestation verify` against the release workflow and the tag, the
-keys the manifest names), signs the manifest with
+manifest, installers and checksums, checks them against the commit the
+owner's own clone has for the tag, which must be checked out (sizes,
+SHA-256, `gh attestation verify` of the installers and the manifest
+against the release workflow at that commit, from that commit, for the
+tag; the keys, minimum version, Authenticode and publisher the manifest
+names; its sequence number), shows the manifest with the commit, signs
+it with
 `ssh-keygen -Y sign -n tsubame-update -f <public key file> tsubame-update.json`
 (given the public key, `ssh-keygen` has the agent sign), verifies the
 signature and uploads the `.sig`; then the owner publishes the release
@@ -344,17 +404,28 @@ The first released updater already:
   manifest signed by either;
 - reads a `keys` field in the manifest: the public keys the offered
   version trusts. If it differs from the updater's own, the manifest must
-  be signed by a key the updater trusts now, and a change that drops or
-  replaces the spare must be signed by the spare. So a stolen signing key
-  cannot remove the way back;
+  be signed by a key the updater trusts now, and a manifest that names a
+  different spare must be signed by the spare. That rule stops a manifest
+  from declaring a different spare; it cannot stop what the installer
+  installs. A thief with the signing key can sign a manifest that names
+  the spare unchanged and offer an installer whose updater trusts other
+  keys, or that installs anything at all, as the system account;
 - after installing such a version, trusts the new keys only (they come
   compiled into the new updater, and the manifest's `keys` field says the
   same).
 
 A lost signing key: the spare signs an update that brings a new signing
-key. A stolen one: the same, as soon as it is known; until then the thief
-can sign updates, which only the approval prompt and the vault's own
-protection prevent, the accepted risk above. Moving to hardware keys is an
+key. A stolen one: the same, as soon as it is known, and it helps on the
+machines that receive the spare-signed change before they install
+anything the thief signed. Until then the thief can sign updates, which
+only the approval prompt and the vault's own protection prevent, the
+accepted risk above; a machine that installed a thief's update must be
+reinstalled by hand. A thief's manifest can also carry a sequence number
+ahead of the real ones; the updater remembers at most a day past its own
+clock ([The manifest](#the-manifest)), so the spare-signed manifest that
+follows needs only a sequence at least as high as the thief's last
+one that machines remembered, which its time of writing gives a day
+later. Moving to hardware keys is an
 ordinary key change, signed by the current key: if the hardware keys hold
 RSA keys usable through an SSH agent the format stays; otherwise the
 updater that brings them also brings their format.
@@ -386,14 +457,22 @@ already running keep the old text service (talking to the new host) until
 they are restarted, files still loaded are deleted when Windows next
 starts. The updater itself is one of those: the upgrade sets the running
 `tsubame-update.exe` aside and puts the new one in its place, and the
-running one writes the result when `msiexec` returns. CI tests that path
+running one writes the result when `msiexec` returns. CI tests the upgrade
 on every change (with programs holding the text service), and the updater's
-task and checks on the installed package ([installer.md](installer.md#what-ci-checks)).
+task and checks on the installed package; on `main`, for releases and when
+started by hand, an update from a file by the installed updater, run by its
+own task: the installer held while `msiexec` reads it, the running updater
+set aside, the task registered again while it runs
+([installer.md](installer.md#what-ci-checks)). That run uses
+`tsubame-update.exe install-file <msi>`, which the system account alone
+may run and which does what an update does once its download has checked
+out; it can do nothing an administrator cannot do with `msiexec`, and the
+task never passes it.
 
 What the user is told: the settings program's *Updates* page shows the
 installed version, who decides (the answer, a policy, or nobody yet), when
 the last check ended and what it found, in Japanese, from the updater's
-`state.txt` (which has the outcome as a word for that); after an update
+`status.txt` (which has the outcome as a word for that); after an update
 "<version> に更新しました。開いていたプログラムは、起動し直すと新しい
 バージョンを使います。" (updated; programs that were open use it after
 they are restarted). The text service shows nothing: an update must not
@@ -440,7 +519,7 @@ TSU-61.)
   added only read. Anything but a DWORD of 0 or 1 is no answer. Besides
   `Automatic`, the updater reads one value there, `CheckNow` (a DWORD of
   1: a user pressed *Check now*), which only lets that run go ahead after
-  three failed installations, and which it deletes (security review, item
+  three failed updates, and which it deletes (security review, item
   2: values of the expected kind and size, anything else ignored). (An
   earlier version of this design also kept `AskedAt`; nothing needs it.)
 - Upgrades keep it. The older version's removal, inside the upgrade,

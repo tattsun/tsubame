@@ -21,18 +21,31 @@ pub struct Situation<'a> {
     pub trusted: &'a Trusted,
     /// Whether this updater requires Authenticode whatever the manifest says.
     pub require_authenticode: bool,
+    /// The publisher this updater was built with (empty: none).
+    pub publisher: &'a str,
     /// This machine's architecture, as the manifest names it.
     pub arch: &'a str,
+    /// The machine's clock, in seconds since 1970 (UTC).
+    pub now: u64,
 }
+
+/// How far past the machine's clock a remembered sequence number may be.
+/// A manifest's sequence is when it was written, so a real one is never
+/// ahead of the clock by more than the clock is wrong; one far ahead
+/// (a mistake, or a stolen key) is acted on but remembered only up to
+/// here, so that it cannot hold back every real manifest for years.
+pub const AHEAD: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision<'a> {
     /// Nothing newer is offered.
     UpToDate,
-    /// Install this; check its Authenticode signature if `authenticode`.
+    /// Install this; check its Authenticode signature if `authenticode`,
+    /// for `publisher`.
     Install {
         installer: &'a Installer,
         authenticode: bool,
+        publisher: &'a str,
     },
     Refuse(Refusal),
 }
@@ -47,6 +60,8 @@ pub enum Refusal {
     TooOld { minimum: Version },
     /// Nothing for this machine's architecture.
     NoInstaller,
+    /// Authenticode is required, and no publisher's name to require.
+    NoPublisher,
 }
 
 impl fmt::Display for Refusal {
@@ -71,6 +86,9 @@ impl fmt::Display for Refusal {
             Refusal::NoInstaller => {
                 f.write_str("the release has no installer for this machine's architecture")
             }
+            Refusal::NoPublisher => f.write_str(
+                "the installer's Authenticode signature is required, and neither this updater nor the manifest names its publisher",
+            ),
         }
     }
 }
@@ -79,7 +97,7 @@ impl fmt::Display for Refusal {
 /// nothing, the manifest was not acceptable).
 pub fn decide<'a>(
     manifest: &'a Manifest,
-    situation: &Situation<'_>,
+    situation: &Situation<'a>,
 ) -> (Decision<'a>, Option<u64>) {
     if let Some(remembered) = situation.remembered
         && manifest.sequence < remembered
@@ -99,7 +117,13 @@ pub fn decide<'a>(
     {
         return (Decision::Refuse(Refusal::SpareChangedWithoutSpare), None);
     }
-    let remember = Some(manifest.sequence.max(situation.remembered.unwrap_or(0)));
+    // Never lower than before, never far past the clock.
+    let remember = Some(
+        manifest
+            .sequence
+            .min(situation.now.saturating_add(AHEAD))
+            .max(situation.remembered.unwrap_or(0)),
+    );
     if manifest.version <= situation.installed {
         return (Decision::UpToDate, remember);
     }
@@ -114,13 +138,26 @@ pub fn decide<'a>(
         .iter()
         .find(|i| i.arch == situation.arch)
     {
-        Some(installer) => (
-            Decision::Install {
-                installer,
-                authenticode: situation.require_authenticode || manifest.authenticode,
-            },
-            remember,
-        ),
+        Some(installer) => {
+            let authenticode = situation.require_authenticode || manifest.authenticode;
+            // The name built in, or else the one the owner signed.
+            let publisher = if situation.publisher.is_empty() {
+                manifest.publisher.as_str()
+            } else {
+                situation.publisher
+            };
+            if authenticode && publisher.is_empty() {
+                return (Decision::Refuse(Refusal::NoPublisher), remember);
+            }
+            (
+                Decision::Install {
+                    installer,
+                    authenticode,
+                    publisher,
+                },
+                remember,
+            )
+        }
         None => (Decision::Refuse(Refusal::NoInstaller), remember),
     }
 }
@@ -137,7 +174,9 @@ mod tests {
             signed_by: Role::Signing,
             trusted,
             require_authenticode: false,
+            publisher: "",
             arch: "x64",
+            now: 1_800_000_000,
         }
     }
 
@@ -150,31 +189,90 @@ mod tests {
             decision,
             Decision::Install {
                 installer: &manifest.installers[0],
-                authenticode: false
+                authenticode: false,
+                publisher: "",
             }
         );
         assert_eq!(remember, Some(3));
-        // Asked for by the manifest or by the build: Authenticode.
+        // Asked for by the manifest or by the build: Authenticode, for the
+        // publisher built in or else the manifest's.
         let mut asking = example();
         asking.authenticode = true;
+        asking.publisher = "Signed".into();
         assert!(matches!(
             decide(&asking, &situation(&trusted)).0,
             Decision::Install {
                 authenticode: true,
+                publisher: "Signed",
                 ..
             }
         ));
         let built = Situation {
             require_authenticode: true,
+            publisher: "Built",
             ..situation(&trusted)
         };
         assert!(matches!(
             decide(&manifest, &built).0,
             Decision::Install {
                 authenticode: true,
+                publisher: "Built",
                 ..
             }
         ));
+        assert!(matches!(
+            decide(&asking, &built).0,
+            Decision::Install {
+                publisher: "Built",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn refuses_authenticode_without_a_publisher_before_downloading() {
+        let trusted = Trusted::compiled();
+        let mut asking = example();
+        asking.authenticode = true;
+        assert_eq!(
+            decide(&asking, &situation(&trusted)),
+            (Decision::Refuse(Refusal::NoPublisher), Some(3))
+        );
+        let built = Situation {
+            require_authenticode: true,
+            ..situation(&trusted)
+        };
+        assert_eq!(
+            decide(&example(), &built).0,
+            Decision::Refuse(Refusal::NoPublisher)
+        );
+    }
+
+    #[test]
+    fn remembers_no_sequence_far_past_the_clock_and_none_lower() {
+        let trusted = Trusted::compiled();
+        let s = situation(&trusted);
+        let mut far = example();
+        far.sequence = 1_900_000_000;
+        assert_eq!(decide(&far, &s).1, Some(s.now + AHEAD));
+        // The next real manifest, a day and a bit later, is not older.
+        let later = Situation {
+            now: s.now + AHEAD + 60,
+            remembered: Some(s.now + AHEAD),
+            ..situation(&trusted)
+        };
+        let mut next = example();
+        next.sequence = s.now + AHEAD + 30;
+        assert_eq!(decide(&next, &later).1, Some(s.now + AHEAD + 30));
+        // A clock that is behind never lowers what was remembered.
+        let behind = Situation {
+            now: 1_000,
+            remembered: Some(2_000_000),
+            ..situation(&trusted)
+        };
+        let mut newer = example();
+        newer.sequence = 3_000_000;
+        assert_eq!(decide(&newer, &behind).1, Some(2_000_000));
     }
 
     #[test]

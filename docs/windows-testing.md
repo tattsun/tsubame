@@ -165,8 +165,10 @@ only a person can judge:
   that, with an older build installed, it should download the newer one,
   install it with no window, and say so. Is what it says clear? Switch it
   off: 今すぐ確認する is greyed out and nothing is asked for. Task
-  Scheduler has the task `tsubame-update`, and
-  `C:\Program Files\tsubame\updates\update.log` says what each check did.
+  Scheduler has the task `tsubame-update`, and, for an administrator,
+  `C:\Program Files\tsubame\updates\update.log` says what each check did
+  (a standard user cannot open that folder's files, but for the
+  `status.txt` the settings window reads).
 
 ## If the installation fails
 

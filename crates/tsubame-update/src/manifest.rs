@@ -1,6 +1,6 @@
 //! The manifest, `tsubame-update.json`: what the latest release offers.
 //!
-//! Made by the release workflow (scripts/update-manifest.py), signed by
+//! Made by the release workflow (scripts/release-manifest.py), signed by
 //! the owner by hand (docs/release.md), read here only after that
 //! signature has been checked. Its form (format 1):
 //!
@@ -21,14 +21,18 @@
 //!     }
 //!   ],
 //!   "authenticode": false,
+//!   "publisher": "",
 //!   "keys": { "signing": "SHA256:...", "spare": "SHA256:..." }
 //! }
 //! ```
 //!
-//! `sequence` grows with every manifest the owner signs; `keys` are the
+//! `sequence` is when the release workflow wrote the manifest (seconds
+//! since 1970, UTC), so it grows with every release; `keys` are the
 //! fingerprints of the keys the offered version trusts; `authenticode`
-//! asks the updater to require the installer's Authenticode signature.
-//! Members not named here are ignored (a later format may add some).
+//! asks the updater to require the installer's Authenticode signature,
+//! and `publisher` is the name that signature must have when the updater
+//! was built without one (empty while releases are unsigned). Members not
+//! named here are ignored (a later format may add some).
 
 #![forbid(unsafe_code)]
 
@@ -43,8 +47,14 @@ pub struct Manifest {
     pub minimum_version: Version,
     pub installers: Vec<Installer>,
     pub authenticode: bool,
+    /// The publisher's name in the installers' Authenticode signature
+    /// (empty: none named).
+    pub publisher: String,
     pub keys: Keys,
 }
+
+/// The most a publisher's name may have, in bytes.
+pub const PUBLISHER_LIMIT: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installer {
@@ -184,6 +194,13 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Invalid> {
         Some(Value::Bool(on)) => *on,
         _ => return Err(Invalid::Field("authenticode")),
     };
+    let publisher = string(&value, "publisher")?;
+    if publisher.len() > PUBLISHER_LIMIT
+        || publisher.chars().any(char::is_control)
+        || publisher.trim() != publisher
+    {
+        return Err(Invalid::Field("publisher"));
+    }
     let Some(keys) = value.get("keys") else {
         return Err(Invalid::Field("keys"));
     };
@@ -203,8 +220,24 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Invalid> {
         minimum_version,
         installers,
         authenticode,
+        publisher: publisher.to_string(),
         keys,
     })
+}
+
+/// A JSON string, quoted.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Writes a manifest as the release workflow does (for tests and tools).
@@ -224,12 +257,13 @@ pub fn render(manifest: &Manifest) -> String {
         })
         .collect();
     format!(
-        "{{\n  \"format\": 1,\n  \"product\": \"tsubame\",\n  \"sequence\": {},\n  \"version\": \"{}\",\n  \"minimum_version\": \"{}\",\n  \"installers\": [\n{}\n  ],\n  \"authenticode\": {},\n  \"keys\": {{\n    \"signing\": \"{}\",\n    \"spare\": \"{}\"\n  }}\n}}\n",
+        "{{\n  \"format\": 1,\n  \"product\": \"tsubame\",\n  \"sequence\": {},\n  \"version\": \"{}\",\n  \"minimum_version\": \"{}\",\n  \"installers\": [\n{}\n  ],\n  \"authenticode\": {},\n  \"publisher\": {},\n  \"keys\": {{\n    \"signing\": \"{}\",\n    \"spare\": \"{}\"\n  }}\n}}\n",
         manifest.sequence,
         manifest.version,
         manifest.minimum_version,
         installers.join(",\n"),
         manifest.authenticode,
+        quoted(&manifest.publisher),
         manifest.keys.signing,
         manifest.keys.spare
     )
@@ -253,6 +287,7 @@ pub(crate) mod tests {
                 sha256: [0xab; 32],
             }],
             authenticode: false,
+            publisher: String::new(),
             keys: Keys {
                 signing: crate::keys::SIGNING_FINGERPRINT.into(),
                 spare: crate::keys::SPARE_FINGERPRINT.into(),
@@ -268,6 +303,16 @@ pub(crate) mod tests {
         assert!(text.contains(
             "https://github.com/tattsun/tsubame/releases/download/v0.2.0/tsubame-0.2.0-x64.msi"
         ));
+    }
+
+    #[test]
+    fn reads_a_publisher_it_writes() {
+        let mut manifest = example();
+        manifest.authenticode = true;
+        manifest.publisher = "Example \"Ltd\" \\ 株式会社".into();
+        let text = render(&manifest);
+        assert!(text.contains(r#""publisher": "Example \"Ltd\" \\ 株式会社","#));
+        assert_eq!(parse(text.as_bytes()), Ok(manifest));
     }
 
     #[test]
@@ -326,6 +371,18 @@ pub(crate) mod tests {
                 "keys",
             ),
             (crate::keys::SPARE_FINGERPRINT, "SHA256:short", "keys"),
+            ("\"publisher\": \"\"", "\"publisher\": null", "publisher"),
+            ("\"publisher\": \"\",", "", "publisher"),
+            (
+                "\"publisher\": \"\"",
+                "\"publisher\": \" Example\"",
+                "publisher",
+            ),
+            (
+                "\"publisher\": \"\"",
+                "\"publisher\": \"Ex\\u0001ample\"",
+                "publisher",
+            ),
         ] {
             let bad = good.replacen(from, to, 1);
             assert_ne!(bad, good, "{from}");
@@ -335,6 +392,12 @@ pub(crate) mod tests {
                 "{from} -> {to}"
             );
         }
+        let long = good.replacen(
+            "\"publisher\": \"\"",
+            &format!("\"publisher\": \"{}\"", "x".repeat(PUBLISHER_LIMIT + 1)),
+            1,
+        );
+        assert_eq!(parse(long.as_bytes()), Err(Invalid::Field("publisher")));
         let two = good.replacen("  ],", "  , {\"arch\": \"x64\"}],", 1);
         assert!(parse(two.as_bytes()).is_err());
         assert!(matches!(parse(b"[]"), Err(Invalid::Field("top level"))));

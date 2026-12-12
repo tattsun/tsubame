@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes the update manifest of a release: tsubame-update.json.
 
-    release-manifest.py --version <a.b.c> --authenticode on|off
-                        [--minimum-version <a.b.c>] [--sequence <n>]
-                        --output <file> <installer>...
+    release-manifest.py --version <a.b.c> --minimum-version <a.b.c>
+                        --authenticode on|off [--publisher <name>]
+                        [--sequence <n>] --output <file> <installer>...
 
 The release workflow writes it next to the installers, unsigned; the owner
 checks and signs it by hand (scripts/sign-update-manifest.ps1 or .sh, see
@@ -14,10 +14,17 @@ runs on the result (`tsubame-update.exe read-manifest`).
 
 - Each installer is named tsubame-<version>-<arch>.msi and is listed with
   its size, its SHA-256, and the address the release will have it at.
-- `sequence` grows with every manifest (default: the time in seconds), so
-  that an updater never acts on an older manifest after a newer one.
+- `sequence` is when the manifest was written (default: the time now, in
+  seconds since 1970), so that it grows with every release and an updater
+  never acts on an older manifest after a newer one. The signing scripts
+  check it against the draft's date and the published manifest's.
+- `minimum_version`: the oldest version the release updates
+  (`MINIMUM_VERSION` in the release workflow).
 - `authenticode`: whether the updater must check the installer's
-  Authenticode signature (on when the release workflow signs, `SIGNING`).
+  Authenticode signature (on when the release workflow signs, `SIGNING`),
+  and `publisher`: the name that signature must have, for updaters built
+  without one (the release workflow's `PUBLISHER_NAME`; empty, and only
+  empty, when `authenticode` is off).
 - `keys`: the fingerprints of the two keys the offered version trusts, as
   compiled into it (crates/tsubame-update/src/keys.rs). An updater that
   trusts other keys accepts the change only under the rules in
@@ -45,6 +52,12 @@ def version(text):
     match = VERSION.match(text)
     if not match or int(match[1]) > 255 or int(match[2]) > 255 or int(match[3]) > 65535:
         raise argparse.ArgumentTypeError(f"not a version tsubame has: {text}")
+    return text
+
+
+def publisher(text):
+    if len(text.encode("utf-8")) > 256 or text != text.strip() or any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 for c in text):
+        raise argparse.ArgumentTypeError("not a publisher's name the updater reads")
     return text
 
 
@@ -76,8 +89,9 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", required=True, type=version)
-    parser.add_argument("--minimum-version", default="0.1.0", type=version)
+    parser.add_argument("--minimum-version", required=True, type=version)
     parser.add_argument("--authenticode", required=True, choices=("on", "off"))
+    parser.add_argument("--publisher", default="", type=publisher)
     parser.add_argument("--sequence", type=int, default=int(time.time()))
     parser.add_argument("--output", required=True)
     parser.add_argument("installers", nargs="+")
@@ -87,6 +101,8 @@ def main():
         sys.exit(f"error: the minimum version {args.minimum_version} is above the version {args.version}")
     if args.sequence < 1:
         sys.exit("error: the sequence number must be at least 1")
+    if (args.authenticode == "on") != (args.publisher != ""):
+        sys.exit("error: a publisher is named exactly when authenticode is on")
     installers = []
     for path in args.installers:
         name = os.path.basename(path)
@@ -116,6 +132,7 @@ def main():
         "minimum_version": args.minimum_version,
         "installers": installers,
         "authenticode": args.authenticode == "on",
+        "publisher": args.publisher,
         "keys": {"signing": signing, "spare": spare},
     }
     text = json.dumps(manifest, indent=2) + "\n"
