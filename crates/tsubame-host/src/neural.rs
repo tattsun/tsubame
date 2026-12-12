@@ -78,6 +78,11 @@ use crate::conn::Conn;
 use crate::event::Event;
 use crate::{Shared, lock};
 
+/// What the inference process is told when it may run unconfined
+/// (`tsubame-infer`'s `ALLOW_UNCONFINED`; the host does not link that
+/// crate).
+const ALLOW_UNCONFINED: &str = "--allow-unconfined";
+
 /// Name of the inference program, as installed next to the host.
 pub const INFER_PROGRAM: &str = if cfg!(windows) {
     "tsubame-infer.exe"
@@ -93,6 +98,13 @@ pub struct NeuralOptions {
     /// Arguments placed before the ones the host adds (`--model`,
     /// `--threads`). None in production; tests name a stand-in's behaviour.
     pub program_args: Vec<OsString>,
+    /// Development only, asked for by name (`--allow-unconfined-inference`):
+    /// an inference process that this system cannot confine as far as
+    /// [`worker::restriction::REQUIRED`] goes (Linux without seccomp, for
+    /// one) runs all the same, told so by `--allow-unconfined` after
+    /// `program_args`. Without it such a process refuses to run, and the
+    /// host turns the lane off if one claims less.
+    pub allow_unconfined: bool,
     /// The model file. The host opens it and hands the open file to the
     /// inference process, which checks its hash; the process itself cannot
     /// open files.
@@ -151,6 +163,7 @@ impl NeuralOptions {
         NeuralOptions {
             program: program.into(),
             program_args: Vec::new(),
+            allow_unconfined: false,
             model: model.into(),
             model_name: DEFAULT_MODEL.to_string(),
             threads: Self::default_threads(),
@@ -671,6 +684,9 @@ impl NeuralLane {
             return End::Off(NeuralState::NoModel);
         };
         let mut args = self.options.program_args.clone();
+        if self.options.allow_unconfined {
+            args.push(OsString::from(ALLOW_UNCONFINED));
+        }
         args.extend([
             OsString::from("--model"),
             OsString::from(&self.options.model_name),
@@ -730,6 +746,14 @@ impl NeuralLane {
                 };
             }
         };
+        // The process refuses to go on without these unless it was told it
+        // may; one that claims less was not built from this source, or was
+        // told so by this host. Not believed either way: it is only what
+        // the status reports.
+        let required = worker::restriction::REQUIRED;
+        if ready.restrictions & required != required && !self.options.allow_unconfined {
+            return End::Off(NeuralState::NoSandbox);
+        }
         let start = started.elapsed();
         {
             let mut inner = lock(&self.inner);

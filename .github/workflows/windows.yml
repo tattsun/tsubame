@@ -193,7 +193,9 @@ jobs:
 
       # The data is pinned by commit and checksum inside the script, so the
       # script's hash identifies it. A restored cache is still re-verified
-      # file by file by the script itself.
+      # file by file by the script itself, except the extracted KNB corpus,
+      # which it trusts by a marker naming the archive it came from (an
+      # evaluation set, measured against and never built in).
       - name: Cache dictionary data
         if: ${{ !inputs.without-caches }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

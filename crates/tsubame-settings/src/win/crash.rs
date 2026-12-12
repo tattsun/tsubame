@@ -1,6 +1,7 @@
 //! A note of how the program died, for `tsubame-settings-check`, which
 //! names a file in `TSUBAME_SETTINGS_CRASH_NOTE` when it starts the
-//! program. Without that variable nothing is set up and nothing is written.
+//! program. Without that variable nothing is set up and nothing is written,
+//! and an elevated program ignores it (see [`install`]).
 //!
 //! A window procedure that faults (an access violation, a stack overflow)
 //! ends the program with "an exception in a user callback" (0xC000041D),
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use tsubame_ipc::transport::{IntegrityClass, integrity_class};
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
@@ -51,8 +53,21 @@ const FATAL: [u32; 10] = [
     0xC000_041D, // an exception in a user callback
 ];
 
-/// Sets the note up if the variable names a file.
+/// Whether a program at integrity class `class` honours the variable:
+/// only an ordinary one. Every program of the user that is not elevated
+/// can set the user's environment (`HKCU\Environment`), which an elevated
+/// program inherits; there the variable would make it create or append to
+/// whatever file it names, with an administrator's rights.
+fn honoured(class: Option<IntegrityClass>) -> bool {
+    class == Some(IntegrityClass::Normal)
+}
+
+/// Sets the note up if the variable names a file and this program runs as
+/// an ordinary one (the checker runs it so).
 pub fn install() {
+    if !honoured(integrity_class().ok()) {
+        return;
+    }
     let Some(path) = std::env::var_os(VARIABLE) else {
         return;
     };
@@ -140,5 +155,23 @@ fn write(text: &str) {
             .open(path)
     {
         let _ = file.write_all(text.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IntegrityClass, honoured};
+
+    #[test]
+    fn only_an_ordinary_program_writes_a_note() {
+        assert!(honoured(Some(IntegrityClass::Normal)));
+        for class in [
+            IntegrityClass::Elevated,
+            IntegrityClass::System,
+            IntegrityClass::Sandboxed,
+        ] {
+            assert!(!honoured(Some(class)), "{class:?}");
+        }
+        assert!(!honoured(None));
     }
 }

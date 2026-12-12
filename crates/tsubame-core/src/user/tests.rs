@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use super::UserData;
-use super::dictionary::{EntryError, UserEntry};
+use super::dictionary::{EntryError, MAX_ENTRIES_PER_READING, MAX_READING_CHARS, UserEntry};
 use super::learning::{LearningFileError, MAX_LESSONS};
 use crate::Session;
 use crate::testutil::mini_dict;
@@ -478,20 +478,24 @@ fn damaged_files_of_any_shape_are_refused_or_read_and_never_panic() {
     );
 }
 
-/// A file with as many entries as the dictionary holds, all under one
-/// reading and each with a part of speech of its own, is imported, loaded,
-/// added to and converted with in time: each step searched through the
-/// entries of the reading (or the names seen) once per entry, and took
-/// minutes under the lock every conversion waits for (security review of
-/// 2026-12-12).
+/// A file with as many entries as the dictionary holds, as many under each
+/// reading as one may have and each with a part of speech of its own, is
+/// imported, loaded, added to and converted with in time: each step
+/// searched through the entries of the reading (or the names seen) once
+/// per entry, and took minutes under the lock every conversion waits for
+/// (security review of 2026-12-12; since the second one, a reading has at
+/// most [`MAX_ENTRIES_PER_READING`] entries).
 #[test]
 fn many_entries_under_one_reading_stay_linear() {
     use super::dictionary::MAX_ENTRIES;
     use std::time::{Duration, Instant};
 
+    let digits: Vec<char> = "あいうえおかきくけこ".chars().collect();
     let mut file = String::new();
     for i in 0..MAX_ENTRIES - 1 {
-        writeln!(file, "あ\tw{i}\tp{i}\t").unwrap();
+        let block = i / MAX_ENTRIES_PER_READING;
+        let reading = format!("あ{}{}", digits[block / 10 % 10], digits[block % 10]);
+        writeln!(file, "{reading}\tw{i}\tp{i}\t").unwrap();
     }
     let dict = mini_dict();
     let user = Arc::new(UserData::new(Arc::clone(&dict)));
@@ -519,4 +523,75 @@ fn many_entries_under_one_reading_stay_linear() {
         took < Duration::from_secs(20),
         "importing, loading, adding and converting took {took:?}"
     );
+}
+
+/// A file cannot make the store hold more than its limits allow, whether
+/// by many words under one reading (each added one was compared with all
+/// the others: quadratic time) or by long readings that share nothing
+/// (memory, at every start). An entry that is refused leaves nothing
+/// behind in the index either.
+#[test]
+fn many_words_under_one_reading_and_long_readings_have_limits() {
+    let dict = mini_dict();
+    let user = UserData::new(Arc::clone(&dict));
+    let mut file = String::new();
+    for i in 0..MAX_ENTRIES_PER_READING + 5 {
+        writeln!(file, "あ\t語{i}\t名詞\t").unwrap();
+    }
+    let report = user.import_entries(&file);
+    assert_eq!(report.added, MAX_ENTRIES_PER_READING);
+    assert_eq!(report.over_limit, 5);
+    assert_eq!(
+        user.add_entry(UserEntry::new("あ", "もう一つ", "名詞").unwrap()),
+        Err(EntryError::Full)
+    );
+    // Another reading is still open.
+    assert_eq!(
+        user.add_entry(UserEntry::new("い", "語", "名詞").unwrap()),
+        Ok(true)
+    );
+
+    // Readings of 100 characters each, with a budget of 1,000.
+    let user = UserData::new(Arc::clone(&dict));
+    user.set_reading_budget(1_000);
+    // 96 of one kana, then the number in four kana digits: 100 characters,
+    // 300 bytes, the longest reading an entry may have.
+    let long = |i: usize| {
+        let digits: Vec<char> = "あいうえおかきくけこ".chars().collect();
+        let mut reading: String = std::iter::repeat_n('さ', 96).collect();
+        for place in [1000, 100, 10, 1] {
+            reading.push(digits[i / place % 10]);
+        }
+        reading
+    };
+    let mut file = String::new();
+    for i in 0..15 {
+        writeln!(file, "{}\t語{i}\t名詞\t", long(i)).unwrap();
+    }
+    let nodes_before = user.read().overlay.nodes.len();
+    let report = user.import_entries(&file);
+    assert_eq!(report.added + report.over_limit, 15, "{report:?}");
+    let total: usize = user
+        .entries()
+        .iter()
+        .map(|e| e.reading.chars().count())
+        .sum();
+    assert!(total <= 1_000, "{total}");
+    assert!(report.over_limit > 0, "{report:?}");
+    // The refused ones added no node.
+    let after_import = user.read().overlay.nodes.len();
+    assert!(
+        user.add_entry(UserEntry::new(&long(99), "語", "名詞").unwrap()) == Err(EntryError::Full)
+    );
+    assert_eq!(user.read().overlay.nodes.len(), after_import);
+    assert!(after_import > nodes_before);
+    // Removing an entry gives its characters back.
+    let first = user.entries()[0].clone();
+    assert_eq!(user.remove_entry(&first.reading, &first.word), 1);
+    assert_eq!(
+        user.add_entry(UserEntry::new(&long(99), "語", "名詞").unwrap()),
+        Ok(true)
+    );
+    // The real budget leaves room for a large ordinary dictionary.
+    const { assert!(MAX_READING_CHARS >= 500_000) };
 }

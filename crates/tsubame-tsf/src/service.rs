@@ -80,6 +80,7 @@ use windows_sys::Win32::UI::TextServices::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 
 use crate::attrs;
+use crate::closing::{self, AtKey};
 use crate::com::{
     BOOL, BSTR, ComClass, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, E_UNEXPECTED,
     GUID, HRESULT, IID_IUNKNOWN, ITfCategoryMgr, ITfCompartment, ITfCompartmentEventSink,
@@ -559,6 +560,10 @@ struct State {
     /// Whether the policy of `focus` has been established. Until it has,
     /// the policy is `Disabled`.
     policy_known: bool,
+    /// Whether `focus` is disabled because it was closed to input
+    /// ([`edit::is_closed_to_input`]), which can end without the focus
+    /// moving ([`crate::closing`]).
+    closed: bool,
     layout_sink: Option<(ITfSource, u32)>,
     /// The composition that is open in a document, if any.
     doc: Option<Doc>,
@@ -1008,6 +1013,7 @@ impl Core {
                 passed: None,
                 focus: None,
                 policy_known: false,
+                closed: false,
                 layout_sink: None,
                 doc: None,
                 commits: Vec::new(),
@@ -1310,6 +1316,7 @@ impl Core {
         let engine = core::mem::replace(&mut state.engine, HostEngine::new(host::link_options()));
         state.machine = Machine::new(false);
         state.policy_known = false;
+        state.closed = false;
         state.tested = None;
         state.anchor = None;
         state.awaiting_layout = false;
@@ -1436,6 +1443,7 @@ impl Core {
             // Until the new place has been looked at, nothing is composed
             // there: a password field must not see one converted key.
             state.policy_known = false;
+            state.closed = false;
             let _ = state.machine.enter(Policy::Disabled, &mut state.engine);
             state.publish();
             (flush, old_sink, !same)
@@ -1457,7 +1465,7 @@ impl Core {
                 }
                 self.inspect(context, false);
             }
-            None => self.settle(None, Policy::Disabled),
+            None => self.settle(None, Policy::Disabled, false),
         }
         trace::time(Timer::Focus, started.elapsed());
     }
@@ -1498,8 +1506,9 @@ impl Core {
             Some(state) => state.secure,
             None => return,
         };
-        if secure || edit::is_closed_to_input(context) {
-            self.settle(Some(context), Policy::Disabled);
+        let closed = !secure && edit::is_closed_to_input(context);
+        if secure || closed {
+            self.settle(Some(context), Policy::Disabled, closed);
             return;
         }
         // Reading the input scopes needs a read lock on the document.
@@ -1520,8 +1529,9 @@ impl Core {
     }
 
     /// Records the policy of the place that has the focus, if that is
-    /// still `context`.
-    fn settle(&self, context: Option<&ITfContext>, policy: Policy) {
+    /// still `context`; `closed`: it is disabled because the place is closed
+    /// to input.
+    fn settle(&self, context: Option<&ITfContext>, policy: Policy, closed: bool) {
         let Some(mut guard) = self.active() else {
             return;
         };
@@ -1535,6 +1545,7 @@ impl Core {
             return;
         }
         state.policy_known = true;
+        state.closed = closed && policy == Policy::Disabled;
         trace::count(match policy {
             Policy::Normal => Counter::PolicyNormal,
             Policy::Private => Counter::PolicyPrivate,
@@ -1578,13 +1589,15 @@ impl Core {
     /// Makes sure the service is looking at the document the key is for,
     /// and knows what may be done there.
     fn follow(self: &Rc<Self>, context: *mut c_void) {
-        let (matches, known, focus) = match self.active() {
+        let (matches, known, disabled, closed, focus) = match self.active() {
             Some(state) => (
                 match &state.focus {
                     Some(focus) => focus.is(context),
                     None => context.is_null(),
                 },
                 state.policy_known,
+                state.machine.policy() == Policy::Disabled,
+                state.closed,
                 state.focus.clone(),
             ),
             None => return,
@@ -1601,9 +1614,40 @@ impl Core {
             {
                 self.inspect(&context, true);
             }
-        } else if !known && let Some(focus) = focus {
-            self.inspect(&focus, true);
+        } else if let Some(focus) = focus {
+            // A place can close to input and open again without the focus
+            // moving (crate::closing). Cheap to ask, so asked at every key.
+            match closing::at_key(known, disabled, closed, || edit::is_closed_to_input(&focus)) {
+                AtKey::Inspect => self.inspect(&focus, true),
+                AtKey::Close => self.settle(Some(&focus), Policy::Disabled, true),
+                AtKey::Reopen => {
+                    // Looked at again the whole way: secure mode and the
+                    // input scopes still decide, and a password field
+                    // stays closed.
+                    if let Some(mut state) = self.active() {
+                        state.policy_known = false;
+                        state.closed = false;
+                    }
+                    self.inspect(&focus, true);
+                }
+                AtKey::Keep => {}
+            }
         }
+    }
+
+    /// Decides what may be done in `context` ([`edit::decide`]) and records
+    /// it, with whether it is disabled because the place is closed to
+    /// input. Needs a read cookie.
+    fn decide_and_settle(&self, ec: u32, context: &ITfContext) {
+        let secure = self.secure();
+        let closed = !secure && edit::is_closed_to_input(context);
+        self.settle(Some(context), edit::decide(ec, context, secure), closed);
+    }
+
+    /// Whether secure mode is on; also when the service is not active,
+    /// where nothing should be read.
+    fn secure(&self) -> bool {
+        self.active().is_none_or(|state| state.secure)
     }
 
     /// Whether the policy of the focused place is still unknown.
@@ -2166,6 +2210,7 @@ impl Core {
         }
         if state.is_focus(context) {
             state.policy_known = true;
+            state.closed = false;
             let _ = state.machine.enter(Policy::Disabled, &mut state.engine);
             state.hide_window();
             state.publish();
@@ -2185,10 +2230,7 @@ impl Core {
         match purpose {
             Purpose::Sync => self.sync(ec, context),
             Purpose::Reconvert(reach) => self.reconvert_now(ec, context, reach, range),
-            Purpose::Inspect => {
-                let policy = edit::policy(ec, context);
-                self.settle(Some(context), policy);
-            }
+            Purpose::Inspect => self.decide_and_settle(ec, context),
             Purpose::Place => {
                 let (doc, focused) = match self.active() {
                     Some(state) => (
@@ -2205,7 +2247,7 @@ impl Core {
             Purpose::AddWord => {
                 // Never the contents of a password field, whatever was
                 // known when the session was asked for.
-                let selection = match edit::policy(ec, context) {
+                let selection = match edit::decide(ec, context, self.secure()) {
                     Policy::Disabled => None,
                     Policy::Normal | Policy::Private => {
                         edit::selected_text(ec, context, tools::MAX_SELECTION_UNITS)
@@ -2313,7 +2355,7 @@ impl Core {
         }
         if !known {
             // An application that asks before anything was typed there.
-            self.settle(Some(context), edit::policy(ec, context));
+            self.decide_and_settle(ec, context);
         }
         let around = match range {
             Some(range) => Ok(range.clone()),

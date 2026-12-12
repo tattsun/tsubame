@@ -27,6 +27,21 @@ pub const MAX_FIELD_BYTES: usize = 300;
 pub const MAX_POS_BYTES: usize = 64;
 /// Most entries a user dictionary may hold.
 pub const MAX_ENTRIES: usize = 100_000;
+/// Most entries one reading may have. Each entry added to a reading is
+/// compared with the others of that reading, so without a limit an import
+/// of many words under one reading took time that grew with the square of
+/// their number (16,000 took most of a minute, and 100,000 would have taken
+/// half an hour, holding the dictionary all the while). Ordinary
+/// dictionaries have a handful per reading.
+pub const MAX_ENTRIES_PER_READING: usize = 1_024;
+/// Most characters the readings of all entries together may have. Each
+/// character of a reading that no other entry shares costs a node of the
+/// index (some hundreds of bytes with the forms of a conjugated word), and
+/// the index is built again at every start: 100,000 entries with readings
+/// of the longest allowed length took some 4.6 GiB. A million characters
+/// (ten per entry for a full dictionary, about twice what an ordinary one
+/// has) keeps the worst case near what a full ordinary dictionary takes.
+pub const MAX_READING_CHARS: usize = 1_000_000;
 /// Largest user-dictionary file that is read, in bytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -67,7 +82,9 @@ pub enum EntryError {
     TooLong,
     /// A field contains a tab, a line break or another control character.
     ControlCharacter,
-    /// The dictionary already holds [`MAX_ENTRIES`] entries.
+    /// The dictionary already holds [`MAX_ENTRIES`] entries, or the
+    /// reading [`MAX_ENTRIES_PER_READING`], or the readings together
+    /// [`MAX_READING_CHARS`] characters.
     Full,
     /// The reading starts with `#` or `!`. The file format reads a line
     /// that starts so as a comment, so the entry would be lost the next

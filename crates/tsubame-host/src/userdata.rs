@@ -99,6 +99,9 @@ pub(crate) struct Store {
     /// Whether the last save failed, so that a disk that stays full is
     /// reported once and not every two seconds.
     failing: AtomicBool,
+    /// Set-aside copies to delete at the next save, because what they hold
+    /// was cleared ([`Store::forget_set_asides`]).
+    forget: Mutex<Vec<&'static str>>,
 }
 
 /// The state of the files: the revisions of the data they hold, and whether
@@ -255,7 +258,28 @@ impl Store {
             hurry: Mutex::new(false),
             wake: Condvar::new(),
             failing: AtomicBool::new(false),
+            forget: Mutex::new(Vec::new()),
         }))
+    }
+
+    /// Deletes, at the next save, the set-aside copies of a damaged
+    /// learning file and of a damaged history file
+    /// ([`DAMAGED_LEARNING_FILE`], [`DAMAGED_HISTORY_FILE`]); with
+    /// `learning` false, only that of the history. To be called when the
+    /// user clears learning (which clears the history too) or the history:
+    /// such a copy holds what was typed as much as the file it was, and
+    /// "clear" forgets it on disk too (security review of 2026-12-12,
+    /// round 2). A copy that is merely there, after a damaged file was
+    /// found at start, stays until the user clears or deletes it.
+    pub(crate) fn forget_set_asides(&self, learning: bool) {
+        let mut forget = lock(&self.forget);
+        for file in [DAMAGED_LEARNING_FILE, DAMAGED_HISTORY_FILE] {
+            if (learning || file == DAMAGED_HISTORY_FILE) && !forget.contains(&file) {
+                forget.push(file);
+            }
+        }
+        drop(forget);
+        self.save_soon();
     }
 
     /// Asks for changed data to be written now rather than at the saving
@@ -324,6 +348,19 @@ impl Store {
             match result {
                 Ok(()) => saved.learning = revision,
                 Err(e) => failed = Some((LEARNING_FILE, reason(&e))),
+            }
+        }
+        // Taken after the data's revisions were read above, so that the
+        // cleared data is written (or its file removed) in this same save.
+        let forget = std::mem::take(&mut *lock(&self.forget));
+        for file in forget {
+            if let Err(e) = self.dir.remove(file) {
+                failed = Some((file, reason(&e)));
+                // Tried again at the next save.
+                let mut forget = lock(&self.forget);
+                if !forget.contains(&file) {
+                    forget.push(file);
+                }
             }
         }
         let revision = self.user.history_revision();

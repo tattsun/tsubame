@@ -714,6 +714,19 @@ fn is_password_edit_control(window: HWND) -> bool {
     }
 }
 
+/// What may be done in `context`, all of it: nothing in secure mode
+/// (`secure`) or in a place closed to input ([`is_closed_to_input`]), and
+/// otherwise what its input scopes say ([`policy`]). Needs a read cookie.
+/// Every path that decides uses this, not one half of it (second security
+/// review: some looked at the input scopes alone).
+pub fn decide(ec: u32, context: &ITfContext, secure: bool) -> Policy {
+    if secure || is_closed_to_input(context) {
+        Policy::Disabled
+    } else {
+        policy(ec, context)
+    }
+}
+
 /// Decides what may be done in a document from the input scopes the
 /// application declares for it. Needs a read cookie.
 ///

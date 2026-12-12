@@ -24,7 +24,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{Edit, ErrorCode, FixedPhrase, Setting, UserEntry, Want};
 use tsubame_ipc::settings::{
-    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, ROMAJI_TABLE,
+    INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
+    ROMAJI_TABLE,
 };
 use tsubame_ipc::transport::Endpoint;
 
@@ -353,6 +354,48 @@ fn a_sandboxed_client_reads_the_key_table_and_changes_no_setting() {
     // The ordinary connection still may.
     tool.set_setting(KEYS_PRESET, "").unwrap();
     assert_eq!(client.setting(KEYS_PRESET).unwrap().value, "ms-ime");
+}
+
+/// Private mode is not a setting a sandboxed client may read, and it cannot
+/// tell it some other way either: not from how its own conversions come
+/// out after it commits (private mode used to drop what a commit leaves
+/// for the next conversion, in a sandboxed session too), nor from the
+/// count of changes that comes with the settings it may read (which used
+/// to count every change the user made). Found in the second security
+/// review.
+#[test]
+fn a_sandboxed_client_cannot_tell_private_mode() {
+    let fixture = Fixture::new();
+    let _host = host(&fixture);
+    let tool = fixture.client();
+    let client = sandboxed(&fixture);
+    // What the client sees for ねこ right after it committed 猫.
+    let probe = || {
+        client.set_left_context("").unwrap();
+        client.set_reading("ねこ", Want::BEST).unwrap();
+        client.commit("猫").unwrap();
+        client
+            .set_reading("ねこ", Want::top(10))
+            .unwrap()
+            .candidates
+            .into_iter()
+            .map(|candidate| (candidate.text, candidate.cost))
+            .collect::<Vec<_>>()
+    };
+    let generation = || client.setting(KEYS_PRESET).unwrap().generation;
+
+    let (off, before) = (probe(), generation());
+    tool.set_setting(PRIVATE, "on").unwrap();
+    assert_eq!(probe(), off, "private mode shows in the conversions");
+    assert_eq!(generation(), before, "private mode shows in the count");
+    tool.set_setting(PRIVATE, "off").unwrap();
+    assert_eq!(generation(), before);
+    client.cancel().unwrap();
+
+    // A change of what the client may read is still told, so that its
+    // text service reads the keys again.
+    tool.set_setting(KEYS_PRESET, "atok").unwrap();
+    assert_ne!(generation(), before);
 }
 
 /// Live conversion (protocol 7) is refused to a sandboxed client, even
