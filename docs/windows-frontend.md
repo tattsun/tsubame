@@ -291,8 +291,9 @@ themes and high-contrast modes are respected.
 
 ### Candidate window
 
-A small GDI pop-up owned by the DLL, never activated (the application must
-keep the keyboard), topmost, without an owner window.
+A small GDI pop-up made by the DLL on the application's thread, never
+activated (the application must keep the keyboard), topmost, and owned by
+the application's window while it is on screen.
 
 * **Look** (TSU-22, part 1). A flyout in Windows 11's manner, in the
   settings program's colours (`crates/tsubame-look`, shared by both):
@@ -360,18 +361,57 @@ keep the keyboard), topmost, without an owner window.
   moved when the application announces a layout change
   (`ITfTextLayoutSink`), through a read-only edit session. For the list of
   suggestions both happen after the key, from a timer (below).
-* **Mixed-DPI setups.** The window is created on the application's thread and
-  so has the thread's DPI awareness; the rectangle the application reports
-  and the coordinates the window is placed with are therefore in the same
-  space, whatever that space is, without arithmetic of our own. Sizes are
-  computed from the DPI Windows reports for the window once it is on the
-  monitor the text is on. A per-monitor-aware application gets a sharp window
-  of the right size on each monitor; a DPI-unaware application gets one that
-  Windows scales (blurrily) along with the application. The window is kept
-  inside the work area of the monitor the text is on, below the text if it
-  fits and above it otherwise.
-* This reasoning has **not been checked on a multi-monitor machine**. The CI
-  runner has one display at 100%.
+* **Mixed-DPI setups** (TSU-22, part 3). The window is created on the
+  application's thread and so has the thread's DPI awareness, and declares
+  none of its own, as Microsoft's requirements ask; the rectangle the
+  application reports and the coordinates the window is placed with are
+  therefore in the same space, whatever that space is, without arithmetic
+  of our own. An application may change its thread's awareness as it goes
+  (programs that mix old and new windows do): a window made in another
+  awareness than the thread has when it is shown is replaced by a new one
+  (`windows_replaced` in the diagnostics). Sizes are computed from the DPI
+  Windows reports for the window once it is on the monitor the text is
+  on, read again each time it is shown, and again when Windows says the
+  DPI changed under it while it is open (`WM_DPICHANGED`: the monitor's
+  scale was changed, or the window moved to another monitor). A
+  per-monitor-aware application gets a sharp window of the right size on
+  each monitor; a DPI-unaware application gets one that Windows scales
+  (blurrily) along with the application. The window is kept inside the
+  work area of the monitor the text is on, below the text if it fits and
+  above it otherwise, moved left at the right edge, never past the left
+  one (`layout::place`, with tests, also for monitors left of and above
+  the primary one, whose coordinates are negative).
+* **Owner and events** (Microsoft's requirements: "Owned window", "IME
+  candidate window interaction with light dismiss surfaces"). While it is
+  on screen the window is owned by the top-level window of
+  `ITfContextView::GetWnd` (else of the window with the keyboard), "so it
+  can display over the currently running app", in Microsoft's words; it
+  is let go when hidden, so that it does not go down with a
+  dialog that closes. A window of another thread is never taken as the
+  owner: that would join the two threads' input. If the owner closes
+  while the window is up, Windows destroys the window with it; the window
+  notes that and the text service makes another. Showing, hiding, moving
+  and resizing it are announced with `EVENT_OBJECT_IME_SHOW`, `_HIDE` and
+  `_CHANGE` (`NotifyWinEvent`, `OBJID_CLIENT`), so pop-ups that close when
+  another window comes up (a search box's suggestions) can tell an input
+  method's window apart.
+* **The touch keyboard** is not avoided: Microsoft asks that the
+  candidate window not be drawn under it, through `IFrameworkInputPane`
+  (its position, or its Showing and Hiding events). That interface is a
+  COM class created through the registry in every application the window
+  appears in, elevated ones included, and has not been looked at for that
+  yet; until it has, the window can be covered by the touch keyboard in an
+  application that does not make room for it.
+* Checked on the CI runner with one display, its scale changed to 150%
+  and back while the window is open (in a larger display mode): there
+  Windows tells no window of the change, neither the candidate window nor
+  a plain per-monitor-aware window the probe opens beside it to find out
+  (`WM_DPICHANGED` counted 0 and 0), so the open window keeps its size,
+  and the window shown again afterwards has the new DPI and its layout's
+  height there. The probe would fail if either window were told and the
+  candidate window did not follow. The handling of `WM_DPICHANGED` itself,
+  and **two monitors**, are therefore left to a person
+  ([windows-testing.md](windows-testing.md#several-monitors)).
 * **Suggestions** use the same window while typing, placed the same way
   under the composition, but **drawn after the key, not in it**. The key's
   edit session updates the composition and starts a timer (the second
@@ -1956,6 +1996,20 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   suggestion gives what Tab and Enter give. After each, the probe's
   window still has the foreground and the control the keyboard. The page
   buttons are photographed (`*-richedit-pages.png`).
+* *The candidate window among windows and screens*, in the rich edit
+  control: owned by the probe's window while up and by none when hidden;
+  `EVENT_OBJECT_IME_SHOW`, `_CHANGE` (the control moved 40 px lower, the
+  window with it) and `_HIDE`, counted by a WinEvent hook; with the
+  probe's window moved so that the text is in the bottom right corner of
+  the work area, the window inside the work area and above the text; with
+  the probe's thread switched to per-monitor awareness (v2) and back, the
+  window made again in each; and, per-monitor aware, the display's scale
+  changed to 150% with the window open (after switching to the display's
+  largest mode if the runner's is too small for that scale, as the
+  settings program's check does): the window at 144 DPI and of the height
+  its layout has there, and at 96 again once the scale is back
+  (`*-richedit-150-open.png`: the window that was open while the scale
+  changed, drawn at 150% only where Windows told it so).
 * *The mode*: a new thread starts in direct input; writing the framework's
   compartment switches it; the language bar has tsubame's input-mode item,
   a click on it switches, its two icons differ and are painted into the
@@ -2526,7 +2580,8 @@ Stated plainly, for whoever reviews this:
   for a second, doubling up to a minute; conversion comes back that much
   later after the host recovers. The host has no watchdog.
 * **The candidate window** is invisible to applications that want to
-  draw candidates themselves (full-screen games).
+  draw candidates themselves (full-screen games), and can be covered by
+  the touch keyboard (above).
 * **Uninstalling leaves the DLL loaded** in running programs until they
   exit, because it pins itself.
 * **Hand-written COM** shifts a maintenance burden onto this repository: a
