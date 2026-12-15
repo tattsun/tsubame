@@ -548,8 +548,8 @@ automation in a test window that declares the scope, never in a browser
 | ARM64 Windows | ❓ no official statement; sec.: it is the one that works there | Mozc ✅ a native DLL behind an ARM64X forwarder. Product ❓: a 2024 report says it installed and could not type; nothing newer confirmed | ❌ an ARM64 DLL is compiled and has never been loaded; there is no forwarder | P2 | m-atmarkit-arm; Z `win32/tip/build_tip_forwarder_dll.py`, `docs/build_mozc_in_windows.md`; g-arm-reports; R-windows-frontend |
 | Several monitors with different scaling | ❓ | ✅ per-monitor DPI in the renderer; fixes in 2026 | ◐ designed for it; never run on more than one display | P2 | Z `renderer/win32/mozc_renderer.exe.manifest`; G-maintainer-blog (2026-10); R-windows-frontend |
 | Screen readers | ◐ release notes: Narrator reads candidates | ❌ no accessibility interface found in the Windows renderer | ❌ none. Microsoft's requirements say a candidate list *must* follow a UI Automation convention | P2 | M-insider-builds; Z `renderer/win32/`; P-ime-requirements; R-windows-frontend |
-| Dark mode | ✅ since 2021 | ❌ on Windows | ❌ system colours only | P3 | M-blog-2021-input, M-insider-22557; Z `renderer/`; R-windows-frontend |
-| High-contrast themes | ❓ | ❓ | ◐ system colours and no colours in the composition, so it should follow; not looked at | P3 | R-windows-frontend |
+| Dark mode | ✅ since 2021 | ❌ on Windows | ✅ the candidate window and the list of suggestions follow the user's choice for applications, also while open; the mode button's menu is Windows' own and stays light unless the application made its menus dark ([note](#row-dark-mode)) | P3 | M-blog-2021-input, M-insider-22557; Z `renderer/`; R-windows-frontend |
+| High-contrast themes | ❓ | ❓ | ✅ the candidate window in the scheme's system colours only; no colours in the composition; the menu is Windows' own. Checked on the CI runner with Windows' default scheme, from the screen's pixels, on a window opened after the switch (switching there ended the composition); the other schemes, and a window that stays open, by a person | P3 | R-windows-frontend, R-windows-testing |
 
 <a id="row-store-applications"></a>**Store/UWP applications, the Start
 menu's search box, Settings (AppContainer)**: claims *immersive support*;
@@ -576,6 +576,14 @@ unknown
 <a id="row-low-integrity-sandboxes"></a>**Other low-integrity sandboxes**:
 the same second pipe, under the same rules; automation typed through it at
 low integrity on the CI runner, nobody in a real sandboxed program
+
+<a id="row-dark-mode"></a>**Dark mode**: the candidate window is drawn
+in Windows 11's dark colours (the settings program's, shared) when the
+user has chosen dark for applications; it changes while open when the
+Settings app switches, which automation checks on the runner from the
+screen's pixels. Where a sandbox cannot read that choice the window is
+light. Windows has no documented dark look for a program's popup menus,
+so the menu of the mode button follows the application
 
 <a id="row-imm32-applications"></a>**Older applications that use IMM32**: a
 plain edit control works through the compatibility layer in the automated
@@ -686,7 +694,7 @@ guide; the sample code and notes about packaging date from 2005 to 2008.
 | ARM64: an ARM64 process loads only ARM64 code, and x64 and ARM64 processes share one registry view, so one registered path must serve both: an ARM64X binary or an ARM64X forwarder to two DLLs. | hard constraint | ❌ as described in [windows-frontend.md](windows-frontend.md); Mozc uses the forwarder | P-arm64x (2025-11-07, 2026-03-25); Z `win32/tip/build_tip_forwarder_dll.py`; R-windows-frontend |
 | Windows versions receiving updates on 2026-12-09: Windows 11 26H2, 26H1 (new devices only), 25H2; 24H2 for Enterprise and Education only; 23H2 has ended. Windows 10 ended on 2025-10-14, with paid or enrolled extended updates until 2027-10-12 for consumers and up to three years for organisations. | lifecycle | no supported versions stated | P-windows-releases (2026-12-09, 2026-11-12) |
 | Consoles and Remote Desktop | — | no guidance for input-method authors was found | — |
-| Dark mode and high contrast | — | no stated requirement was found; the only visual rules are about icons and scaling | P-ime-requirements |
+| Dark mode and high contrast | — | no stated requirement was found; the only visual rules are about icons and scaling ("designed in a Windows style"). tsubame's candidate window follows both | P-ime-requirements |
 
 ### macOS
 
@@ -889,7 +897,8 @@ candidate window and has not been tried on a real machine.)
 
 1. <a id="next-candidate-window"></a>**Candidate window to Microsoft's requirements:** the UI Automation
     convention for screen readers, UI-less mode for games, mouse clicks,
-    dark mode. *Depends on:* the window rebuilt for
+    several monitors with different scaling. Dark mode and high contrast
+    are done (TSU-22). *Depends on:* the window rebuilt for
     [Store applications](#next-store-applications).
 
 1. <a id="next-kana-romaji"></a>**Kana input and the romaji table.** The five input modes, the

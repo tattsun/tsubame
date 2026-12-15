@@ -8,6 +8,7 @@ members = [
     "crates/tsubame-neural",
     "crates/tsubame-infer",
     "crates/tsubame-frontend",
+    "crates/tsubame-look",
     "crates/tsubame-tsf",
     "crates/tsubame-settings",
     "crates/tsubame-update",

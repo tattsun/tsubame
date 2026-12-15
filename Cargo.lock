@@ -72,6 +72,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsubame-look"
+version = "0.1.0"
+
+[[package]]
 name = "tsubame-neural"
 version = "0.1.0"
 dependencies = [
@@ -87,6 +91,7 @@ dependencies = [
  "tsubame-frontend",
  "tsubame-host",
  "tsubame-ipc",
+ "tsubame-look",
  "windows-sys",
 ]
 
@@ -103,6 +108,7 @@ version = "0.1.0"
 dependencies = [
  "tsubame-frontend",
  "tsubame-ipc",
+ "tsubame-look",
  "windows-sys",
 ]
 

@@ -560,6 +560,27 @@ number (CONTRIBUTING.md, "Shared files"). -->
 1. **The candidate window**: is it next to the text? On a second monitor
     with a different scaling? In a program that is not DPI-aware (it will look
     blurry there; is it in the right place)?
+1. <a id="dark-mode-and-high-contrast"></a>**Dark mode and high contrast.** In Settings > Personalization >
+    Colors, set "Choose your mode" to Dark (or Custom with the app mode
+    Dark), then type in Notepad and press Space twice: the candidate window
+    and the list of suggestions should be dark, with white text and a light
+    blue mark beside the selected entry; Light gives the light ones. Look at
+    them over a dark program too (Windows Terminal, an editor in a dark
+    theme): is the window's edge visible? In Settings > Accessibility >
+    Contrast themes, try each theme (Aquatic, Desert, Dusk, Night sky): the
+    window should use only the theme's colours, the selected entry in the
+    theme's highlight colours, and every text should be easy to read. CI
+    checks that an open window changes when the mode is switched, and that
+    a window opened after high contrast went on uses it; on the runner,
+    switching high contrast ended the composition. To see what happens on
+    your machine, open the window and press Left Alt + Left Shift + Print
+    Screen (high contrast on or off; if Windows asks first, the window
+    closes, which is expected), and say whether the window stayed open and
+    changed, or closed. The mode icon's right-click
+    menu is Windows' own: it stays light in most programs in dark mode
+    ([why](windows-frontend.md#candidate-window)). On Windows 10, say
+    whether the window has a visible edge (it has no rounded corners
+    there).
 1. **A game or a full-screen program**: can you still type? (The candidate
     window may not show; that is a known gap.)
 1. <a id="sandboxed-applications"></a>**Sandboxed applications.** These run in a sandbox, and tsubame reaches
