@@ -244,7 +244,10 @@ as fixed messages with a number. Types that hold text print their length under
   loads or starts, with one documented exception that starts nothing in an
   elevated program (the welcome's `WelcomeShown`, below). The DLL also runs
   inside elevated programs, where a path an unprivileged program can
-  influence would be a privilege escalation.
+  influence would be a privilege escalation. The user's choice of light or
+  dark (`AppsUseLightTheme`, Windows' value) decides only the candidate
+  window's colours: a program of the user that changes it changes the
+  colours of an elevated program's candidate window, and nothing else.
 
 ## Keys and documents
 
@@ -291,6 +294,41 @@ themes and high-contrast modes are respected.
 
 A small GDI pop-up owned by the DLL, never activated (the application must
 keep the keyboard), topmost, without an owner window.
+
+* **Look** (TSU-22, part 1). A flyout in Windows 11's manner, in the
+  settings program's colours (`crates/tsubame-look`, shared by both):
+  light or dark as the user has chosen for applications
+  (`AppsUseLightTheme` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`,
+  the documented value the Settings app writes; light where it is not set
+  or cannot be read), and in a high-contrast theme only the scheme's
+  system colours (window, text, highlight), with nothing shaded. The
+  selected entry has a rounded fill and a short mark in the accent colour,
+  as Windows 11's lists have; in high contrast it is in the highlight
+  colours. Windows 11 is asked for rounded corners and a frame in the
+  theme's colour (`DWMWA_WINDOW_CORNER_PREFERENCE`, `DWMWA_BORDER_COLOR`);
+  the window draws a frame of its own too, which is all Windows 10 shows.
+  Each paint is drawn off screen (shapes anti-aliased on a 32-bit bitmap,
+  text with GDI over them) and put on screen at once. Sizes are in
+  `layout.rs`, plain arithmetic with tests. The list of suggestions is
+  the same window and looks the same.
+* **Switching while it is open.** The theme is read when the window is
+  made, each time it comes on screen, and whenever Windows tells its
+  windows that the colours or the theme changed (`WM_SETTINGCHANGE`, which
+  the Settings app sends with `ImmersiveColorSet` after switching light
+  and dark; `WM_SYSCOLORCHANGE` and `WM_THEMECHANGED` when high contrast
+  goes on or off). Reading it costs one registry value and one system
+  parameter (`time.theme` in the diagnostics). The probe checks all three
+  while the window is open, from the screen's pixels.
+* **The mode button's menu** stays Windows' own popup menu, drawn by
+  Windows in the application's process. Windows draws it in the
+  high-contrast colours; it has no documented dark look for menus: the
+  call that makes them dark is undocumented and applies to every menu of
+  the process, so the text service does not make it inside other people's
+  programs. The menu is therefore dark only in applications that made
+  their own menus dark. Drawing a menu of our own (owner-drawn items, or a
+  window of the text service's) is possible and would have to bring its
+  own keyboard handling and accessibility; it was not done.
 
 * **Position** comes from `ITfContextView::GetTextExt` for the focused
   segment. When the application answers `TS_E_NOLAYOUT` (it has not laid the
@@ -1302,7 +1340,8 @@ check boxes, edit fields, combo boxes, list boxes, a list view, a progress
 bar), so the dialog manager, UI Automation and input methods treat them
 as they treat any dialog. Only how they look is the program's
 (`src/win/look.rs`, `src/win/dialog.rs`, and the colours and shapes in
-`src/draw.rs`, which has tests):
+`crates/tsubame-look`, which has tests and which the candidate window
+shares):
 
 * **Drawing.** Push buttons, check boxes, switches, whole-card buttons,
   labels, drop-down lists and their items, the progress bar and the list of
@@ -1815,6 +1854,18 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
 * *The classic flow*, in both controls: kana and Enter; Space and Enter;
   Esc; Backspace; typing on after a conversion; choosing another candidate
   (the candidate window visible, then gone, and where it was).
+* *The candidate window's theme*, in the rich edit control, with the
+  window open: the colours it starts in (the runner's: light), then dark
+  switched on as the Settings app switches it (the user's
+  `AppsUseLightTheme`, then `WM_SETTINGCHANGE` with `ImmersiveColorSet` to
+  every window), then high contrast switched on through
+  `SPI_SETHIGHCONTRAST` as the Settings app does, then both back. Each
+  time three pixels are read off the screen where the window's layout at
+  its DPI puts them (the room inside the frame, the selected entry's fill,
+  its mark) and must be the theme's colours, and the window is
+  photographed (`*-richedit-dark.png`, `*-richedit-hc.png`). In the
+  sandboxed runs the probe notes whether the user's choice could be read
+  from inside the sandbox.
 * *The mode*: a new thread starts in direct input; writing the framework's
   compartment switches it; the language bar has tsubame's input-mode item,
   a click on it switches, its two icons differ and are painted into the
@@ -2384,9 +2435,9 @@ Stated plainly, for whoever reviews this:
 * **A hung host** costs one bounded stall (100 ms), then nothing is tried
   for a second, doubling up to a minute; conversion comes back that much
   later after the host recovers. The host has no watchdog.
-* **The candidate window** is not clickable, ignores dark mode, and is
-  invisible to applications that want to draw candidates themselves
-  (full-screen games).
+* **The candidate window** is not clickable, and is invisible to
+  applications that want to draw candidates themselves (full-screen
+  games).
 * **Uninstalling leaves the DLL loaded** in running programs until they
   exit, because it pins itself.
 * **Hand-written COM** shifts a maintenance burden onto this repository: a

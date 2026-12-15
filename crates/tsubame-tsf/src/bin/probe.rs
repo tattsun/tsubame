@@ -2345,11 +2345,6 @@ mod probe {
             self.candidate_pages(kind, control);
         }
 
-        /// A list longer than one request brings (protocol 8): こう has
-        /// more candidates than 64, every kanji read so after its words.
-        /// Moving past the last candidate there is brings the next page,
-        /// with ↓ and with PageDown, and a digit picks from the window page
-        /// shown, far down the list.
         /// The candidate window follows light, dark and high contrast
         /// while it is open. Dark is switched on as the Settings app
         /// switches it: the value it writes for the user, and the message
@@ -2465,6 +2460,11 @@ mod probe {
             }
         }
 
+        /// A list longer than one request brings (protocol 8): こう has
+        /// more candidates than 64, every kanji read so after its words.
+        /// Moving past the last candidate there is brings the next page,
+        /// with ↓ and with PageDown, and a digit picks from the window page
+        /// shown, far down the list.
         fn candidate_pages(&mut self, kind: &str, control: HWND) {
             self.clear(control);
             type_text("kou");
