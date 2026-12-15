@@ -127,6 +127,8 @@ mod check {
 
     /// List view: the number of rows.
     const LVM_GETITEMCOUNT: u32 = 0x1004;
+    /// List view: the number of selected rows.
+    const LVM_GETSELECTEDCOUNT: u32 = 0x1032;
 
     // Control identifiers of the windows (crates/tsubame-settings/src/win).
     const SETTINGS_NEURAL_STATE: i32 = 91;
@@ -2074,9 +2076,12 @@ mod check {
             self.check(
                 "learned/storage",
                 storage == text::safety(LANG, Safety::Storage, &settings)
-                    && settings.data_dir().is_some_and(|dir| storage.starts_with(dir)),
+                    && settings
+                        .data_dir()
+                        .is_some_and(|dir| storage.starts_with(dir)),
                 format!(
-                    "the folder's card starts with the folder the host uses ({:?}); the folder                      button is enabled: {}",
+                    "the folder's card starts with the folder the host uses ({:?}); \
+                     the folder button is enabled: {}",
                     settings.data_dir(),
                     is_enabled(settings_item(window, Item::Action(Action::OpenDataFolder)))
                 ),
@@ -2161,13 +2166,20 @@ mod check {
                     self.shoot_window(list_window, name);
                     self.names_of(list_window, name);
                     // The first row, chosen as Home chooses it, and the
-                    // Delete key: the question, and yes.
-                    // SAFETY: posted messages to a control of the program.
-                    unsafe {
-                        PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
-                        PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
-                    }
-                    sleep(Duration::from_millis(300));
+                    // Delete key: the question, and yes. Delete with no row
+                    // chosen does nothing, so Home is pressed again until
+                    // the list says a row is chosen (one run's Home was
+                    // not seen).
+                    let chosen = || send(view, LVM_GETSELECTEDCOUNT, 0, 0);
+                    let selected = wait_for(Duration::from_secs(10), || {
+                        // SAFETY: posted messages to a control of the program.
+                        unsafe {
+                            PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
+                            PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
+                        }
+                        sleep(Duration::from_millis(300));
+                        chosen().is_some_and(|n| n > 0)
+                    });
                     // SAFETY: as above.
                     unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
                     let mut question = None;
@@ -2192,7 +2204,8 @@ mod check {
                                 &format!("{name}/forget"),
                                 forgotten && status == text::forgotten(LANG, 1),
                                 format!(
-                                    "after yes the host has {:?} rows of {reading} (of {some:?}),                                      the window {:?}; it says {status:?}",
+                                    "after yes the host has {:?} rows of {reading} \
+                                     (of {some:?}), the window {:?}; it says {status:?}",
                                     Self::rows_of(&*host, list, reading),
                                     rows()
                                 ),
@@ -2202,7 +2215,11 @@ mod check {
                         None => self.check(
                             &format!("{name}/forget"),
                             false,
-                            "the Delete key asked nothing",
+                            format!(
+                                "the Delete key asked nothing ({:?} rows chosen; \
+                                 the list said a row was chosen: {selected})",
+                                chosen()
+                            ),
                         ),
                     }
                     set_text(search, "");
