@@ -804,7 +804,16 @@ pub struct LinkOptions {
     /// wherever the frontend can afford to create a process (see
     /// [`crate::transport::spawn_host`]), not do it in place. The link
     /// limits how often it is called.
-    pub start_host: Option<Box<dyn FnMut() + Send>>,
+    ///
+    /// It returns whether a start was asked for. `false` means "not yet":
+    /// a frontend that starts the host only once it is needed for typing
+    /// (see [`crate::transport::children_stay_in_job`]) declines the
+    /// attempts made before that. A declined start costs no pause between
+    /// starts: the next attempt to connect asks again, and meanwhile the
+    /// link counts a host as on its way ([`Link::host_starting`]), since
+    /// one comes as soon as the frontend lets it, so that the first key is
+    /// held instead of let through.
+    pub start_host: Option<Box<dyn FnMut() -> bool + Send>>,
 }
 
 impl LinkOptions {
@@ -898,6 +907,9 @@ pub struct Link {
     /// When this link first lost its connection, or asked for a host to be
     /// started, since it last had a connection; only if it may start one.
     starting_since: Option<Instant>,
+    /// The frontend declined the last start the link would have asked for
+    /// (see [`LinkOptions::start_host`]) and has asked for none since.
+    declined: bool,
     /// The pause that followed the last time the host did not answer in
     /// time; zero if it has been answering.
     stall_pause: Duration,
@@ -938,6 +950,7 @@ impl Link {
             last_spawn: None,
             spawn_pause: Duration::ZERO,
             starting_since: None,
+            declined: false,
             stall_pause: Duration::ZERO,
             probation: false,
             stalls: 0,
@@ -1076,16 +1089,19 @@ impl Link {
     /// is longer than the grace, no host is on its way. A frontend can hold
     /// on to what is typed meanwhile instead of letting it through as
     /// direct input. Starting it again later does not make it any more
-    /// likely to come: that is not counted.
+    /// likely to come: that is not counted. A host is also on its way while
+    /// the frontend declines to have one started yet: it comes when the
+    /// frontend lets it (see [`LinkOptions::start_host`]).
     pub fn host_starting(&self, now: Instant) -> bool {
         !self.forbidden
             && self
                 .client
                 .as_ref()
                 .is_none_or(|client| !client.is_connected())
-            && self
-                .starting_since
-                .is_some_and(|at| now.saturating_duration_since(at) < SPAWN_GRACE)
+            && (self.declined
+                || self
+                    .starting_since
+                    .is_some_and(|at| now.saturating_duration_since(at) < SPAWN_GRACE))
     }
 
     /// When a [`Link::poll`] would next try to connect: `None` while there
@@ -1106,6 +1122,7 @@ impl Link {
         self.not_before = None;
         self.connected_at = Some(now);
         self.starting_since = None;
+        self.declined = false;
     }
 
     /// Forgets a connection that has ended and decides when the next one
@@ -1209,18 +1226,22 @@ impl Link {
                     && allowed
                     && let Some(start_host) = &mut self.options.start_host
                 {
-                    start_host();
-                    self.last_spawn = Some(now);
-                    self.starting_since.get_or_insert(now);
-                    self.spawn_pause =
-                        (self.spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
+                    self.declined = !start_host();
+                    if !self.declined {
+                        self.last_spawn = Some(now);
+                        self.starting_since.get_or_insert(now);
+                        self.spawn_pause =
+                            (self.spawn_pause * 2).clamp(Duration::from_secs(1), SPAWN_PAUSE_MAX);
+                    }
                 }
                 let starting = self
                     .last_spawn
                     .is_some_and(|at| now.saturating_duration_since(at) < SPAWN_GRACE);
-                if starting {
+                if starting || self.declined {
                     // A host that is starting is looked for often, so that
-                    // the frontend is connected as soon as it listens.
+                    // the frontend is connected as soon as it listens; and
+                    // one the frontend did not let start yet is asked for
+                    // again soon, at the latest when it is needed.
                     self.not_before = Some(now + self.options.retry_min);
                 } else {
                     // It did not come up (a wrong path, a host that exits
@@ -1252,6 +1273,7 @@ mod tests {
             let counter = Arc::clone(&starts);
             options.start_host = Some(Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
+                true
             }));
         }
         (Link::new(options), starts)
@@ -1380,6 +1402,51 @@ mod tests {
             50 * MS
         );
         assert_eq!(starts.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_start_the_frontend_declines_is_asked_for_again_without_a_pause() {
+        // A frontend that lets a host start only once it is needed for
+        // typing, as the text service in a job that keeps its children.
+        let typed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut options = LinkOptions::new(Endpoint::new());
+        let (seen, counter) = (Arc::clone(&typed), Arc::clone(&starts));
+        options.start_host = Some(Box::new(move || {
+            let go = seen.load(Ordering::SeqCst);
+            if go {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            go
+        }));
+        let mut link = Link::new(options);
+        let t = Instant::now();
+        let sec = Duration::from_secs(1);
+
+        // Declined, again and again: no start, no growing pause, and a host
+        // counts as on its way however long it takes, so that the first key
+        // is held.
+        for at in [0, 1, 10, 100] {
+            assert_eq!(
+                pause_after(&mut link, t + at * sec, &not_running()),
+                50 * MS
+            );
+            assert!(link.host_starting(t + at * sec));
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        assert_eq!(link.spawn_pause, Duration::ZERO);
+
+        // The first key: the next attempt asks, and the frontend lets it.
+        typed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            pause_after(&mut link, t + 101 * sec, &not_running()),
+            50 * MS
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert!(link.host_starting(t + 103 * sec));
+        // From here on it is a host like any other: not on its way once
+        // the grace period is over without it.
+        assert!(!link.host_starting(t + 105 * sec));
     }
 
     #[test]
