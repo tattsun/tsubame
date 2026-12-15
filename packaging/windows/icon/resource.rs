@@ -20,9 +20,12 @@ use std::path::PathBuf;
 /// The icon group's resource identifier. The text service registers its
 /// profile with this icon (`register.rs`) and the settings program loads it
 /// for its windows (`win/mod.rs`); Explorer shows the first group of a
-/// program, which this is.
+/// program, which this is. Not 1: the profile names its icon by minus this
+/// number, and `ExtractIconEx` gave no icon for an index of -1 on CI's
+/// Windows (-1 is also how it is asked for the number of icons in a file).
+/// 101 is where Visual Studio starts numbering resources.
 #[allow(dead_code)]
-pub const ICON_ID: u16 = 1;
+pub const ICON_ID: u16 = 101;
 
 /// The icon file, read when the build script was compiled (so a changed
 /// icon recompiles and reruns the script).

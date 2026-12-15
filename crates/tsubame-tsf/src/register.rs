@@ -69,7 +69,7 @@ use crate::host::module_path;
 /// Windows' functions for icons in a file read a negative index as a
 /// resource identifier and a positive one as a position; Microsoft's sample
 /// input method registers its icon the same way.
-const ICON_INDEX: i32 = -1;
+const ICON_INDEX: i32 = -101;
 
 /// What the text service is registered as.
 const CATEGORIES: [GUID; 6] = [

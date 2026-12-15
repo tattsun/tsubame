@@ -1094,7 +1094,8 @@ jobs:
       # tsubame's icon where a person sees it (the icons themselves are
       # checked in the step above): the settings program's window and the
       # taskbar, the list of input methods (Win+Space), tsubame's entry in
-      # Settings > Apps; pictures in evidence/installer/icon-*.png.
+      # Settings > Apps, the desktop language bar; pictures in
+      # evidence/installer/icon-*.png.
       - name: "Installer: pictures of tsubame's icon where Windows shows it"
         if: ${{ !cancelled() && steps.msi-install.outcome == 'success' }}
         shell: powershell

@@ -790,7 +790,7 @@ fn icons(dpi: u32) -> (HICON, HICON) {
 }
 
 /// The icon group of `packaging/windows/icon/resource.rs` (`ICON_ID`).
-const ICON_ID: u16 = 1;
+const ICON_ID: u16 = 101;
 
 /// The program's icon at `size` pixels, or null (a build without it: the
 /// window then has Windows' default icon). Loaded once and never destroyed.

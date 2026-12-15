@@ -1584,14 +1584,18 @@ adding it to their keyboards. A test build that misbehaves then only reaches
 accounts that chose it.
 
 The profile's icon is the DLL's own icon group ([The icon](#the-icon)):
-`RegisterProfile` gets the DLL's path and the index -1, which Windows'
-functions for icons read as resource number 1 (a positive index would be a
-position). Microsoft's sample input method registers its icon the same way.
+`RegisterProfile` gets the DLL's path and the index -101, which Windows'
+functions for icons read as resource number 101 (a positive index would be
+a position). Microsoft's sample input method registers its icon the same
+way. Not -1: `ExtractIconEx` gave no icon for it on CI's Windows, as -1 is
+also how that function is asked for the number of icons in a file.
 Windows keeps both under the profile's key
 (`HKLM\SOFTWARE\Microsoft\CTF\TIP\{class}\LanguageProfile\0x00000411\{profile}`,
-values `IconFile` and `IconIndex`), and takes the icon from there where it
-lists input methods with their icons, such as the list the input indicator
-opens (Win+Space).
+values `IconFile` and `IconIndex`). That key is one for both registry views:
+whichever DLL registers last, both views read its path, and both DLLs hold
+the same icon. The list of input methods that Win+Space opens shows no
+input method's icon, only each language's short name and the input
+method's name (seen on CI's Windows, build 26100).
 
 Categories claimed: *keyboard text service*, *display attribute provider*,
 *COM-less* (the DLL does not rely on COM being initialized in the
@@ -1608,12 +1612,12 @@ claimed, with the consequence that Windows does not load tsubame there:
 
 tsubame's icon is the swallow of the official site, `site/mark.svg`, the
 mark the owner chose (2026-12-15; where it comes from:
-[site.md](site.md#the-mark-and-the-mascot)). Windows shows it for the input
-profile (above), for every program and DLL of the package (in Explorer,
-Task Manager), on the Start menu's shortcuts, in the settings program's title
-bar and taskbar button, and for the installer's entry in Settings > Apps
-([installer.md](installer.md#installing)). Not for the mode indicator in the
-taskbar, which shows the mode ([Input modes](#input-modes)).
+[site.md](site.md#the-mark-and-the-mascot)). It is the input profile's icon
+(above), and Windows shows it for every program and DLL of the package (in
+Explorer, Task Manager), on the Start menu's shortcuts, in the settings
+program's title bar and taskbar button, and for the installer's entry in
+Settings > Apps ([installer.md](installer.md#installing)). Not for the mode
+indicator in the taskbar, which shows the mode ([Input modes](#input-modes)).
 
 **The picture.** `packaging/windows/icon/tsubame.ico`, eight sizes: 16, 20,
 24, 32, 40 and 48 pixels, which Microsoft's requirements for input methods
@@ -1652,7 +1656,7 @@ both.
 **How it gets into the programs.** No resource compiler and no crate.
 `packaging/windows/icon/resource.rs` writes a compiled resource file
 (`.res`, the format `rc.exe` writes and Microsoft's linker and LLVM's read)
-with the icon's images and one icon group, number 1, and the build scripts
+with the icon's images and one icon group, number 101, and the build scripts
 of the text service, the settings program, the engine host, the inference
 program, the updater and the command-line tool include it with `#[path]`
 and give the file to the linker for their one program or DLL. It is only
@@ -1667,11 +1671,11 @@ of another scale; before, it drew a 「あ」 on blue at run time.
 
 **What CI checks.** The installer's step "What it installed"
 ([installer.md](installer.md#what-ci-checks)) asks Windows for each icon
-the way Explorer and the input indicator get one (`ExtractIconEx`) and
-compares its pixels with the committed file's at the same size: the
-profile's in both registry views, each program's and DLL's, the three
-shortcuts' and the Apps entry's. A step after it takes pictures of the
-screen for a person to look at.
+with the shell's function for taking an icon out of a file
+(`ExtractIconEx`) and compares its pixels with the committed file's at the
+same size: the profile's as both registry views give it, each program's and
+DLL's, the three shortcuts' and the Apps entry's. A step after it takes
+pictures of the screen for a person to look at.
 
 ## The C runtime, and what the package may depend on
 
