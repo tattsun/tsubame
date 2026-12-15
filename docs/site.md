@@ -19,7 +19,21 @@ Its facts come from the [README](../README.md), and the same rule holds:
 every claim must be true of the code. When a fact in the README changes
 (supported systems, privacy, the installation steps, licences), change the
 site in the same pull request. It says once that tsubame is a beta and does
-not list what is not done.
+not list what is not done. Three facts are on the site but not in the
+README, each read from the code (2026-12-15):
+
+| On the site | Where it holds |
+| --- | --- |
+| The AI part runs in a state with no network, made with Windows' own means; when that cannot be set up, the AI is not used and conversion uses the dictionary alone | The inference process runs in an AppContainer without capabilities, where Windows does not start its sockets library, and checks that it is so; the host does not start it otherwise (`tsubame-ipc/src/worker`, [windows-testing.md](windows-testing.md)) |
+| The AI does not change back a conversion the user corrected or a word the user registered | `Lattice::taught` in `tsubame-neural/src/verify.rs`: a registered word, or a spelling the user taught, is not overruled, and a spelling corrected away from is not brought back ([learning.md](learning.md#with-the-neural-lane)). A lesson fades only after many thousands of conversions without use, and then the dictionary forgets it as well |
+| No account and no monthly fee; it works without a network connection | Nothing signs in anywhere; the only network use is the update check (README) |
+
+**Wording** (the owner, 2026-12-15): plain, natural Japanese, as a person
+would write it. No metaphors in quotation marks (such as 「仕切り」), no
+dramatic contrasts (「〜ではなく〜」), no strings of short punchy sentences,
+no em dashes, no exaggeration. Concrete words over images:
+「ネットにつながらない状態で動かしています」 says what happens. Headings
+are plain phrases, without a comma added for rhythm.
 
 It says what tsubame does for the person typing, in everyday words: no
 model or benchmark names, no figures from measurements, no Rust, TSF,
@@ -31,12 +45,14 @@ privacy line. The page, top to bottom:
 1. **First view**: what tsubame is in one headline and three sentences,
    the download button, the latest version under it, and the typing
    illustration (below).
-2. **「tsubame のいいところ」**: seven benefits, each a short heading, one
-   or two sentences and a drawn icon: converting while typing, the AI
-   correcting, dictionaries brought along (Microsoft IME, Google 日本語入力,
-   Mozc), the usual keys (Microsoft IME; ATOK and ことえり styles), free and
-   open source, updating itself, and, across the full width, typed text
-   never leaving the computer.
+2. **「tsubame のいいところ」**: seven benefits, each a short heading, a
+   few sentences and a drawn icon: converting while typing; the AI
+   correcting, without undoing the user's corrections or registered words;
+   dictionaries brought along (Microsoft IME, Google 日本語入力, Mozc); the
+   usual keys (Microsoft IME; ATOK and ことえり styles); free and open
+   source, with no account or monthly fee, working offline; updating
+   itself; and, across the full width, typed text never leaving the
+   computer, with the AI part kept off the network.
 3. **「かんたん 3 ステップ」**: download and open; the SmartScreen warning,
    drawn, with 「詳細情報」 and 「実行」 marked 1 and 2; choosing tsubame with
    Windows key + Space. Then the Smart App Control note in plain words.
