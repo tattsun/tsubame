@@ -86,6 +86,12 @@
 //! close. Windows destroys an owned window with its owner; the window
 //! notes that, and the text service makes a new one.
 //!
+//! # Screen readers
+//!
+//! The list is there for UI Automation as Microsoft's requirements for
+//! input methods ask (`access`): Narrator reads the selected candidate as
+//! the list opens and each time the selection moves, page or no page.
+//!
 //! # The list of suggestions
 //!
 //! The list changes at most keys, so showing it is kept cheap: the text
@@ -109,7 +115,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY, ClientToScreen,
     CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
     DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, FillRect, GdiFlush, GetDC,
     GetMonitorInfoW, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, HMONITOR, InvalidateRect,
@@ -127,7 +133,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT,
     GW_OWNER, GWLP_HWNDPARENT, GetAncestor, GetWindow, GetWindowThreadProcessId, OBJID_CLIENT,
-    WM_DPICHANGED,
+    WM_DPICHANGED, WM_GETOBJECT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
@@ -139,7 +145,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::com::{HWND, LPARAM, RECT, WPARAM, current_thread, wide};
+use crate::access::{self, Root, View};
+use crate::com::{HWND, LPARAM, POINT, RECT, WPARAM, current_thread, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
 use crate::layout::{self, Hit, Layout, Measured};
 use crate::theme::{self, Kind, Theme};
@@ -191,6 +198,10 @@ struct Listing {
     /// For a list of more than one page: whether there is a page before
     /// this one, and one after it.
     pages: Option<(bool, bool)>,
+    /// The place of the first item in the whole list, from 0, and the
+    /// number of entries in it (for screen readers: "3 of 64").
+    first: usize,
+    total: usize,
 }
 
 impl Listing {
@@ -209,6 +220,8 @@ impl Listing {
             )),
             suggestions: false,
             pages: pages_of(page),
+            first: page.position.saturating_sub(1 + page.selected),
+            total: page.total,
         }
     }
 
@@ -223,6 +236,8 @@ impl Listing {
             footer: removable.then(|| REMOVE_HINT.to_string()),
             suggestions: true,
             pages: None,
+            first: 0,
+            total: list.items.len(),
         }
     }
 }
@@ -267,6 +282,11 @@ struct Paint {
     wheel: i32,
     /// Set when the window is destroyed ([`CandidateWindow::gone`]).
     gone: Rc<Cell<bool>>,
+    /// The list for UI Automation.
+    root: Root,
+    /// Counts the lists shown: another page, another list, or the same
+    /// one shown again. An entry of UI Automation's is of one of them.
+    generation: u32,
 }
 
 /// The candidate window of one text service instance.
@@ -366,6 +386,8 @@ impl CandidateWindow {
             tracking: false,
             wheel: 0,
             gone: gone.clone(),
+            root: Root::new(window, gone.clone()),
+            generation: 0,
         }));
         // SAFETY: the window was just created on this thread. The box is
         // owned by the window from here on and freed in WM_NCDESTROY.
@@ -413,12 +435,18 @@ impl CandidateWindow {
         if self.gone.get() {
             return;
         }
+        let root = self
+            .paint()
+            .and_then(|cell| Some(cell.try_borrow().ok()?.root.clone()));
         // SAFETY: the handle is ours and live.
         unsafe {
             let visible = IsWindowVisible(self.window) != 0;
             ShowWindow(self.window, SW_HIDE);
             if visible {
                 announce(self.window, EVENT_OBJECT_IME_HIDE);
+                if let Some(root) = &root {
+                    access::closed(root);
+                }
             }
             if !GetWindow(self.window, GW_OWNER).is_null() {
                 SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, 0);
@@ -687,6 +715,34 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
         let place = [x, y, width, height];
         let moved = paint.placed != Some(place);
         let repaint = visible && page.suggestions && !moved;
+        // What a screen reader is told: the list opened, or another entry
+        // is selected (on the same page or another).
+        let other = !visible
+            || paint.listing.as_ref().is_none_or(|shown| {
+                shown.items != page.items
+                    || shown.suggestions != page.suggestions
+                    || shown.first != page.first
+            });
+        if other {
+            paint.generation = paint.generation.wrapping_add(1);
+        }
+        let moved_on = other
+            || paint
+                .listing
+                .as_ref()
+                .is_some_and(|shown| shown.selected != page.selected);
+        let told = Told {
+            root: paint.root.clone(),
+            generation: paint.generation,
+            selected: page.selected,
+            opened: !visible,
+            switched: visible
+                && paint
+                    .listing
+                    .as_ref()
+                    .is_some_and(|shown| shown.suggestions != page.suggestions),
+            moved_on,
+        };
         paint.listing = Some(page);
         paint.anchor = Some(corners);
         paint.placed = Some(place);
@@ -698,6 +754,7 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
         if repaint {
             InvalidateRect(window, core::ptr::null(), 1);
             trace::count(Counter::ListsRepainted);
+            told.tell();
             return true;
         }
         let placing = Instant::now();
@@ -717,8 +774,82 @@ unsafe fn place_listing(window: HWND, cell: &RefCell<Paint>, page: Listing, anch
             announce(window, EVENT_OBJECT_IME_CHANGE);
         }
         trace::time(Timer::WindowPlace, placing.elapsed());
+        told.tell();
     }
     true
+}
+
+/// What UI Automation's clients are told of a list just put on screen,
+/// once nothing of the window is borrowed (they ask the window back for
+/// what they read).
+struct Told {
+    root: Root,
+    generation: u32,
+    selected: Option<usize>,
+    /// The window came on screen.
+    opened: bool,
+    /// It went from suggestions to candidates or back while on screen:
+    /// for UI Automation, one list closed and the other opened.
+    switched: bool,
+    /// The list or its selection is not the one shown before.
+    moved_on: bool,
+}
+
+impl Told {
+    fn tell(self) {
+        if self.switched {
+            access::closed(&self.root);
+        }
+        if self.opened || self.switched {
+            access::opened(&self.root, self.generation, self.selected);
+        } else if self.moved_on
+            && let Some(index) = self.selected
+        {
+            access::selected(&self.root, self.generation, index);
+        }
+    }
+}
+
+/// What UI Automation reads of the window `window`: what it shows now.
+///
+/// # Safety
+/// `window` must be a live candidate window.
+pub unsafe fn view(window: HWND) -> Option<View> {
+    // SAFETY: as the caller promises: the user data is null or the
+    // window's data.
+    let paint =
+        unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Paint>).as_ref()? }
+            .try_borrow()
+            .ok()?;
+    let listing = paint.listing.as_ref()?;
+    // SAFETY: as the caller promises.
+    let visible = unsafe { IsWindowVisible(window) } != 0;
+    let entries = paint.layout.map_or_else(Vec::new, |layout| {
+        (0..listing.items.len())
+            .map(|index| {
+                let [left, top, right, bottom] = layout.slot(index);
+                let mut corner = POINT { x: left, y: top };
+                // SAFETY: as the caller promises; the point is valid.
+                unsafe { ClientToScreen(window, &mut corner) };
+                [
+                    corner.x,
+                    corner.y,
+                    corner.x + (right - left),
+                    corner.y + (bottom - top),
+                ]
+            })
+            .collect()
+    });
+    Some(View {
+        items: listing.items.clone(),
+        selected: listing.selected,
+        suggestions: listing.suggestions,
+        first: listing.first,
+        total: listing.total.max(listing.first + listing.items.len()),
+        generation: paint.generation,
+        entries,
+        visible,
+    })
 }
 
 /// `WM_DPICHANGED`: the scale of the window's monitor changed while it is
@@ -1288,12 +1419,37 @@ unsafe extern "system" fn window_procedure(
                     dpi_changed(window, data.as_ref()?);
                     Some(0)
                 }
+                // A UI Automation client asks for the list; for anything
+                // else, Windows answers.
+                WM_GETOBJECT => {
+                    let root = data.as_ref()?.try_borrow().ok()?.root.clone();
+                    access::answer(&root, wparam, lparam)
+                }
+                // Invoke on an entry: chosen as if clicked, if the list it
+                // was in is still the one on screen.
+                access::WM_INVOKE => {
+                    let (callback, pick) = {
+                        let paint = data.as_ref()?.try_borrow().ok()?;
+                        let current =
+                            paint.generation == lparam as u32 && IsWindowVisible(window) != 0;
+                        let pick = current
+                            .then(|| pick_of(&paint, Hit::Entry(wparam)))
+                            .flatten();
+                        (paint.on_pick.clone(), pick)
+                    };
+                    if pick.is_some() {
+                        trace::count(Counter::Invoked);
+                    }
+                    tell(callback, pick);
+                    Some(0)
+                }
                 WM_NCDESTROY => {
                     if !data.is_null() {
                         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                         let paint = Box::from_raw(data);
                         let paint = paint.borrow();
                         paint.gone.set(true);
+                        access::disconnect(&paint.root);
                         if !paint.font.is_null() {
                             DeleteObject(paint.font);
                         }

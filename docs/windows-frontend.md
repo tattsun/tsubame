@@ -395,6 +395,52 @@ the application's window while it is on screen.
   `_CHANGE` (`NotifyWinEvent`, `OBJID_CLIENT`), so pop-ups that close when
   another window comes up (a search box's suggestions) can tell an input
   method's window apart.
+* **Screen readers** (TSU-22, part 4; Microsoft's requirements: "IME
+  accessibility"). The window is a UI Automation provider (`access.rs`)
+  and follows the convention Microsoft gives for candidate lists, to the
+  letter:
+  * the list's `AutomationId` is `IME_Candidate_Window` for the
+    candidates of a conversion and `IME_Prediction_Window` for the list
+    of suggestions;
+  * it raises `MenuOpened` when it comes on screen and `MenuClosed` when
+    it goes (both, in that order, when Space turns the suggestions into
+    candidates while it is open);
+  * when the selected entry changes, by a key, another page or the list
+    opening with one selected, it raises `SelectionItem_ElementSelected`
+    on that entry, whose `SelectionItemIsSelected` is then true;
+  * each entry's `Name` is its candidate or suggestion.
+
+  Beyond the letter: the list is a `List` named 変換候補 or サジェスト with
+  the Selection pattern; each entry is a `ListItem` with its place in the
+  whole list and the list's size (`PositionInSet`, `SizeOfSet`, so that a
+  reader can say "2 of 64"), its rectangle on screen, and the Invoke
+  pattern, which chooses it as a click does (posted to the window, so
+  that the call returns at once, and dropped if the list has moved on by
+  then). The optional `HelpText` Microsoft mentions for more about a
+  candidate is not given. Nothing takes the keyboard (the application
+  keeps it), and `Select` on an entry that is not the selected one is
+  refused: moving the selection is the keys' business, choosing is
+  Invoke's.
+
+  UIAutomationCore.dll is not linked, which would load it into every
+  application: it is loaded from System32 the first time a client asks
+  the window for its provider (`WM_GETOBJECT` with `UiaRootObjectId`), or
+  when the window opens while Windows says a screen reader runs
+  (`SPI_GETSCREENREADER`, which Narrator sets) or something in the process
+  has loaded it already, and events are raised only while it says clients
+  listen. The providers run on the window's thread
+  (`ProviderOptions_UseComThreading`), refuse calls from any other, and
+  read only what the window shows: nothing more of the document. What the
+  list shows can then be read by other programs, as anything on screen
+  can, within Windows' integrity rules for window messages (a program
+  below the application's level gets nothing); in a password field there
+  is no list. `access_answers`, `access_events` and `entries_invoked` in
+  the diagnostics count what UI Automation asked and was told. The probe
+  has a UI Automation client of its own (`src/bin/probe/uia.rs`, the
+  native `IUIAutomation` as screen readers use it) that watches these
+  events on the desktop and reads the list from another thread. How
+  Narrator reads it is a person's check
+  ([windows-testing.md](windows-testing.md#narrator)).
 * **The touch keyboard** is not avoided: Microsoft asks that the
   candidate window not be drawn under it, through `IFrameworkInputPane`
   (its position, or its Showing and Hiding events). That interface is a
