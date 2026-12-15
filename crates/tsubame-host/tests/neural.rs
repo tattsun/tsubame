@@ -30,8 +30,8 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Composition, Display, Edit, EngineState, NeuralState, NeuralStatus, PieceState, Setting,
-    Update, UpdateSource, Want,
+    Composition, Display, Edit, EngineState, LessonKind, NeuralState, NeuralStatus, PieceState,
+    Setting, Update, UpdateSource, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
@@ -117,6 +117,10 @@ fn main() {
         (
             "a_correction_of_the_verified_text_is_learned",
             a_correction_of_the_verified_text_is_learned,
+        ),
+        (
+            "a_lesson_forgotten_in_the_settings_no_longer_holds_the_lane_back",
+            a_lesson_forgotten_in_the_settings_no_longer_holds_the_lane_back,
         ),
         (
             "a_commit_as_soon_as_the_update_arrives_is_a_correction_too",
@@ -1127,6 +1131,52 @@ fn a_correction_of_the_verified_text_is_learned() {
     );
     client.commit("魚を").unwrap();
     assert_eq!(typed(&client, "sakanawo").candidates[0].text, "魚を");
+}
+
+/// The settings program forgets what the user taught (protocol 9), on a
+/// connection of its own: the typing connection's lane, which was held
+/// back by the lesson and has verified this reading before, goes by the
+/// model again from its next key.
+fn a_lesson_forgotten_in_the_settings_no_longer_holds_the_lane_back() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "normal"));
+    let client = listening_client(&fixture);
+    let settings = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+
+    let composition = typed(&client, "neko");
+    assert_eq!(
+        update_for(&client, composition.revision).candidates[0].text,
+        "ネコ"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    client.commit("猫").unwrap();
+    let composition = typed(&client, "neko");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(texts(&update)[..2], ["猫", "ネコ"], "held back");
+    client.cancel().unwrap();
+
+    let taught = settings.lessons(LessonKind::Spellings, "ねこ").unwrap();
+    assert!(!taught.is_empty());
+    for lesson in &taught {
+        assert_eq!(
+            settings
+                .forget_lesson(&lesson.reading, &lesson.surface)
+                .unwrap(),
+            1
+        );
+    }
+    assert!(
+        settings
+            .lessons(LessonKind::Spellings, "")
+            .unwrap()
+            .is_empty()
+    );
+
+    let composition = typed(&client, "neko");
+    let update = update_for(&client, composition.revision);
+    assert_eq!(update.candidates[0].text, "ネコ", "{:?}", texts(&update));
+    client.cancel().unwrap();
 }
 
 fn a_commit_as_soon_as_the_update_arrives_is_a_correction_too() {

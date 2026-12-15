@@ -23,7 +23,7 @@ use tsubame_host::late::StubLateSource;
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::proto::{
-    Candidate, Edit, ErrorCode, FixedPhrase, Segment, Setting, UserEntry, Want,
+    Candidate, Edit, ErrorCode, FixedPhrase, LessonKind, Segment, Setting, UserEntry, Want,
 };
 use tsubame_ipc::settings::{
     INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
@@ -373,6 +373,19 @@ fn everything_but_typing_is_refused_and_the_connection_stays_usable() {
     assert!(refused(client.set_learning(false)));
     usable(&client);
     assert!(refused(client.clear_learning()));
+    usable(&client);
+    // The lists of the settings program (protocol 9): what was learned, as
+    // pairs, and forgetting one of them. Refused at each page, so nothing
+    // crosses, whatever the page asks for.
+    for kind in [LessonKind::Spellings, LessonKind::Words] {
+        assert!(refused(client.list_lessons(kind, "", 0, 1)));
+        usable(&client);
+        assert!(refused(client.list_lessons(kind, "ねこ", 0, 0)));
+        usable(&client);
+    }
+    assert!(refused(client.lessons(LessonKind::Spellings, "")));
+    usable(&client);
+    assert!(refused(client.forget_lesson("ねこ", "ネコ")));
     usable(&client);
     // Settings that are not this connection's own typing.
     assert!(refused(
@@ -863,6 +876,10 @@ fn a_sandboxed_client_is_shown_no_suggestions_and_records_nothing() {
     assert!(refused(sandboxed.suggestion_status()));
     assert!(refused(sandboxed.forget_suggestion("ねこ", "猫")));
     assert!(refused(sandboxed.clear_history()));
+    // Nor read it as the settings program's list (protocol 9).
+    assert!(refused(sandboxed.list_history("", 0, 1)));
+    assert!(refused(sandboxed.list_history("ね", 0, 0)));
+    assert!(refused(sandboxed.history_entries("")));
     // A commit the history would keep from an ordinary application.
     sandboxed.set_reading("さかな", Want::BEST).unwrap();
     sandboxed.commit("肴").unwrap();

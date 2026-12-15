@@ -108,8 +108,10 @@ in the tables):
    application or the Start menu's search box yet
    ([windows-frontend.md](windows-frontend.md#sandboxed-applications)).
 
-1. Its installer is unsigned. It brings an updater, but no release offers
-   updates yet, so nothing has been updated by it.
+1. Its installer is unsigned. Its updater has had a release to offer
+   since v0.1.0 (2026-12-14, with a signed update manifest); no
+   installation has updated from one release to the next yet, since there
+   is only one.
 
 The items on the mode, on widths and Latin words, and on editing inside
 the composition describe the first milestone of the Windows frontend. Its
@@ -337,7 +339,7 @@ somebody coming from macOS, where it is a headline feature, it is P1.
 | Settings: how many, after how many characters, which sources | ✅ | ✅ | ◐ on or off | ✅ all of them, on the settings window's サジェスト page and with `tsubame settings` (`suggest.*`); the window opened by automation only | — | m-mynavi-series, m-hp-faq; G-help (166768); A-settings; R-suggestions |
 | Suggesting the next word after a commit | ❓ | ❌ on desktop | ❓ | ❌ | P3 | Z `protocol/commands.proto` |
 | English words suggested while in Japanese input | ❓ current IME | ✅ | ◐ listed for "Japanese (Romaji)" without a description | ❌ | P3 | Z `rewriter/language_aware_rewriter.cc`; A-feature-availability |
-| Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: no network code | — | M-ime-support, M-policy-eaime, m-mynavi-series; Z `protocol/config.proto`; R-readme |
+| Candidates from an online service | ✅ off by default; when on, what is typed is sent to Microsoft | ❌ no code for it; old cloud fields are retired | ❓ none documented | ❌ deliberately: the engine has no network code | — | M-ime-support, M-policy-eaime, m-mynavi-series; Z `protocol/config.proto`; R-readme |
 | Web search for a suggestion (Ctrl+B) | ✅ | ❌ | ❌ | ❌ deliberately | — | M-ime-support |
 
 <a id="row-suggestions"></a>**Suggestions while typing, before Space**:
@@ -506,7 +508,7 @@ dictionary has to come along in one step.
 | Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see [benchmarks.md](benchmarks.md#learning-from-commits)). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine, command line and the settings window: what was learned (辞書と学習) and the input history (サジェスト), each with its button | — | M-policy-eaime; G-help (166765); A-settings; R-user-data |
-| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ [note](#row-removing-learned-item) | P3 | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions |
+| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ✅ [note](#row-removing-learned-item) | — | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions, R-user-data |
 | A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ [note](#row-private-mode) | P2 | M-ime-support; Z `protocol/config.proto`; G-product-page; A-private-mode; R-windows-frontend, R-user-data, R-ipc-protocol, R-suggestions |
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
@@ -514,8 +516,13 @@ dictionary has to come along in one step.
 | What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | typed text never: the engine, the host and the text service have no network code. The updater, when the machine's answer is yes, asks this project's GitHub Releases once a day for a newer version, sending nothing that identifies the machine or the user ([updater.md](updater.md#what-it-contacts-and-what-it-sends)). The installer excludes tsubame's programs from Windows' crash reports (an application's own crash reports are the application's: [user-data.md](user-data.md#crash-reports)) | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme, R-updater |
 
 <a id="row-removing-learned-item"></a>**Removing one learned item**:
-Ctrl+Delete removes a phrase from the input history; what was learned for
-conversion cannot be listed (the file is plain text)
+Ctrl+Delete removes a phrase from the input history. Win: the settings
+window's 覚えたこと page opens three lists (the spellings learned in
+conversion, marked as preferred or passed over; the words learned from
+commits; the input history), each searchable and in the order of the last
+used first, and deletes the selected rows after a confirmation (protocol
+version 9). The command line removes a history entry only
+(`tsubame suggest forget`)
 
 <a id="row-private-mode"></a>**A private mode the user can switch on**: a
 setting of the whole engine host (`private`, protocol version 5), kept in
@@ -618,11 +625,11 @@ measured against.
 
 | Feature | Microsoft IME | Google / Mozc | macOS built-in | tsubame today | Pri | Sources |
 |---|---|---|---|---|---|---|
-| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ◐ an MSI package (per machine, silent if asked), built and tested by automation for every change, with pages in Japanese and English (terms of use with the question about automatic updates, progress, a last page that says what happened); unsigned, no release yet. The zip file and PowerShell scripts remain for development | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-installer, R-windows-testing |
+| An installer an ordinary person can run | part of Windows | Product ✅ an MSI on Windows, a package on macOS. Mozc: source only; installers are short-lived CI artifacts | part of macOS | ◐ an MSI package (per machine, silent if asked), built and tested by automation for every change, with pages in Japanese and English (terms of use with the question about automatic updates, progress, a last page that says what happened); unsigned; the first release, v0.1.0, on 2026-12-14. The zip file and PowerShell scripts remain for development | **P1** | M-ime-support; Z `win32/installer/`, `mac/installer/`, `docs/build_mozc_in_windows.md`; R-installer, R-windows-testing |
 | Signed code | signed by Microsoft | ❓ not confirmed for Windows; the macOS build has signing and hardened-runtime steps | signed by Apple | ❌ unsigned: not loaded where Smart App Control is on, warnings elsewhere | **P1** | Z `mac/tweak_installer_files.py`; P-smart-app-control; R-windows-testing |
 | Appears in the user's keyboards after installing; can be made the default | default for Japanese | ✅ enables its profile; a first-run dialog offers to make it the default | — | ◐ the installer enables it for the user who installs it (`InstallLayoutOrTip`); other users add it in Settings; nothing offers to make it the default | P2 | Z `win32/custom_action/custom_action.cc`, `gui/post_install_dialog/`; R-installer, R-windows-frontend, R-windows-testing |
 | Brings the previous input method's dictionary along at first run | — | ✅ Microsoft IME's user dictionary | — | ◐ [note](#row-previous-dictionary) | **P1** | G-help (166752); R-windows-frontend, R-user-data |
-| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. No release offers updates yet; while releases are unsigned it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
+| Updates | Windows Update | Product ✅ automatic (Google's updater on both systems). Mozc ❌ | ❓ with macOS, not stated | ◐ a program of its own, installed by the MSI: if the machine's answer is yes, once a day (or *Check now* on the settings window's 更新 page) it asks this project's GitHub Releases for a signed update manifest and installs a newer release with no window, dictionary and model included; nothing identifying is sent. Releases offer updates since v0.1.0 (2026-12-14), with a signed update manifest; while the installers are not code-signed it checks the manifest's signature and the installer's size and SHA-256, not an Authenticode signature. No Group Policy template yet (the policy value works) | P2 | M-supportblog-new-ime; Z `docs/about_branding.md`; R-updater, R-windows-testing |
 | Uninstalling | — | ✅ | — | ✅ in Settings > Apps (the MSI), tested by automation; running programs keep the DLL until they exit, and it is deleted when Windows next starts | P2 | Z `win32/installer/installer_64bit.wxs`; R-installer, R-windows-testing |
 | A settings screen | ✅ four pages in Windows Settings | ✅ a dialog with six tabs | ✅ in System Settings | ◐ [note](#row-settings-screen) | **P1** | M-ime-support, m-atmarkit-settings; Z `gui/config_dialog/`; A-settings; R-windows-frontend |
 | Management by an organisation | ✅ Group Policy (about ten policies that apply to the Japanese IME) and MDM | ❓ no policy templates found; an ordinary MSI | ❓ no documented keys | ❌ | P2 | M-policy-eaime, M-policy-textinput; Z `win32/installer/`; A-developer-docs |
@@ -640,12 +647,14 @@ CI
 (Windows' own controls, drawn in the look of Windows 11's Settings: a list
 of pages, cards with switches and drop-down lists; per-monitor DPI, light,
 dark and high contrast, accessible names), from the indicator's menu and the
-Start menu, with six pages: romaji
+Start menu, with nine pages: romaji
 or kana input and the romaji table, private mode; the key preset and the
 user's own key table; live conversion (on and off, the preset, what Enter
 does); suggestions (on and off, how many, from which character, the
-sources, clearing the input history); learning and the user dictionary; the
-language model's state and how to get the model. The tables are read from
+sources, clearing the input history); learning and the user dictionary;
+the lists of what was learned, and where the data is kept; what keeps the
+data safe, as it stands now; the language model's state and how to get the
+model; updates. The tables are read from
 and written to files, with a description of a file before it is used; there
 is no editor for single rules or keys. A live conversion policy in full
 (`live.policy`) stays on the command line. Fewer settings than Google's six
@@ -741,7 +750,8 @@ speed or accuracy; it is a list of properties.
   input method; Microsoft offers a separate product, Copilot Keyboard (M-copilot-keyboard),
   which was not examined.
 * **Nothing leaves the machine, by construction.** There is no network code
-  in any tsubame program, and the dependency list is four packages. Microsoft IME can send what is typed to an online service if
+  in any tsubame program but the updater, which only asks this project's
+  GitHub Releases for a newer version, and the dependency list is four packages. Microsoft IME can send what is typed to an online service if
   the user switches that on (M-ime-support); Google Japanese Input can send usage
   statistics and crash reports if the user opts in, and states that typed
   text is not sent (G-help, G-product-page). The price of tsubame's position is in the

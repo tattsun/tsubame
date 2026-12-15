@@ -1883,6 +1883,36 @@ impl State {
                 }
                 Err(code) => Outcome::error(code),
             },
+            // Protocol 9: the lists of what was learned and committed, for
+            // the settings program (the allow-list refuses them to a
+            // sandboxed caller).
+            Request::ListLessons {
+                kind,
+                search,
+                start,
+                count,
+            } => match store(shared) {
+                Ok(store) => Outcome::reply(Reply::Lessons(crate::userdata::lesson_page(
+                    &store, kind, &search, start, count,
+                ))),
+                Err(code) => Outcome::error(code),
+            },
+            Request::ListHistory {
+                search,
+                start,
+                count,
+            } => match store(shared) {
+                Ok(store) => Outcome::reply(Reply::History(crate::userdata::history_page(
+                    &store, &search, start, count,
+                ))),
+                Err(code) => Outcome::error(code),
+            },
+            Request::ForgetLesson { reading, surface } => match store(shared) {
+                Ok(store) => Outcome::reply(Reply::Count {
+                    count: u32::from(crate::userdata::forget_lesson(&store, &reading, &surface)),
+                }),
+                Err(code) => Outcome::error(code),
+            },
             Request::Configure(Setting::SecureInput(on)) => {
                 if self.secure != on {
                     self.secure = on;

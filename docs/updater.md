@@ -3,9 +3,10 @@
 `tsubame-update.exe` ([`crates/tsubame-update`](../crates/tsubame-update))
 updates tsubame from this repository's releases on GitHub. This document
 is its design, as built (TSU-65), with the decisions it depends on at the
-end, all decided on 2026-12-12. No release has been published yet, so it
-has nothing to update to: until the first one with a signed manifest it
-says "no release offers updates yet".
+end, all decided on 2026-12-12. The first release, v0.1.0, was published
+on 2026-12-14 with a signed manifest, so installations with automatic
+updates on take what that manifest names. Before it, the updater said "no
+release offers updates yet".
 
 Fixed by the owner and not reopened here: the installer bundles the model;
 the neural lane is on from installation; automatic updates are asked about,

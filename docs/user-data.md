@@ -15,8 +15,12 @@ read it, how to delete it, and what happens when a file is damaged.
 
 In short:
 
-* The data never leaves the machine. tsubame has no network code, and the
-  installer excludes its programs from Windows' crash reports
+* The data never leaves the machine. The engine, the engine host, the
+  text service and the settings program have no network code. The one
+  program that connects is the updater, which asks this project's GitHub
+  Releases for a newer version and sends nothing of this data
+  ([updater.md](updater.md#what-it-contacts-and-what-it-sends)). The
+  installer excludes tsubame's programs from Windows' crash reports
   ([Crash reports](#crash-reports); those of the applications typed in are
   the applications' own).
 * It is in one directory that only the user can read, kept by the engine
@@ -136,6 +140,47 @@ of the files to exist.
 
 If the user deletes or retypes what they have just committed, the frontend
 tells the host (`UNDO_COMMIT`) and what that commit taught is taken back.
+
+## Seeing what was learned
+
+On Windows the settings program has a page for this, 「覚えたこと」, next
+to 「辞書と学習」 (which keeps the counts and the buttons that clear
+everything). The page shows how many pairs each list holds and nothing of
+what they are. The lists themselves open only when the user presses one
+of its three buttons, each in a window of its own, and are read from the
+host each time; the settings program keeps no copy:
+
+* 「変換で覚えたこと」: the spellings the user chose in a conversion,
+  marked 「よく使う」, and those they passed over for another, marked
+  「使わない」;
+* 「覚えた言葉」: the words learned from commits that are in no
+  dictionary;
+* 「入力履歴」: the input history.
+
+Each is in the order of the last used first, and a search box narrows it
+by reading or by spelling. No date is shown, because none is kept. Rows
+selected and deleted (after a confirmation: there is no undo) are
+forgotten at once, in memory and, at the next save a moment later, on
+disk. Deleting one spelling leaves the other lessons of its reading; with
+all of them deleted, the reading converts as before it was learned.
+Deleting a word of the input history is `tsubame suggest forget`. The
+set-aside copy of a damaged file is not touched: clearing deletes it
+([Damaged files](#damaged-files)).
+
+The page also says where the directory is, with a button that opens it,
+and one line for each file in it. A second page, 「安全のしくみ」, says
+in plain words what this document and [ipc-security.md](ipc-security.md)
+say: that the language model runs with no network, no writing to files
+and no starting of programs (shown only while the host reports it so),
+that the only communication is the update check (with when it last ran
+and whether it runs by itself), that nothing is learned in a password
+field or in private mode (and whether private mode is on now), and that
+sandboxed applications teach nothing ([Sandboxed
+applications](#sandboxed-applications)).
+
+Only the ordinary endpoint lists what was learned, to a process of the
+user that could read the files anyway; the sandboxed endpoint refuses
+([ipc-protocol.md](ipc-protocol.md), version 9).
 
 ## Live conversion
 

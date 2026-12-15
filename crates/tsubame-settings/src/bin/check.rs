@@ -56,10 +56,15 @@ mod check {
 
     use tsubame_frontend::keymap::Preset;
     use tsubame_ipc::client::Client;
+    use tsubame_ipc::proto::Want;
     use tsubame_ipc::settings::{KEYS_PRESET, KEYS_TABLE, LIVE, PRIVATE, ROMAJI_TABLE};
+    use tsubame_ipc::store::PrivateDir;
     use tsubame_ipc::transport::Endpoint;
     use tsubame_settings::host::{UserDataHost, connect};
-    use tsubame_settings::settings::{Choice, Count, Item, PAGES, Toggle, items};
+    use tsubame_settings::learned::List;
+    use tsubame_settings::settings::{
+        Action, Choice, Count, Item, PAGES, Safety, Settings, Toggle, items,
+    };
     use tsubame_settings::table::{self, InUse, Preview, Table};
     use tsubame_settings::text::{self, Lang, T};
     use windows_sys::Win32::Devices::Display::{
@@ -105,7 +110,7 @@ mod check {
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-        VIRTUAL_KEY, VK_CONTROL, VK_TAB,
+        VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_HOME, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BM_SETCHECK, CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
@@ -114,14 +119,16 @@ mod check {
         IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
         PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST,
         SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW, SetForegroundWindow,
-        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
-        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
+        WM_KEYUP, WM_SETTEXT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     const LANG: Lang = Lang::Ja;
 
     /// List view: the number of rows.
     const LVM_GETITEMCOUNT: u32 = 0x1004;
+    /// List view: the number of selected rows.
+    const LVM_GETSELECTEDCOUNT: u32 = 0x1032;
 
     // Control identifiers of the windows (crates/tsubame-settings/src/win).
     const SETTINGS_NEURAL_STATE: i32 = 91;
@@ -138,6 +145,13 @@ mod check {
     const WORD_STATUS: i32 = 105;
     const DICTIONARY_SEARCH: i32 = 101;
     const DICTIONARY_LIST: i32 = 103;
+    const LEARNED_SEARCH: i32 = 101;
+    const LEARNED_LIST: i32 = 103;
+    const LEARNED_STATUS: i32 = 120;
+    /// A task dialog's message that presses one of its buttons, by id.
+    const TDM_CLICK_BUTTON: u32 = 0x0400 + 102;
+    /// The answer "yes" of the program's questions (`win::ask`).
+    const ASK_YES: usize = 100;
     const IMPORT_SUMMARY: i32 = 103;
     const IMPORT_STATUS: i32 = 105;
     const IMPORT_START: i32 = 106;
@@ -172,6 +186,14 @@ mod check {
     /// A made-up romaji table, as a user's editor would save it (UTF-8,
     /// CRLF): three rules, one with a capital letter, and a line without a
     /// tab that is left out.
+    /// Readings committed with their second candidate, for the lists of
+    /// what was learned: each teaches a spelling chosen and one passed over,
+    /// and adds to the input history. Forgotten again at the end.
+    const TAUGHT: [&str; 2] = ["きしゃ", "はし"];
+    /// A made-up word in katakana that the dictionary can only spell one
+    /// character at a time: a word learned. (One whose kana each have a
+    /// katakana entry, ツバメドウ say, teaches spellings of its pieces.)
+    const TAUGHT_WORD: (&str, &str) = ("ぢゅぢぇ", "ヂュヂェ");
     const ROMAJI_FILE: &str = "zq\tねこ\r\nka\tカ\r\nKy\tキ\r\nタブのない行\r\n";
     /// A made-up romaji table that could hang a key: refused.
     const ROMAJI_HANGING: &str = "ka\tか\nn\tん\tnn\n";
@@ -1120,12 +1142,16 @@ mod check {
         }
 
         fn shoot(&mut self, opened: &Opened, picture: &str) {
+            self.shoot_window(opened.window, picture);
+        }
+
+        fn shoot_window(&mut self, window: HWND, picture: &str) {
             let path = self
                 .out
                 .join(format!("settings-{picture}{}.bmp", self.suffix));
             // SAFETY: a query on a window handle.
-            let dpi = unsafe { GetDpiForWindow(opened.window) };
-            match screenshot(opened.window, &path) {
+            let dpi = unsafe { GetDpiForWindow(window) };
+            match screenshot(window, &path) {
                 Ok((width, height)) => self.note(
                     &format!("{picture}/screenshot"),
                     format!(
@@ -1144,8 +1170,12 @@ mod check {
         /// field is named only by what is in it (a field takes its name
         /// from the label in front of it).
         fn names(&mut self, opened: &Opened, name: &str) {
+            self.names_of(opened.window, name);
+        }
+
+        fn names_of(&mut self, window: HWND, name: &str) {
             let check = format!("{name}{}/accessible-names", self.suffix);
-            let controls = match crate::uia::controls(opened.window) {
+            let controls = match crate::uia::controls(window) {
                 Ok(controls) => controls,
                 Err(error) => {
                     self.check(&check, false, format!("UI Automation: {error}"));
@@ -1960,6 +1990,256 @@ mod check {
             self.close(opened, name);
         }
 
+        /// Commits made up for the lists of what was learned, through the
+        /// host as a text service makes them ([`TAUGHT`], [`TAUGHT_WORD`]).
+        fn teach(&mut self) {
+            let mut client = None;
+            wait_for(Duration::from_secs(20), || {
+                client = connect(&Endpoint::new()).ok();
+                client.is_some()
+            });
+            let Some(client) = client else {
+                self.check("learned/teach", false, "no host");
+                return;
+            };
+            let mut taught = Vec::new();
+            for reading in TAUGHT {
+                let second = client
+                    .set_reading(reading, Want::top(2))
+                    .ok()
+                    .and_then(|composition| composition.candidates.get(1).cloned());
+                if let Some(candidate) = second
+                    && client.commit(&candidate.text).is_ok()
+                {
+                    taught.push(format!("{reading} {}", candidate.text));
+                }
+            }
+            let (reading, word) = TAUGHT_WORD;
+            let word_taught =
+                client.set_reading(reading, Want::BEST).is_ok() && client.commit(word).is_ok();
+            self.check(
+                "learned/teach",
+                taught.len() == TAUGHT.len() && word_taught,
+                format!(
+                    "made-up commits through the host: {}; and {reading} {word}: {word_taught}",
+                    taught.join(", ")
+                ),
+            );
+        }
+
+        /// What the host lists of `list`, as the window would show it.
+        fn rows_of(host: &dyn UserDataHost, list: List, search: &str) -> Option<usize> {
+            host.learned(list, search).ok().map(|rows| rows.len())
+        }
+
+        /// The pages 「覚えたこと」 and 「安全のしくみ」 say what the host
+        /// says, and each list's window, opened with its button, shows the
+        /// host's rows, narrows them with a search, and forgets one with
+        /// the Delete key and the question's yes.
+        fn learned(&mut self) {
+            let Some(host) = self.host() else {
+                self.check("learned", false, "no host");
+                return;
+            };
+            let Some(opened) = self.open("learned", &[], None, t(T::SettingsTitle)) else {
+                return;
+            };
+            let window = opened.window;
+            let pid = opened.child.id();
+            let class = wide("ListBox");
+            // SAFETY: a lookup among the window's children.
+            let pages = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
+            let index = |title: T| PAGES.iter().position(|page| page.title == title);
+
+            // What the window shows is what the model makes of the host.
+            let mut settings = Settings::new();
+            settings.refresh(&*host);
+            settings.set_data_dir(
+                PrivateDir::default_path()
+                    .filter(|dir| dir.is_dir())
+                    .map(|dir| dir.display().to_string()),
+            );
+            if let Some(at) = index(T::PageLearned) {
+                choose_page(window, pages, at);
+                sleep(Duration::from_millis(500));
+            }
+            let sizes = text_of(settings_item(window, Item::Learned));
+            self.check(
+                "learned/sizes",
+                sizes == text::learned_sizes(LANG, &settings)
+                    && List::ALL
+                        .iter()
+                        .all(|list| settings.learned(*list).is_some()),
+                format!("the page says {sizes:?}"),
+            );
+            let storage = text_of(settings_item(window, Item::Safety(Safety::Storage)));
+            self.check(
+                "learned/storage",
+                storage == text::safety(LANG, Safety::Storage, &settings)
+                    && settings
+                        .data_dir()
+                        .is_some_and(|dir| storage.starts_with(dir)),
+                format!(
+                    "the folder's card starts with the folder the host uses ({:?}); \
+                     the folder button is enabled: {}",
+                    settings.data_dir(),
+                    is_enabled(settings_item(window, Item::Action(Action::OpenDataFolder)))
+                ),
+            );
+            if let Some(at) = index(T::PageSafety) {
+                choose_page(window, pages, at);
+                sleep(Duration::from_millis(500));
+            }
+            for (safety, name) in [
+                (Safety::Model, "model"),
+                (Safety::Private, "private"),
+                (Safety::Sandboxed, "sandboxed"),
+            ] {
+                let shown = text_of(settings_item(window, Item::Safety(safety)));
+                let expected = text::safety(LANG, safety, &settings);
+                self.check(
+                    &format!("learned/safety-{name}"),
+                    shown == expected,
+                    format!("the card says {:?}", shown.replace('\n', " ")),
+                );
+            }
+            let network = text_of(settings_item(window, Item::Safety(Safety::Network)));
+            self.check(
+                "learned/safety-network",
+                network.starts_with("tsubame が通信するのは、更新の確認だけです。"),
+                format!("the card says {:?}", network.replace('\n', " ")),
+            );
+            if let Some(at) = index(T::PageLearned) {
+                choose_page(window, pages, at);
+                sleep(Duration::from_millis(500));
+            }
+
+            for (list, name) in [
+                (List::Spellings, "learned-spellings"),
+                (List::Words, "learned-words"),
+                (List::History, "learned-history"),
+            ] {
+                let title = text::list_title(LANG, list);
+                let button = settings_item(window, Item::Action(Action::ShowLearned(list)));
+                // Posted, as a click is: the window it opens is modal, and
+                // this waits for it rather than for the click.
+                // SAFETY: a posted message to a window of the program.
+                unsafe {
+                    PostMessageW(
+                        window,
+                        WM_COMMAND,
+                        // SAFETY: a lookup on a window handle.
+                        GetDlgCtrlID(button) as u16 as usize,
+                        button as LPARAM,
+                    )
+                };
+                let mut shown = None;
+                let opened_list = wait_for(Duration::from_secs(10), || {
+                    shown = window_of(pid, title);
+                    shown.is_some()
+                });
+                let Some(list_window) = shown.filter(|_| opened_list) else {
+                    self.check(&format!("{name}/open"), false, "no window");
+                    continue;
+                };
+                sleep(Duration::from_millis(500));
+                let view = item(list_window, LEARNED_LIST);
+                let rows = || send(view, LVM_GETITEMCOUNT, 0, 0);
+                let all = Self::rows_of(&*host, list, "");
+                self.check(
+                    &format!("{name}/rows"),
+                    rows() == all && all.is_some_and(|n| n > 0),
+                    format!("the window lists {:?} rows; the host has {all:?}", rows()),
+                );
+                if list == List::Spellings {
+                    let reading = TAUGHT[0];
+                    let search = item(list_window, LEARNED_SEARCH);
+                    set_text(search, reading);
+                    let some = Self::rows_of(&*host, list, reading);
+                    let narrowed =
+                        wait_for(Duration::from_secs(3), || rows() == some && some.is_some());
+                    self.check(
+                        &format!("{name}/search"),
+                        narrowed && some.is_some_and(|n| n > 0) && some < all,
+                        format!("searching {reading} shows {:?} rows ({some:?})", rows()),
+                    );
+                    self.shoot_window(list_window, name);
+                    self.names_of(list_window, name);
+                    // The first row, chosen as Home chooses it, and the
+                    // Delete key: the question, and yes. Delete with no row
+                    // chosen does nothing, so Home is pressed again until
+                    // the list says a row is chosen (one run's Home was
+                    // not seen).
+                    let chosen = || send(view, LVM_GETSELECTEDCOUNT, 0, 0);
+                    let selected = wait_for(Duration::from_secs(10), || {
+                        // SAFETY: posted messages to a control of the program.
+                        unsafe {
+                            PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
+                            PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
+                        }
+                        sleep(Duration::from_millis(300));
+                        chosen().is_some_and(|n| n > 0)
+                    });
+                    // SAFETY: as above.
+                    unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
+                    let mut question = None;
+                    let asked = wait_for(Duration::from_secs(10), || {
+                        question = windows_titled(title)
+                            .into_iter()
+                            .find(|&(other, of)| of == pid && other != list_window)
+                            .map(|(other, _)| other);
+                        question.is_some()
+                    });
+                    match question.filter(|_| asked) {
+                        Some(question) => {
+                            sleep(Duration::from_millis(300));
+                            self.shoot_window(question, "learned-confirm");
+                            send(question, TDM_CLICK_BUTTON, ASK_YES, 0);
+                            let left = some.map(|n| n - 1);
+                            let forgotten = wait_for(Duration::from_secs(10), || {
+                                Self::rows_of(&*host, list, reading) == left && rows() == left
+                            });
+                            let status = text_of(item(list_window, LEARNED_STATUS));
+                            self.check(
+                                &format!("{name}/forget"),
+                                forgotten && status == text::forgotten(LANG, 1),
+                                format!(
+                                    "after yes the host has {:?} rows of {reading} \
+                                     (of {some:?}), the window {:?}; it says {status:?}",
+                                    Self::rows_of(&*host, list, reading),
+                                    rows()
+                                ),
+                            );
+                            self.shoot_window(list_window, "learned-spellings-forgotten");
+                        }
+                        None => self.check(
+                            &format!("{name}/forget"),
+                            false,
+                            format!(
+                                "the Delete key asked nothing ({:?} rows chosen; \
+                                 the list said a row was chosen: {selected})",
+                                chosen()
+                            ),
+                        ),
+                    }
+                    set_text(search, "");
+                    sleep(Duration::from_millis(300));
+                } else {
+                    self.shoot_window(list_window, name);
+                    self.names_of(list_window, name);
+                }
+                // SAFETY: a posted message; a window that has gone ignores it.
+                unsafe { PostMessageW(list_window, WM_CLOSE, 0, 0) };
+                let closed = wait_for(Duration::from_secs(10), || window_of(pid, title).is_none());
+                self.check(
+                    &format!("{name}/close"),
+                    closed,
+                    format!("the window closed: {closed}"),
+                );
+            }
+            self.close(opened, "learned");
+        }
+
         fn import(&mut self) {
             let file = std::env::temp_dir().join("tsubame-check-msime-export.txt");
             let mut bytes = vec![0xFF, 0xFE];
@@ -2150,6 +2430,15 @@ mod check {
                 self.names(&opened, "import");
                 self.close(opened, "import");
             }
+            if let Some(opened) = self.open(
+                "learned-spellings",
+                &with_theme(&["learned", "spellings"]),
+                None,
+                text::list_title(LANG, List::Spellings),
+            ) {
+                self.shoot(&opened, "learned-spellings");
+                self.close(opened, "learned-spellings");
+            }
             for (name, file, text, title) in [
                 (
                     "romaji",
@@ -2211,6 +2500,7 @@ mod check {
                 .ok()
                 .and_then(|()| private_on(&*host))
                 .map(|on| !on);
+            let forgotten = forget_taught(&*host);
             let left = host
                 .entries()
                 .map(|entries| {
@@ -2226,10 +2516,29 @@ mod check {
                 .unwrap_or(usize::MAX);
             self.check(
                 "cleanup",
-                left == 0 && off == Some(true),
-                format!("{removed} test entries removed, {left} left; private mode off: {off:?}"),
+                left == 0 && off == Some(true) && forgotten.is_some(),
+                format!(
+                    "{removed} test entries removed, {left} left; private mode off: {off:?}; \
+                     made-up pairs forgotten: {forgotten:?}"
+                ),
             );
         }
+    }
+
+    /// Forgets the pairs the made-up commits taught ([`TAUGHT`],
+    /// [`TAUGHT_WORD`]) from every list; how many, or `None` if the host
+    /// would not list them.
+    fn forget_taught(host: &dyn UserDataHost) -> Option<u32> {
+        let ours = |reading: &str| TAUGHT.contains(&reading) || reading == TAUGHT_WORD.0;
+        let mut forgotten = 0;
+        for list in List::ALL {
+            for row in host.learned(list, "").ok()? {
+                if ours(&row.reading) {
+                    forgotten += host.forget(list, &row.reading, &row.text).ok()?;
+                }
+            }
+        }
+        Some(forgotten)
     }
 
     pub fn main() -> i32 {
@@ -2303,11 +2612,15 @@ mod check {
                 let _ = host.remove(reading, word);
             }
             let _ = host.set_setting(PRIVATE, "");
+            let _ = forget_taught(&*host);
         }
 
         check.welcome();
         check.single();
+        // Before the settings, so that their pages show made-up pairs.
+        check.teach();
         check.settings();
+        check.learned();
         check.word();
         check.dictionary(None);
         check.dictionary(Some("dark"));

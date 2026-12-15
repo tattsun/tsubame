@@ -800,10 +800,13 @@ impl NeuralLane {
         let mut verifier = Verifier::new(Arc::clone(&dictionary), scorer, options);
         // The lane's lattice: the same dictionary and the same user data as
         // every connection's. It never commits, so it never learns.
-        let mut session = match shared.store() {
-            Some(store) => Session::with_user_data(Arc::clone(&store.user)),
+        let user = shared.store().map(|store| Arc::clone(&store.user));
+        let mut session = match &user {
+            Some(user) => Session::with_user_data(Arc::clone(user)),
             None => Session::new(Arc::clone(&dictionary)),
         };
+        // The user data the verifier's carried result was made with.
+        let user_generation = || user.as_ref().map_or(0, |user| user.generation());
         // A search for a text with digits in it is offered the numbers the
         // reading spells, by the session (`tsubame_core::rewrite`); not if
         // the options ask for results made of dictionary words only. This
@@ -841,6 +844,7 @@ impl NeuralLane {
 
         let mut served = false;
         let mut last_conn = None;
+        let mut last_generation = user_generation();
         let mut slow = 0u32;
         loop {
             let job = match self.next_job() {
@@ -853,13 +857,21 @@ impl NeuralLane {
                     };
                 }
             };
-            if last_conn != Some(job.conn.id) || session.position() != job.request.position {
+            let generation = user_generation();
+            if last_conn != Some(job.conn.id)
+                || session.position() != job.request.position
+                || generation != last_generation
+            {
                 // What was confirmed for one composition says nothing
                 // about another's, and the words added to one are not
-                // words of another.
+                // words of another. Nor does what was confirmed with other
+                // user data hold with this: a lesson the user forgot in
+                // the settings, or a word they added, while the
+                // composition was open.
                 verifier.reset();
                 session.set_reading("");
                 last_conn = Some(job.conn.id);
+                last_generation = generation;
             }
             let live = job.request.live;
             let request = match &live {
