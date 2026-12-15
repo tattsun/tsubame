@@ -20,7 +20,8 @@ use std::time::Instant;
 use tsubame_core::{Dictionary, LearningParams, Session, UserData};
 
 use super::Item;
-use super::stats::sign_test;
+use super::accuracy::spelling_only;
+use super::stats::{cluster_bootstrap, sign_test};
 
 /// How one simulated user's session behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +187,191 @@ fn percent(part: usize, whole: usize) -> f64 {
     }
 }
 
+/// Two runs over the same items compared item by item, among the items some
+/// filter keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Comparison {
+    pub items: usize,
+    pub fixed: usize,
+    pub broken: usize,
+    /// 95% interval of the net change in points, from resampling the users
+    /// (`None` with fewer than two).
+    pub interval: Option<(f64, f64)>,
+}
+
+impl Comparison {
+    /// Compares `after` with `before` on the items `keep` selects.
+    pub fn new(
+        users: &[Vec<usize>],
+        before: &Run,
+        after: &Run,
+        keep: impl Fn(usize) -> bool,
+    ) -> Comparison {
+        let mut clusters = Vec::new();
+        let (mut items, mut fixed, mut broken) = (0, 0, 0);
+        for user in users {
+            let (mut n, mut f, mut b) = (0usize, 0usize, 0usize);
+            for &index in user.iter().filter(|&&index| keep(index)) {
+                n += 1;
+                match (
+                    before.outcomes[index].correct,
+                    after.outcomes[index].correct,
+                ) {
+                    (false, true) => f += 1,
+                    (true, false) => b += 1,
+                    _ => {}
+                }
+            }
+            if n > 0 {
+                clusters.push((f as f64 - b as f64, n as f64));
+            }
+            (items, fixed, broken) = (items + n, fixed + f, broken + b);
+        }
+        Comparison {
+            items,
+            fixed,
+            broken,
+            interval: cluster_bootstrap(&clusters).map(|(lo, hi)| (100.0 * lo, 100.0 * hi)),
+        }
+    }
+
+    /// The net change, in points of top-1 accuracy.
+    pub fn points(&self) -> f64 {
+        100.0 * (self.fixed as f64 - self.broken as f64) / self.items.max(1) as f64
+    }
+
+    /// `fixed broken points  p = …  lo to hi`, aligned under
+    /// [`comparison_header`].
+    pub fn columns(&self) -> String {
+        let interval = match self.interval {
+            Some((lo, hi)) => format!("{lo:+.2} to {hi:+.2}"),
+            None => "-".to_string(),
+        };
+        format!(
+            "{:>6} {:>6} {:>+8.2}  p = {:.4}  {interval:>16}",
+            self.fixed,
+            self.broken,
+            self.points(),
+            sign_test(self.fixed, self.broken)
+        )
+    }
+}
+
+/// The header of [`Comparison::columns`].
+pub fn comparison_header() -> String {
+    format!(
+        "{:>6} {:>6} {:>8}  {:<10}  {:>16}",
+        "fixed", "broken", "points", "sign test", "95% (by user)"
+    )
+}
+
+/// How an item failed: `None` if it did not, `Some(true)` if only in
+/// spelling (kana or kanji for the same word; see
+/// [`super::accuracy::spelling_only`]), `Some(false)` otherwise.
+pub fn failure(item: &Item, outcome: &Outcome) -> Option<bool> {
+    if outcome.correct {
+        return None;
+    }
+    // The text in the width of the reading, which is what a conversion
+    // can produce.
+    let expected = &item.expected[item.expected.len() - 1];
+    Some(spelling_only(&outcome.output, expected))
+}
+
+/// The failures of some runs split into spelling only and the rest, and
+/// for some pairs of runs which items of each kind they fixed and broke.
+pub fn render_split(
+    out: &mut String,
+    items: &[Item],
+    runs: &[(&str, &Run)],
+    pairs: &[(&str, &Run, &Run)],
+) {
+    let _ = writeln!(
+        out,
+        "\nfailures by kind (spelling only: kana or kanji for the same word; mechanical)"
+    );
+    let _ = writeln!(out, "  {:<40}{:>10} {:>10}", "", "spelling", "other");
+    for (name, run) in runs {
+        let (mut spelling, mut other) = (0, 0);
+        for (item, outcome) in items.iter().zip(&run.outcomes) {
+            match failure(item, outcome) {
+                Some(true) => spelling += 1,
+                Some(false) => other += 1,
+                None => {}
+            }
+        }
+        let _ = writeln!(out, "  {name:<40}{spelling:>10} {other:>10}");
+    }
+    for (name, before, after) in pairs {
+        let _ = writeln!(out, "  {name}:");
+        for (kind, spelling) in [("spelling only", true), ("other", false)] {
+            let (mut fixed, mut broken) = (0, 0);
+            for (index, item) in items.iter().enumerate() {
+                let (b, a) = (&before.outcomes[index], &after.outcomes[index]);
+                if failure(item, b) == Some(spelling) && a.correct {
+                    fixed += 1;
+                }
+                if b.correct && failure(item, a) == Some(spelling) {
+                    broken += 1;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "    {kind:<14} {fixed:>5} fixed {broken:>5} broken  p = {:.4}",
+                sign_test(fixed, broken)
+            );
+        }
+    }
+}
+
+/// Two runs compared by the number of sentences the user had committed
+/// before the item.
+pub fn render_buckets(
+    out: &mut String,
+    users: &[Vec<usize>],
+    prior: &[usize],
+    (before_name, before): (&str, &Run),
+    (after_name, after): (&str, &Run),
+) {
+    let n = prior.len();
+    let _ = writeln!(
+        out,
+        "\nby the number of sentences the user had committed before ({after_name} against \
+         {before_name}):"
+    );
+    let _ = writeln!(
+        out,
+        "  {:<8}{:>6} {:>6} {:>8} {:>8}  {}",
+        "before",
+        "items",
+        "users",
+        "before",
+        "after",
+        comparison_header()
+    );
+    for (lo, hi, label) in BUCKETS {
+        let inside = |index: usize| (lo..=hi).contains(&prior[index]);
+        let count = (0..n).filter(|&index| inside(index)).count();
+        if count == 0 {
+            continue;
+        }
+        let active = users.iter().filter(|user| user.len() > lo).count();
+        let right = |run: &Run| {
+            (0..n)
+                .filter(|&index| inside(index) && run.outcomes[index].correct)
+                .count()
+        };
+        let comparison = Comparison::new(users, before, after, inside);
+        let _ = writeln!(
+            out,
+            "  {label:<8}{count:>6} {active:>6} {:>7.1}% {:>7.1}%  {}",
+            percent(right(before), count),
+            percent(right(after), count),
+            comparison.columns()
+        );
+    }
+}
+
 /// The whole comparison.
 pub struct Report {
     pub baseline: Run,
@@ -254,7 +440,7 @@ impl Report {
         100.0 * (fixed as f64 - broken as f64) / self.prior.len().max(1) as f64
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, items: &[Item]) -> String {
         let n = self.prior.len();
         let mut out = String::new();
         let _ = writeln!(
@@ -263,11 +449,7 @@ impl Report {
             self.users.len(),
             self.users.iter().map(Vec::len).max().unwrap_or(0)
         );
-        let _ = writeln!(
-            out,
-            "\n{:<30}{:>20}  {:>6} {:>6} {:>8}  sign test",
-            "", "top-1", "fixed", "broken", "points"
-        );
+        let _ = writeln!(out, "\n{:<30}{:>20}  {}", "", "top-1", comparison_header());
         let base = self.baseline.correct();
         let _ = writeln!(
             out,
@@ -276,49 +458,36 @@ impl Report {
             format!("{:.1}% ({base}/{n})", percent(base, n))
         );
         for (name, _, run) in &self.arms {
-            let (fixed, broken) = paired(&self.baseline, run, |_| true);
             let correct = run.correct();
             let _ = writeln!(
                 out,
-                "{name:<30}{:>20}  {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
+                "{name:<30}{:>20}  {}",
                 format!("{:.1}% ({correct}/{n})", percent(correct, n)),
-                100.0 * (fixed as f64 - broken as f64) / n.max(1) as f64,
-                sign_test(fixed, broken)
+                Comparison::new(&self.users, &self.baseline, run, |_| true).columns()
             );
         }
 
         let product = self.product();
-        let _ = writeln!(
-            out,
-            "\nby the number of sentences the user had committed before (learning + class):"
+        render_buckets(
+            &mut out,
+            &self.users,
+            &self.prior,
+            ("no learning", &self.baseline),
+            ("learning + class", product),
         );
-        let _ = writeln!(
-            out,
-            "  {:<8}{:>6} {:>6} {:>10} {:>10}  {:>6} {:>6} {:>8}  sign test",
-            "before", "items", "users", "baseline", "learning", "fixed", "broken", "points"
+        render_split(
+            &mut out,
+            items,
+            &[
+                ("no learning (baseline)", &self.baseline),
+                ("learning + class", product),
+            ],
+            &[(
+                "learning + class against no learning",
+                &self.baseline,
+                product,
+            )],
         );
-        for (lo, hi, label) in BUCKETS {
-            let inside = |index: usize| (lo..=hi).contains(&self.prior[index]);
-            let count = (0..n).filter(|&index| inside(index)).count();
-            if count == 0 {
-                continue;
-            }
-            let users = self.users.iter().filter(|user| user.len() > lo).count();
-            let right = |run: &Run| {
-                (0..n)
-                    .filter(|&index| inside(index) && run.outcomes[index].correct)
-                    .count()
-            };
-            let (fixed, broken) = paired(&self.baseline, product, inside);
-            let _ = writeln!(
-                out,
-                "  {label:<8}{count:>6} {users:>6} {:>9.1}% {:>9.1}%  {fixed:>6} {broken:>6} {:>+8.2}  p = {:.4}",
-                percent(right(&self.baseline), count),
-                percent(right(product), count),
-                100.0 * (fixed as f64 - broken as f64) / count as f64,
-                sign_test(fixed, broken)
-            );
-        }
         let commits = n.max(1);
         let _ = writeln!(
             out,
@@ -554,6 +723,60 @@ mod tests {
     }
 
     #[test]
+    fn failures_differ_only_in_spelling_or_otherwise() {
+        let expecting = |text: &str| Item {
+            expected: vec![text.to_string()],
+            ..item("0", "a")
+        };
+        let output = |correct: bool, text: &str| Outcome {
+            correct,
+            output: text.to_string(),
+        };
+        let item = expecting("そのときは来る");
+        assert_eq!(failure(&item, &output(true, "そのときは来る")), None);
+        assert_eq!(failure(&item, &output(false, "その時は来る")), Some(true));
+        assert_eq!(
+            failure(&item, &output(false, "そのときは繰る")),
+            Some(false)
+        );
+        assert_eq!(
+            failure(&expecting("天気"), &output(false, "転機")),
+            Some(false)
+        );
+        assert_eq!(
+            failure(&expecting("下さい"), &output(false, "ください")),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn comparisons_resample_the_users() {
+        let users = vec![vec![0, 1], vec![2, 3], vec![4, 5]];
+        let before = outcomes(&[false; 6]);
+        let after = outcomes(&[true, false, true, true, false, false]);
+        let comparison = Comparison::new(&users, &before, &after, |_| true);
+        assert_eq!(
+            (comparison.items, comparison.fixed, comparison.broken),
+            (6, 3, 0)
+        );
+        assert_eq!(comparison.points(), 50.0);
+        let (lo, hi) = comparison.interval.expect("three users");
+        assert!(
+            (0.0..=50.0).contains(&lo) && (50.0..=100.0).contains(&hi),
+            "{lo} {hi}"
+        );
+        // Among the items kept only.
+        let first = Comparison::new(&users, &before, &after, |index| index < 2);
+        assert_eq!((first.items, first.fixed, first.points()), (2, 1, 50.0));
+        assert_eq!(first.interval, None, "one user");
+        assert!(
+            comparison.columns().contains("p = 0.2500"),
+            "{}",
+            comparison.columns()
+        );
+    }
+
+    #[test]
     fn the_report_scores_the_arm_with_both_on() {
         let items: Vec<Item> = (0..12).map(|i| item(&i.to_string(), "a")).collect();
         let users = users(&items, false);
@@ -575,7 +798,7 @@ mod tests {
             users,
         };
         assert_eq!(report.gain_points(), 25.0);
-        let text = report.render();
+        let text = report.render(&items);
         assert!(text.contains("items 12, simulated users 1 (largest 12 sentences)"));
         assert!(text.contains("no learning (baseline)"), "{text}");
         // One of the first ten items, both of the two after them.
@@ -590,6 +813,23 @@ mod tests {
         assert_eq!(line("0-9")[1..7], ["10", "1", "0.0%", "10.0%", "1", "0"]);
         assert_eq!(line("10-49")[1..7], ["2", "1", "0.0%", "100.0%", "2", "0"]);
         assert!(!text.contains("50-199"), "{text}");
+        // One user: no interval from resampling users.
+        assert_eq!(line("learning + class")[5..9], ["3", "0", "+25.00", "p"]);
+        assert_eq!(line("learning + class").last().unwrap(), "-");
+        // The failures by kind: these outputs are no spelling of anything.
+        let split = text
+            .lines()
+            .rfind(|line| line.trim_start().starts_with("no learning (baseline)"))
+            .unwrap();
+        assert_eq!(
+            split.split_whitespace().skip(3).collect::<Vec<_>>(),
+            ["0", "12"]
+        );
+        assert_eq!(
+            line("spelling only")[..5],
+            ["spelling", "only", "0", "fixed", "0"]
+        );
+        assert_eq!(line("other")[..4], ["other", "3", "fixed", "0"]);
 
         let dump = report.render_dump(&items);
         assert_eq!(dump.lines().count(), 13);
