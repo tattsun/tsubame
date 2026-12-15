@@ -1960,6 +1960,127 @@ mod probe {
 
     /// Ends every engine host this process may end. Whether that worked,
     /// and how long it took.
+    /// Experiment (TSU-78): every engine host that runs, with how long
+    /// before this probe it started, whether it is in a job object, and the
+    /// programs it descends from, as far as they still run.
+    fn host_origins() -> String {
+        use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        struct Entry {
+            pid: u32,
+            parent: u32,
+            name: String,
+        }
+        let mut entries = Vec::new();
+        // SAFETY: a snapshot of the processes of this moment, closed below;
+        // the entry's size is set as the calls require.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return "no snapshot of the processes".into();
+            }
+            let mut entry: PROCESSENTRY32W = core::mem::zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                entries.push(Entry {
+                    pid: entry.th32ProcessID,
+                    parent: entry.th32ParentProcessID,
+                    name: String::from_utf16_lossy(&entry.szExeFile[..len]),
+                });
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        // When a process started (100 ns units), and whether it is in a job.
+        let facts = |process: HANDLE| -> Option<(u64, bool)> {
+            // SAFETY: a live process handle with query rights.
+            unsafe {
+                let mut times: [FILETIME; 4] = core::mem::zeroed();
+                let [created, exited, kernel, user] = &mut times;
+                let timed = GetProcessTimes(process, created, exited, kernel, user) != 0;
+                let mut in_job = 0;
+                let asked = IsProcessInJob(process, null_mut(), &mut in_job) != 0;
+                timed.then(|| {
+                    (
+                        (u64::from(times[0].dwHighDateTime) << 32)
+                            | u64::from(times[0].dwLowDateTime),
+                        asked && in_job != 0,
+                    )
+                })
+            }
+        };
+        let of_pid = |pid: u32| -> Option<(u64, bool)> {
+            // SAFETY: the handle is closed again at once.
+            unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if process.is_null() {
+                    return None;
+                }
+                let found = facts(process);
+                CloseHandle(process);
+                found
+            }
+        };
+        // SAFETY: the pseudo handle of this process.
+        let me = facts(unsafe { GetCurrentProcess() });
+        let mut out = vec![format!(
+            "this probe in a job: {}",
+            me.map_or("?".to_string(), |(_, job)| job.to_string())
+        )];
+        for host in entries
+            .iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case("tsubame-host.exe"))
+        {
+            let Some((created, job)) = of_pid(host.pid) else {
+                out.push(format!("host {} (cannot be opened)", host.pid));
+                continue;
+            };
+            let age = me.map_or("?".to_string(), |(mine, _)| {
+                format!("{:.1}", (mine as f64 - created as f64) / 1e7)
+            });
+            let mut line = format!(
+                "host {} started {age} s before this probe, in a job: {job}",
+                host.pid
+            );
+            let (mut child_created, mut parent) = (created, host.parent);
+            for _ in 0..4 {
+                let Some(entry) = entries.iter().find(|entry| entry.pid == parent) else {
+                    line.push_str(&format!(" <- {parent} (gone)"));
+                    break;
+                };
+                match of_pid(parent) {
+                    // A process that started after the child is not its
+                    // parent: the number was used again.
+                    Some((started, _)) if started > child_created => {
+                        line.push_str(&format!(" <- {parent} (gone; number reused)"));
+                        break;
+                    }
+                    Some((started, job)) => {
+                        line.push_str(&format!(" <- {} {parent} (in a job: {job})", entry.name));
+                        child_created = started;
+                    }
+                    None => {
+                        line.push_str(&format!(" <- {} {parent} (cannot be opened)", entry.name))
+                    }
+                }
+                parent = entry.parent;
+            }
+            out.push(line);
+        }
+        out.join("; ")
+    }
+
     fn kill_host() -> (bool, Duration) {
         let (status, took) = run_pumping(
             "taskkill",
@@ -2292,6 +2413,10 @@ mod probe {
 
         /// The typing tests that every kind of control must pass.
         fn typing(&mut self, kind: &str, control: HWND) {
+            self.note(
+                &format!("experiment/{kind}-hosts-before-typing"),
+                host_origins(),
+            );
             self.focus(control);
             self.japanese();
             let policy = diagnostic("policy").unwrap_or_default();
@@ -2980,6 +3105,10 @@ mod probe {
                      again in the thread's own awareness after: {back}; windows replaced: {made}"
                 ),
             );
+            self.note(
+                &format!("experiment/{kind}-hosts-after-scale"),
+                host_origins(),
+            );
             match scaled {
                 Ok((ok, details)) => self.check(
                     &format!("{kind}/candidate-window-scale-change"),
@@ -3214,6 +3343,10 @@ mod probe {
         /// with ↓ and with PageDown, and a digit picks from the window page
         /// shown, far down the list.
         fn candidate_pages(&mut self, kind: &str, control: HWND) {
+            self.note(
+                &format!("experiment/{kind}-hosts-before-pages"),
+                host_origins(),
+            );
             self.clear(control);
             type_text("kou");
             press(VK_SPACE);
@@ -3248,6 +3381,10 @@ mod probe {
                      after PageDown past the second's: {by_page}; the control has {}",
                     code_points(&got)
                 ),
+            );
+            self.note(
+                &format!("experiment/{kind}-hosts-after-pages"),
+                host_origins(),
             );
         }
 
@@ -8450,9 +8587,11 @@ mod probe {
             return finish(probe);
         }
 
+        probe.note("experiment/hosts-before", host_origins());
         // Nothing has started the host: the text service must, on its own.
         let started = Instant::now();
         let ready = probe.wait_for_engine(Duration::from_secs(90));
+        probe.note("experiment/hosts-after-setup", host_origins());
         probe.check(
             "setup/engine",
             ready,
