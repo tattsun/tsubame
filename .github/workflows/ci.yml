@@ -740,7 +740,7 @@ jobs:
       - name: Learning with verification, through the host (KNB corpus dev)
         run: |
           target/release/tsubame bench learning --data data/eval/knbc-dev.json \
-            --through-host --jobs 3 --threads 1 --no-habit-costs | tee host-learning.txt
+            --through-host --jobs 3 --threads 1 | tee host-learning.txt
       # As in the job above: every limit, said in words when one fails.
       - name: Thresholds
         if: ${{ !cancelled() }}

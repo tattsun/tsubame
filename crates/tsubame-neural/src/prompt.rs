@@ -102,6 +102,12 @@ impl PromptFormat {
                 }
             }
             PromptFormat::ZenzV3 => {
+                // Experiment (TSU-76, route B): a style condition in front,
+                // as the format's reference implementation places it.
+                if let Some(style) = experiment_style() {
+                    out.push('\u{ee05}');
+                    out.push_str(&self.model_text(style));
+                }
                 if !context.is_empty() {
                     out.push(CONTEXT);
                     out.push_str(&context);
@@ -113,6 +119,19 @@ impl PromptFormat {
         out.push(OUTPUT);
         out
     }
+}
+
+/// The style condition of an experiment, from `TSUBAME_EXPERIMENT_STYLE`
+/// (TSU-76, route B; not for use).
+fn experiment_style() -> Option<&'static str> {
+    static STYLE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    STYLE
+        .get_or_init(|| {
+            std::env::var("TSUBAME_EXPERIMENT_STYLE")
+                .ok()
+                .filter(|style| !style.is_empty())
+        })
+        .as_deref()
 }
 
 /// The last `max_chars` characters of `text`.
