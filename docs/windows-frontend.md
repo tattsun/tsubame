@@ -402,9 +402,16 @@ the application's window while it is on screen.
   appears in, elevated ones included, and has not been looked at for that
   yet; until it has, the window can be covered by the touch keyboard in an
   application that does not make room for it.
-* Checked on the CI runner with one display (scale changed while the
-  window is open, in a larger display mode); **not on two monitors**,
-  which a person does ([windows-testing.md](windows-testing.md#several-monitors)).
+* Checked on the CI runner with one display, its scale changed to 150%
+  and back while the window is open (in a larger display mode): there
+  Windows tells no window of the change, neither the candidate window nor
+  a plain per-monitor-aware window the probe opens beside it to find out
+  (`WM_DPICHANGED` counted 0 and 0), so the open window keeps its size,
+  and the window shown again afterwards has the new DPI and its layout's
+  height there. The probe would fail if either window were told and the
+  candidate window did not follow. The handling of `WM_DPICHANGED` itself,
+  and **two monitors**, are therefore left to a person
+  ([windows-testing.md](windows-testing.md#several-monitors)).
 * **Suggestions** use the same window while typing, placed the same way
   under the composition, but **drawn after the key, not in it**. The key's
   edit session updates the composition and starts a timer (the second
