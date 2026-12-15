@@ -60,8 +60,8 @@ use std::time::{Duration, Instant};
 use tsubame_frontend::machine::{RECONVERT_CONTEXT_CHARS, Stats};
 use tsubame_frontend::user_keys::UserKeys;
 use tsubame_frontend::{
-    CandidatePage, HostEngine, InputMode, Key, KeyEvent, Machine, Outcome, Phase, Policy, Reach,
-    SuggestionList, Surrounding,
+    CandidatePage, HostEngine, InputMode, Key, KeyEvent, Machine, Missed, Outcome, Phase, Policy,
+    Reach, SuggestionList, Surrounding,
 };
 use tsubame_ipc::client::LinkState;
 use tsubame_ipc::proto::MAX_RECONVERT_BYTES;
@@ -216,6 +216,24 @@ const ADD_WORD_KEY: (GUID, TF_PRESERVEDKEY) = (
         uModifiers: TF_MOD_CONTROL,
     },
 );
+
+/// Counts a reconversion that took nothing, and why.
+fn nothing_taken(why: Counter) {
+    trace::count(Counter::ReconversionsEmpty);
+    trace::count(why);
+}
+
+/// The counter of why the state machine took nothing for a reconversion.
+fn missed_counter(missed: Missed) -> Counter {
+    match missed {
+        Missed::NotIdle => Counter::ReconversionsEmptyNotIdle,
+        Missed::NoText => Counter::ReconversionsEmptyNoText,
+        Missed::HostAway => Counter::ReconversionsEmptyHostAway,
+        Missed::HostRefused => Counter::ReconversionsEmptyHostRefused,
+        Missed::NotFound => Counter::ReconversionsEmptyNotFound,
+        Missed::Mismatch => Counter::ReconversionsEmptyMismatch,
+    }
+}
 
 /// The mode the service starts in on a thread.
 ///
@@ -996,7 +1014,7 @@ impl Core {
                 client: 0,
                 secure: false,
                 machine: Machine::new(false),
-                engine: HostEngine::new(host::link_options()),
+                engine: host::engine(),
                 keys: UserKeys::new(),
                 atoms: Atoms::default(),
                 thread_sink: None,
@@ -1328,7 +1346,7 @@ impl Core {
         let window = state.window.take();
         let commits = core::mem::take(&mut state.commits);
         // A new engine: dropping the old one closes its connection.
-        let engine = core::mem::replace(&mut state.engine, HostEngine::new(host::link_options()));
+        let engine = core::mem::replace(&mut state.engine, host::engine());
         state.machine = Machine::new(false);
         state.policy_known = false;
         state.closed = false;
@@ -2392,37 +2410,51 @@ impl Core {
         // What waits for the document goes in first, so that what is read
         // is what the user sees.
         self.sync(ec, context);
-        let (known, ready) = match self.active() {
+        let (known, not_ready) = match self.active() {
             Some(state) => (
                 state.policy_known,
-                state.is_focus(context)
-                    && state.doc.is_none()
-                    && state.machine.phase() == Phase::Idle,
+                if !state.is_focus(context) {
+                    Some(Counter::ReconversionsEmptyNotFocus)
+                } else if state.doc.is_some() {
+                    Some(Counter::ReconversionsEmptyComposition)
+                } else if state.machine.phase() != Phase::Idle {
+                    Some(Counter::ReconversionsEmptyNotIdle)
+                } else {
+                    None
+                },
             ),
             None => return,
         };
+        if let Some(why) = not_ready {
+            nothing_taken(why);
+            return;
+        }
         // A program behind the compatibility layer: the document holds what
         // is composed, not the program's text.
-        if !ready || edit::is_transitory(context) {
-            trace::count(Counter::ReconversionsEmpty);
+        if edit::is_transitory(context) {
+            nothing_taken(Counter::ReconversionsEmptyTransitory);
             return;
         }
         if !known {
             // An application that asks before anything was typed there.
             self.decide_and_settle(ec, context);
         }
-        let around = match range {
+        let read = match range {
             Some(range) => Ok(range.clone()),
             None => edit::selection(ec, context),
         }
-        .and_then(|range| edit::read_around(ec, &range, RECONVERT_AROUND, RECONVERT_MOST))
-        .ok()
-        .filter(|around| reach == Reach::SelectionOrCaret || around.start < around.end);
-        let surrounding = around
-            .as_ref()
-            .and_then(|around| Surrounding::from_utf16(&around.text, around.start, around.end));
-        let (Some(around), Some(surrounding)) = (around, surrounding) else {
-            trace::count(Counter::ReconversionsEmpty);
+        .and_then(|range| edit::read_around(ec, &range, RECONVERT_AROUND, RECONVERT_MOST));
+        let Ok(around) = read else {
+            nothing_taken(Counter::ReconversionsEmptyUnread);
+            return;
+        };
+        if reach == Reach::Selection && around.start >= around.end {
+            nothing_taken(Counter::ReconversionsEmptyUnselected);
+            return;
+        }
+        let Some(surrounding) = Surrounding::from_utf16(&around.text, around.start, around.end)
+        else {
+            nothing_taken(Counter::ReconversionsEmptyUnread);
             return;
         };
 
@@ -2433,6 +2465,7 @@ impl Core {
         let before = state.machine.stats();
         let mut out = state.machine.reconvert(&surrounding, &mut state.engine);
         state.account(before);
+        let missed = out.missed;
         let taken = out
             .reconverted
             .take()
@@ -2441,7 +2474,12 @@ impl Core {
         out.changed = false;
         self.apply(guard, out);
         let Some(taken) = taken else {
-            trace::count(Counter::ReconversionsEmpty);
+            match missed {
+                Some(missed) => nothing_taken(missed_counter(missed)),
+                // Not expected: the machine says why whenever it takes
+                // nothing.
+                None => trace::count(Counter::ReconversionsEmpty),
+            }
             return;
         };
         if taken.is_some_and(|units| self.reconvert_over(ec, context, &around, units)) {

@@ -916,6 +916,8 @@ impl Rig {
     pub fn reconvert(&mut self, surrounding: &Surrounding) -> Outcome {
         let out = self.machine.reconvert(surrounding, &mut self.engine);
         assert!(!out.eaten && out.commit.is_none() && out.retract.is_none());
+        // Taken, or why not: one of the two.
+        assert_ne!(out.reconverted.is_some(), out.missed.is_some(), "{out:?}");
         if let Some(range) = &out.reconverted {
             assert!(out.changed);
             let chars: Vec<char> = surrounding.text.chars().collect();

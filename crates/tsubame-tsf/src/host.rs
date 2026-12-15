@@ -115,8 +115,16 @@ pub fn install() -> Option<&'static Install> {
         .as_ref()
 }
 
+/// The engine as this DLL reaches it: every request that fails is counted
+/// in the diagnostics, by why.
+pub fn engine() -> HostEngine {
+    let mut engine = HostEngine::new(link_options());
+    engine.on_failure(trace::host_failure);
+    engine
+}
+
 /// How this DLL connects to the host.
-pub fn link_options() -> LinkOptions {
+fn link_options() -> LinkOptions {
     let mut options = LinkOptions::new(Endpoint::new());
     options.client = InlineOptions {
         call_timeout: CALL_TIMEOUT,
