@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-frontend",
@@ -30,14 +30,14 @@ dependencies = [
 
 [[package]]
 name = "tsubame-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memmap2",
 ]
 
 [[package]]
 name = "tsubame-frontend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-host",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-frontend",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-infer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-ipc",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "windows-sys",
@@ -73,11 +73,11 @@ dependencies = [
 
 [[package]]
 name = "tsubame-look"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tsubame-neural"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-ipc",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-core",
  "tsubame-frontend",
@@ -97,14 +97,14 @@ dependencies = [
 
 [[package]]
 name = "tsubame-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "tsubame-tsf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tsubame-frontend",
  "tsubame-ipc",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "tsubame-update"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys",
 ]
