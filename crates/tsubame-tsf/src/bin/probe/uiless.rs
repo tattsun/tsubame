@@ -61,7 +61,9 @@ impl Read {
 struct Sink {
     manager: ITfUIElementMgr,
     seen: RefCell<Vec<Seen>>,
-    /// The elements of tsubame's it was told of, and their kind.
+    /// The elements of tsubame's that are open, and their kind. The
+    /// framework gives an ended element's identifier to the next one, so
+    /// an identifier means what its last `BeginUIElement` said.
     ours: RefCell<Vec<(u32, Kind)>>,
     /// Calls it got.
     calls: Cell<u32>,
@@ -343,6 +345,7 @@ unsafe extern "system" fn begin(this: *mut c_void, id: u32, show: *mut BOOL) -> 
     let sink = unsafe { object_data::<Sink>(this) };
     sink.calls.set(sink.calls.get() + 1);
     let kind = kind_of(&sink.manager, id);
+    sink.ours.borrow_mut().retain(|(ours, _)| *ours != id);
     if let Some(kind) = kind {
         sink.ours.borrow_mut().push((id, kind));
         sink.seen.borrow_mut().push(Seen::Begun(id, kind));
@@ -376,7 +379,9 @@ unsafe extern "system" fn end(this: *mut c_void, id: u32) -> HRESULT {
     // SAFETY: as in `begin`.
     let sink = unsafe { object_data::<Sink>(this) };
     sink.calls.set(sink.calls.get() + 1);
-    if sink.ours.borrow().iter().any(|(ours, _)| *ours == id) {
+    let known = sink.ours.borrow().iter().any(|(ours, _)| *ours == id);
+    if known {
+        sink.ours.borrow_mut().retain(|(ours, _)| *ours != id);
         sink.seen.borrow_mut().push(Seen::Ended(id));
     }
     S_OK
