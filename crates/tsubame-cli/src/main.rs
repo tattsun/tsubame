@@ -1171,7 +1171,7 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
             args.flag("as-one-user"),
             args.number("jobs", 1)?,
         )?;
-        print!("{}", report.render());
+        print!("{}", report.render(&items));
         return match floor {
             Some(floor) if report.learning_gain_points() < floor => Err(format!(
                 "with verification on, learning gains {:+.2} points of top-1 accuracy, below \
@@ -1184,7 +1184,7 @@ fn bench_learning(raw: &[String]) -> Result<(), String> {
     let report = bench::learning::run(&dict, &items, params, args.flag("as-one-user"));
     println!("tsubame learning benchmark: {data}, dictionary lane only");
     println!("each user's sentences in order: convert, score, then commit the user's own text");
-    print!("{}", report.render());
+    print!("{}", report.render(&items));
     if let Some(path) = args.get("dump") {
         std::fs::write(path, report.render_dump(&items))
             .map_err(|e| format!("writing {path}: {e}"))?;
