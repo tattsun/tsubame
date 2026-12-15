@@ -1,5 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="tsubame">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 10 216 136" role="img" aria-label="tsubame">
   <title>tsubame</title>
-  <style>path { fill: #15213b; } @media (prefers-color-scheme: dark) { path { fill: #e6eaf2; } }</style>
-  <path d="M50.8 2.5C52 4 51.1 8.1 48.6 11.8C47.5 13.5 46.7 14.9 46.1 16.4C57.2 19.2 63.7 31.3 59 49.2C56.8 36.9 51.1 27.7 41.6 22C37.7 27.5 34.4 31.3 30.8 34.2C27.1 41.9 23.9 52 21.9 61.6C23 52.9 24 45.4 23.6 39.8C18.3 41.2 11.4 44.5 3.5 48.2C12 43.4 20.6 37.2 26.8 31.3C28.4 27 31 22.7 35.1 17.2C26.7 10 16.2 7.4 3.8 9.2C19.4 -0.9 32.9 1.5 39 11.3C40.2 10.2 41.3 9.1 42.6 7.5C45.3 3.9 49 1.8 50.8 2.5Z"/>
+  <style>.bd { fill: #1e2a5a; } .bw { fill: #2d3f80; } @media (prefers-color-scheme: dark) { .bd { fill: #5468c4; } .bw { fill: #7385dc; } }</style>
+  <path class="bd" d="M78 98C54 92 30 80 8 62C26 90 50 106 74 112Z"/>
+  <path class="bd" d="M80 108C60 118 38 128 14 138C40 136 62 128 86 118Z"/>
+  <ellipse class="bd" cx="120" cy="104" rx="56" ry="34" transform="rotate(-10 120 104)"/>
+  <ellipse fill="#ffffff" cx="130" cy="113" rx="40" ry="17" transform="rotate(-12 130 113)"/>
+  <circle class="bd" cx="168" cy="80" r="33"/>
+  <path fill="#f2554a" d="M160 104C170 116 192 116 200 98C196 92 186 90 176 92C168 94 162 98 160 104Z"/>
+  <path fill="#ffb020" d="M196 76L218 84L196 92Z"/>
+  <circle fill="#ffffff" cx="178" cy="72" r="9"/>
+  <circle fill="#1e2a5a" cx="180.5" cy="72.5" r="5.2"/>
+  <circle fill="#ffffff" cx="182.5" cy="70.5" r="1.8"/>
+  <ellipse fill="#ff9db5" cx="168" cy="90" rx="7" ry="4.5"/>
+  <path class="bw" d="M140 86C130 54 104 28 62 14C82 40 98 66 108 98Z"/>
 </svg>
