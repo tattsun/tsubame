@@ -1016,6 +1016,9 @@ unconverted and reconnect without making a keystroke wait for it.
 `Supervisor` reconnects on its own thread and can start the host if none
 is running; `Link` reconnects when the frontend next calls it, no more
 often than a growing pause allows, and asks the frontend to start the host.
+The frontend may decline until a host is needed for typing (the Windows text
+service does where the host would be ended with the application's job); the
+link then asks again at its next attempt and counts a host as on its way.
 
 ## Sandboxed connections
 
