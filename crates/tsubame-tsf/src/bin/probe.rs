@@ -223,8 +223,9 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CHILDID_SELF, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW,
-        GW_OWNER, GetWindow, OBJID_CLIENT, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        GA_ROOT, GW_OWNER, GetAncestor, GetWindow, OBJID_CLIENT, SW_SHOWNOACTIVATE,
+        WINEVENT_OUTOFCONTEXT, WM_DPICHANGED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        WindowFromPoint,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_GETMOUSEWHEELROUTING,
@@ -3336,11 +3337,29 @@ mod probe {
                 wait_for(Duration::from_secs(2), list_visible);
             }
             if list_visible() {
-                let shown = wait_for(Duration::from_secs(2), shows);
-                return (
-                    shown,
-                    format!("it stayed open and shows {}", describe_look()),
-                );
+                // It may still close: the end of the composition can come
+                // after the window was shown again.
+                wait_for(Duration::from_secs(2), || shows() || !list_visible());
+                // Something may lie over it for a while (seen once on CI:
+                // every pixel read was the same blue, as of the screen
+                // Windows shows while it changes the theme): wait for that
+                // to go, and say what it was.
+                let mut over = String::new();
+                if list_visible()
+                    && !shows()
+                    && let Some(other) = covering()
+                {
+                    let gone = wait_for(Duration::from_secs(10), || {
+                        covering().is_none() && (shows() || !list_visible())
+                    });
+                    over = format!("{other} lay over it (gone after: {gone}); ");
+                }
+                if list_visible() {
+                    return (
+                        shows(),
+                        format!("{over}it stayed open and shows {}", describe_look()),
+                    );
+                }
             }
             let what = format!(
                 "it closed: the text service is `{}`, the control has {}, the foreground \
@@ -7955,6 +7974,31 @@ mod probe {
                     "another process"
                 }
             )
+        }
+    }
+
+    /// The window over the middle of the candidate window, if another is.
+    fn covering() -> Option<String> {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window queries.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() {
+                return None;
+            }
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            let middle = POINT {
+                x: (frame.left + frame.right) / 2,
+                y: (frame.top + frame.bottom) / 2,
+            };
+            let there = WindowFromPoint(middle);
+            let top = if there.is_null() {
+                there
+            } else {
+                GetAncestor(there, GA_ROOT)
+            };
+            (top != window).then(|| describe_window(top))
         }
     }
 
