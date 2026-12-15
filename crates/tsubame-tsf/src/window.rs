@@ -1,10 +1,10 @@
 //! The candidate window.
 //!
-//! A small pop-up owned by the text service, drawn with GDI: a numbered
-//! list of candidates with the selected one highlighted and a position
-//! counter underneath. It never takes the focus or activation (the
-//! application must keep both, or the composition would end), and it is
-//! not resizable or clickable yet.
+//! A small pop-up owned by the text service: a numbered list of candidates
+//! with the selected one marked and a position counter underneath. It
+//! never takes the focus or activation (the application must keep both,
+//! or the composition would end), and it is not resizable or clickable
+//! yet.
 //!
 //! While the user types, the same pop-up lists the suggestions instead
 //! (the two are never wanted at once: candidates are for a conversion,
@@ -12,6 +12,26 @@
 //! has entered the list with Tab or Down, as only then do the digits pick
 //! them; when the selected one can be removed, the line underneath says
 //! how.
+//!
+//! # Look
+//!
+//! A flyout in Windows 11's manner, in the colours of the settings
+//! program (`tsubame-look`): light or dark as the user has chosen for
+//! applications, and in high contrast the scheme's own colours only
+//! (`theme`). The selected entry has a rounded fill and a short mark in
+//! the accent colour; in high contrast it is in the highlight colours. The
+//! window asks Windows 11 for rounded corners and a frame in its colour
+//! (`DWMWA_WINDOW_CORNER_PREFERENCE`, `DWMWA_BORDER_COLOR`), and draws a
+//! frame of its own as well for Windows 10, which ignores both. Each paint
+//! is drawn off screen, shapes anti-aliased on a 32-bit bitmap and text
+//! with GDI over them, and put on screen at once. Where everything goes is
+//! `layout`'s arithmetic.
+//!
+//! The theme is read when the window is made, every time it comes on
+//! screen, and when Windows tells its windows that the colours or the
+//! theme changed (the Settings app does when the user switches between
+//! light and dark; Windows itself when high contrast goes on or off), so
+//! that an open window changes with it.
 //!
 //! # Position and scaling
 //!
@@ -43,31 +63,35 @@ use std::sync::Once;
 use std::time::Instant;
 
 use tsubame_frontend::{CandidatePage, SuggestionList};
+use tsubame_look::Canvas;
 use windows_sys::Win32::Foundation::{LRESULT, SIZE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    DEFAULT_CHARSET, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW,
-    GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, HDC, HFONT, HMONITOR, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, FillRect, GdiFlush, GetDC,
+    GetMonitorInfoW, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, HMONITOR, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SRCCOPY,
+    SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
+    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
     GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
     RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW,
-    WS_BORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowPos, ShowWindow, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::com::{HWND, LPARAM, RECT, WPARAM, wide};
 use crate::guids::CANDIDATE_WINDOW_CLASS;
+use crate::layout::{self, Layout, Measured};
+use crate::theme::{self, Kind, Theme};
 use crate::trace::{self, Counter, Timer};
 use crate::{dll, guard};
-
-/// Text size in points.
-const FONT_POINTS: i32 = 11;
 
 /// What [`CandidateWindow::warm`] measures and draws: the kinds of
 /// characters a candidate list has.
@@ -136,25 +160,14 @@ struct Paint {
     placed: Option<[i32; 4]>,
     dpi: u32,
     font: HFONT,
+    /// The height of a line of text in `font`.
+    line: i32,
     /// The monitor the measurements were made for.
     monitor: HMONITOR,
-}
-
-/// Sizes that depend on the DPI, in pixels.
-#[derive(Clone, Copy)]
-struct Metrics {
-    padding: i32,
-    row: i32,
-    gap: i32,
-}
-
-fn metrics(dpi: u32) -> Metrics {
-    let scale = |value: i32| value * dpi as i32 / 96;
-    Metrics {
-        padding: scale(6),
-        row: scale(FONT_POINTS * 96 / 72 + 8),
-        gap: scale(2),
-    }
+    /// Where everything of `listing` goes.
+    layout: Option<Layout>,
+    /// The colours.
+    theme: Theme,
 }
 
 /// The candidate window of one text service instance.
@@ -202,7 +215,8 @@ impl CandidateWindow {
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 name.as_ptr(),
                 core::ptr::null(),
-                WS_POPUP | WS_BORDER,
+                // No border of Windows': the window draws its own frame.
+                WS_POPUP,
                 0,
                 0,
                 1,
@@ -216,13 +230,30 @@ impl CandidateWindow {
         if window.is_null() {
             return None;
         }
+        let theme = theme::current();
+        let corners = DWMWCP_ROUND;
+        // SAFETY: the attribute takes a 32-bit value whose size is given;
+        // a Windows that does not know it (Windows 10) refuses the call and
+        // nothing changes.
+        unsafe {
+            DwmSetWindowAttribute(
+                window,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corners).cast(),
+                size_of::<i32>() as u32,
+            );
+        }
+        frame_color(window, &theme);
         let paint = Box::new(RefCell::new(Paint {
             listing: None,
             anchor: None,
             placed: None,
             dpi: 0,
             font: core::ptr::null_mut(),
+            line: 0,
             monitor: core::ptr::null_mut(),
+            layout: None,
+            theme,
         }));
         // SAFETY: the window was just created on this thread. The box is
         // owned by the window from here on and freed in WM_NCDESTROY.
@@ -277,8 +308,7 @@ impl CandidateWindow {
                     0 => 96,
                     dpi => dpi,
                 };
-                paint.font = font(dpi);
-                paint.dpi = dpi;
+                set_font(self.window, &mut paint, dpi);
             }
             // Measured, and drawn where nobody sees it: both are part of
             // what the first use of a font costs.
@@ -350,6 +380,15 @@ impl CandidateWindow {
         if visible && paint.anchor == Some(corners) && paint.listing.as_ref() == Some(&page) {
             return false;
         }
+        if !visible {
+            // Coming on screen: in the colours the user has now. (A
+            // hidden window is not always told of a change.)
+            let now = theme::current();
+            if now != paint.theme {
+                frame_color(self.window, &now);
+                paint.theme = now;
+            }
+        }
         // SAFETY: plain calls on our own window with valid pointers; the
         // device context is released before returning.
         unsafe {
@@ -393,38 +432,41 @@ impl CandidateWindow {
                     dpi => dpi,
                 };
                 if dpi != paint.dpi {
-                    if !paint.font.is_null() {
-                        DeleteObject(paint.font);
-                    }
-                    paint.font = font(dpi);
-                    paint.dpi = dpi;
+                    set_font(self.window, &mut paint, dpi);
                 }
                 paint.monitor = monitor;
             }
 
             let measuring = Instant::now();
-            let sizes = metrics(paint.dpi);
+            let sizes = layout::metrics(paint.dpi);
             let dc = GetDC(self.window);
             let previous = SelectObject(dc, paint.font);
-            let number = number_width(dc, &page, sizes);
+            let number = if page.numbered {
+                text_width(dc, "9")
+            } else {
+                0
+            };
             let widest = page
                 .items
                 .iter()
                 .map(|item| text_width(dc, item))
                 .max()
                 .unwrap_or(0);
-            let footer = page
-                .footer
-                .as_deref()
-                .map_or(0, |footer| text_width(dc, footer));
+            let footer = page.footer.as_deref().map(|footer| text_width(dc, footer));
             SelectObject(dc, previous);
             ReleaseDC(self.window, dc);
 
-            let border = 2;
-            let width = (sizes.padding * 2 + number + widest)
-                .max(sizes.padding * 2 + footer)
-                .max(sizes.row * 3)
-                + border;
+            let laid_out = Layout::new(
+                sizes,
+                Measured {
+                    rows: page.items.len(),
+                    number,
+                    widest,
+                    footer,
+                    line: paint.line,
+                },
+            );
+            let width = laid_out.width;
             // A list of suggestions under a composition that grows from the
             // same place keeps the width it has: entries come and go at
             // every key, and a window that narrows and widens again has to
@@ -442,8 +484,7 @@ impl CandidateWindow {
                 Some([_, _, shown, _]) if growing => width.max(shown),
                 _ => width,
             };
-            let rows = page.items.len() + usize::from(page.footer.is_some());
-            let height = sizes.row * rows as i32 + border;
+            let height = laid_out.height;
 
             // Below the text if it fits there, above otherwise, and inside
             // the work area either way.
@@ -464,6 +505,9 @@ impl CandidateWindow {
             paint.listing = Some(page);
             paint.anchor = Some(corners);
             paint.placed = Some(place);
+            // Drawn at the width the window has, which may be wider than
+            // the list needs.
+            paint.layout = Some(Layout { width, ..laid_out });
             drop(paint);
             trace::time(Timer::WindowMeasure, measuring.elapsed());
             if repaint {
@@ -504,7 +548,7 @@ fn font(dpi: u32) -> HFONT {
     // SAFETY: the face name is NUL-terminated and outlives the call.
     unsafe {
         CreateFontW(
-            -(FONT_POINTS * dpi as i32 / 72),
+            -layout::metrics(dpi).font,
             0,
             0,
             0,
@@ -522,16 +566,65 @@ fn font(dpi: u32) -> HFONT {
     }
 }
 
-/// The width of the column of digits, if the items have them.
+/// Makes the font for `dpi` the window's, and measures its line.
+fn set_font(window: HWND, paint: &mut Paint, dpi: u32) {
+    // SAFETY: plain GDI calls on objects created and released here, or
+    // owned by the window (the font, deleted with it or replaced here).
+    unsafe {
+        if !paint.font.is_null() {
+            DeleteObject(paint.font);
+        }
+        paint.font = font(dpi);
+        paint.dpi = dpi;
+        let mut metrics = TEXTMETRICW::default();
+        let dc = GetDC(window);
+        let previous = SelectObject(dc, paint.font);
+        let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+        SelectObject(dc, previous);
+        ReleaseDC(window, dc);
+        paint.line = if measured {
+            metrics.tmHeight
+        } else {
+            layout::metrics(dpi).font * 4 / 3
+        };
+    }
+}
+
+/// Asks Windows 11 for a frame in the theme's colour around the rounded
+/// window. Windows 10 refuses, and has the window's own frame only.
+fn frame_color(window: HWND, theme: &Theme) {
+    let color = theme.palette.flyout_stroke.colorref();
+    // SAFETY: the attribute takes a COLORREF whose size is given.
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_BORDER_COLOR as u32,
+            (&raw const color).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Reads the theme again after Windows said it changed, and repaints.
 ///
 /// # Safety
-/// `dc` must be a valid device context.
-unsafe fn number_width(dc: HDC, listing: &Listing, sizes: Metrics) -> i32 {
-    if listing.numbered {
-        // SAFETY: as the caller promises.
-        unsafe { text_width(dc, "9 ") + sizes.padding }
-    } else {
-        0
+/// `window` must be a live candidate window and `cell` its data.
+unsafe fn theme_changed(window: HWND, cell: &RefCell<Paint>) {
+    let Ok(mut paint) = cell.try_borrow_mut() else {
+        return;
+    };
+    let now = theme::current();
+    if now == paint.theme {
+        return;
+    }
+    frame_color(window, &now);
+    paint.theme = now;
+    drop(paint);
+    // SAFETY: the handle is the caller's live window.
+    unsafe {
+        if IsWindowVisible(window) != 0 {
+            InvalidateRect(window, core::ptr::null(), 0);
+        }
     }
 }
 
@@ -561,13 +654,19 @@ unsafe fn draw_text(dc: HDC, x: i32, y: i32, text: &str) {
     }
 }
 
+fn float(rect: layout::Rect) -> tsubame_look::Rect {
+    rect.map(|value| value as f32)
+}
+
 /// Paints the window.
 ///
 /// # Safety
 /// `window` must be a live candidate window and `paint` its data.
 unsafe fn draw(window: HWND, paint: &Paint) {
     // SAFETY: BeginPaint and EndPaint bracket the drawing; every object
-    // selected into the device context is selected out again.
+    // selected into a device context is selected out again, and every
+    // object created here is deleted here. The bitmap's pixels are used
+    // only while it exists, with the size it was made with.
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(window, &mut ps);
@@ -575,44 +674,145 @@ unsafe fn draw(window: HWND, paint: &Paint) {
             return;
         }
         let mut client = RECT::default();
-        windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(window, &mut client);
-        FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
-        if let Some(page) = &paint.listing {
-            let sizes = metrics(paint.dpi.max(96));
-            let previous = SelectObject(dc, paint.font);
-            SetBkMode(dc, TRANSPARENT as i32);
-            let number = number_width(dc, page, sizes);
-            let inset = (sizes.row - FONT_POINTS * paint.dpi.max(96) as i32 / 72) / 2 - 1;
-            for (index, item) in page.items.iter().enumerate() {
-                let top = sizes.row * index as i32;
-                if page.selected == Some(index) {
-                    let row = RECT {
-                        left: client.left,
+        GetClientRect(window, &mut client);
+        let (width, height) = (client.right.max(1), client.bottom.max(1));
+        let theme = &paint.theme;
+        let p = &theme.palette;
+        trace::theme(theme);
+
+        // The whole window is drawn off screen and put there at once.
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative: the first row is the top one.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let memory = CreateCompatibleDC(dc);
+        let mut bits: *mut c_void = core::ptr::null_mut();
+        let bitmap = if memory.is_null() {
+            core::ptr::null_mut()
+        } else {
+            CreateDIBSection(
+                memory,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                core::ptr::null_mut(),
+                0,
+            )
+        };
+        let off_screen = !bitmap.is_null() && !bits.is_null();
+        let surface = if off_screen {
+            SelectObject(memory, bitmap)
+        } else {
+            core::ptr::null_mut()
+        };
+        let target = if off_screen { memory } else { dc };
+
+        let laid_out = paint.layout.filter(|_| paint.listing.is_some());
+        let selected = paint
+            .listing
+            .as_ref()
+            .and_then(|listing| listing.selected)
+            .filter(|&index| laid_out.is_some_and(|l| index < l.measured.rows));
+        if off_screen {
+            let pixels =
+                core::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize);
+            let mut canvas = Canvas {
+                pixels,
+                width: width as usize,
+                height: height as usize,
+                origin: (0.0, 0.0),
+            };
+            canvas.fill(p.flyout);
+            if let (Some(l), Some(index)) = (laid_out, selected) {
+                let m = l.metrics;
+                canvas.round_rect(float(l.fill(index)), m.radius as f32, p.list_selected);
+                if theme.kind != Kind::HighContrast {
+                    canvas.round_rect(float(l.mark(index)), m.mark.0 as f32 / 2.0, p.accent);
+                }
+            }
+            let frame = laid_out.map_or(1, |l| l.metrics.frame) as f32;
+            canvas.round_rect_stroke(
+                [0.0, 0.0, width as f32, height as f32],
+                0.0,
+                frame,
+                p.flyout_stroke,
+            );
+            // The pixels are written; GDI draws over them next.
+            GdiFlush();
+        } else {
+            // No memory for the picture: plain rectangles, on screen.
+            let fill = |rect: RECT, color: tsubame_look::Rgb| {
+                let brush = CreateSolidBrush(color.colorref());
+                if !brush.is_null() {
+                    FillRect(dc, &rect, brush);
+                    DeleteObject(brush);
+                }
+            };
+            fill(client, p.flyout);
+            if let (Some(l), Some(index)) = (laid_out, selected) {
+                let [left, top, right, bottom] = l.fill(index);
+                fill(
+                    RECT {
+                        left,
                         top,
-                        right: client.right,
-                        bottom: top + sizes.row,
-                    };
-                    FillRect(dc, &row, GetSysColorBrush(COLOR_HIGHLIGHT));
-                    SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
-                } else {
-                    SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-                }
+                        right,
+                        bottom,
+                    },
+                    p.list_selected,
+                );
+            }
+        }
+
+        if let (Some(page), Some(l)) = (&paint.listing, laid_out) {
+            let previous = SelectObject(target, paint.font);
+            SetBkMode(target, TRANSPARENT as i32);
+            for (index, item) in page.items.iter().enumerate() {
+                let y = l.text_y(index);
+                let chosen = selected == Some(index);
                 if page.numbered {
-                    draw_text(dc, sizes.padding, top + inset, &format!("{}", index + 1));
+                    let color = if chosen {
+                        p.list_selected_text
+                    } else {
+                        p.text_secondary
+                    };
+                    SetTextColor(target, color.colorref());
+                    draw_text(target, l.number_x(), y, &format!("{}", index + 1));
                 }
-                draw_text(dc, sizes.padding + number, top + inset, item);
+                let color = if chosen { p.list_selected_text } else { p.text };
+                SetTextColor(target, color.colorref());
+                draw_text(target, l.text_x(), y, item);
             }
             if let Some(footer) = &page.footer {
-                SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
-                let width = text_width(dc, footer);
+                SetTextColor(target, p.text_secondary.colorref());
+                let width = text_width(target, footer);
                 draw_text(
-                    dc,
-                    client.right - sizes.padding - width,
-                    sizes.row * page.items.len() as i32 + inset,
+                    target,
+                    l.footer_right() - width,
+                    l.text_y(l.measured.rows),
                     footer,
                 );
             }
-            SelectObject(dc, previous);
+            SelectObject(target, previous);
+        }
+
+        if off_screen {
+            BitBlt(dc, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+            SelectObject(memory, surface);
+        }
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        if !memory.is_null() {
+            DeleteDC(memory);
         }
         EndPaint(window, &ps);
     }
@@ -639,6 +839,19 @@ unsafe extern "system" fn window_procedure(
                     let paint = data.as_ref()?.try_borrow().ok()?;
                     draw(window, &paint);
                     Some(0)
+                }
+                // Light or dark switched (the Settings app says
+                // "ImmersiveColorSet"), high contrast on or off, another
+                // theme or accent colour: read it again. Windows still
+                // gets the message.
+                WM_SETTINGCHANGE
+                | WM_SYSCOLORCHANGE
+                | WM_THEMECHANGED
+                | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                    if let Some(cell) = data.as_ref() {
+                        theme_changed(window, cell);
+                    }
+                    None
                 }
                 WM_NCDESTROY => {
                     if !data.is_null() {

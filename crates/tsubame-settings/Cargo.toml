@@ -42,6 +42,8 @@ tsubame-core = { path = "../tsubame-core" }
 # this workspace with no dependency but tsubame-ipc, and no unsafe code.
 tsubame-frontend = { path = "../tsubame-frontend" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+# The colours and shapes, shared with the text service's candidate window.
+tsubame-look = { path = "../tsubame-look" }
 
 [target.'cfg(windows)'.dependencies]
 # Microsoft's raw bindings, already used by tsubame-ipc and the text

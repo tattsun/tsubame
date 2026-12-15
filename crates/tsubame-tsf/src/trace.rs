@@ -249,9 +249,12 @@ pub enum Timer {
     /// How late the list of suggestions is drawn: from the first key that
     /// left it to the timer until it is on screen.
     ListWait,
+    /// Reading the user's theme (light, dark, high contrast), each time
+    /// the candidate window comes on screen.
+    Theme,
 }
 
-const TIMERS: usize = Timer::ListWait as usize + 1;
+const TIMERS: usize = Timer::Theme as usize + 1;
 const TIMER_NAMES: [&str; TIMERS] = [
     "key_test",
     "key_down",
@@ -266,6 +269,7 @@ const TIMER_NAMES: [&str; TIMERS] = [
     "settings",
     "list_timer",
     "list_wait",
+    "theme",
 ];
 
 /// Upper bounds of the histogram buckets, in microseconds. The last bucket
@@ -310,6 +314,25 @@ static PHASE: AtomicU8 = AtomicU8::new(0);
 static POLICY: AtomicU8 = AtomicU8::new(0);
 static INDICATOR: AtomicU8 = AtomicU8::new(0);
 static STALLS: AtomicU64 = AtomicU64::new(0);
+static THEME: AtomicU8 = AtomicU8::new(0);
+static THEME_CHOICE: AtomicU8 = AtomicU8::new(0);
+
+/// Records the theme the candidate window last drew with.
+pub fn theme(theme: &crate::theme::Theme) {
+    use crate::theme::{Choice, Kind};
+    let kind = match theme.kind {
+        Kind::Light => 1,
+        Kind::Dark => 2,
+        Kind::HighContrast => 3,
+    };
+    let choice = match theme.choice {
+        Choice::Read => 1,
+        Choice::Unset => 2,
+        Choice::Unreadable => 3,
+    };
+    THEME.store(kind, Ordering::Relaxed);
+    THEME_CHOICE.store(choice, Ordering::Relaxed);
+}
 
 /// The state of the text service that last handled an event in this
 /// process.
@@ -431,6 +454,16 @@ pub fn report() -> String {
         pick(&INDICATOR, &["unknown", "absent", "registered"])
     );
     let _ = writeln!(out, "host_stalls={}", STALLS.load(Ordering::Relaxed));
+    let _ = writeln!(
+        out,
+        "theme={}",
+        pick(&THEME, &["unknown", "light", "dark", "high-contrast"])
+    );
+    let _ = writeln!(
+        out,
+        "theme_choice={}",
+        pick(&THEME_CHOICE, &["unknown", "read", "unset", "unreadable"])
+    );
     for (name, value) in COUNTER_NAMES.iter().zip(&COUNTS) {
         let _ = writeln!(out, "count.{name}={}", value.load(Ordering::Relaxed));
     }
