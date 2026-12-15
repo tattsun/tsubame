@@ -27,11 +27,16 @@ path = "src/bin/probe.rs"
 [target.'cfg(windows)'.dependencies]
 tsubame-frontend = { path = "../tsubame-frontend" }
 tsubame-ipc = { path = "../tsubame-ipc" }
+# The colours and shapes of the candidate window, shared with the settings
+# program: plain arithmetic, no dependency.
+tsubame-look = { path = "../tsubame-look" }
 # Microsoft's own raw bindings, already used by tsubame-ipc. They contain
 # functions, structures and constants but no COM interfaces; those are
 # declared by hand in src/com.rs (see the note there on why).
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    # The candidate window's rounded corners and frame (Windows 11).
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     # The next two are for the test probe only: it can start itself again at
     # the integrity level of an ordinary program.
@@ -48,6 +53,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    # Whether high contrast is on, for the candidate window's colours.
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",

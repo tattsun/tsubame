@@ -139,7 +139,7 @@ jobs:
       - name: Clippy (x64 and x86)
         run: |
           for target in x86_64-pc-windows-msvc i686-pc-windows-msvc; do
-            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc -p tsubame-settings -p tsubame-update \
+            cargo clippy -p tsubame-tsf -p tsubame-frontend -p tsubame-ipc -p tsubame-look -p tsubame-settings -p tsubame-update \
               --all-targets --locked --target "$target" -- -D warnings
           done
       - name: "Build (x64: text service, probe, host, command-line tool, settings program, updater)"

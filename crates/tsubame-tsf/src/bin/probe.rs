@@ -115,6 +115,7 @@ mod probe {
         ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
+    use tsubame_look::{Palette, Rgb, SystemColors};
     use tsubame_tsf::com::{
         BOOL, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSessionVtbl,
@@ -126,17 +127,21 @@ mod probe {
     use tsubame_tsf::guids::{
         CANDIDATE_WINDOW_CLASS, CLSID_TSUBAME, DLL_NAME, LANGID_JAPANESE, PROFILE_TSUBAME,
     };
+    use tsubame_tsf::layout::{self, Layout, Measured};
     use tsubame_tsf::modebar::{MENU, unavailable_text};
     use tsubame_tsf::modes;
     use tsubame_tsf::tools::Unavailable;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, LocalFree, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::Foundation::{LRESULT, POINT};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_WINDOW,
-        ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, GetDC, GetDIBits, GetObjectW, PatBlt, ReleaseDC, SRCCOPY, SelectObject,
-        UpdateWindow, WHITENESS,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, BitBlt, COLOR_BTNFACE,
+        COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+        COLOR_WINDOWTEXT, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetObjectW, GetPixel,
+        GetSysColor, PatBlt, ReleaseDC, SRCCOPY, SelectObject, UpdateWindow, WHITENESS,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
@@ -152,6 +157,10 @@ mod probe {
         GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
         LoadLibraryW,
     };
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
+        RegSetKeyValueW,
+    };
     use windows_sys::Win32::System::Threading::{
         AttachThreadInput, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess,
@@ -162,6 +171,8 @@ mod probe {
         WaitForSingleObject,
     };
     use windows_sys::Win32::System::Variant::{VARIANT, VariantClear};
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VSC_TO_VK,
@@ -194,6 +205,10 @@ mod probe {
         QS_ALLINPUT, QS_INPUT, QS_POSTMESSAGE, QS_SENDMESSAGE, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
         SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetTimer, SetWindowPos, WM_GETTEXT,
         WM_GETTEXTLENGTH, WM_KEYUP, WM_SYSKEYUP, WM_TIMER,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE,
+        SystemParametersInfoW, WM_SETTINGCHANGE,
     };
 
     // Virtual-key codes the tests press.
@@ -2328,6 +2343,159 @@ mod probe {
                 format!("hidden={hidden}"),
             );
             self.candidate_pages(kind, control);
+        }
+
+        /// The candidate window follows light, dark and high contrast.
+        /// Dark is switched on while it is open, as the Settings app
+        /// switches it: the value it writes for the user, and the message
+        /// it then sends every window (`ImmersiveColorSet`). High contrast
+        /// is switched on as the Settings app does, through Windows, which
+        /// tells every window itself; if the switch ends the composition
+        /// (and with it the window), the probe says what became of it and
+        /// opens the window again, as the user would (`theme_shown`).
+        /// Each time the window's colours are read off the screen (the room
+        /// inside its frame, the selected entry's fill and its mark) and
+        /// compared with what the theme says, and photographed; then
+        /// everything is put back.
+        fn themes(&mut self, kind: &str, control: HWND) {
+            self.focus(control);
+            self.japanese();
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            if !list_shown() {
+                self.check(
+                    &format!("{kind}/theme"),
+                    false,
+                    "no candidate window to look at".into(),
+                );
+                press(VK_ESCAPE);
+                press(VK_ESCAPE);
+                self.clear(control);
+                return;
+            }
+            if diagnostic("theme").as_deref() == Some("high-contrast") {
+                // Not switched off and on again under a user who has it.
+                self.note(
+                    &format!("{kind}/theme"),
+                    "high contrast is on already; not switched".into(),
+                );
+                press(VK_ESCAPE);
+                press(VK_ESCAPE);
+                self.clear(control);
+                return;
+            }
+            let was = apps_theme();
+            let start = if was == Some(0) { "dark" } else { "light" };
+            let seen = wait_for(Duration::from_secs(3), || {
+                window_look().is_some_and(|look| look.matches(start))
+            });
+            self.check(
+                &format!("{kind}/theme-{start}"),
+                seen,
+                format!(
+                    "AppsUseLightTheme {was:?}; the window shows {}",
+                    describe_look()
+                ),
+            );
+
+            // Dark while open, as the Settings app switches it.
+            let set = set_apps_theme(Some(0));
+            let dark = set
+                && wait_for(Duration::from_secs(5), || {
+                    window_look().is_some_and(|look| look.matches("dark"))
+                });
+            self.check(
+                &format!("{kind}/theme-dark-while-open"),
+                dark,
+                format!("switched: {set}; the window shows {}", describe_look()),
+            );
+            self.theme_picture(kind, "dark");
+
+            // High contrast with the window open, as Windows switches it.
+            let on = set_high_contrast(true);
+            let (contrast, how) = self.theme_shown(control, "high-contrast");
+            self.check(
+                &format!("{kind}/theme-high-contrast"),
+                on && contrast,
+                format!("switched on: {on}; {how}"),
+            );
+            self.theme_picture(kind, "hc");
+            let off = set_high_contrast(false);
+            let back = set_apps_theme(was);
+            let (restored, how) = self.theme_shown(control, start);
+            self.check(
+                &format!("{kind}/theme-back"),
+                off && back && restored,
+                format!(
+                    "high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}; {how}"
+                ),
+            );
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            self.clear(control);
+        }
+
+        /// Waits for the candidate window to show `theme`. If it closes
+        /// instead (on the CI runner, switching high contrast ends the
+        /// composition), says what became of it, opens it again as the
+        /// user would (the probe's window brought back, `neko` and Space
+        /// twice) and looks again. Returns whether it shows `theme`, and
+        /// what happened.
+        fn theme_shown(&mut self, control: HWND, theme: &str) -> (bool, String) {
+            let shows = || window_look().is_some_and(|look| look.matches(theme));
+            wait_for(Duration::from_secs(15), || shows() || !list_visible());
+            // A window that closed for a moment (the keyboard went away
+            // and came back) is shown again by the text service.
+            if !list_visible() {
+                wait_for(Duration::from_secs(2), list_visible);
+            }
+            if list_visible() {
+                let shown = wait_for(Duration::from_secs(2), shows);
+                return (
+                    shown,
+                    format!("it stayed open and shows {}", describe_look()),
+                );
+            }
+            let what = format!(
+                "it closed: the text service is `{}`, the control has {}, the foreground \
+                 window is {}",
+                self.phase(),
+                code_points(&text_of(control)),
+                describe_foreground(self.frame)
+            );
+            let back = take_foreground(self.frame);
+            self.focus(control);
+            self.clear(control);
+            type_text("neko");
+            press(VK_SPACE);
+            press(VK_SPACE);
+            let shown = list_shown() && wait_for(Duration::from_secs(3), shows);
+            (
+                shown,
+                format!(
+                    "{what}; opened again (the probe's window in front again: {back}), it shows {}",
+                    describe_look()
+                ),
+            )
+        }
+
+        /// A picture of the probe's window with the candidate window, named
+        /// after `suffix`.
+        fn theme_picture(&mut self, kind: &str, suffix: &str) {
+            let Some(path) = self.screenshot.clone() else {
+                return;
+            };
+            let path = path.with_file_name(format!(
+                "{}-{kind}-{suffix}.bmp",
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or("probe")
+            ));
+            let area = list_rect();
+            match screenshot(self.frame, Some(area), &path) {
+                Ok(()) => println!("probe: screenshot written to {}", path.display()),
+                Err(error) => println!("probe: no screenshot: {error}"),
+            }
         }
 
         /// A list longer than one request brings (protocol 8): こう has
@@ -6302,6 +6470,236 @@ mod probe {
         }
     }
 
+    /// What the user has chosen for applications: `AppsUseLightTheme`, 0
+    /// for dark; `None` if it was never set (light).
+    fn apps_theme() -> Option<u32> {
+        let key = wide(PERSONALIZE);
+        let name = wide("AppsUseLightTheme");
+        let mut value: u32 = 0;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: NUL-terminated strings; the buffer holds a DWORD and its
+        // size is given.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut value).cast(),
+                &mut size,
+            )
+        };
+        (status == 0).then_some(value)
+    }
+
+    const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+
+    /// Sets (or, with `None`, removes) the user's choice of light or dark
+    /// for applications, and tells every window, as the Settings app does.
+    /// The message is sent from a thread of its own while this one pumps:
+    /// the candidate window is one of this thread's.
+    fn set_apps_theme(value: Option<u32>) -> bool {
+        let key = wide(PERSONALIZE);
+        let name = wide("AppsUseLightTheme");
+        // SAFETY: NUL-terminated strings; the data is a DWORD of the size
+        // given.
+        let written = unsafe {
+            match value {
+                Some(value) => {
+                    RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        key.as_ptr(),
+                        name.as_ptr(),
+                        REG_DWORD,
+                        (&raw const value).cast(),
+                        size_of::<u32>() as u32,
+                    ) == 0
+                }
+                None => {
+                    let status = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
+                    status == 0 || status == ERROR_FILE_NOT_FOUND
+                }
+            }
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let area = wide("ImmersiveColorSet");
+            // SAFETY: the string is NUL-terminated and outlives the call.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    0,
+                    area.as_ptr() as LPARAM,
+                    SMTO_ABORTIFHUNG,
+                    5000,
+                    null_mut(),
+                );
+            }
+            let _ = send.send(());
+        });
+        let sent = wait_for(Duration::from_secs(60), || receive.try_recv().is_ok());
+        written && sent
+    }
+
+    /// Switches high contrast on or off for the user, as the Settings app
+    /// does, with the scheme Windows has as the default one. Windows tells
+    /// every window and waits for each, so it is done on a thread of its
+    /// own while this one pumps; given a minute.
+    fn set_high_contrast(on: bool) -> bool {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut info = HIGHCONTRASTW {
+                cbSize: size_of::<HIGHCONTRASTW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: the structure is valid for reading and writing and
+            // its size is given; the scheme name it gets points into
+            // memory Windows keeps, and is handed back unchanged.
+            let ok = unsafe {
+                SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, (&raw mut info).cast(), 0);
+                if on {
+                    info.dwFlags |= HCF_HIGHCONTRASTON;
+                } else {
+                    info.dwFlags &= !HCF_HIGHCONTRASTON;
+                }
+                SystemParametersInfoW(
+                    SPI_SETHIGHCONTRAST,
+                    info.cbSize,
+                    (&raw mut info).cast(),
+                    SPIF_SENDCHANGE,
+                ) != 0
+            };
+            let _ = send.send(ok);
+        });
+        let mut ok = false;
+        wait_for(Duration::from_secs(60), || match receive.try_recv() {
+            Ok(result) => {
+                ok = result;
+                true
+            }
+            Err(_) => false,
+        });
+        ok
+    }
+
+    /// The colours on screen of the candidate window, which lists the
+    /// second candidate selected.
+    #[derive(Debug)]
+    struct Look {
+        /// What the text service says it drew with.
+        theme: String,
+        /// The room inside the frame, the selected entry's fill and its
+        /// mark, as COLORREFs.
+        background: u32,
+        selected: u32,
+        mark: u32,
+    }
+
+    impl Look {
+        /// Whether these are the colours of `theme`.
+        fn matches(&self, theme: &str) -> bool {
+            // SAFETY: GetSysColor only reads.
+            let sys = |index| Rgb::from_colorref(unsafe { GetSysColor(index) });
+            let (palette, mark) = match theme {
+                "light" => (Palette::light(), true),
+                "dark" => (Palette::dark(), true),
+                "high-contrast" => (
+                    Palette::high_contrast(&SystemColors {
+                        window: sys(COLOR_WINDOW),
+                        window_text: sys(COLOR_WINDOWTEXT),
+                        button: sys(COLOR_BTNFACE),
+                        button_text: sys(COLOR_BTNTEXT),
+                        highlight: sys(COLOR_HIGHLIGHT),
+                        highlight_text: sys(COLOR_HIGHLIGHTTEXT),
+                        gray_text: sys(COLOR_GRAYTEXT),
+                    }),
+                    false,
+                ),
+                _ => return false,
+            };
+            self.theme == theme
+                && self.background == palette.flyout.colorref()
+                && self.selected == palette.list_selected.colorref()
+                && (!mark || self.mark == palette.accent.colorref())
+        }
+    }
+
+    /// Reads the candidate window's colours off the screen, where its
+    /// layout at its DPI puts them; `None` if it is not up.
+    fn window_look() -> Option<Look> {
+        let class = wide(CANDIDATE_WINDOW_CLASS);
+        // SAFETY: plain window and GDI queries; the screen's device
+        // context is released before returning.
+        unsafe {
+            let window = FindWindowW(class.as_ptr(), null());
+            if window.is_null() || IsWindowVisible(window) == 0 {
+                return None;
+            }
+            let mut frame = RECT::default();
+            GetWindowRect(window, &mut frame);
+            let laid_out = Layout::new(
+                layout::metrics(GetDpiForWindow(window)),
+                Measured {
+                    rows: 9,
+                    ..Measured::default()
+                },
+            );
+            let fill = laid_out.fill(1);
+            let mark = laid_out.mark(1);
+            let middle = (fill[1] + fill[3]) / 2;
+            let screen = GetDC(null_mut());
+            let at = |x: i32, y: i32| GetPixel(screen, frame.left + x, frame.top + y);
+            let look = Look {
+                theme: diagnostic("theme").unwrap_or_default(),
+                background: at(laid_out.metrics.frame + 1, (frame.bottom - frame.top) / 2),
+                selected: at((mark[2] + laid_out.number_x()) / 2, middle),
+                mark: at((mark[0] + mark[2]) / 2, middle),
+            };
+            ReleaseDC(null_mut(), screen);
+            Some(look)
+        }
+    }
+
+    /// Which window has the foreground, for the log: the probe's own, or
+    /// another's class and whether it is of this process.
+    fn describe_foreground(ours: HWND) -> String {
+        // SAFETY: plain window queries; the buffer is as long as announced.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window == ours {
+                return "the probe's".into();
+            }
+            if window.is_null() {
+                return "none".into();
+            }
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32).max(0);
+            let mut process = 0;
+            GetWindowThreadProcessId(window, &mut process);
+            format!(
+                "`{}` of {}",
+                String::from_utf16_lossy(&class[..len as usize]),
+                if process == std::process::id() {
+                    "this process"
+                } else {
+                    "another process"
+                }
+            )
+        }
+    }
+
+    fn describe_look() -> String {
+        match window_look() {
+            Some(look) => format!(
+                "theme={} inside=#{:06X} selected=#{:06X} mark=#{:06X} (as COLORREF, BGR)",
+                look.theme, look.background, look.selected, look.mark
+            ),
+            None => "no window".into(),
+        }
+    }
+
     /// Brings `window` to the foreground: synthesized keys go to the
     /// foreground window, like real ones.
     fn take_foreground(window: HWND) -> bool {
@@ -6979,6 +7377,7 @@ mod probe {
 
         probe.typing("richedit", rich);
         probe.candidates("richedit", rich);
+        probe.themes("richedit", rich);
         probe.suggestions("richedit", rich);
         probe.deferred_list("richedit", rich, plain);
         probe.list_follows_layout("richedit", rich);
@@ -8243,6 +8642,18 @@ mod probe {
 
                 // Paging through a long list, as outside a sandbox.
                 probe.candidate_pages(&prefix, rich);
+                // Whether the user's choice of light or dark can be read
+                // from in here (a sandbox may not read the user's
+                // registry); the window is light if not.
+                probe.note(
+                    &format!("{prefix}/theme"),
+                    format!(
+                        "the candidate window drew with theme={}; the user's choice of light \
+                         or dark was {}",
+                        diagnostic("theme").unwrap_or_default(),
+                        diagnostic("theme_choice").unwrap_or_default()
+                    ),
+                );
 
                 let shown = counter("suggestions_shown");
                 probe.check(
