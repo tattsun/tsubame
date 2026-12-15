@@ -2277,7 +2277,10 @@ mod check {
                     // the list says a row is chosen (one run's Home was
                     // not seen).
                     let chosen = || send(view, LVM_GETSELECTEDCOUNT, 0, 0);
+                    let mut homes = 0u32;
+                    let choosing = Instant::now();
                     let selected = wait_for(Duration::from_secs(10), || {
+                        homes += 1;
                         // SAFETY: posted messages to a control of the program.
                         unsafe {
                             PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
@@ -2286,17 +2289,37 @@ mod check {
                         sleep(Duration::from_millis(300));
                         chosen().is_some_and(|n| n > 0)
                     });
+                    let chose_in = choosing.elapsed().as_millis();
                     self.note(&format!("{name}/input"), hang::input_and_focus(list_window));
+                    let pressed = Instant::now();
                     // SAFETY: as above.
                     unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
                     let mut question = None;
-                    let asked = wait_for(Duration::from_secs(10), || {
-                        question = windows_titled(title)
-                            .into_iter()
-                            .find(|&(other, of)| of == pid && other != list_window)
-                            .map(|(other, _)| other);
-                        question.is_some()
-                    });
+                    // Every 10 ms, so that the time it took is told to about
+                    // that. This is the run's first task dialog; in some
+                    // passing runs, Home and the question together took
+                    // seconds (TSU-81).
+                    let asked =
+                        wait_every(Duration::from_millis(10), Duration::from_secs(10), || {
+                            question = windows_titled(title)
+                                .into_iter()
+                                .find(|&(other, of)| of == pid && other != list_window)
+                                .map(|(other, _)| other);
+                            question.is_some()
+                        });
+                    let took = pressed.elapsed().as_millis();
+                    self.note(
+                        &format!("{name}/question"),
+                        format!(
+                            "{} {took} ms after Delete; Home was pressed {homes} time(s), \
+                             {chose_in} ms, until the list said a row was chosen ({selected})",
+                            if asked {
+                                "the question came"
+                            } else {
+                                "no question within"
+                            }
+                        ),
+                    );
                     match question.filter(|_| asked) {
                         Some(question) => {
                             sleep(Duration::from_millis(300));

@@ -510,6 +510,13 @@ and with Windows' own functions only:
   in the run's evidence (`windows-probe-evidence`), kept for 30 days like
   the rest, which anyone can download.
 
+Every run also notes, in `learned-spellings/question`, how long the question
+took after Delete and how many times Home was pressed before the list said
+a row was chosen. It is the first task dialog of the run. Before this was
+measured, the logs showed that in 5 of 50 passing runs, Home and the
+question together took 3.5 to 10.2 s instead of under 1.3 s. The later
+questions of `-f repeat-delete` came within 120 ms (TSU-81).
+
 The settings program the checker drives gets only a few named variables of
 the checker's environment, which on CI is the workflow step's
 (`crates/tsubame-settings/src/bin/check/environment.rs`). These are where
