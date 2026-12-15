@@ -4,9 +4,11 @@
 
 mod common;
 
+use std::cell::RefCell;
+
 use common::{Call, Rig};
 use tsubame_frontend::machine::MAX_UNSENT_KEYS;
-use tsubame_frontend::{EngineError, Key, KeyEvent, Machine, Phase, Policy};
+use tsubame_frontend::{EngineError, Failure, Key, KeyEvent, Machine, Phase, Policy};
 
 #[test]
 fn without_a_host_keys_pass_through() {
@@ -193,6 +195,36 @@ fn a_host_that_dies_during_a_conversion() {
     rig.type_keys("sakana");
     rig.key(Key::Space);
     assert_eq!(rig.preedit(), "[猫が]|魚");
+}
+
+thread_local! {
+    static FAILURES: RefCell<Vec<Failure>> = const { RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn every_failed_request_is_told_with_why() {
+    let mut rig = Rig::new();
+    rig.engine
+        .inner
+        .on_failure(|failure| FAILURES.with(|failures| failures.borrow_mut().push(failure)));
+    let failures = || FAILURES.with(|failures| failures.take());
+    rig.type_keys("nekoga");
+    rig.key(Key::Space);
+    assert_eq!(failures(), []);
+    // The connection breaks under the request for the list; after that
+    // there is none to send anything on until the link connects again.
+    rig.kill_host();
+    rig.key(Key::Space);
+    rig.key(Key::Space);
+    let seen = failures();
+    assert_eq!(seen.first(), Some(&Failure::Disconnected), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|failure| matches!(failure, Failure::Disconnected | Failure::NotConnected)),
+        "{seen:?}"
+    );
+    // The conversion is still there, with the list the machine had.
+    assert_eq!(rig.machine.phase(), Phase::Converting);
 }
 
 #[test]
