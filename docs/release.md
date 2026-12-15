@@ -4,8 +4,8 @@
 installer with the language model, `SHA256SUMS`, a software bill of
 materials, build provenance, and the manifest the updater reads. The owner
 signs that manifest by hand and publishes the release
-([Publishing a release](#publishing-a-release)). No release has been made
-yet.
+([Publishing a release](#publishing-a-release)). The first, v0.1.0, was
+published on 2026-12-14.
 
 ## How it runs
 
@@ -229,6 +229,10 @@ before publishing. On the owner's own machine, never in CI.
    substitute: it does not know the sequence number the task remembered,
    so it cannot show a refusal of an older manifest, and it installs
    nothing.)
+6. Update the official site: the version, date, file name and size under
+   its download button, in `site/index.html`, from the published release
+   ([site.md](site.md#on-each-release)), in a pull request like any other;
+   `pages.yml` publishes it when it merges.
 
 Good to know:
 

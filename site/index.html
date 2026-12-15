@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing from anywhere else, and no script: docs/site.md. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>tsubame（つばめ）: パソコンの中で変換する日本語入力</title>
+<meta name="description" content="tsubame は、Windows で使えるオープンソースの日本語入力システム（IME）です。変換はすべてお使いのパソコンの中で行い、入力した文字をパソコンの外に送りません。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1729" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./">
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M50.8 2.5C52 4 51.1 8.1 48.6 11.8C47.5 13.5 46.7 14.9 46.1 16.4C57.2 19.2 63.7 31.3 59 49.2C56.8 36.9 51.1 27.7 41.6 22C37.7 27.5 34.4 31.3 30.8 34.2C27.1 41.9 23.9 52 21.9 61.6C23 52.9 24 45.4 23.6 39.8C18.3 41.2 11.4 44.5 3.5 48.2C12 43.4 20.6 37.2 26.8 31.3C28.4 27 31 22.7 35.1 17.2C26.7 10 16.2 7.4 3.8 9.2C19.4 -0.9 32.9 1.5 39 11.3C40.2 10.2 41.3 9.1 42.6 7.5C45.3 3.9 49 1.8 50.8 2.5Z"/></svg>
+      <span>tsubame</span>
+    </a>
+    <nav aria-label="このページの内容">
+      <ul>
+        <li><a href="#features">特徴</a></li>
+        <li><a href="#install">インストール</a></li>
+        <li><a href="#privacy">プライバシー</a></li>
+        <li><a href="#feedback">問題の報告</a></li>
+        <li><a href="https://github.com/tattsun/tsubame">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-text">
+        <h1 id="hero-title" class="composition"><span class="clause">変換は、</span><span class="clause">あなたの</span><span class="clause">パソコンの</span><span class="clause">中で。</span><span class="caret" aria-hidden="true"></span></h1>
+        <p class="lede">tsubame（つばめ）は、Windows で使える日本語入力システム（IME）です。オープンソースで、変換はすべてお使いのパソコンの中で行います。辞書で変換した結果を、パソコンの中で動く小さな言語モデルが読み直して直します。</p>
+        <div class="get">
+          <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
+            <span class="download-label">ダウンロード</span>
+            <span class="download-version">v0.1.0（約 90 MB）</span>
+          </a>
+          <p class="get-note">GitHub のリリースのページが開きます。最新版は v0.1.0（2026 年 12 月 14 日）で、<code>tsubame-0.1.0-x64.msi</code> がインストーラーです。</p>
+        </div>
+        <p class="beta"><strong>ベータ版です。</strong>ほかの IME も残しておくと、<kbd>Windows</kbd> キー + <kbd>Space</kbd> でいつでも切り替えられて安心です。</p>
+      </div>
+      <!-- Room for a screenshot later: a <figure class="shot"> in place of the mark (docs/site.md). -->
+      <div class="hero-figure" aria-hidden="true">
+        <svg class="mark" viewBox="0 0 64 64" focusable="false"><path d="M50.8 2.5C52 4 51.1 8.1 48.6 11.8C47.5 13.5 46.7 14.9 46.1 16.4C57.2 19.2 63.7 31.3 59 49.2C56.8 36.9 51.1 27.7 41.6 22C37.7 27.5 34.4 31.3 30.8 34.2C27.1 41.9 23.9 52 21.9 61.6C23 52.9 24 45.4 23.6 39.8C18.3 41.2 11.4 44.5 3.5 48.2C12 43.4 20.6 37.2 26.8 31.3C28.4 27 31 22.7 35.1 17.2C26.7 10 16.2 7.4 3.8 9.2C19.4 -0.9 32.9 1.5 39 11.3C40.2 10.2 41.3 9.1 42.6 7.5C45.3 3.9 49 1.8 50.8 2.5Z"/></svg>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section" aria-labelledby="features-title">
+    <div class="wrap section-grid">
+      <h2 id="features-title">特徴</h2>
+      <div class="body">
+        <div class="feature">
+          <h3>言語モデルが変換を確かめます</h3>
+          <p>辞書がすぐに変換し、そのあとで言語モデル（zenz-v3.2-small）が文脈を見て直します。入力がモデルを待つことはありません。文全体が正解と一致した割合は、AJIMEE-Bench の 200 文で辞書だけの 54.0% から 86.5% に、ブログの 2,167 文で 46.5% から 57.4% になりました（2026 年 12 月、CI で測定。<a href="https://github.com/tattsun/tsubame/blob/main/docs/benchmarks.md">詳しく</a>、英語）。</p>
+        </div>
+        <div class="feature">
+          <h3>入力しながら変換します</h3>
+          <p>Space を押さなくても、次の語を入力し始めるか手を止めると、漢字かな混じりになります。オフにもできます。</p>
+        </div>
+        <div class="feature">
+          <h3>いまの辞書を持ってこられます</h3>
+          <p>Microsoft IME、Google 日本語入力、Mozc のユーザー辞書を取り込めます。</p>
+        </div>
+        <div class="feature">
+          <h3>キー操作は Microsoft IME と同じです</h3>
+          <p>ATOK 風、ことえり風にも切り替えられます。かな入力、サジェスト、再変換、日付や数字の変換もあります。</p>
+        </div>
+        <div class="feature">
+          <h3>ストアアプリやスタートメニューの検索欄でも使えます</h3>
+          <p>そうした保護された環境のアプリでは学習せず、ユーザー辞書の一覧も見せません。</p>
+        </div>
+        <div class="feature">
+          <h3>入力した文字はパソコンの外に出ません</h3>
+          <p>変換はすべてお使いのパソコンの中で行い、ユーザー辞書と学習した内容もパソコンの中にだけ保存します（<a href="#privacy">プライバシー</a>）。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="section" aria-labelledby="install-title">
+    <div class="wrap section-grid">
+      <h2 id="install-title">インストール</h2>
+      <div class="body">
+        <div class="requirements">
+          <h3>動作環境</h3>
+          <p><strong>Windows 11（64 ビット版、x64）</strong>で使えます。言語モデルには、<strong>AVX2 に対応した CPU</strong> が必要です（対応していない CPU では、辞書だけで変換します）。</p>
+        </div>
+        <ol class="steps">
+          <li>GitHub の<a href="https://github.com/tattsun/tsubame/releases/latest">最新のリリース</a>から <code>tsubame-<var>バージョン</var>-x64.msi</code>（約 90 MB）をダウンロードして開きます。</li>
+          <li>インストーラーにはコード署名がないため、「<strong>WindowsによってPCが保護されました</strong>」と表示されます。「<strong>詳細情報</strong>」を押し、出てきた「<strong>実行</strong>」で進みます。管理者の確認では、発行元が「不明」と表示されます。</li>
+          <li>使用条件に同意し、更新を自動で確認するかを選んで、インストールします。</li>
+          <li><kbd>Windows</kbd> キー + <kbd>Space</kbd> で tsubame を選びます。タスクバーに「あ」か「A」が出て、<kbd>半角/全角</kbd> キーで切り替わります。開いていたアプリでは、起動し直さないと使えないことがあります。</li>
+        </ol>
+        <aside class="note" aria-labelledby="sac-title">
+          <h3 id="sac-title">スマート アプリ コントロールがオンのパソコンには入れられません</h3>
+          <p>署名のないプログラムを Windows が止めるためです（状態は「Windows セキュリティ」→「アプリとブラウザー コントロール」で見られます）。「評価」なら入りますが、あとで Windows がオンにすると動かなくなります。tsubame のためにオフにはしないでください。</p>
+        </aside>
+        <p>一覧に tsubame がないときは、「設定」→「時刻と言語」→「言語と地域」→ 日本語の「…」→「言語のオプション」→「キーボードの追加」で加えます。設定は、タスクバーの「あ」か「A」を右クリックするか、スタートメニューの「tsubame」から開きます。単語の登録は <kbd>Ctrl</kbd> + <kbd>F7</kbd> でも開きます。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy" class="section band" aria-labelledby="privacy-title">
+    <div class="wrap section-grid">
+      <h2 id="privacy-title">プライバシー</h2>
+      <div class="body">
+        <p class="promise">入力した文字や変換の結果を、パソコンの外に送りません。ログにも残しません。</p>
+        <ul class="facts">
+          <li><strong>ネットワークを使うのは、更新の自動確認だけです。</strong>オンのとき（インストール時に選び、設定の「更新」で変えられます）、1 日に 1 回 GitHub にあるこのプロジェクトのリリースに新しい版を問い合わせ、署名を確かめてからインストールします。パソコンやあなたを識別する情報は送りません（GitHub には IP アドレスと時刻が伝わります）。ほかのプログラムはネットワークにつながりません。</li>
+          <li><strong>ユーザー辞書と学習した内容は <code>%LOCALAPPDATA%\tsubame</code> にだけ保存し</strong>、ほかのユーザーからは読めません。パスワード欄と「プライベート モード」では学習しません。</li>
+          <li><strong>tsubame のプログラムは Windows のエラー報告から外してあり</strong>、異常終了しても、入力中の文字を含むメモリが Microsoft に送られないようにしています。</li>
+          <li><strong>ストアアプリなど保護された環境のアプリでは学習せず</strong>、ユーザー辞書の一覧も見せません。</li>
+        </ul>
+        <p class="more">詳しくは（英語）: <a href="https://github.com/tattsun/tsubame/blob/main/docs/user-data.md">保存するデータと消し方</a>、<a href="https://github.com/tattsun/tsubame/blob/main/docs/updater.md">更新の仕組み</a>、<a href="https://github.com/tattsun/tsubame/blob/main/docs/ipc-security.md">エンジンとの通信の安全性</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="updates" class="section" aria-labelledby="updates-title">
+    <div class="wrap section-grid">
+      <h2 id="updates-title">更新とアンインストール</h2>
+      <div class="body">
+        <h3>更新</h3>
+        <p>自動確認がオンなら、新しい版は画面を出さずにインストールされ、アプリを起動し直すと使われます。手で更新するときは、新しい MSI を開きます。</p>
+        <h3>アンインストール</h3>
+        <p>「設定」→「アプリ」→「インストールされているアプリ」→ tsubame の「…」→「アンインストール」。ユーザー辞書と設定（<code>%LOCALAPPDATA%\tsubame</code>）は残るので、要らなければそのフォルダーを削除します。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="feedback" class="section" aria-labelledby="feedback-title">
+    <div class="wrap section-grid">
+      <h2 id="feedback-title">問題の報告と要望</h2>
+      <div class="body">
+        <p><a href="https://github.com/tattsun/tsubame/issues">GitHub の Issues</a> にどうぞ（日本語で大丈夫です）。tsubame のバージョン（「設定」→「アプリ」に出ます）と Windows のバージョン、どのアプリで何をしたら何が起きたかを書いてください。できれば、ふつうに開いた PowerShell で次を実行した結果も付けてください。入力した内容は含みませんが、貼る前に目を通してください。</p>
+        <pre tabindex="0" aria-label="診断のコマンド"><code>powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\tsubame\diagnose.ps1"</code></pre>
+        <p><strong>セキュリティの問題</strong>は公開の Issue に書かず、<a href="https://github.com/tattsun/tsubame/blob/main/SECURITY.md">SECURITY.md</a> の方法で知らせてください。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="license" class="section" aria-labelledby="license-title">
+    <div class="wrap section-grid">
+      <h2 id="license-title">ライセンス</h2>
+      <div class="body">
+        <ul>
+          <li>tsubame のソースコードは、<a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-MIT">MIT ライセンス</a>と <a href="https://github.com/tattsun/tsubame/blob/main/LICENSE-APACHE">Apache License 2.0</a> のどちらかを選んで使えます。</li>
+          <li>インストーラーに同梱している言語モデル <a href="https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf">zenz-v3.2-small</a>（作者 Miwa-Keita）は <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a> です。</li>
+          <li>辞書は、Mozc のオープンソース辞書データ（BSD-3-Clause、元になった IPAdic などの表示に従います）と、日本郵便の郵便番号データから作っています。</li>
+          <li>これらを含む第三者の素材と、それぞれのライセンスが求める表示は <a href="https://github.com/tattsun/tsubame/blob/main/THIRD_PARTY_NOTICES">THIRD_PARTY_NOTICES</a> にあります。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="developers" class="section" aria-labelledby="developers-title">
+    <div class="wrap section-grid">
+      <h2 id="developers-title">開発者の方へ</h2>
+      <div class="body">
+        <p>エンジンは Rust で書かれていて、Windows 版は Text Services Framework のテキスト サービスとして動きます。ソースコードは <a href="https://github.com/tattsun/tsubame">GitHub のリポジトリ</a>にあります。設計、測定結果、ソースからのビルド、CI、リリースについての文書は <a href="https://github.com/tattsun/tsubame/blob/main/docs/README.md">docs/README.md</a> に一覧があります（英語）。プルリクエストの前に <a href="https://github.com/tattsun/tsubame/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> をご覧ください。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap foot">
+    <p class="foot-brand"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M50.8 2.5C52 4 51.1 8.1 48.6 11.8C47.5 13.5 46.7 14.9 46.1 16.4C57.2 19.2 63.7 31.3 59 49.2C56.8 36.9 51.1 27.7 41.6 22C37.7 27.5 34.4 31.3 30.8 34.2C27.1 41.9 23.9 52 21.9 61.6C23 52.9 24 45.4 23.6 39.8C18.3 41.2 11.4 44.5 3.5 48.2C12 43.4 20.6 37.2 26.8 31.3C28.4 27 31 22.7 35.1 17.2C26.7 10 16.2 7.4 3.8 9.2C19.4 -0.9 32.9 1.5 39 11.3C40.2 10.2 41.3 9.1 42.6 7.5C45.3 3.9 49 1.8 50.8 2.5Z"/></svg>tsubame</p>
+    <p>このサイトは Cookie、アクセス解析、JavaScript を使わず、ほかのサイトから何も読み込みません（置き場所の GitHub Pages は、見に来た方の IP アドレスを記録します）。</p>
+  </div>
+</footer>
+</body>
+</html>

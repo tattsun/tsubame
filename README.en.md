@@ -5,7 +5,6 @@
 tsubame is a Japanese input method (IME) for Windows. It is open source,
 and all conversion happens on your computer: a small language model,
 running locally, reads what the dictionary converted and corrects it.
-A macOS version is planned.
 
 ## Why use it
 
@@ -14,35 +13,31 @@ A macOS version is planned.
   and fixes it. Typing never waits for the model. Sentences converted
   exactly right: 54.0% with the dictionary alone and 86.5% with the model on
   AJIMEE-Bench (200 sentences), 46.5% and 57.4% on 2,167 sentences from
-  blogs (measured in CI, December 2026; not compared with other input
-  methods under the same conditions; [details](docs/benchmarks.md)).
+  blogs (measured in CI, December 2026; [details](docs/benchmarks.md)).
 - **Live conversion:** text converts as you type, without Space, when you
   begin the next word or pause. It can be switched off.
 - **Bring your words:** imports the user dictionary exported from Microsoft
   IME, Google Japanese Input or Mozc.
 - **Microsoft IME's keys** by default (ATOK and Kotoeri layouts too); kana
   input, suggestions, reconversion, dates and numbers.
-- **Built for Store apps and the Start menu's search box** as well (tested
-  by automation; no reports from real use yet).
+- **Built for Store apps and the Start menu's search box** as well.
 - **Nothing you type leaves your computer** ([Privacy](#privacy)).
 
-## Status
+## Requirements
 
-- **Beta.** Few people have used it yet; expect problems. Keep another IME
-  installed so that you can switch back (Windows key + Space).
-- **Windows 11, 64-bit (x64).** Windows 10 is untested; ARM64 Windows is not
-  supported yet. The language model needs a processor with AVX2; on others
-  tsubame converts with the dictionary alone.
-- Not there yet: macOS, ARM64, code signing.
-  [docs/parity.md](docs/parity.md) compares tsubame with other input methods.
+- **Windows 11, 64-bit (x64).**
+- The language model needs a processor with **AVX2**; on others tsubame
+  converts with the dictionary alone.
+- **Beta.** You may like to keep another IME installed, to switch back at
+  any time with Windows key + Space.
 
 ## Install
 
 1. Download `tsubame-<version>-x64.msi` (about 90 MB) from the
    [latest release](https://github.com/tattsun/tsubame/releases/latest) and
    open it.
-2. It is not code-signed yet, so Windows shows "**Windows protected your
-   PC**": choose "**More info**", then "**Run anyway**". The administrator
+2. The installer is not code-signed, so Windows shows "**Windows protected
+   your PC**": choose "**More info**", then "**Run anyway**". The administrator
    prompt shows an unknown publisher.
 3. Accept the terms, choose whether to check for updates automatically,
    and install.
@@ -53,8 +48,7 @@ A macOS version is planned.
 > **Not installable while Smart App Control is on.** Windows 11 blocks
 > unsigned programs then (Windows Security > App & browser control shows
 > its state). In *evaluation* tsubame installs, but stops working if Windows
-> later switches it on. Please do not turn it off for tsubame; wait for
-> signed releases.
+> later switches it on. Please do not turn it off for tsubame.
 
 If tsubame is not in the list: Settings > Time & language > Language &
 region > Japanese > Language options > Add a keyboard. The settings open

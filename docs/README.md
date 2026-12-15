@@ -2,11 +2,15 @@
 
 Every document in `docs/`, and the other notes in the repository, with one
 line each. The top-level [README](../README.md) (in Japanese;
-[English](../README.en.md)) is for people who want to use tsubame. The
-documents here are in English.
+[English](../README.en.md)) and the [official site](https://tattsun.github.io/tsubame/)
+(in Japanese) are for people who want to use tsubame. The documents here
+are in English.
 
 ## Using tsubame
 
+- [The official site](https://tattsun.github.io/tsubame/) (in Japanese):
+  what tsubame is, the download, installing, privacy, updates, feedback and
+  licences. Its source is `site/` ([site.md](site.md)).
 - [windows-testing.md](windows-testing.md): trying a build of tsubame on
   Windows: what you will be warned about, installing, what to try, what to
   report, diagnostics, and how to get out if input stops working.
@@ -93,5 +97,8 @@ documents here are in English.
 - [release.md](release.md): how a release is built, published, checked and
   (later) signed.
 - [msix.md](msix.md): why tsubame cannot be an MSIX package.
+- [site.md](site.md): the official site: what it promises (nothing loaded
+  from anywhere else, no script), its look, how `pages.yml` publishes it,
+  what to change on a release, and how GitHub Pages is switched on.
 - [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES): the licences and notices of
   the data and code tsubame uses.

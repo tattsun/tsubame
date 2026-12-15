@@ -16,6 +16,7 @@ from, and what they cannot see.
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
 | `Release (Windows)` (`release.yml`) | | | | yes, and on a tag `v*`; a commit on `main` only ([release.md](release.md)) |
 | `MSIX experiment` (`msix-experiment.yml`) | | | | yes, only ([msix.md](msix.md)) |
+| `Pages` (`pages.yml`) | | when `site/` or the workflow changes: publishes the official site ([site.md](site.md)) | | yes, from `main` only |
 
 The nightly runs start between 17:00 and 18:30 UTC and take at most about 40
 minutes (the job through the engine host), so their results are there well
@@ -38,7 +39,11 @@ about a second): every relative link must name a file or directory in the
 repository, and every `#anchor` on a Markdown file one of its headings (as
 GitHub makes their ids) or an `<a id>`. External links are not fetched, so
 a page elsewhere that moves does not fail a pull request; links in code
-are skipped. Run it before pushing a change to the documents:
+are skipped. The same script checks the official site (`site/`): its
+relative links stay inside `site/` and resolve, none starts at the
+server's root, nothing a page loads comes from anywhere else, and every
+page has its Content-Security-Policy ([site.md](site.md)). Run it before
+pushing a change to the documents or the site:
 `python3 -I -B scripts/check-links.py`.
 
 ## Limits

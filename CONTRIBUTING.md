@@ -18,8 +18,9 @@ description. A reviewer may ask for a run that is missing.
 About ten minutes, bounded by the Windows end-to-end job.
 
 * `CI`: formatting, clippy, tests and docs on Linux, and the oldest supported
-  Rust; the links between the Markdown files and their `#anchors`
-  (`scripts/check-links.py`, which you can run before pushing); build and tests on Windows, with the IPC round trip; the neural
+  Rust; the links between the Markdown files and their `#anchors`, and
+  the official site's (`scripts/check-links.py`, which you can run before
+  pushing); build and tests on Windows, with the IPC round trip; the neural
   crates' tests, clippy with the runtime, and two short sentences typed
   through the engine host, on Linux and Windows; the dictionary-only
   benchmarks (AJIMEE-Bench and KNB dev accuracy, latency, display policies,
@@ -54,7 +55,8 @@ shows as skipped there.
 | How the Windows text service handles a key (`crates/tsubame-tsf`: the edit sessions, the candidate window, the list of suggestions, the timers) | `gh workflow run windows.yml --ref <branch> -f compare=main`: the whole Windows job, then keys timed through `main`'s DLL and the branch's, alternately on one runner ([docs/ci.md](docs/ci.md#key-handling-in-the-windows-text-service)) | 25 min |
 | What live conversion costs a key on Windows (its default, the policy's work in the host, the DLL's live path) | `gh workflow run windows.yml --ref <branch> -f compare-live=true`: the same, through the branch's DLL with live conversion off and on | 25 min |
 
-Changes to documentation or to CI alone need none of these.
+Changes to documentation, to the site (`site/`) or to CI alone need none
+of these.
 
 Start the run on the head you ask to be merged, and again after a push that
 changes what it measures. Then find its address and put it into the pull
