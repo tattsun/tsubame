@@ -102,7 +102,7 @@ mod probe {
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use tsubame_frontend::{InputMode, kana_input};
@@ -223,7 +223,8 @@ mod probe {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CHILDID_SELF, EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW,
-        GW_OWNER, GetWindow, OBJID_CLIENT, WINEVENT_OUTOFCONTEXT,
+        GW_OWNER, GetWindow, OBJID_CLIENT, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, HWND_BROADCAST, SPI_GETHIGHCONTRAST, SPI_GETMOUSEWHEELROUTING,
@@ -2572,15 +2573,16 @@ mod probe {
 
             // The second of the second page, by PageDown and its digit, by
             // the page buttons (on twice, back once) and a click, and by
-            // the wheel (a notch towards the user) and the digit.
+            // the wheel (a notch towards the user) and the digit. Chosen,
+            // not committed: a commit teaches the engine, and the next
+            // attempt would be compared with a list in another order.
             self.clear(control);
             type_text("kou");
             press(VK_SPACE);
             press(VK_SPACE);
             press(VK_NEXT);
             type_text("2");
-            press(VK_RETURN);
-            let by_key = self.committed(control);
+            let by_key = self.chosen(control);
             self.clear(control);
             type_text("kou");
             press(VK_SPACE);
@@ -2613,8 +2615,7 @@ mod probe {
                 click_at(second.0, second.1);
                 wait_for(Duration::from_secs(2), || !list_visible());
                 focus_kept = kept(self);
-                press(VK_RETURN);
-                by_buttons = self.committed(control);
+                by_buttons = self.chosen(control);
             }
             let kana = |text: &str| ["こう", "コウ", "ｺｳ"].contains(&text);
             self.check(
@@ -2644,8 +2645,7 @@ mod probe {
                 mouse_input(MOUSEEVENTF_WHEEL, -120);
                 pump(Duration::from_millis(200));
                 type_text("2");
-                press(VK_RETURN);
-                by_wheel = self.committed(control);
+                by_wheel = self.chosen(control);
             }
             // 2 is "the window under the pointer", as Windows 10 and 11 have
             // it unless the user switched "Scroll inactive windows" off;
@@ -3155,7 +3155,7 @@ mod probe {
             press(VK_SPACE);
             let aware =
                 list_shown() && candidate_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let scaled = self.scale_while_open(kind);
+            let scaled = self.scale_while_open(kind, control);
             self.clear(control);
             // SAFETY: the awareness the thread had.
             unsafe {
@@ -3186,9 +3186,19 @@ mod probe {
         }
 
         /// With a per-monitor-aware candidate window open, the display's
-        /// scale changed: the window's DPI and height afterwards. `Err`
-        /// when the display could not be switched.
-        fn scale_while_open(&mut self, kind: &str) -> Result<(bool, String), String> {
+        /// scale changed: whether the window is at the new DPI and of the
+        /// height its layout has there, while open if Windows tells it
+        /// (`WM_DPICHANGED`) and once shown again in any case; then the
+        /// same back at the old scale. A plain per-monitor-aware window of
+        /// the probe's, not owned by anything, says whether Windows told
+        /// windows at all: on the CI runner it may not, and then only the
+        /// reopened window is checked. `Err` when the display could not be
+        /// switched.
+        fn scale_while_open(
+            &mut self,
+            kind: &str,
+            control: HWND,
+        ) -> Result<(bool, String), String> {
             let Some(before) = current_scale() else {
                 return Err("not tried: the display's scale could not be read".into());
             };
@@ -3225,8 +3235,6 @@ mod probe {
                     largest_scale()
                 ));
             };
-            let set = set_scale(target);
-            let dpi = target * 96 / 100;
             let wanted = |dpi: u32| {
                 Layout::new(
                     layout::metrics(dpi),
@@ -3242,26 +3250,67 @@ mod probe {
                 candidate_dpi_and_height()
                     .is_some_and(|(now, height)| now == dpi && height == wanted(dpi))
             };
-            let changed = set && wait_for(Duration::from_secs(5), || at(dpi));
-            let seen = candidate_dpi_and_height();
-            self.theme_picture(kind, "150");
-            let restored = set_scale(before);
-            let after = restored && wait_for(Duration::from_secs(5), || at(before * 96 / 100));
-            let seen_after = candidate_dpi_and_height();
+            let witness = dpi_witness();
+            // To `percent`: what the open window did, and what Windows
+            // told; then the window shown again.
+            let step = |probe: &mut Self, percent: u32, picture: Option<&str>| {
+                let dpi = percent * 96 / 100;
+                let ours = counter("dpi_changes");
+                let theirs = WITNESS_TOLD.load(Ordering::Relaxed);
+                let set = set_scale(percent);
+                let open = set && wait_for(Duration::from_secs(10), || at(dpi));
+                let seen = candidate_dpi_and_height();
+                let told = counter("dpi_changes") - ours;
+                let witness_told = WITNESS_TOLD.load(Ordering::Relaxed) - theirs;
+                if let Some(picture) = picture {
+                    probe.theme_picture(kind, picture);
+                }
+                probe.clear(control);
+                type_text("neko");
+                press(VK_SPACE);
+                press(VK_SPACE);
+                let reopened = list_shown() && wait_for(Duration::from_secs(2), || at(dpi));
+                let seen_again = candidate_dpi_and_height();
+                // The open window must follow if anything was told.
+                let ok = set && reopened && (open || (told == 0 && witness_told == 0));
+                (
+                    ok,
+                    format!(
+                        "at {percent}%: {set}; the open window (DPI, height) {seen:?}, wanted \
+                         ({dpi}, {}), told {told} time(s), the probe's own window {witness_told}; \
+                         shown again {seen_again:?}",
+                        wanted(dpi)
+                    ),
+                )
+            };
+            let (up, up_details) = step(self, target, Some("150"));
+            let (down, down_details) = step(self, before, None);
+            if !witness.is_null() {
+                // SAFETY: our own window.
+                unsafe { DestroyWindow(witness) };
+            }
             put_back(mode);
             Ok((
-                changed && after,
+                up && down,
                 format!(
-                    "display {}at {target}%: {set}; the window (DPI, height) {seen:?}, wanted \
-                     ({dpi}, {}); back at {before}%: {restored}, the window {seen_after:?}",
+                    "display {}{up_details}; back {down_details}",
                     if mode.is_some() {
                         "in a larger mode, "
                     } else {
                         ""
-                    },
-                    wanted(dpi)
+                    }
                 ),
             ))
+        }
+
+        /// The composition once a candidate was chosen and the window
+        /// closed, still uncommitted.
+        fn chosen(&self, control: HWND) -> String {
+            wait_for(TEXT_TIMEOUT, || {
+                !list_visible() && !text_of(control).is_empty()
+            });
+            pump(Duration::from_millis(100));
+            text_of(control)
         }
 
         /// Waits for a commit to end in `control` and returns its text.
@@ -7649,8 +7698,60 @@ mod probe {
         }
     }
 
-    /// The candidate window's DPI and its height in its own pixels (read
-    /// in its awareness), if it is up.
+    /// How often the probe's witness window was told that its DPI changed.
+    static WITNESS_TOLD: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "system" fn witness_procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_DPICHANGED {
+            WITNESS_TOLD.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: forwarding the message we were given.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    /// A tiny window in the top left corner of the screen, in the thread's
+    /// awareness, owned by nothing, that counts `WM_DPICHANGED`: whether
+    /// Windows tells a window at all when the display's scale changes.
+    /// Null if it could not be made.
+    fn dpi_witness() -> HWND {
+        let class_name = wide("TsubameProbeDpiWitness");
+        // SAFETY: the class name outlives the calls; the procedure is a
+        // function of this program.
+        unsafe {
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(witness_procedure),
+                lpszClassName: class_name.as_ptr(),
+                ..Default::default()
+            };
+            // Registered again if it already is: that fails, harmlessly.
+            RegisterClassExW(&class);
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                class_name.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                8,
+                8,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            if !window.is_null() {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+            }
+            window
+        }
+    }
+
     /// The candidate window, shown or not; null if there is none.
     fn candidate_window() -> HWND {
         let class = wide(CANDIDATE_WINDOW_CLASS);
@@ -7658,6 +7759,8 @@ mod probe {
         unsafe { FindWindowW(class.as_ptr(), null()) }
     }
 
+    /// The candidate window's DPI and its height in its own pixels (read
+    /// in its awareness), if it is up.
     fn candidate_dpi_and_height() -> Option<(u32, i32)> {
         let class = wide(CANDIDATE_WINDOW_CLASS);
         // SAFETY: plain window queries; the thread's awareness is put back.

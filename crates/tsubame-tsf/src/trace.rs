@@ -154,6 +154,9 @@ pub enum Counter {
     /// application's thread had changed its DPI awareness since it was
     /// made, or Windows had destroyed it with the window that owned it.
     WindowsReplaced,
+    /// Windows told the candidate window that its DPI changed while it
+    /// was open (`WM_DPICHANGED`).
+    DpiChanges,
     /// A UI Automation client asked the candidate window for its list
     /// (`WM_GETOBJECT`), and was given it.
     AccessAnswers,
@@ -219,6 +222,7 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "candidate_pages",
     "window_picks",
     "windows_replaced",
+    "dpi_changes",
     "access_answers",
     "access_events",
     "entries_invoked",
