@@ -46,6 +46,10 @@ fn main() {
 mod uia;
 
 #[cfg(windows)]
+#[path = "check/hang.rs"]
+mod hang;
+
+#[cfg(windows)]
 mod check {
     use core::ptr::{null, null_mut};
     use std::fmt::Write as _;
@@ -119,9 +123,12 @@ mod check {
         IsWindowVisible, LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LBN_SELCHANGE,
         PW_RENDERFULLCONTENT, PostMessageW, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST,
         SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SendMessageTimeoutW, SetForegroundWindow,
-        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
-        WM_KEYUP, WM_SETTEXT, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
+        WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN, WM_KEYUP, WM_SETTEXT, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
     };
+
+    use crate::hang;
 
     const LANG: Lang = Lang::Ja;
 
@@ -150,8 +157,9 @@ mod check {
     const LEARNED_STATUS: i32 = 120;
     /// A task dialog's message that presses one of its buttons, by id.
     const TDM_CLICK_BUTTON: u32 = 0x0400 + 102;
-    /// The answer "yes" of the program's questions (`win::ask`).
+    /// The answers "yes" and "no" of the program's questions (`win::ask`).
     const ASK_YES: usize = 100;
+    const ASK_NO: usize = 101;
     const IMPORT_SUMMARY: i32 = 103;
     const IMPORT_STATUS: i32 = 105;
     const IMPORT_START: i32 = 106;
@@ -2180,6 +2188,7 @@ mod check {
                         sleep(Duration::from_millis(300));
                         chosen().is_some_and(|n| n > 0)
                     });
+                    self.note(&format!("{name}/input"), hang::input_and_focus(list_window));
                     // SAFETY: as above.
                     unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
                     let mut question = None;
@@ -2212,15 +2221,23 @@ mod check {
                             );
                             self.shoot_window(list_window, "learned-spellings-forgotten");
                         }
-                        None => self.check(
-                            &format!("{name}/forget"),
-                            false,
-                            format!(
-                                "the Delete key asked nothing ({:?} rows chosen; \
-                                 the list said a row was chosen: {selected})",
-                                chosen()
-                            ),
-                        ),
+                        None => {
+                            // What the program was doing: the input method
+                            // and focus, every thread's stack, a dump.
+                            let chosen = chosen();
+                            let state = hang::input_and_focus(list_window);
+                            let (thread, _) = hang::thread_of(list_window);
+                            let captured =
+                                hang::capture(pid, thread, &self.out, &format!("{name}-hang"));
+                            self.check(
+                                &format!("{name}/forget"),
+                                false,
+                                format!(
+                                    "the Delete key asked nothing ({chosen:?} rows chosen; \
+                                     the list said a row was chosen: {selected}); {state}; {captured}"
+                                ),
+                            );
+                        }
                     }
                     set_text(search, "");
                     sleep(Duration::from_millis(300));
@@ -2238,6 +2255,203 @@ mod check {
                 );
             }
             self.close(opened, "learned");
+        }
+
+        /// On request (`--repeat-delete <attempts>`): what the check of the
+        /// lists does with the Delete key, again and again, each time in a
+        /// program started for it: the settings window, its page
+        /// 「覚えたこと」, the list of spellings opened with its button, a
+        /// search, a screenshot and UI Automation's view of the list (as
+        /// before the Delete key in [`Self::learned`]), the first row
+        /// chosen, Delete, and the question answered: yes every tenth time
+        /// (the host forgets the row; the made-up commits are made again
+        /// when fewer than two are left), no otherwise. With `input`, that
+        /// input method is selected for the program's thread first.
+        ///
+        /// Each attempt's line says how long the question took and the
+        /// thread's keyboard layout, and whether tsubame's text service was
+        /// loaded in the program. When the question does not come within
+        /// 10 s, the program's state, every thread's stack and (for the
+        /// first two) a full dump are written (`hang.rs`), and the program
+        /// is ended.
+        fn repeat_delete(&mut self, attempts: u32, input: Input) {
+            let Some(host) = self.host() else {
+                self.check("repeat/host", false, "no host");
+                return;
+            };
+            let list = List::Spellings;
+            let reading = TAUGHT[0];
+            let title = text::list_title(LANG, list);
+            let mut times: Vec<u128> = Vec::new();
+            let mut hangs = 0u32;
+            let mut layouts: Vec<(String, u32)> = Vec::new();
+            for attempt in 1..=attempts {
+                let name = format!("repeat-{}-{attempt:03}", input.name());
+                if Self::rows_of(&*host, list, reading).unwrap_or(0) < 2 {
+                    self.teach();
+                }
+                let Some(opened) = self.open(&name, &[], None, t(T::SettingsTitle)) else {
+                    continue;
+                };
+                let window = opened.window;
+                let pid = opened.child.id();
+                let (thread, _) = hang::thread_of(window);
+                if let Some(layout) = input.layout() {
+                    // What the language bar does when the user picks an
+                    // input method: the window asks for it.
+                    // SAFETY: a posted message to a window of the program.
+                    unsafe { PostMessageW(window, WM_INPUTLANGCHANGEREQUEST, 0, layout as LPARAM) };
+                    wait_for(Duration::from_secs(3), || {
+                        hang::layout_of(thread) & 0xffff == layout & 0xffff
+                    });
+                }
+                let class = wide("ListBox");
+                // SAFETY: a lookup among the window's children.
+                let pages = unsafe { FindWindowExW(window, null_mut(), class.as_ptr(), null()) };
+                if let Some(at) = PAGES.iter().position(|page| page.title == T::PageLearned) {
+                    choose_page(window, pages, at);
+                    sleep(Duration::from_millis(500));
+                }
+                let button = settings_item(window, Item::Action(Action::ShowLearned(list)));
+                // SAFETY: a posted message to a window of the program.
+                unsafe {
+                    PostMessageW(
+                        window,
+                        WM_COMMAND,
+                        // SAFETY: a lookup on a window handle.
+                        GetDlgCtrlID(button) as u16 as usize,
+                        button as LPARAM,
+                    )
+                };
+                let mut shown = None;
+                let opened_list = wait_for(Duration::from_secs(10), || {
+                    shown = window_of(pid, title);
+                    shown.is_some()
+                });
+                let Some(list_window) = shown.filter(|_| opened_list) else {
+                    self.check(&format!("{name}/list"), false, "no window");
+                    self.close(opened, &name);
+                    continue;
+                };
+                sleep(Duration::from_millis(500));
+                let view = item(list_window, LEARNED_LIST);
+                let search = item(list_window, LEARNED_SEARCH);
+                set_text(search, reading);
+                let some = Self::rows_of(&*host, list, reading);
+                wait_for(Duration::from_secs(3), || {
+                    send(view, LVM_GETITEMCOUNT, 0, 0) == some && some.is_some()
+                });
+                self.shoot_window(list_window, "repeat-list");
+                self.names_of(list_window, "repeat-list");
+                let chosen = || send(view, LVM_GETSELECTEDCOUNT, 0, 0);
+                let selected = wait_for(Duration::from_secs(10), || {
+                    // SAFETY: posted messages to a control of the program.
+                    unsafe {
+                        PostMessageW(view, WM_KEYDOWN, usize::from(VK_HOME), 0);
+                        PostMessageW(view, WM_KEYUP, usize::from(VK_HOME), 0);
+                    }
+                    sleep(Duration::from_millis(300));
+                    chosen().is_some_and(|n| n > 0)
+                });
+                let layout = format!(
+                    "{:08x}, text service loaded: {}",
+                    hang::layout_of(thread),
+                    hang::text_service_loaded(pid)
+                );
+                match layouts.iter_mut().find(|(seen, _)| *seen == layout) {
+                    Some((_, count)) => *count += 1,
+                    None => layouts.push((layout.clone(), 1)),
+                }
+                let pressed = Instant::now();
+                // SAFETY: as above.
+                unsafe { PostMessageW(view, WM_KEYDOWN, usize::from(VK_DELETE), 0) };
+                let mut question = None;
+                let asked = wait_every(Duration::from_millis(10), Duration::from_secs(10), || {
+                    question = windows_titled(title)
+                        .into_iter()
+                        .find(|&(other, of)| of == pid && other != list_window)
+                        .map(|(other, _)| other);
+                    question.is_some()
+                });
+                let took = pressed.elapsed().as_millis();
+                match question.filter(|_| asked) {
+                    Some(question) => {
+                        times.push(took);
+                        let yes = attempt % 10 == 0;
+                        sleep(Duration::from_millis(300));
+                        send(
+                            question,
+                            TDM_CLICK_BUTTON,
+                            if yes { ASK_YES } else { ASK_NO },
+                            0,
+                        );
+                        let answered = wait_for(Duration::from_secs(10), || {
+                            windows_titled(title)
+                                .into_iter()
+                                .all(|(other, _)| other != question)
+                        });
+                        self.check(
+                            &name,
+                            answered,
+                            format!(
+                                "the question came after {took} ms (a row was chosen: {selected}); \
+                                 answered {}: {answered}; keyboard layout {layout}",
+                                if yes { "yes" } else { "no" }
+                            ),
+                        );
+                        // SAFETY: a posted message; a window that has gone
+                        // ignores it.
+                        unsafe { PostMessageW(list_window, WM_CLOSE, 0, 0) };
+                        wait_for(Duration::from_secs(10), || window_of(pid, title).is_none());
+                        self.close(opened, &name);
+                    }
+                    None => {
+                        hangs += 1;
+                        let chosen = chosen();
+                        let state = hang::input_and_focus(list_window);
+                        let (list_thread, _) = hang::thread_of(list_window);
+                        let captured = if hangs <= 2 {
+                            hang::capture(pid, list_thread, &self.out, &format!("{name}-hang"))
+                        } else {
+                            hang::capture_stacks(
+                                pid,
+                                list_thread,
+                                &self.out,
+                                &format!("{name}-hang"),
+                            )
+                        };
+                        self.check(
+                            &name,
+                            false,
+                            format!(
+                                "the Delete key asked nothing in {took} ms ({chosen:?} rows \
+                                 chosen; the list said a row was chosen: {selected}); \
+                                 {state}; {captured}"
+                            ),
+                        );
+                        let mut child = opened.child;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            }
+            times.sort_unstable();
+            let median = times.get(times.len() / 2).copied();
+            let slowest = times.last().copied();
+            self.note(
+                &format!("repeat-{}", input.name()),
+                format!(
+                    "{attempts} attempt(s), {} question(s), {hangs} without one; the question \
+                     came after {median:?} ms (median), {slowest:?} ms at most; keyboard layouts \
+                     at Delete: {}",
+                    times.len(),
+                    layouts
+                        .iter()
+                        .map(|(layout, count)| format!("{layout} ({count}x)"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            );
         }
 
         fn import(&mut self) {
@@ -2485,6 +2699,21 @@ mod check {
             sleep(Duration::from_secs(5));
         }
 
+        /// The last line, and the exit code: 0 when every check passed.
+        fn summary(&self) -> i32 {
+            if self.failures.is_empty() {
+                println!("check: all checks passed");
+                0
+            } else {
+                println!(
+                    "check: {} check(s) FAILED: {}",
+                    self.failures.len(),
+                    self.failures.join(", ")
+                );
+                1
+            }
+        }
+
         /// Removes what the checks added, and leaves private mode off.
         fn clean_up(&mut self) {
             let Some(host) = self.host() else {
@@ -2549,6 +2778,8 @@ mod check {
         let mut medium = false;
         let mut expect_medium = false;
         let mut high_contrast = false;
+        let mut repeat_delete = None;
+        let mut input = Input::AsIs;
         let mut passed_on = Vec::new();
         for pair in arguments.chunks(2) {
             let [option, value] = pair else {
@@ -2562,6 +2793,17 @@ mod check {
                     Err(_) => return usage(),
                 },
                 "--high-contrast" => high_contrast = value == "on",
+                "--repeat-delete" => match value.parse::<u32>() {
+                    Ok(attempts) => repeat_delete = Some(attempts),
+                    Err(_) => return usage(),
+                },
+                "--input" => {
+                    input = match value.as_str() {
+                        "tsubame" => Input::Tsubame,
+                        "us" => Input::Us,
+                        _ => return usage(),
+                    }
+                }
                 "--integrity" if value == "medium" => {
                     medium = true;
                     continue;
@@ -2615,6 +2857,13 @@ mod check {
             let _ = forget_taught(&*host);
         }
 
+        if let Some(attempts) = repeat_delete {
+            check.teach();
+            check.repeat_delete(attempts, input);
+            check.clean_up();
+            return check.summary();
+        }
+
         check.welcome();
         check.single();
         // Before the settings, so that their pages show made-up pairs.
@@ -2637,24 +2886,44 @@ mod check {
             check.high_contrast();
         }
         check.clean_up();
+        check.summary()
+    }
 
-        if check.failures.is_empty() {
-            println!("check: all checks passed");
-            0
-        } else {
-            println!(
-                "check: {} check(s) FAILED: {}",
-                check.failures.len(),
-                check.failures.join(", ")
-            );
-            1
+    /// The input method `--repeat-delete` selects for the settings
+    /// program's thread (`--input`), or none.
+    #[derive(Clone, Copy)]
+    enum Input {
+        AsIs,
+        /// Japanese: tsubame, the only Japanese input method the runner has.
+        Tsubame,
+        /// The US keyboard: no text service.
+        Us,
+    }
+
+    impl Input {
+        fn name(self) -> &'static str {
+            match self {
+                Input::AsIs => "as-is",
+                Input::Tsubame => "tsubame",
+                Input::Us => "us",
+            }
+        }
+
+        /// The keyboard layout to ask for.
+        fn layout(self) -> Option<usize> {
+            match self {
+                Input::AsIs => None,
+                Input::Tsubame => Some(0x0411_0411),
+                Input::Us => Some(0x0409_0409),
+            }
         }
     }
 
     fn usage() -> i32 {
         eprintln!(
             "usage: tsubame-settings-check --program <tsubame-settings.exe> --out <dir> \
-             [--scale <percent>] [--high-contrast on] [--integrity medium]"
+             [--scale <percent>] [--high-contrast on] [--integrity medium] \
+             [--repeat-delete <attempts> [--input tsubame|us]]"
         );
         2
     }

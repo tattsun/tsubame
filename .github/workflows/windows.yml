@@ -38,6 +38,10 @@ on:
         description: "Time keys through this version with live conversion off and on, alternately"
         type: boolean
         default: false
+      repeat-delete:
+        description: "Delete in the settings' list of spellings this many times, with tsubame and with the US keyboard (TSU-81); empty for none"
+        type: string
+        default: ""
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -108,7 +112,8 @@ jobs:
   frontend:
     name: build, install, type through it (Windows)
     runs-on: windows-latest
-    timeout-minutes: 40
+    # Longer only when the Delete key is repeated on request (below).
+    timeout-minutes: ${{ inputs.repeat-delete != '' && 150 || 40 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -691,6 +696,38 @@ jobs:
       # prints each start's own parts, the ratio against one thread alone,
       # and where a host that verified the parts one after the other would
       # be.
+      # On request (repeat-delete): the settings check's Delete key in the
+      # list of spellings, again and again, each time in a program started
+      # for it; first with tsubame selected for the program's thread, then
+      # with the US keyboard, so that the text service is not in the way.
+      # A program that does not ask within 10 s gets its input method and
+      # focus, every thread's stack and wait chain and (the first two) a
+      # full dump written under evidence/repeat-*/ (TSU-81: the program
+      # stopped answering after Delete, twice in about 60 runs).
+      - name: "On request: Delete in the list of what was learned, again and again"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.repeat-delete != '' }}
+        shell: powershell
+        env:
+          ATTEMPTS: ${{ inputs.repeat-delete }}
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $failed = $false
+          foreach ($input in 'tsubame', 'us') {
+            $out = "$PWD\evidence\repeat-$input"
+            New-Item -ItemType Directory -Force -Path $out | Out-Null
+            $log = New-Object IO.StreamWriter -ArgumentList "$out\check.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+            & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
+                --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out $out `
+                --repeat-delete $env:ATTEMPTS --input $input |
+              ForEach-Object { $log.WriteLine($_); $_ }
+            if ($LASTEXITCODE) { $failed = $true }
+            $log.Close()
+            $summary = @(Get-Content -Encoding UTF8 "$out\check.txt" | Where-Object { $_ -match '^check: (FAILED|note    repeat-[a-z]+:)' })
+            $text = "### Delete, again and again ($input)`n`n``````n" + ($summary -join "`n") + "`n``````n"
+            [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $text, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          if ($failed) { exit 1 }
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
