@@ -22,6 +22,7 @@
     LicenceJa, LicenceEn
                  the licence page's text, RTF (pages.wxs)
     UpdateTask   update-task.xml in UTF-16, the updater's scheduled task
+    Icon         packaging/windows/icon/tsubame.ico, tsubame's icon
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- Code page 932: the Start menu shortcuts have Japanese names. Windows
@@ -74,6 +75,14 @@
                  Condition="UPDATES &lt;&gt; &quot;0&quot; AND UPDATES &lt;&gt; &quot;1&quot; AND TSUBAME_UPDATES_FOUND = &quot;#1&quot;" />
     <SetProperty Action="KeepUpdatesOff" Id="UPDATES" Value="0" After="AppSearch" Sequence="execute"
                  Condition="UPDATES &lt;&gt; &quot;0&quot; AND UPDATES &lt;&gt; &quot;1&quot; AND TSUBAME_UPDATES_FOUND = &quot;#0&quot;" />
+    <!-- tsubame's icon, the swallow (packaging/windows/icon/tsubame.ico,
+         drawn from the site's mark by scripts/make-icon.py): Settings > Apps
+         shows it for the package, and the Start menu's shortcuts have it.
+         Windows Installer keeps it with its copy of the package, in
+         %WINDIR%\Installer\{product code}, where both find it; the programs
+         carry the same icon themselves. -->
+    <Icon Id="tsubame.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="tsubame.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tattsun/tsubame" />
     <Property Id="ARPHELPLINK" Value="https://github.com/tattsun/tsubame/blob/main/README.md" />
@@ -171,10 +180,10 @@
          users: "tsubame no settei", "tsubame jisho tsuuru", "tsubame tango
          no touroku", as install.ps1 names them. -->
     <Component Id="Shortcuts" Directory="MenuFolder">
-      <Shortcut Id="SettingsShortcut" Name="tsubame の設定" Target="[#SettingsExe]" WorkingDirectory="InstallDir" />
-      <Shortcut Id="DictionaryShortcut" Name="tsubame 辞書ツール" Target="[#SettingsExe]" Arguments="dictionary"
+      <Shortcut Id="SettingsShortcut" Icon="tsubame.ico" Name="tsubame の設定" Target="[#SettingsExe]" WorkingDirectory="InstallDir" />
+      <Shortcut Id="DictionaryShortcut" Icon="tsubame.ico" Name="tsubame 辞書ツール" Target="[#SettingsExe]" Arguments="dictionary"
                 WorkingDirectory="InstallDir" />
-      <Shortcut Id="WordShortcut" Name="tsubame 単語の登録" Target="[#SettingsExe]" Arguments="word"
+      <Shortcut Id="WordShortcut" Icon="tsubame.ico" Name="tsubame 単語の登録" Target="[#SettingsExe]" Arguments="word"
                 WorkingDirectory="InstallDir" />
       <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
       <RegistryValue Root="HKLM" Key="SOFTWARE\tsubame\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />

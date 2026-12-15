@@ -192,9 +192,14 @@ throat. `apple-touch-icon.png` was rendered from the cleaned mark in a
 browser (a canvas, 180 pixels, the bird 78 % of the width on `#e3f2fd`);
 the file has no metadata chunks.
 
+The Windows icon is drawn from `mark.svg` by `scripts/make-icon.py`
+([windows-frontend.md](windows-frontend.md#the-icon)); CI fails when the
+two disagree.
+
 To replace either: keep the original's SHA-256 here, clean it the same
 way, compare it with the original at a large size, and look at the mark
-at 16 pixels.
+at 16 pixels. For the mark, run `scripts/make-icon.py` too, and look at its
+preview at 16 pixels.
 
 ### Screenshots, later
 

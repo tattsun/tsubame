@@ -1046,6 +1046,40 @@ mod probe {
             .unwrap_or(0)
     }
 
+    /// Every counter of the text service in this process, by name.
+    fn counters() -> Vec<(String, u64)> {
+        let Some(report) = diagnostics() else {
+            return Vec::new();
+        };
+        report
+            .split_whitespace()
+            .filter_map(|item| {
+                let (name, value) = item.strip_prefix("count.")?.split_once('=')?;
+                Some((name.to_string(), value.parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// The counters that differ between `before` and `after`, with the
+    /// difference.
+    fn counted(before: &[(String, u64)], after: &[(String, u64)]) -> String {
+        let changes: Vec<String> = after
+            .iter()
+            .filter_map(|(name, now)| {
+                let was = before
+                    .iter()
+                    .find_map(|(other, was)| (other == name).then_some(*was))
+                    .unwrap_or(0);
+                (*now != was).then(|| format!("{name} {:+}", i128::from(*now) - i128::from(was)))
+            })
+            .collect();
+        if changes.is_empty() {
+            "nothing".to_string()
+        } else {
+            changes.join(", ")
+        }
+    }
+
     unsafe extern "system" fn window_procedure(
         window: HWND,
         message: u32,
@@ -2149,6 +2183,9 @@ mod probe {
         learning_was: Option<bool>,
         failures: Vec<String>,
         notes: Vec<String>,
+        /// The text service's counters when the last line was written, so
+        /// that a failing line can say what was counted for it.
+        counted: Vec<(String, u64)>,
     }
 
     impl Probe {
@@ -2268,17 +2305,23 @@ mod probe {
         }
 
         fn check(&mut self, name: &str, ok: bool, detail: String) {
+            let now = counters();
             if ok {
                 println!("probe: ok      {name}: {detail}");
             } else {
-                println!("probe: FAILED  {name}: {detail}");
+                println!(
+                    "probe: FAILED  {name}: {detail} [counted since the line before: {}]",
+                    counted(&self.counted, &now)
+                );
                 self.failures.push(name.to_string());
             }
+            self.counted = now;
         }
 
         fn note(&mut self, name: &str, detail: String) {
             println!("probe: note    {name}: {detail}");
             self.notes.push(format!("{name}: {detail}"));
+            self.counted = counters();
         }
 
         /// Waits for the control to hold `expected` and records the result.
@@ -9064,6 +9107,7 @@ mod probe {
             learning_was: None,
             failures: Vec::new(),
             notes: Vec::new(),
+            counted: Vec::new(),
         }
     }
 

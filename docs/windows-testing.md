@@ -384,7 +384,8 @@ number (CONTRIBUTING.md, "Shared files"). -->
 1. **The indicator.** Is there an あ / A next to the clock when tsubame is
    selected? Is it readable on a light and a dark taskbar, and at 150%
    scaling? Does a click switch the mode? Does the list of input methods
-   (Win+Space) show tsubame with some icon? (It has none of its own yet.)
+   (Win+Space) show tsubame with its icon, the swallow? Is it readable
+   there at 100% and at 150%?
 1. **The mode keys.** 半角/全角 on a Japanese keyboard; Alt+\` on any
    keyboard (does the window's menu bar light up afterwards? it must not);
    変換 from direct input. In Notepad, a browser, a terminal.
@@ -1182,7 +1183,12 @@ contain any: they are states, counts and timings.
   "C:\Program Files\tsubame\tsubame-host.exe"` repeats the test that CI
   runs, on your machine: it opens a small window, types into it by itself
   for a few minutes (do not touch the keyboard or the mouse meanwhile), and
-  prints what worked. Its output is safe to post: the only text in it is the
+  prints what worked. The line of a check that failed ends with the text
+  service's counters that changed since the line before (`[counted since
+  the line before: …]`); among them, `reconversions_empty_*` say why a
+  reconversion took nothing, `host_failures_*` why a request to the host
+  failed, and `edits_queued` and `edits_queued_ran` how many edit sessions
+  the application granted only for later, and how many of those ran. Its output is safe to post: the only text in it is the
   probe's own test words, as code points. It restarts the host several times.
   So that its typing teaches your tsubame nothing, it switches learning off
   while it runs and puts it back at the end, and it removes the two made-up

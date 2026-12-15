@@ -9,7 +9,7 @@ mod common;
 use common::{Call, Rig};
 use std::sync::Arc;
 
-use tsubame_frontend::{Key, KeyEvent, Phase, Policy, Preset, Surrounding};
+use tsubame_frontend::{Key, KeyEvent, Missed, Phase, Policy, Preset, Surrounding};
 
 /// A rig whose document holds `text`, with `start..end` selected.
 fn rig_with(text: &str, start: usize, end: usize) -> Rig {
@@ -312,6 +312,12 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
     assert!(out.eaten);
     assert_eq!(rig.machine.phase(), Phase::Idle);
     assert_eq!(rig.whole(), "猫が食べる^");
+    let out = rig.reconvert(&Surrounding {
+        text: "猫".to_string(),
+        start: 0,
+        end: 1,
+    });
+    assert_eq!(out.missed, Some(Missed::HostRefused));
 
     // An application whose text cannot be read.
     let mut rig = rig_with("猫が食べる", 0, 1);
@@ -328,7 +334,7 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
             start,
             end,
         });
-        assert!(out.reconverted.is_none());
+        assert_eq!(out.missed, Some(Missed::NoText));
     }
     assert!(reconverts(&rig.take_calls()).is_empty());
 
@@ -342,7 +348,7 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
             start: 0,
             end: 3,
         });
-        assert!(out.reconverted.is_none());
+        assert_eq!(out.missed, Some(Missed::NoText));
         assert!(reconverts(&rig.take_calls()).is_empty());
         let out = rig.reconvert(&Surrounding {
             text,
@@ -369,6 +375,16 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
     assert!(out.reconverted.is_none());
     assert_eq!(reconverts(&rig.take_calls()).len(), 1);
 
+    // No host: nothing is sent, and the reason says so.
+    rig.kill_host();
+    let out = rig.reconvert(&Surrounding {
+        text: "猫".to_string(),
+        start: 0,
+        end: 1,
+    });
+    assert_eq!(out.missed, Some(Missed::HostAway));
+    rig.start_host();
+
     // A password field: the key is not even taken.
     let mut rig = rig_with("猫が食べる", 0, 1);
     rig.machine.enter(Policy::Disabled, &mut rig.engine);
@@ -380,7 +396,7 @@ fn nothing_happens_where_nothing_can_be_reconverted() {
         start: 0,
         end: 1,
     });
-    assert!(out.reconverted.is_none());
+    assert_eq!(out.missed, Some(Missed::NotIdle));
     assert!(rig.take_calls().is_empty());
 }
 

@@ -4,9 +4,17 @@
 //! the program version 5 of the common controls, which has no task dialogs,
 //! and treat it as unaware of DPI.
 //!
-//! Only linker options: no resource compiler, no crate.
+//! And tsubame's icon, the swallow: Explorer and the Start menu's shortcuts
+//! show it for the program, and its windows load it (`src/win/mod.rs`).
+//!
+//! Only linker options and a resource file written by
+//! `packaging/windows/icon/resource.rs`: no resource compiler, no crate.
+
+#[path = "../../packaging/windows/icon/resource.rs"]
+mod resource;
 
 fn main() {
+    resource::embed("rustc-link-arg-bin=tsubame-settings");
     let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("windows")
         .join("tsubame-settings.manifest");
