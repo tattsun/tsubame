@@ -39,10 +39,10 @@ use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
-    HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, LiveStatus,
-    MAX_PAGE_ITEMS, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList,
-    Reconversion, Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList,
-    TextPage, Update, UserDataStatus, UserEntry, Want,
+    HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_PAGE_ITEMS,
+    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
+    Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList, TextPage, Update,
+    UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
 
@@ -667,7 +667,11 @@ impl Client {
     /// page by page, in the list's order. If what was learned changes while
     /// the pages are fetched (the user commits in another application), the
     /// list is fetched again, so that it is one list and not two halves.
-    pub fn lessons(&self, kind: LessonKind, search: &str) -> Result<Vec<ListedLesson>, ClientError> {
+    pub fn lessons(
+        &self,
+        kind: LessonKind,
+        search: &str,
+    ) -> Result<Vec<ListedLesson>, ClientError> {
         all_pages(|start| {
             let page = self.list_lessons(kind, search, start, MAX_PAGE_ITEMS as u16)?;
             Ok((page.generation, page.total, page.lessons))

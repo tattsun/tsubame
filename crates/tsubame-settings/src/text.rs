@@ -15,7 +15,11 @@ use crate::dictionary::{Column, EditError};
 use crate::host::HostError;
 use crate::host::Neural;
 use crate::import::{OpenError, Outcome};
-use crate::settings::{Action, Choice, Count, Item, LaneSummary, Toggle, Updates};
+use crate::learned::{Column as ListColumn, List, Mark};
+use crate::settings::{
+    Action, Choice, Count, Item, LaneSummary, LastCheck, ModelSafety, Safety, Settings, Toggle,
+    Updates,
+};
 use crate::table::{self, ExportError, InUse, Report, RomajiWhy, Table};
 use crate::word::FormError;
 use tsubame_core::romaji::{
@@ -99,6 +103,32 @@ pub enum T {
     AddWord,
     OpenDictionary,
     ImportDictionary,
+    // The page of what was learned, and its windows.
+    PageLearned,
+    PageSafety,
+    GroupLearnedLists,
+    GroupStorage,
+    GroupSafety,
+    LearnedHelp,
+    ShowSpellings,
+    ShowWords,
+    ShowHistory,
+    OpenDataFolder,
+    SafetyModel,
+    SafetyNetwork,
+    SafetyPrivate,
+    SafetySandboxed,
+    SpellingsTitle,
+    WordsTitle,
+    HistoryTitle,
+    SpellingsNote,
+    WordsNote,
+    HistoryNote,
+    LearnedListLabel,
+    LearnedEmpty,
+    HistoryEmpty,
+    MarkPreferred,
+    MarkAvoided,
     // Buttons and labels used in several windows.
     Close,
     Cancel,
@@ -295,6 +325,41 @@ impl T {
             T::AddWord => "単語の登録(&W)...",
             T::OpenDictionary => "辞書ツール(&D)...",
             T::ImportDictionary => "ほかの IME の辞書を取り込む(&I)...",
+
+            T::PageLearned => "覚えたこと",
+            T::PageSafety => "安全のしくみ",
+            T::GroupLearnedLists => "一覧",
+            T::GroupStorage => "保存場所",
+            T::GroupSafety => "いまの状態",
+            T::LearnedHelp => "一覧は、下のボタンを押したときだけ、別のウィンドウに表示します。",
+            T::ShowSpellings => "変換で覚えたことを表示する(&S)...",
+            T::ShowWords => "覚えた言葉を表示する(&W)...",
+            T::ShowHistory => "入力履歴を表示する(&Y)...",
+            T::OpenDataFolder => "保存場所のフォルダーを開く(&O)",
+            T::SafetyModel => "言語モデル",
+            T::SafetyNetwork => "通信",
+            T::SafetyPrivate => "パスワード欄とプライベート モード",
+            T::SafetySandboxed => "ストア アプリなど",
+            T::SpellingsTitle => "変換で覚えたこと - tsubame",
+            T::WordsTitle => "覚えた言葉 - tsubame",
+            T::HistoryTitle => "入力履歴 - tsubame",
+            T::SpellingsNote => {
+                "「よく使う」は変換で選んだ表記、「使わない」は先に出ていたのに選ばなかった表記です。\
+                 同じ読みの行をすべて削除すると、その読みは覚える前の変換に戻ります。"
+            }
+            T::WordsNote => {
+                "辞書にない言葉を確定したときに覚えたものです。削除すると、その読みは覚える前の\
+                 変換に戻ります。"
+            }
+            T::HistoryNote => {
+                "確定した語句で、サジェストに使います。削除すると、入力履歴からはサジェストに\
+                 出なくなります。"
+            }
+            T::LearnedListLabel => "一覧(&L):",
+            T::LearnedEmpty => "まだ何も覚えていません。",
+            T::HistoryEmpty => "入力履歴はまだありません。",
+            T::MarkPreferred => "よく使う",
+            T::MarkAvoided => "使わない",
 
             T::Close => "閉じる",
             T::Cancel => "キャンセル",
@@ -508,6 +573,14 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Action(Action::KeyTable) => T::KeyTable,
         Item::Action(Action::ClearHistory) => T::ClearHistory,
         Item::Action(Action::CheckForUpdates) => T::CheckForUpdates,
+        Item::Action(Action::ShowLearned(List::Spellings)) => T::ShowSpellings,
+        Item::Action(Action::ShowLearned(List::Words)) => T::ShowWords,
+        Item::Action(Action::ShowLearned(List::History)) => T::ShowHistory,
+        Item::Action(Action::OpenDataFolder) => T::OpenDataFolder,
+        Item::Safety(Safety::Model) => T::SafetyModel,
+        Item::Safety(Safety::Network) => T::SafetyNetwork,
+        Item::Safety(Safety::Private) => T::SafetyPrivate,
+        Item::Safety(Safety::Sandboxed) => T::SafetySandboxed,
         Item::Updates => T::UpdatesToggle,
         Item::Choice(Choice::KeyPreset) => T::KeyPresetLabel,
         Item::Choice(Choice::LivePreset) => T::LivePresetLabel,
@@ -515,7 +588,12 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Choice(Choice::InputMethod) => T::InputMethodLabel,
         Item::Choice(Choice::SuggestCount) => T::SuggestCountLabel,
         Item::Choice(Choice::SuggestMinChars) => T::SuggestMinCharsLabel,
-        Item::Count(_) | Item::NeuralLane | Item::UpdateStatus => return "",
+        // The folder's card has the folder's path at its top instead.
+        Item::Count(_)
+        | Item::NeuralLane
+        | Item::UpdateStatus
+        | Item::Learned
+        | Item::Safety(Safety::Storage) => return "",
     };
     t.get(lang)
 }
@@ -576,6 +654,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
         Item::Updates => Some(T::UpdatesHelp.get(lang)),
+        Item::Learned => Some(T::LearnedHelp.get(lang)),
         _ => None,
     }
 }
@@ -617,9 +696,28 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
         lines.push("最後の確認: まだありません".to_string());
         return lines.join("\n");
     };
+    lines.push(format!(
+        "最後の確認: {} — {}",
+        checked_at(last),
+        check_found(last)
+    ));
+    lines.join("\n")
+}
+
+/// When the updater's last check ended, as the page shows it:
+/// 2026-12-12T10:00:00Z is "2026-12-12 10:00 (UTC)".
+fn checked_at(last: &LastCheck) -> String {
+    match (last.checked.get(..10), last.checked.get(11..16)) {
+        (Some(day), Some(time)) => format!("{day} {time} (UTC)"),
+        _ => last.checked.clone(),
+    }
+}
+
+/// What the updater's last check found, in a sentence or two.
+fn check_found(last: &LastCheck) -> String {
     let version = last.version.as_deref().unwrap_or("");
     let result = &last.result;
-    let found = match last.outcome.as_str() {
+    match last.outcome.as_str() {
         "up-to-date" => "最新です。".to_string(),
         "updated" => format!(
             "{version} に更新しました。開いていたプログラムは、起動し直すと新しいバージョンを使います。"
@@ -639,14 +737,7 @@ pub fn updates_state(lang: Lang, updates: Option<&Updates>, installed: &str) -> 
         }
         "broken" => format!("更新用のフォルダーに問題があります({result})。"),
         _ => result.clone(),
-    };
-    // 2026-12-12T10:00:00Z -> 2026-12-12 10:00 (UTC)
-    let when = match (last.checked.get(..10), last.checked.get(11..16)) {
-        (Some(day), Some(time)) => format!("{day} {time} (UTC)"),
-        _ => last.checked.clone(),
-    };
-    lines.push(format!("最後の確認: {when} — {found}"));
-    lines.join("\n")
+    }
 }
 
 /// The neural lane's state in one line (`None`: the host did not say).
@@ -896,6 +987,243 @@ pub fn import_outcome(lang: Lang, outcome: &Outcome, left: usize) -> Vec<String>
             "中止しました。残りの {} 語は追加していません。",
             number(left)
         ));
+    }
+    lines
+}
+
+/// The sizes of the three lists of what was learned, in one line.
+pub fn learned_sizes(lang: Lang, settings: &Settings) -> String {
+    let Lang::Ja = lang;
+    let size = |list| settings.learned(list).map(|n| number(n as usize));
+    match (
+        size(List::Spellings),
+        size(List::Words),
+        size(List::History),
+    ) {
+        (Some(spellings), Some(words), Some(history)) => format!(
+            "変換で覚えたこと: {spellings} 件、覚えた言葉: {words} 件、入力履歴: {history} 件"
+        ),
+        _ => "件数は、エンジンにつながると表示します。".to_string(),
+    }
+}
+
+/// The title of a list's window.
+pub fn list_title(lang: Lang, list: List) -> &'static str {
+    match list {
+        List::Spellings => T::SpellingsTitle,
+        List::Words => T::WordsTitle,
+        List::History => T::HistoryTitle,
+    }
+    .get(lang)
+}
+
+/// What a list's window says under it about its rows.
+pub fn list_note(lang: Lang, list: List) -> &'static str {
+    match list {
+        List::Spellings => T::SpellingsNote,
+        List::Words => T::WordsNote,
+        List::History => T::HistoryNote,
+    }
+    .get(lang)
+}
+
+/// What a list's window says while the list is empty.
+pub fn list_empty(lang: Lang, list: List) -> &'static str {
+    match list {
+        List::Spellings | List::Words => T::LearnedEmpty,
+        List::History => T::HistoryEmpty,
+    }
+    .get(lang)
+}
+
+/// The title of a column of a list.
+pub fn list_column(lang: Lang, list: List, column: ListColumn) -> &'static str {
+    match (lang, list, column) {
+        (Lang::Ja, _, ListColumn::Reading) => "読み",
+        (Lang::Ja, List::Spellings, ListColumn::Text) => "表記",
+        (Lang::Ja, List::Words, ListColumn::Text) => "言葉",
+        (Lang::Ja, List::History, ListColumn::Text) => "確定した語句",
+        (Lang::Ja, _, ListColumn::Mark) => "使い方",
+    }
+}
+
+/// What a learned spelling does, in a word.
+pub fn mark(lang: Lang, mark: Mark) -> &'static str {
+    match mark {
+        Mark::Preferred => T::MarkPreferred,
+        Mark::Avoided => T::MarkAvoided,
+    }
+    .get(lang)
+}
+
+/// "12 件" or, while searching, "3 / 12 件".
+pub fn list_rows(lang: Lang, shown: usize, total: usize) -> String {
+    let Lang::Ja = lang;
+    if shown == total {
+        format!("{} 件", number(total))
+    } else {
+        format!("{} / {} 件", number(shown), number(total))
+    }
+}
+
+/// The question before forgetting `n` pairs of a list.
+pub fn forget_confirm(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    format!(
+        "選んだ {} 件を忘れます。元に戻すことはできません。よろしいですか?",
+        number(n)
+    )
+}
+
+pub fn forgotten(lang: Lang, n: usize) -> String {
+    let Lang::Ja = lang;
+    format!("{} 件を忘れました。", number(n))
+}
+
+/// The files of the user's data, each with what it holds, as
+/// docs/user-data.md lists them.
+const DATA_FILES: &[(&str, &str)] = &[
+    ("user-dictionary.tsv", "登録した単語"),
+    ("learning.tsv", "変換で覚えたことと、覚えた言葉"),
+    ("input-history.tsv", "入力履歴"),
+    ("settings.tsv", "変更した設定"),
+    ("keys.tsv、romaji.tsv", "自分のキー設定と、ローマ字テーブル"),
+    (
+        "learning.off",
+        "学習をオフにしている間だけある、空のファイル",
+    ),
+    (
+        "名前が .damaged か .before-repair で終わるファイル",
+        "読めなかったファイルを残したもの",
+    ),
+];
+
+/// What a card of [`Safety`] says now, under its title: a few lines, each
+/// what the host or the machine reports.
+pub fn safety(lang: Lang, safety: Safety, settings: &Settings) -> String {
+    let Lang::Ja = lang;
+    let mut lines: Vec<String> = Vec::new();
+    match safety {
+        Safety::Model => lines.push(
+            match settings.model_safety() {
+                ModelSafety::Confined => {
+                    "言語モデルは、Windows の仕組みでネットにつながらない状態にして動かしています。\
+                     ファイルへの書き込みや、ほかのプログラムの起動もできません。"
+                }
+                ModelSafety::NotConfined => {
+                    "言語モデルは動いていますが、ネットにつながらない状態にはなっていません。"
+                }
+                ModelSafety::Resting { confined: true } => {
+                    "言語モデルは、確認が時間内に終わらないため休んでいます。しばらくすると、\
+                     また動き始めます。休んでいる間も、ネットにつながらない状態のままです。"
+                }
+                ModelSafety::Resting { confined: false } => {
+                    "言語モデルは、確認が時間内に終わらないため休んでいます。しばらくすると、\
+                     また動き始めます。"
+                }
+                ModelSafety::Starting => "言語モデルを起動しているところです。",
+                ModelSafety::CouldNotConfine => {
+                    "ネットにつながらない状態にできなかったので、言語モデルは止めてあります。\
+                     変換には辞書だけを使います。"
+                }
+                ModelSafety::NoModel => "言語モデルは入っていません。変換には辞書だけを使います。",
+                ModelSafety::Off => {
+                    "言語モデルは止まっています。変換には辞書だけを使います。理由は「言語モデル」の\
+                     ページに表示しています。"
+                }
+                ModelSafety::Unknown => "言語モデルの状態がわかりません。",
+            }
+            .to_string(),
+        ),
+        Safety::Network => {
+            lines.push("tsubame が通信するのは、更新の確認だけです。".to_string());
+            if let Some(updates) = settings.updates() {
+                lines.extend(network_state(updates));
+            }
+        }
+        Safety::Private => {
+            lines.push(
+                "パスワード欄に入力している間と、プライベート モードがオンの間は、\
+                 入力した内容を何も覚えません。"
+                    .to_string(),
+            );
+            match settings.private_mode() {
+                Some(true) => lines.push(
+                    "いまはプライベート モードがオンです。「全般」のページで切り替えられます。"
+                        .to_string(),
+                ),
+                Some(false) => lines.push(
+                    "いまはプライベート モードはオフです。「全般」のページで切り替えられます。"
+                        .to_string(),
+                ),
+                None => {}
+            }
+        }
+        Safety::Sandboxed => lines.push(
+            "ストア アプリなど、保護された環境で動くアプリで入力した内容は覚えません。\
+             これまでに覚えた内容は、そうしたアプリでも変換に使います。"
+                .to_string(),
+        ),
+        Safety::Storage => {
+            match settings.data_dir() {
+                Some(dir) => lines.push(dir.to_string()),
+                None => lines.push("保存場所がわかりません。".to_string()),
+            }
+            // The host refuses a folder that fails its checks, and then
+            // keeps no user data: that it keeps some is what says so.
+            if settings.error().is_none() {
+                lines.push(
+                    "このフォルダーの権限は、あなたのユーザー アカウントだけに与えてあります。"
+                        .to_string(),
+                );
+            }
+            lines.extend(
+                DATA_FILES
+                    .iter()
+                    .map(|(name, holds)| format!("{name}: {holds}")),
+            );
+        }
+    }
+    lines.join("\n")
+}
+
+/// The longest a card of [`Safety`] says, in lines, for the room the window
+/// keeps for it.
+pub fn safety_lines(safety: Safety) -> usize {
+    match safety {
+        Safety::Model => 3,
+        Safety::Network => 5,
+        Safety::Private => 3,
+        Safety::Sandboxed => 2,
+        Safety::Storage => 2 + DATA_FILES.len(),
+    }
+}
+
+/// Whether the updater checks, and what it last found.
+fn network_state(updates: &Updates) -> Vec<String> {
+    if !updates.installed {
+        return vec![
+            "この方法で入れた tsubame には自動更新がないため、更新の確認もしません。".to_string(),
+        ];
+    }
+    let mut lines = vec![
+        match (updates.policy, updates.answer) {
+            (Some(true), _) => "組織のポリシーで、更新を自動で確認する設定になっています。",
+            (Some(false), _) => "組織のポリシーで、更新の自動確認はオフになっています。",
+            (None, Some(true)) => "更新を 1 日に 1 回、自動で確認する設定です。",
+            (None, Some(false)) => "更新の自動確認はオフです。",
+            (None, None) => {
+                "更新を自動で確認するかは、まだ決まっていません。決まるまでは確認しません。"
+            }
+        }
+        .to_string(),
+    ];
+    match &updates.last {
+        Some(last) => {
+            lines.push(format!("最後に確認した日時: {}", checked_at(last)));
+            lines.push(check_found(last));
+        }
+        None => lines.push("まだ一度も確認していません。".to_string()),
     }
     lines
 }
@@ -1208,6 +1536,260 @@ pub fn table_host_error(lang: Lang, error: HostError) -> String {
 mod tests {
     use super::*;
 
+    use std::cell::Cell;
+
+    use tsubame_core::UserEntry;
+    use tsubame_ipc::worker::restriction;
+
+    use crate::host::{HostError, Status, UserDataHost};
+
+    /// A host that reports a lane and private mode, for the cards of
+    /// 「安全のしくみ」.
+    struct Reporting {
+        state: Cell<NeuralState>,
+        restrictions: Cell<u16>,
+        private: Cell<&'static str>,
+    }
+
+    impl Reporting {
+        fn new() -> Reporting {
+            Reporting {
+                state: Cell::new(NeuralState::Ready),
+                restrictions: Cell::new(restriction::REQUIRED | restriction::PRIORITY),
+                private: Cell::new("off"),
+            }
+        }
+    }
+
+    impl UserDataHost for Reporting {
+        fn status(&self) -> Result<Status, HostError> {
+            Ok(Status {
+                available: true,
+                learning: true,
+                entries: 0,
+                lessons: 0,
+            })
+        }
+        fn set_learning(&self, _: bool) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn clear_learning(&self) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn add(&self, _: &UserEntry) -> Result<bool, HostError> {
+            Err(HostError::Other)
+        }
+        fn remove(&self, _: &str, _: &str) -> Result<u32, HostError> {
+            Err(HostError::Other)
+        }
+        fn entries(&self) -> Result<Vec<UserEntry>, HostError> {
+            Ok(Vec::new())
+        }
+        fn neural(&self) -> Result<Neural, HostError> {
+            Ok(Neural {
+                state: self.state.get(),
+                model: String::new(),
+                restrictions: self.restrictions.get(),
+            })
+        }
+        fn setting(&self, name: &str) -> Result<String, HostError> {
+            match name {
+                tsubame_ipc::settings::PRIVATE => Ok(self.private.get().to_string()),
+                _ => Err(HostError::TooOld),
+            }
+        }
+        fn set_setting(&self, _: &str, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    fn card(host: &Reporting, safety: Safety) -> String {
+        let mut settings = Settings::new();
+        settings.refresh(host);
+        super::safety(Lang::Ja, safety, &settings)
+    }
+
+    const CONFINED: &str = "ネットにつながらない状態にして動かしています";
+
+    #[test]
+    fn the_model_is_said_to_be_off_the_network_only_while_the_host_says_so() {
+        let host = Reporting::new();
+        assert!(card(&host, Safety::Model).contains(CONFINED));
+        // A process that kept its sockets, or one not running.
+        host.restrictions
+            .set(restriction::FILES | restriction::PROCESSES);
+        let said = card(&host, Safety::Model);
+        assert!(
+            !said.contains(CONFINED) && said.contains("なっていません"),
+            "{said}"
+        );
+        host.restrictions.set(0);
+        for (state, expected) in [
+            (NeuralState::NoSandbox, "止めてあります"),
+            (NeuralState::NoModel, "入っていません"),
+            (NeuralState::Starting, "起動している"),
+            (NeuralState::Paused, "休んでいます"),
+            (NeuralState::TooSlow, "止まっています"),
+        ] {
+            host.state.set(state);
+            let said = card(&host, Safety::Model);
+            assert!(said.contains(expected), "{state:?}: {said}");
+            assert!(
+                !said.contains("ネットにつながらない状態のまま"),
+                "{state:?}"
+            );
+        }
+        let mut unknown = Settings::new();
+        unknown.unreachable(HostError::NotRunning);
+        assert!(safety(Lang::Ja, Safety::Model, &unknown).contains("わかりません"));
+    }
+
+    #[test]
+    fn private_mode_is_said_as_the_host_has_it() {
+        let host = Reporting::new();
+        assert!(card(&host, Safety::Private).contains("いまはプライベート モードはオフです"));
+        host.private.set("on");
+        assert!(card(&host, Safety::Private).contains("いまはプライベート モードがオンです"));
+        let mut unknown = Settings::new();
+        unknown.unreachable(HostError::NotRunning);
+        assert!(!safety(Lang::Ja, Safety::Private, &unknown).contains("いまは"));
+    }
+
+    #[test]
+    fn the_network_card_says_what_the_updater_does() {
+        let host = Reporting::new();
+        let mut settings = Settings::new();
+        settings.refresh(&host);
+        let first = "tsubame が通信するのは、更新の確認だけです。";
+        assert_eq!(safety(Lang::Ja, Safety::Network, &settings), first);
+        settings.set_updates(Updates {
+            answer: Some(true),
+            policy: None,
+            installed: true,
+            last: LastCheck::parse("checked 2026-12-12T10:00:00Z\noutcome up-to-date\n"),
+        });
+        let said = safety(Lang::Ja, Safety::Network, &settings);
+        assert!(said.starts_with(first));
+        assert!(said.contains("1 日に 1 回"), "{said}");
+        assert!(said.contains("2026-12-12 10:00 (UTC)") && said.contains("最新です。"));
+        settings.set_updates(Updates::default());
+        assert!(safety(Lang::Ja, Safety::Network, &settings).contains("自動更新がない"));
+    }
+
+    #[test]
+    fn the_storage_card_names_the_hosts_files() {
+        let host = Reporting::new();
+        let mut settings = Settings::new();
+        settings.refresh(&host);
+        settings.set_data_dir(Some("D:\\data\\tsubame".to_string()));
+        let said = safety(Lang::Ja, Safety::Storage, &settings);
+        assert!(said.starts_with("D:\\data\\tsubame\n"));
+        use tsubame_host::settings::SETTINGS_FILE;
+        use tsubame_host::userdata::{
+            DAMAGED_DICTIONARY_FILE, DAMAGED_HISTORY_FILE, DAMAGED_LEARNING_FILE, DICTIONARY_FILE,
+            HISTORY_FILE, LEARNING_FILE, LEARNING_OFF_FILE, UNREPAIRED_DICTIONARY_FILE,
+        };
+        for name in [
+            DICTIONARY_FILE,
+            LEARNING_FILE,
+            LEARNING_OFF_FILE,
+            HISTORY_FILE,
+            SETTINGS_FILE,
+        ] {
+            assert!(said.contains(name), "{name}");
+        }
+        for spec in tsubame_ipc::settings::ALL {
+            if let tsubame_ipc::settings::Kind::Table { file, .. } = spec.kind {
+                assert!(said.contains(file), "{file}");
+            }
+        }
+        for name in [
+            DAMAGED_DICTIONARY_FILE,
+            DAMAGED_HISTORY_FILE,
+            DAMAGED_LEARNING_FILE,
+            UNREPAIRED_DICTIONARY_FILE,
+        ] {
+            let suffix = name.rsplit_once(".tsv").unwrap().1;
+            assert!(said.contains(suffix), "{name}");
+        }
+        assert!(said.lines().count() <= safety_lines(Safety::Storage));
+    }
+
+    /// The owner's rule for what the program says (TSU-75): plain words,
+    /// no dashes for punctuation, no contrasts of the form 〜ではなく〜,
+    /// no metaphors of shutting the model in. Held for the texts of the
+    /// page of what was learned.
+    #[test]
+    fn the_texts_of_what_was_learned_follow_the_wording_rule() {
+        let host = Reporting::new();
+        let mut said: Vec<String> = [
+            T::PageLearned,
+            T::PageSafety,
+            T::GroupLearnedLists,
+            T::GroupStorage,
+            T::GroupSafety,
+            T::LearnedHelp,
+            T::ShowSpellings,
+            T::ShowWords,
+            T::ShowHistory,
+            T::OpenDataFolder,
+            T::SafetyModel,
+            T::SafetyNetwork,
+            T::SafetyPrivate,
+            T::SafetySandboxed,
+            T::SpellingsTitle,
+            T::WordsTitle,
+            T::HistoryTitle,
+            T::SpellingsNote,
+            T::WordsNote,
+            T::HistoryNote,
+            T::LearnedListLabel,
+            T::LearnedEmpty,
+            T::HistoryEmpty,
+            T::MarkPreferred,
+            T::MarkAvoided,
+        ]
+        .iter()
+        .map(|t| t.get(Lang::Ja).to_string())
+        .collect();
+        for state in [
+            NeuralState::Ready,
+            NeuralState::Paused,
+            NeuralState::Starting,
+            NeuralState::NoSandbox,
+            NeuralState::NoModel,
+            NeuralState::Off,
+        ] {
+            host.state.set(state);
+            for restrictions in [0, restriction::REQUIRED] {
+                host.restrictions.set(restrictions);
+                said.push(card(&host, Safety::Model));
+            }
+        }
+        for safety in [
+            Safety::Network,
+            Safety::Private,
+            Safety::Sandboxed,
+            Safety::Storage,
+        ] {
+            said.push(card(&host, safety));
+        }
+        let mut settings = Settings::new();
+        settings.refresh(&host);
+        said.push(learned_sizes(Lang::Ja, &settings));
+        said.push(forget_confirm(Lang::Ja, 3));
+        said.push(forgotten(Lang::Ja, 3));
+        for text in &said {
+            for banned in ["—", "――", "ではなく", "閉じ込", "仕切り"] {
+                assert!(!text.contains(banned), "{banned} in {text}");
+            }
+        }
+        assert_eq!(
+            forget_confirm(Lang::Ja, 3),
+            "選んだ 3 件を忘れます。元に戻すことはできません。よろしいですか?"
+        );
+    }
+
     #[test]
     fn a_path_too_long_for_its_line_keeps_its_start_and_its_name() {
         let path = r"C:\Users\someone\AppData\Local\Temp\tsubame-check-keymap.txt";
@@ -1243,6 +1825,7 @@ mod tests {
         let neural = |state| Neural {
             state,
             model: "zenz-v3.2-small".to_string(),
+            restrictions: 0,
         };
         assert_eq!(
             neural_state(Lang::Ja, Some(&neural(NeuralState::Ready))),

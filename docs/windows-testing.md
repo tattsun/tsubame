@@ -668,7 +668,7 @@ has opened these windows)
     what the program does with it.
 1. **Registering a word.** Fill in a reading, register, close, and type the
     reading in Notepad: the word should be a candidate at once.
-1. **The settings window.** Its six pages (with the mouse in the list on
+1. **The settings window.** Its nine pages (with the mouse in the list on
     the left, with Ctrl+Tab and Ctrl+Shift+Tab, and with Tab to the list
     then the arrow keys); a page taller than the window scrolls with the
     wheel and the scroll bar, and Tab scrolls to the control it reaches.
@@ -696,6 +696,17 @@ has opened these windows)
 1. **The dictionary tool.** Search, sort by clicking a column, change a word
     (double-click or Enter), delete several, export, import the exported file
     again ("already registered").
+1. **What was learned.** Convert a few words in Notepad, choosing a
+    candidate other than the first, then open 覚えたこと in the settings
+    window. The counts should have grown; nothing of what you typed should
+    show before you press a button. Open each of the three lists: are the
+    words you chose at the top, marked よく使う, and what you passed over
+    marked 使わない? Search for one of them, delete it (the confirmation
+    should say how many and that it cannot be undone), and convert its
+    reading again: the conversion should be as before you chose it. Does
+    安全のしくみ say what is true on your machine (private mode on or off,
+    the last update check)? 保存場所のフォルダーを開く should open the
+    folder in Explorer.
 1. **Importing your Microsoft IME or Google Japanese Input dictionary**
     with the import window (see [Your own words](#your-own-words) for how to
     export it). What does the window say about the file before you start?

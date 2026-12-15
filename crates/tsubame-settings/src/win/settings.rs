@@ -16,6 +16,7 @@
 //! before the dialog manager handles them.
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -32,8 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
+use tsubame_settings::learned::List;
 use tsubame_settings::settings::{
-    Action, Choice, Count, Item, LaneSummary, PAGES, Settings, Toggle,
+    Action, Choice, Count, Item, LaneSummary, PAGES, Safety, Settings, Toggle,
 };
 use tsubame_settings::table::Table;
 use tsubame_settings::text::{self, T};
@@ -72,6 +74,8 @@ const PAGE_ICONS: &[char] = &[
     '\u{E8D2}', // Font
     '\u{EA80}', // Lightbulb
     '\u{E82D}', // Dictionary
+    '\u{E7BE}', // Education
+    '\u{EA18}', // Shield
     '\u{E99A}', // Robot
     '\u{E895}', // Sync
 ];
@@ -98,6 +102,15 @@ fn item_icon(item: Item) -> char {
         Item::Updates => '\u{E895}',                                              // Sync
         Item::UpdateStatus => '\u{E946}',                                         // Info
         Item::Action(Action::CheckForUpdates) => '\u{E72C}',                      // Refresh
+        Item::Learned => '\u{E7BE}',                                              // Education
+        Item::Action(Action::ShowLearned(List::Spellings)) => '\u{E8FD}',         // BulletedList
+        Item::Action(Action::ShowLearned(List::Words)) => '\u{E8C1}',             // Characters
+        Item::Action(Action::ShowLearned(List::History)) => '\u{E81C}',           // History
+        Item::Safety(Safety::Model) => '\u{E99A}',                                // Robot
+        Item::Safety(Safety::Network) => '\u{E774}',                              // Globe
+        Item::Safety(Safety::Private) => '\u{E727}',                              // InPrivate
+        Item::Safety(Safety::Sandboxed) => '\u{E72E}',                            // Lock
+        Item::Safety(Safety::Storage) | Item::Action(Action::OpenDataFolder) => '\u{E8B7}', // Folder
     }
 }
 
@@ -216,6 +229,23 @@ fn is_list_box(control: HWND) -> bool {
     let len = unsafe { GetClassNameW(control, class.as_mut_ptr(), class.len() as i32) };
     let expected: Vec<u16> = "ListBox".encode_utf16().collect();
     usize::try_from(len).is_ok_and(|len| class[..len.min(class.len())] == expected[..])
+}
+
+/// Opens a folder in Explorer, the one of this Windows installation. It is
+/// not waited for: it stays open after this window closes.
+fn open_folder(dir: &str) -> Result<(), String> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: the buffer is valid for its length.
+    let len = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err("GetWindowsDirectoryW".to_string());
+    }
+    let windows = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    std::process::Command::new(windows.join("explorer.exe"))
+        .arg(dir)
+        .spawn()
+        .map(drop)
+        .map_err(|error| format!("explorer: {error}"))
 }
 
 fn label_style() -> u32 {
@@ -448,6 +478,31 @@ impl Window {
                 let at = t.add(STATIC, "", id, label_style(), 0, 0, text_width, h);
                 texts.push((at, h));
             }
+            Item::Learned => {
+                // The three sizes: one line, two when they are long.
+                let sizes = text::learned_sizes(ui.lang, &self.settings);
+                let h = m
+                    .height(TextKind::Body, &sizes, text_width)
+                    .max(m.line(TextKind::Body));
+                let at = t.add(STATIC, &sizes, id, label_style(), 0, 0, text_width, h);
+                texts.push((at, h));
+            }
+            Item::Safety(safety) => {
+                // The title, then what is so now: room for the longest it
+                // says, which changes with the host's state.
+                if !label.is_empty() {
+                    let h = m.height(TextKind::Body, label, text_width);
+                    let at = t.add(STATIC, label, 0, label_style(), 0, 0, text_width, h);
+                    texts.push((at, h));
+                }
+                let said = text::safety(ui.lang, safety, &self.settings);
+                let h = m
+                    .height(TextKind::Help, &said, text_width)
+                    .max(text::safety_lines(safety) as i32 * m.line(TextKind::Help));
+                let at = t.add(STATIC, &said, id, label_style(), 0, 0, text_width, h);
+                t.controls[at].look = Look::Text(TextKind::Help);
+                texts.push((at, h));
+            }
             Item::NeuralLane => {
                 let state = text::neural_state(ui.lang, self.settings.neural());
                 // Two lines at least: the state changes, and some are long.
@@ -571,6 +626,12 @@ impl Window {
         // The machine's, whether or not the host answers.
         self.settings
             .set_updates(super::updates::read(ui.install_dir.as_deref()));
+        // Where the host keeps the user's data, once it has made it.
+        self.settings.set_data_dir(
+            tsubame_ipc::store::PrivateDir::default_path()
+                .filter(|dir| dir.is_dir())
+                .map(|dir| dir.display().to_string()),
+        );
         match ui.host() {
             Ok(host) => {
                 self.settings.refresh(&*host);
@@ -632,6 +693,20 @@ impl Window {
                             self.settings.updates(),
                             env!("CARGO_PKG_VERSION"),
                         ),
+                    );
+                }
+                Item::Learned => {
+                    set_text(
+                        dialog,
+                        shown.id,
+                        &text::learned_sizes(ui.lang, &self.settings),
+                    );
+                }
+                Item::Safety(safety) => {
+                    set_text(
+                        dialog,
+                        shown.id,
+                        &text::safety(ui.lang, safety, &self.settings),
                     );
                 }
                 Item::Action(_) => {}
@@ -809,7 +884,22 @@ impl Handler for Window {
                 tell(ui, dialog, ui.t(T::SettingsTitle), &said);
                 self.refresh(ui);
             }
-            Item::Count(_) | Item::NeuralLane | Item::UpdateStatus => {}
+            Item::Action(Action::ShowLearned(list)) => {
+                super::learned::show(ui, dialog, list);
+                self.refresh(ui);
+            }
+            Item::Action(Action::OpenDataFolder) => {
+                if let Some(dir) = self.settings.data_dir()
+                    && let Err(why) = open_folder(dir)
+                {
+                    tell(ui, dialog, ui.t(T::SettingsTitle), &why);
+                }
+            }
+            Item::Count(_)
+            | Item::NeuralLane
+            | Item::UpdateStatus
+            | Item::Learned
+            | Item::Safety(_) => {}
         }
         self.update(ui, dialog);
         true

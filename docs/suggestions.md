@@ -255,8 +255,11 @@ Other commands:
 Over the protocol ([ipc-protocol.md](ipc-protocol.md)), the settings are
 read and changed with `GET_SETTING` and `SET_SETTING`, and the history is
 counted and edited with `SUGGESTION_STATUS`, `FORGET_SUGGESTION` and
-`CLEAR_HISTORY`. A host without user data (the elevated one on Windows)
-has the defaults and changes none.
+`CLEAR_HISTORY`. Since version 9 it is also listed, with `LIST_HISTORY`:
+the settings program's page 覚えたこと shows it in a window when the user
+asks, the last used first, and deletes the entries they select
+([user-data.md](user-data.md#seeing-what-was-learned)). A host without
+user data (the elevated one on Windows) has the defaults and changes none.
 
 ## The input history
 

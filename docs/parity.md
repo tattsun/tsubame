@@ -506,7 +506,7 @@ dictionary has to come along in one step.
 | Learning from the user's choices | ✅ | ✅ candidate order and phrase boundaries | ✅ | ✅ engine, per reading and spelling; measured (+3.4 points in a simulation, see [benchmarks.md](benchmarks.md#learning-from-commits)). Boundaries are not learned | — | M-ime-support; Z `rewriter/user_segment_history_rewriter.cc`, `rewriter/user_boundary_history_rewriter.cc`; A-settings; R-readme, R-learning |
 | Switching learning off | ✅ | ✅ three levels, one of them "use but do not add" | ❓ only private mode and reset are documented | ✅ engine, command line and the settings window (on, off, clear) | — | M-ime-support; G-help (166765); A-settings; R-windows-frontend, R-user-data |
 | Clearing what was learned | ✅ 入力履歴の消去 | ✅ | ✅ "Reset" | ✅ engine, command line and the settings window: what was learned (辞書と学習) and the input history (サジェスト), each with its button | — | M-policy-eaime; G-help (166765); A-settings; R-user-data |
-| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ◐ [note](#row-removing-learned-item) | P3 | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions |
+| Removing one learned item | ✅ Ctrl+Delete; sec.: the dictionary tool lists learned words | ✅ Ctrl+Delete on a suggestion | ❓ | ✅ [note](#row-removing-learned-item) | — | M-ime-support, m-mynavi-series; Z `data/keymap/ms-ime.tsv`; R-ipc-protocol, R-suggestions, R-user-data |
 | A private mode the user can switch on | ✅ Ctrl+Shift+F10 or the menu | ✅ secret mode; also stops using the user dictionary | ✅ "Private Mode" in the input menu | ◐ [note](#row-private-mode) | P2 | M-ime-support; Z `protocol/config.proto`; G-product-page; A-private-mode; R-windows-frontend, R-user-data, R-ipc-protocol, R-suggestions |
 | Private mode by itself in a private browser window | ✅ with Microsoft Edge InPrivate (announced 2020); other browsers ❓ | ❌ a detection helper exists in the source and nothing calls it | ❓ | ✅ [note](#row-private-browser-window) | — | M-insider-19564; Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend, R-suggestions |
 | Password fields | ❓ no page describes it | ✅ Windows: the password input scope forces direct input. macOS: no handling in the source | ❓ | ✅ Win: nothing is composed and nothing reaches the engine host; tested by automation on two kinds of field | — | Z `win32/tip/tip_input_mode_manager.cc`; R-windows-frontend |
@@ -514,8 +514,13 @@ dictionary has to come along in one step.
 | What leaves the machine | optional: online candidates send what is typed; there are settings for usage and diagnostic data | product: usage statistics and crash reports if the user opts in; typed text is stated not to be sent. Mozc: nothing | ❓ nothing found that is specific to Japanese input | typed text never: the engine, the host and the text service have no network code. The updater, when the machine's answer is yes, asks this project's GitHub Releases once a day for a newer version, sending nothing that identifies the machine or the user ([updater.md](updater.md#what-it-contacts-and-what-it-sends)). The installer excludes tsubame's programs from Windows' crash reports (an application's own crash reports are the application's: [user-data.md](user-data.md#crash-reports)) | — | M-ime-support, M-learn-japanese-ime, M-policy-textinput; G-help (173713), G-product-page; Z `docs/about_branding.md`; R-readme, R-updater |
 
 <a id="row-removing-learned-item"></a>**Removing one learned item**:
-Ctrl+Delete removes a phrase from the input history; what was learned for
-conversion cannot be listed (the file is plain text)
+Ctrl+Delete removes a phrase from the input history. Win: the settings
+window's 覚えたこと page opens three lists (the spellings learned in
+conversion, marked as preferred or passed over; the words learned from
+commits; the input history), each searchable and in the order of the last
+used first, and deletes the selected rows after a confirmation (protocol
+version 9). The command line removes a history entry only
+(`tsubame suggest forget`)
 
 <a id="row-private-mode"></a>**A private mode the user can switch on**: a
 setting of the whole engine host (`private`, protocol version 5), kept in
@@ -640,12 +645,14 @@ CI
 (Windows' own controls, drawn in the look of Windows 11's Settings: a list
 of pages, cards with switches and drop-down lists; per-monitor DPI, light,
 dark and high contrast, accessible names), from the indicator's menu and the
-Start menu, with six pages: romaji
+Start menu, with nine pages: romaji
 or kana input and the romaji table, private mode; the key preset and the
 user's own key table; live conversion (on and off, the preset, what Enter
 does); suggestions (on and off, how many, from which character, the
-sources, clearing the input history); learning and the user dictionary; the
-language model's state and how to get the model. The tables are read from
+sources, clearing the input history); learning and the user dictionary;
+the lists of what was learned, and where the data is kept; what keeps the
+data safe, as it stands now; the language model's state and how to get the
+model; updates. The tables are read from
 and written to files, with a description of a file before it is used; there
 is no editor for single rules or keys. A live conversion policy in full
 (`live.policy`) stays on the command line. Fewer settings than Google's six

@@ -347,6 +347,11 @@ fn runs_the_benchmarks() {
         "with the user's data: 10000 user dictionary entries",
         "commit of a whole reading",
         "what the user's data costs",
+        // The settings program's lists, with the store at its limit.
+        "the settings program's lists, the store at its limit (20000 lessons)",
+        "a page of 1024, the last used first",
+        "the whole list, 20 pages",
+        "forgetting one lesson",
         "p95",
         "goal: p95 under 2.00 ms",
     ] {

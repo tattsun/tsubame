@@ -15,17 +15,17 @@ use std::fmt;
 
 use super::{
     Candidate, CandidateList, Composition, Display, DisplayPiece, Edit, EngineState, EntryList,
-    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage,
-    LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES,
-    MAX_CONTEXT_BYTES, MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES,
-    MAX_FRAME_LEN, MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES,
-    MAX_PAGE_ITEMS, MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES,
-    MAX_READING_BYTES, MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES,
-    MAX_RUNTIME_BYTES, MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES,
-    MAX_SETTING_VALUE_BYTES, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES,
-    MAX_VERSION_BYTES, NeuralState, NeuralStatus, Phrase, PhraseList, PieceState, Reconversion,
-    Reply, Request, Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource,
-    SuggestionStatus, TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    ErrorCode, FRAME_HEADER_LEN, FixedPhrase, HELLO_MAGIC, HistoryEntry, HistoryPage, LessonKind,
+    LessonPage, ListedLesson, LiveStatus, MAX_CANDIDATES, MAX_COMMIT_BYTES, MAX_CONTEXT_BYTES,
+    MAX_ENTRIES_PER_MESSAGE, MAX_ENTRY_FIELD_BYTES, MAX_ENTRY_POS_BYTES, MAX_FRAME_LEN,
+    MAX_KEYS_BYTES, MAX_LISTED, MAX_LISTED_BYTES, MAX_MODEL_NAME_BYTES, MAX_PAGE_ITEMS,
+    MAX_PHRASES, MAX_PIECES, MAX_POLICY_BYTES, MAX_PREFIX_BYTES, MAX_READING_BYTES,
+    MAX_RECONVERT_BYTES, MAX_RECONVERT_CHARS, MAX_ROMAJI_TABLE_BYTES, MAX_RUNTIME_BYTES,
+    MAX_SEARCH_BYTES, MAX_SEGMENTS, MAX_SETTING_NAME_BYTES, MAX_SETTING_VALUE_BYTES,
+    MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, MAX_TEXT_BYTES, MAX_VERSION_BYTES, NeuralState,
+    NeuralStatus, Phrase, PhraseList, PieceState, Reconversion, Reply, Request, Segment, Setting,
+    SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus, TextList, TextPage,
+    Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 
 // Message types, client to host.
@@ -3278,7 +3278,10 @@ mod tests {
         };
         let encode = |reply: &Reply| encode_reply(1, reply, &mut Vec::new());
         assert!(encode(&page(2, 1, vec![lesson("あ", "亜")])).is_ok());
-        assert!(encode(&page(0, 9, Vec::new())).is_ok(), "past the end, empty");
+        assert!(
+            encode(&page(0, 9, Vec::new())).is_ok(),
+            "past the end, empty"
+        );
         assert_eq!(
             encode(&page(1, 1, vec![lesson("あ", "亜")])),
             Err(EncodeError::InvalidValue("page"))
@@ -3379,7 +3382,10 @@ mod tests {
         });
         let mut frame = Vec::new();
         encode_reply(1, &page, &mut frame).unwrap();
-        assert_eq!(body(&frame).len(), PAGE_OVERHEAD + history_entry_len(&entry));
+        assert_eq!(
+            body(&frame).len(),
+            PAGE_OVERHEAD + history_entry_len(&entry)
+        );
     }
 
     #[test]

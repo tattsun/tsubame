@@ -133,7 +133,12 @@ impl Search {
 
 /// The items `start..start + count` of `found` in the order `order`, the
 /// rest left unsorted: a page costs a partition and a sort of the page.
-fn page_of<T>(mut found: Vec<T>, start: usize, count: usize, order: impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+fn page_of<T>(
+    mut found: Vec<T>,
+    start: usize,
+    count: usize,
+    order: impl Fn(&T, &T) -> Ordering,
+) -> Vec<T> {
     let end = start.saturating_add(count).min(found.len());
     if start >= end {
         return Vec::new();
@@ -415,13 +420,23 @@ mod tests {
         let generation = user.generation();
         assert!(user.forget_lesson("はし", "箸"));
         assert_eq!(user.taught("はし", "箸"), 0);
-        assert!(user.taught("はし", "橋") > 0, "the other spelling keeps its lesson");
+        assert!(
+            user.taught("はし", "橋") > 0,
+            "the other spelling keeps its lesson"
+        );
         assert_eq!(user.lesson_count(), lessons - 1);
-        assert_ne!(user.learning_revision(), revision, "the file is written again");
+        assert_ne!(
+            user.learning_revision(),
+            revision,
+            "the file is written again"
+        );
         assert_ne!(user.generation(), generation, "conversions are made again");
         assert!(!user.forget_lesson("はし", "箸"), "only once");
         assert!(!user.forget_lesson("はし", "端"), "never taught");
-        assert!(!user.forget_lesson("いぬ", "犬"), "a reading nothing was learned about");
+        assert!(
+            !user.forget_lesson("いぬ", "犬"),
+            "a reading nothing was learned about"
+        );
 
         assert!(user.forget_lesson("はし", "橋"));
         assert_eq!(user.taught("はし", "橋"), 0);
@@ -479,7 +494,12 @@ mod tests {
     fn the_history_is_listed_by_last_use_and_searched() {
         let user = UserData::new(mini_dict());
         let mut session = Session::with_user_data(Arc::clone(&user));
-        for (reading, text) in [("はし", "箸"), ("てんき", "天気"), ("はし", "橋"), ("はしる", "走る")] {
+        for (reading, text) in [
+            ("はし", "箸"),
+            ("てんき", "天気"),
+            ("はし", "橋"),
+            ("はしる", "走る"),
+        ] {
             session.set_reading(reading);
             session.commit(text);
         }
@@ -494,7 +514,10 @@ mod tests {
         assert_eq!(texts(&all), ["天気", "走る", "橋", "箸"]);
         assert_eq!(all.items[0].reading, "てんき");
         // A part of the reading anywhere in it, in katakana too.
-        assert_eq!(texts(&user.history_entries("ハシ", 0, 10)), ["走る", "橋", "箸"]);
+        assert_eq!(
+            texts(&user.history_entries("ハシ", 0, 10)),
+            ["走る", "橋", "箸"]
+        );
         assert_eq!(texts(&user.history_entries("しる", 0, 10)), ["走る"]);
         assert_eq!(texts(&user.history_entries("走る", 0, 10)), ["走る"]);
         let page = user.history_entries("", 1, 2);
@@ -503,10 +526,16 @@ mod tests {
         assert_eq!(user.history_entries("", 0, 0).items.len(), 0);
 
         assert_eq!(user.forget_history("はし", "橋"), 1);
-        assert_eq!(texts(&user.history_entries("", 0, 10)), ["天気", "走る", "箸"]);
+        assert_eq!(
+            texts(&user.history_entries("", 0, 10)),
+            ["天気", "走る", "箸"]
+        );
         let reloaded = UserData::new(mini_dict());
         reloaded.load_history(&user.history_file()).unwrap();
-        assert_eq!(texts(&reloaded.history_entries("", 0, 10)), ["天気", "走る", "箸"]);
+        assert_eq!(
+            texts(&reloaded.history_entries("", 0, 10)),
+            ["天気", "走る", "箸"]
+        );
     }
 
     #[test]

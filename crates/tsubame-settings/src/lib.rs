@@ -14,6 +14,8 @@
 //! * [`settings`]: the settings there are and what they do.
 //! * [`word`]: the word registration form.
 //! * [`dictionary`]: the dictionary tool's list and its operations.
+//! * [`learned`]: the lists of what was learned and kept, read and
+//!   forgotten from one pair at a time.
 //! * [`import`]: bringing over a dictionary exported by another input
 //!   method (Microsoft IME, Google Japanese Input).
 //! * [`table`]: the user's romaji table and key table: reading one from a
@@ -21,13 +23,15 @@
 //!   going back to the built-in one.
 //! * [`text`]: every text shown, in one place.
 //!
-//! The user dictionary is the user's typing: no type here prints its
-//! contents under `Debug`, and nothing is logged.
+//! The user dictionary and the lists of what was learned are the user's
+//! typing: no type here prints their contents under `Debug`, and nothing
+//! is logged.
 #![forbid(unsafe_code)]
 
 pub mod dictionary;
 pub mod host;
 pub mod import;
+pub mod learned;
 pub mod settings;
 pub mod table;
 pub mod text;

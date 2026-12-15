@@ -12,8 +12,8 @@
 //! * a request a sandboxed client may not make is answered with
 //!   `NotPermitted` and nothing else, and leaves the connection open;
 //! * no reply carries the user's data (user dictionary, learning state,
-//!   the neural lane's state, suggestions or the size of the input
-//!   history), and a status says nothing about other connections; of the
+//!   what was learned, the neural lane's state, suggestions, the input
+//!   history or its size), and a status says nothing about other connections; of the
 //!   user's settings only the key table's and the input method are read;
 //! * there is no live conversion: no live status, no display, in a reply
 //!   or pushed;
@@ -79,6 +79,9 @@ fn allowed(request: &Request) -> bool {
             | Request::Edit(_)
             | Request::Decide { .. }
             | Request::Converting { .. }
+            | Request::ListLessons { .. }
+            | Request::ForgetLesson { .. }
+            | Request::ListHistory { .. }
     )
 }
 
@@ -286,6 +289,8 @@ fn session(world: &mut World, stream: &[u8]) {
             | Reply::Entries(_)
             | Reply::NeuralStatus(_)
             | Reply::Suggestions(_)
+            | Reply::Lessons(_)
+            | Reply::History(_)
             | Reply::Count { .. } => {
                 panic!("a sandboxed client got the user's data: {request:?} -> {reply:?}")
             }

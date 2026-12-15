@@ -1128,6 +1128,8 @@ tsubame-settings dictionary            the dictionary tool
 tsubame-settings import [FILE]         the import window
 tsubame-settings romaji [FILE]         the user's romaji table (read, write, reset)
 tsubame-settings keys [FILE]           the user's key table (read, write, reset)
+tsubame-settings learned [spellings|words|history]
+                                       a list of what was learned (spellings by default)
 tsubame-settings first-run             the welcome (offers the import, once)
 ```
 
@@ -1220,7 +1222,7 @@ program never writes the host's files.
 
 ### The windows
 
-* **Settings**, on six pages, as Google Japanese Input's properties have
+* **Settings**, on nine pages, as Google Japanese Input's properties have
   tabs and Windows 11's Settings has pages: the list of pages on the left,
   and on the right the page's title and its settings, each on a card with
   its name, a line of help and its switch or drop-down list, as Windows
@@ -1240,7 +1242,19 @@ program never writes the host's files.
   own. A program the user types in follows a
   change from its next composition ([Live conversion](#live-conversion)). 辞書と学習 has the user dictionary (how
   many words; word registration, the dictionary tool, the import) and
-  learning (on and off; clearing it, after a confirmation). サジェスト has
+  learning (on and off; clearing it, after a confirmation). 覚えたこと has
+  how many pairs each list of what was learned holds, a button for each
+  list (below), and where the data is kept: the folder, a button that
+  opens it in Explorer, and a line on each file
+  ([user-data.md](user-data.md#seeing-what-was-learned)). 安全のしくみ says
+  what keeps the data safe, as it stands now: whether the language model
+  runs with no network, no writing to files and no starting of programs
+  (said only while `NEURAL_STATUS` reports those restrictions), that the
+  update check is the only communication (with its last check and whether
+  it runs by itself), that a password field and private mode teach nothing
+  (and whether private mode is on), and that sandboxed applications teach
+  nothing. Neither page shows a date of the user's typing: none is kept.
+  サジェスト has
   the suggestions while typing: on and off (`suggest.show`), how many
   (`suggest.count`), from how many characters (`suggest.min-chars`), the
   two sources (`suggest.history` for the input history and the user
@@ -1276,6 +1290,19 @@ program never writes the host's files.
   column, add, change, delete (several at once, after a confirmation),
   import, and export to Google Japanese Input's format (UTF-8), which
   tsubame and Google Japanese Input read.
+* **The lists of what was learned**: 変換で覚えたこと (each spelling marked
+  よく使う or 使わない), 覚えた言葉 and 入力履歴, a window each, opened
+  from the buttons on 覚えたこと (or `tsubame-settings learned
+  spellings|words|history`). Nothing is shown before the button is
+  pressed, and each opening reads the list from the host again (protocol
+  version 9, `LIST_LESSONS` and `LIST_HISTORY`, in pages of up to 1,024;
+  a list that changes while it is read is read again). The list is a
+  virtual list in the order of the last used first, a search box narrows
+  it as one types (by reading or by text), and 削除 or the Delete key
+  forgets the selected rows after a confirmation that says how many and
+  that there is no undo (`FORGET_LESSON`, and `FORGET_SUGGESTION` for the
+  history). A line under the list says what deleting does to conversion.
+  One window of each list at a time.
 * **Import**: Microsoft IME's export (UTF-16 or Shift-JIS; its parts of
   speech mapped as Mozc maps them, keeping two verb types that Mozc folds
   into their rows) and Google Japanese Input's. Before anything is added

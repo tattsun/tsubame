@@ -491,7 +491,7 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsubame_ipc::proto::{Edit, FixedPhrase, UserEntry, Want};
+    use tsubame_ipc::proto::{Edit, FixedPhrase, LessonKind, UserEntry, Want};
     use tsubame_ipc::settings::{
         LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY,
         SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
@@ -651,6 +651,31 @@ mod tests {
                 false,
             ),
             (Request::Converting { on: true }, false),
+            // Nor what was learned, or the input history, listed.
+            (
+                Request::ListLessons {
+                    kind: LessonKind::Spellings,
+                    search: String::new(),
+                    start: 0,
+                    count: 64,
+                },
+                false,
+            ),
+            (
+                Request::ForgetLesson {
+                    reading: "はし".into(),
+                    surface: "箸".into(),
+                },
+                false,
+            ),
+            (
+                Request::ListHistory {
+                    search: String::new(),
+                    start: 0,
+                    count: 0,
+                },
+                false,
+            ),
             (Request::GetSetting { name: LIVE.into() }, false),
             (
                 Request::SetSetting {
@@ -704,9 +729,12 @@ mod tests {
             Request::Decide { .. } => 31,
             Request::Converting { .. } => 32,
             Request::PhrasePage { .. } => 33,
+            Request::ListLessons { .. } => 34,
+            Request::ForgetLesson { .. } => 35,
+            Request::ListHistory { .. } => 36,
         }
     }
-    const KINDS: usize = 34;
+    const KINDS: usize = 37;
 
     #[test]
     fn sandboxed_clients_may_type_and_nothing_else() {
