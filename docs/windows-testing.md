@@ -384,7 +384,8 @@ number (CONTRIBUTING.md, "Shared files"). -->
 1. **The indicator.** Is there an あ / A next to the clock when tsubame is
    selected? Is it readable on a light and a dark taskbar, and at 150%
    scaling? Does a click switch the mode? Does the list of input methods
-   (Win+Space) show tsubame with some icon? (It has none of its own yet.)
+   (Win+Space) show tsubame with its icon, the swallow? Is it readable
+   there at 100% and at 150%?
 1. **The mode keys.** 半角/全角 on a Japanese keyboard; Alt+\` on any
    keyboard (does the window's menu bar light up afterwards? it must not);
    変換 from direct input. In Notepad, a browser, a terminal.

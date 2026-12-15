@@ -32,7 +32,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tsubame_ipc::client::Client;
@@ -46,11 +46,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT, SIZE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
-    CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
-    DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD,
-    FillRect, GdiFlush, GetDC, GetTextExtentPoint32W, HGDIOBJ, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    GetDC, GetTextExtentPoint32W, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -77,15 +73,16 @@ use windows_sys::Win32::UI::Controls::{
     TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetSystemMetricsForDpi,
+    SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, CreateIconIndirect, FindWindowExW, GetClientRect, GetDlgItem,
-    GetLastActivePopup, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, SM_CXICON,
-    SM_CXSMICON, SW_RESTORE, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    WM_GETFONT, WM_SETICON,
+    BM_GETCHECK, BM_SETCHECK, FindWindowExW, GetClientRect, GetDlgItem, GetLastActivePopup,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG,
+    ICON_SMALL, IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+    SW_RESTORE, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, WM_GETFONT,
+    WM_SETICON,
 };
 
 use self::dialog::Metrics;
@@ -752,19 +749,14 @@ fn file_dialog(
     Some(PathBuf::from(OsString::from_wide(&file[..len])))
 }
 
-/// The program's icon: あ, white on blue, at the two sizes Windows shows.
-fn icons() -> (HICON, HICON) {
-    static ICONS: OnceLock<(usize, usize)> = OnceLock::new();
-    let (big, small) = *ICONS.get_or_init(|| {
-        // SAFETY: GetSystemMetrics only reads.
-        let (big, small) = unsafe { (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CXSMICON)) };
-        (draw_icon(big) as usize, draw_icon(small) as usize)
-    });
-    (big as HICON, small as HICON)
-}
-
+/// Gives `window` the program's icon, the swallow, at the two sizes Windows
+/// shows for a window at its DPI (title bar and taskbar): from the icon
+/// group `build.rs` puts into the program, which has the sizes of 100, 125,
+/// 150 and 200 % (Windows scales the nearest one for others, such as 28 and
+/// 56 pixels at 175 %). Again when the window moves to a display of another
+/// scale (`dialog.rs`, WM_DPICHANGED).
 pub fn set_icon(window: HWND) {
-    let (big, small) = icons();
+    let (big, small) = icons(dialog::dpi(window));
     // SAFETY: WM_SETICON with icons that live as long as the process.
     unsafe {
         if !big.is_null() {
@@ -776,95 +768,44 @@ pub fn set_icon(window: HWND) {
     }
 }
 
-fn draw_icon(size: i32) -> HICON {
-    let size = size.clamp(16, 256);
-    let glyph: Vec<u16> = "あ".encode_utf16().collect();
-    // SAFETY: plain GDI on objects created here and released before
-    // returning; the pixel buffer belongs to the bitmap and is only touched
-    // after GDI has finished drawing into it.
+/// The big and small icon for a DPI, each loaded once.
+fn icons(dpi: u32) -> (HICON, HICON) {
+    static ICONS: Mutex<Vec<(u32, usize, usize)>> = Mutex::new(Vec::new());
+    let mut loaded = ICONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&(_, big, small)) = loaded.iter().find(|(at, _, _)| *at == dpi) {
+        return (big as HICON, small as HICON);
+    }
+    // SAFETY: GetSystemMetricsForDpi only reads.
+    let (big, small) = unsafe {
+        (
+            GetSystemMetricsForDpi(SM_CXICON, dpi),
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+        )
+    };
+    let (big, small) = (load_icon(big) as usize, load_icon(small) as usize);
+    loaded.push((dpi, big, small));
+    (big as HICON, small as HICON)
+}
+
+/// The icon group of `packaging/windows/icon/resource.rs` (`ICON_ID`).
+const ICON_ID: u16 = 101;
+
+/// The program's icon at `size` pixels, or null (a build without it: the
+/// window then has Windows' default icon). Loaded once and never destroyed.
+fn load_icon(size: i32) -> HICON {
+    // SAFETY: the module is this program; a resource number in place of a
+    // name is what MAKEINTRESOURCE makes.
     unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return null_mut();
-        }
-        let header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut core::ffi::c_void = null_mut();
-        let color = CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let mask = CreateBitmap(size, size, 1, 1, null());
-        let face = wide("Yu Gothic UI");
-        let font = CreateFontW(
-            -(size * 3 / 4),
-            0,
-            0,
-            0,
-            FW_BOLD as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            ANTIALIASED_QUALITY as u32,
-            0,
-            face.as_ptr(),
-        );
-        let brush = CreateSolidBrush(0x00B0_6C2B);
-        let mut icon: HICON = null_mut();
-        if !color.is_null() && !bits.is_null() && !mask.is_null() && !font.is_null() {
-            let old_bitmap = SelectObject(dc, color);
-            let old_font = SelectObject(dc, font);
-            let mut area = RECT {
-                left: 0,
-                top: 0,
-                right: size,
-                bottom: size,
-            };
-            FillRect(dc, &area, brush);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, 0x00FF_FFFF);
-            DrawTextW(
-                dc,
-                glyph.as_ptr(),
-                glyph.len() as i32,
-                &mut area,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
-            );
-            GdiFlush();
-            SelectObject(dc, old_font);
-            SelectObject(dc, old_bitmap);
-            // GDI leaves alpha at zero: the whole square is opaque.
-            let pixels =
-                core::slice::from_raw_parts_mut(bits.cast::<u32>(), (size * size) as usize);
-            for pixel in pixels.iter_mut() {
-                *pixel |= 0xFF00_0000;
-            }
-            let info = ICONINFO {
-                fIcon: 1,
-                xHotspot: 0,
-                yHotspot: 0,
-                hbmMask: mask,
-                hbmColor: color,
-            };
-            icon = CreateIconIndirect(&info);
-        }
-        for object in [brush, font, mask, color] {
-            if !object.is_null() {
-                DeleteObject(object);
-            }
-        }
-        DeleteDC(dc);
-        icon
+        LoadImageW(
+            GetModuleHandleW(null()),
+            usize::from(ICON_ID) as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
     }
 }
 

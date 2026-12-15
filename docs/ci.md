@@ -44,7 +44,11 @@ relative links stay inside `site/` and resolve, none starts at the
 server's root, nothing a page loads comes from anywhere else, and every
 page has its Content-Security-Policy ([site.md](site.md)). Run it before
 pushing a change to the documents or the site:
-`python3 -I -B scripts/check-links.py`.
+`python3 -I -B scripts/check-links.py`. The same job checks that the
+Windows icon, `packaging/windows/icon/tsubame.ico`, is what
+`scripts/make-icon.py` draws from the site's mark and holds nothing else
+(`--check`, under a second;
+[windows-frontend.md](windows-frontend.md#the-icon)).
 
 ## Limits
 

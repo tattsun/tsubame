@@ -914,6 +914,8 @@ fn handle(
                 let suggested = unsafe { *(lparam as *const RECT) };
                 dpi_changed(context, dialog, u32::from(high_word(wparam)), suggested);
             }
+            // The icons at the sizes for the new scale.
+            super::set_icon(dialog);
             1
         }
         WM_GETMINMAXINFO => {
