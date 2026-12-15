@@ -1,7 +1,7 @@
 //! What a program the checker started (the settings program, and nothing
 //! else) was doing when it stopped answering:
 //! the input method and the focus of its window's thread, every thread's
-//! stack and wait chain, and a full memory dump. All of it with Windows'
+//! stack and wait chain, and a dump of its threads. All of it with Windows'
 //! own functions (user32, the tool help snapshot, the wait chain traversal
 //! of advapi32, dbghelp's stack walk and `MiniDumpWriteDump`), on a process
 //! of the checker's own, at the same integrity level: nothing is downloaded
@@ -27,7 +27,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CloseThreadWaitChainSession, GetThreadWaitChain, MINIDUMP_TYPE, MiniDumpWithFullMemory,
+    CloseThreadWaitChainSession, GetThreadWaitChain, MINIDUMP_TYPE, MiniDumpNormal,
     MiniDumpWithHandleData, MiniDumpWithThreadInfo, MiniDumpWriteDump, OpenThreadWaitChainSession,
     SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES, SYMOPT_NO_PROMPTS,
     SYMOPT_UNDNAME, SymCleanup, SymInitializeW, SymSetOptions, WAITCHAIN_NODE_INFO,
@@ -214,7 +214,7 @@ fn threads(pid: u32) -> Vec<u32> {
 }
 
 /// Writes `<name>-stacks.txt`, every thread's stack with `first` (the
-/// window's thread) first, and `<name>.dmp`, a full memory dump, into
+/// window's thread) first, and `<name>.dmp`, a dump of its threads, into
 /// `out`, for process `pid`. Returns one line: the files written and the
 /// top frames of `first`, the thread that stopped answering.
 pub fn capture(pid: u32, first: u32, out: &Path, name: &str) -> String {
@@ -255,7 +255,7 @@ fn capture_with(pid: u32, first: u32, out: &Path, name: &str, with_dump: bool) -
             "no stacks written".into()
         },
         match dumped {
-            Ok(Some(())) => format!(", a full dump in {}", file_name(&dump_path)),
+            Ok(Some(())) => format!(", a dump in {}", file_name(&dump_path)),
             Ok(None) => String::new(),
             Err(error) => format!(", no dump ({error})"),
         },
@@ -582,11 +582,15 @@ mod x64 {
     }
 }
 
-/// A full memory dump of the process, the settings program alone: its
-/// memory (the stacks and what they point to), its handles (what a thread
-/// waits on) and its threads' times (how long each has waited). On CI it
-/// holds only test data; it goes into the run's evidence, kept as long as
-/// the rest of it.
+/// A dump of the process's threads, for a debugger: each thread's
+/// registers and stack memory (enough to walk its stack), the list of the
+/// modules loaded, the handles (what a thread waits on) and the threads'
+/// times (how long each has waited). Nothing else of the program's memory:
+/// not its heap, not what the stacks point to, and not the process's
+/// parameters (`MiniDumpWithProcessThreadData`), which hold its
+/// environment block. The run's evidence, where the dump goes, can be
+/// downloaded by anyone; the program's environment is also kept to a few
+/// named variables (`check/environment.rs`).
 fn dump(process: HANDLE, pid: u32, path: &Path) -> Result<(), String> {
     let wide: Vec<u16> = path
         .as_os_str()
@@ -594,8 +598,7 @@ fn dump(process: HANDLE, pid: u32, path: &Path) -> Result<(), String> {
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let kind: MINIDUMP_TYPE =
-        MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithThreadInfo;
+    let kind: MINIDUMP_TYPE = MiniDumpNormal | MiniDumpWithHandleData | MiniDumpWithThreadInfo;
     // SAFETY: the path is NUL-terminated; the file handle is closed; the
     // process was opened with the access MiniDumpWriteDump needs.
     unsafe {
