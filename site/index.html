@@ -7,7 +7,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>tsubame（つばめ）: 無料の日本語入力 for Windows</title>
-<meta name="description" content="tsubame（つばめ）は、Windows で使える無料の日本語入力です。打ったそばから漢字に変わり、パソコンの中の AI が変換を直します。入力した文字はパソコンの外に出ません。">
+<meta name="description" content="tsubame（つばめ）は、Windows で使える無料の日本語入力です。打ったそばから漢字に変わり、パソコンの中の AI が変換のまちがいを直します。入力した文字はパソコンの外に出ません。">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#e3f2fd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121a3a" media="(prefers-color-scheme: dark)">
@@ -23,6 +23,7 @@
     <a class="brand" href="./">
       <img class="logo" src="mark.svg" alt="" width="48" height="48">
       <span>tsubame</span>
+      <span class="beta">ベータ版</span>
     </a>
     <a class="pill" href="https://github.com/tattsun/tsubame/releases/latest">ダウンロード</a>
   </div>
@@ -33,12 +34,12 @@
     <div class="wrap hero-grid">
       <div class="hero-text">
         <h1 id="hero-title">打ったそばから、<br>かしこく漢字に。</h1>
-        <p class="lede">tsubame（つばめ）は、Windows で使える無料の日本語入力です。パソコンの中の AI が文の流れを見て、変換を直します。入力した文字は、パソコンの外に出ません。</p>
+        <p class="lede">tsubame（つばめ）は Windows で使える日本語入力です。パソコンの中の AI が文の流れを見て、変換のまちがいを直します。入力した文字は、パソコンの外に出ません。</p>
         <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
           <span class="download-label">無料でダウンロード</span>
-          <span class="download-sub">Windows 11 用</span>
+          <span class="download-sub">Windows 11 用（ベータ版）</span>
         </a>
-        <p class="get-note">最新版は v0.1.0（ベータ版、約 90 MB、2026 年 12 月 14 日）。GitHub（ソフトの置き場所）のページが開くので、<span class="file">tsubame-0.1.0-x64.msi</span> を選んでください。</p>
+        <p class="get-note">最新版は v0.1.0（約 90 MB、2026 年 12 月 14 日）。GitHub（ソフトの置き場所）のページが開くので、<span class="file">tsubame-0.1.0-x64.msi</span> を選んでください。</p>
       </div>
 
       <div class="hero-art">
@@ -60,28 +61,28 @@
       <ul class="cards">
         <li class="card tint-lemon">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="5" y="18" width="22" height="22" rx="5"/><text class="i-text" x="16" y="34.5" text-anchor="middle">あ</text><path class="i-line i-none" d="M30 29h7m-3-4 4 4-4 4"/><rect class="i-sun i-line" x="38" y="12" width="22" height="34" rx="6"/><text class="i-text" x="49" y="35" text-anchor="middle">漢</text></svg>
-          <h3>打ちながら、漢字に変わる</h3>
+          <h3>打ちながら漢字に変わる</h3>
           <p>Space を押さなくても、次の言葉を打ち始めるか手を止めると、漢字まじりの文に変わります。オフにもできます。</p>
         </li>
         <li class="card tint-sky">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="8" y="8" width="38" height="46" rx="6"/><path class="i-line i-none" d="M16 20h22M16 29h22M16 38h12"/><circle class="i-green i-line" cx="44" cy="46" r="11"/><path class="i-line i-none i-white-line" d="M39 46l3.5 3.5L50 42"/><path class="i-sun i-line" d="M50 6l2.4 5.6L58 14l-5.6 2.4L50 22l-2.4-5.6L42 14l5.6-2.4z"/></svg>
-          <h3>AI が、かしこく直す</h3>
-          <p>すぐに変換したあと、パソコンの中の AI が文の流れを見て、まちがいを直します。打つ手を止めて待つことはありません。</p>
+          <h3>AI が変換のまちがいを直す</h3>
+          <p>まず辞書ですぐに変換し、そのあとパソコンの中の AI が文の流れを見てまちがいを直します。AI を待つために手を止めることはありません。自分で直した変換や登録した単語を、AI が勝手に戻すことはありません。</p>
         </li>
         <li class="card tint-mint">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path class="i-paper i-line" d="M6 14c7-3 14-3 20 1v34c-6-4-13-4-20-1z"/><path class="i-coral-soft i-line" d="M26 15c6-4 13-4 20-1v34c-7-3-14-3-20 1z"/><path class="i-line i-none" d="M11 23h10M11 30h10M31 23h10M31 30h10"/><circle class="i-sun i-line" cx="50" cy="46" r="10"/><path class="i-line i-none" d="M46 46h8m-3-3 3 3-3 3"/></svg>
-          <h3>いまの辞書を、そのまま</h3>
+          <h3>いまの辞書を取り込める</h3>
           <p>Microsoft IME、Google 日本語入力、Mozc で登録した単語を取り込めます。</p>
         </li>
         <li class="card tint-lilac">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="5" y="12" width="16" height="16" rx="4"/><rect class="i-sun i-line" x="24" y="12" width="16" height="16" rx="4"/><rect class="i-paper i-line" x="43" y="12" width="16" height="16" rx="4"/><rect class="i-sky i-line" x="10" y="34" width="44" height="16" rx="4"/><path class="i-line i-none" d="M26 42h12"/></svg>
-          <h3>いつものキー操作のまま</h3>
+          <h3>キー操作はいつもどおり</h3>
           <p>キー操作は Microsoft IME と同じです。ATOK 風、ことえり風にも切り替えられます。</p>
         </li>
         <li class="card tint-peach">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-coral i-line" x="10" y="26" width="44" height="30" rx="5"/><rect class="i-sun i-line" x="7" y="16" width="50" height="11" rx="4"/><path class="i-line i-none" d="M32 16v40"/><path class="i-paper i-line" d="M32 16c-4-9-15-10-14-3 1 4 8 4 14 3zM32 16c4-9 15-10 14-3-1 4-8 4-14 3z"/></svg>
           <h3>無料・オープンソース</h3>
-          <p>お金はかかりません。中身（ソースコード）は公開されていて、だれでも確かめられます。</p>
+          <p>アカウント登録も月額料金もいりません。ネットにつながっていなくても使えます。中身（ソースコード）は公開されていて、だれでも確かめられます。</p>
         </li>
         <li class="card tint-pink">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path class="i-line i-none i-thick" d="M50 30a18 18 0 0 0-33-8"/><path class="i-line i-none i-thick" d="M14 34a18 18 0 0 0 33 8"/><path class="i-line i-sky" d="M12 12l5 11 11-4z"/><path class="i-line i-sky" d="M52 52l-5-11-11 4z"/><path class="i-sun i-line" d="M32 24l2.2 5.6L40 32l-5.8 2.4L32 40l-2.2-5.6L24 32l5.8-2.4z"/></svg>
@@ -90,8 +91,8 @@
         </li>
         <li class="card card-wide tint-night">
           <svg class="icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect class="i-paper i-line" x="8" y="12" width="48" height="32" rx="4"/><path class="i-sky i-line" d="M3 48h58l-5 7H8z"/><path class="i-line i-none i-thick" d="M26 26v-4a6 6 0 0 1 12 0v4"/><rect class="i-sun i-line" x="22" y="26" width="20" height="14" rx="3"/><circle class="i-ink" cx="32" cy="33" r="2.2"/></svg>
-          <h3>打った文字は、外に出ない</h3>
-          <p>変換はすべてパソコンの中で行います。入力した文字や変換の結果をパソコンの外に送らず、記録にも残しません。登録した単語や覚えた変換も、パソコンの中にだけ保存します。パスワードの欄では覚えません。</p>
+          <h3>打った文字は外に出ない</h3>
+          <p>変換はすべてパソコンの中で行い、入力した文字や変換の結果を外に送ることも、記録に残すこともありません。AI の部分は、Windows の仕組みを使ってネットにつながらない状態で動かしています。その状態にできないときは AI を使わず、辞書だけで変換します。登録した単語や覚えた変換は、パソコンの中にだけ保存します。パスワードの欄では覚えません。</p>
         </li>
       </ul>
     </div>
@@ -140,12 +141,16 @@
       <h2 id="faq-title">よくある質問</h2>
       <div class="faq">
         <details>
+          <summary>ベータ版とは？</summary>
+          <p>まだ試している途中の版で、不具合が残っているかもしれません。おかしな動きに気づいたら、<a href="https://github.com/tattsun/tsubame/issues">GitHub の Issues</a> で知らせてもらえるとうれしいです（日本語で大丈夫です）。すぐに戻せるように、いま使っている IME も残しておいてください。</p>
+        </details>
+        <details>
           <summary>無料ですか？</summary>
-          <p>はい、無料です。オープンソースのソフトで、中身（ソースコード）も公開しています。</p>
+          <p>はい、無料です。アカウント登録も月額料金もいりません。オープンソースのソフトで、中身（ソースコード）も公開しています。</p>
         </details>
         <details>
           <summary>安全ですか？</summary>
-          <p>入力した文字や変換の結果を、パソコンの外に送ることはありません。インターネットを使うのは新しい版の確認だけで、そのときもパソコンやあなたを見分けられる情報は送りません（GitHub には IP アドレスと時刻が伝わります）。登録した単語や覚えた変換はパソコンの中にだけ保存し、同じパソコンのほかのユーザーからは読めません。</p>
+          <p>入力した文字や変換の結果を、パソコンの外に送ることはありません。AI の部分は、Windows の仕組みを使ってネットにつながらない状態で動かしています。その状態にできないときは AI を使わず、辞書だけで変換します。インターネットを使うのは新しい版の確認だけで、そのときもパソコンやあなたを見分けられる情報は送りません（GitHub には IP アドレスと時刻が伝わります）。登録した単語や覚えた変換はパソコンの中にだけ保存し、同じパソコンのほかのユーザーからは読めません。</p>
         </details>
         <details>
           <summary>インストールのとき警告が出ますが、大丈夫ですか？</summary>
@@ -181,7 +186,7 @@
       <h2 id="cta-title">さっそく使ってみませんか</h2>
       <a class="download" href="https://github.com/tattsun/tsubame/releases/latest">
         <span class="download-label">無料でダウンロード</span>
-        <span class="download-sub">Windows 11 用</span>
+        <span class="download-sub">Windows 11 用（ベータ版）</span>
       </a>
     </div>
   </section>
