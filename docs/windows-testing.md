@@ -558,9 +558,26 @@ number (CONTRIBUTING.md, "Shared files"). -->
     elevated programs starts. Nothing is learned there, and your user
     dictionary is not used.
 1. **Office**, an Electron application (VS Code, Slack), a chat program.
-1. **The candidate window**: is it next to the text? On a second monitor
-    with a different scaling? In a program that is not DPI-aware (it will look
-    blurry there; is it in the right place)?
+1. **The candidate window**: is it next to the text? In a program that is
+    not DPI-aware (it will look blurry there; is it in the right place)?
+    With the text at the bottom of the screen (it should go above the
+    text) and at the right edge (it should stay on screen), also with the
+    taskbar at the top or on a side.
+1. <a id="several-monitors"></a>**Several monitors.** With two monitors at different scales (Settings >
+    System > Display, for example 100% and 150%): type in Notepad on each
+    and press Space twice: the window should be sharp, of the same size
+    to the eye as Notepad's text, and next to the text on that monitor.
+    Drag Notepad across to the other monitor while the window is open, then
+    press Space again: the window should follow at the other monitor's
+    size. Change a monitor's scale while the window is open on it: it
+    should take the new size. With the other monitor left of or above the
+    main one, try the text at its edges. Then the same in a program that is
+    not DPI-aware (older installers, `C:\Windows\SysWOW64` programs): the
+    window may be blurry, but should be next to the text.
+1. **Pop-ups that close by themselves.** Type in the address bar of Edge
+    or in the search box of the Start menu, and press Space twice: the
+    suggestions under the box should not close because the candidate
+    window came up (Windows tells them it is an input method's window).
 1. <a id="dark-mode-and-high-contrast"></a>**Dark mode and high contrast.** In Settings > Personalization >
     Colors, set "Choose your mode" to Dark (or Custom with the app mode
     Dark), then type in Notepad and press Space twice: the candidate window
