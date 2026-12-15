@@ -1277,22 +1277,33 @@ the reading as it is puts its marks in place when the user pauses
 long as their words do, and a key drops what the last result said about
 the words still in play. Text that freezes while the user types keeps the
 model's last marks on it (the model does not read locked text again) and
-shows them at the next pause. `bench typing` counts it (60 KNB sentences,
-`steady`, one key every 120 ms, model cost ×1):
+shows them at the next pause. `bench typing` counts it. The live study
+(`live-study.yml`) on 60 KNB sentences, `steady`, one key every 120 ms;
+the two rules not shipped were measured on branches of their own
+(`experiment-unsure-marks-at-once-not-adopted`,
+`experiment-unsure-marks-pause-only-not-adopted`):
 
-| Marks | Shown per 100 keys | Taken away while their text stayed | Gone with their text | Marks per 100 sentences at the end |
-| --- | ---: | ---: | ---: | ---: |
-| shown as each result came | 0.88 | 0.31 | 0.40 | 10.0 |
-| at a pause only | 0.08 | 0 | 0 | 5.0 |
-| **at a pause, frozen text keeping its last marks (shipped)** | **0.17** | **0** | **0** | **10.0** |
+| Marks | Model cost | Shown per 100 keys | Taken away while their text stayed | Gone with their text | Marks per 100 sentences at the end |
+| --- | --- | ---: | ---: | ---: | ---: |
+| shown as each result came | ×1 | 0.82 | 0.28 | 0.45 | 5.0 |
+|  | ×4 | 0.45 | 0.23 | 0.11 | 6.7 |
+| at a pause only | ×1 | 0.08 | 0 | 0 | 5.0 |
+|  | ×4 | 0.08 | 0 | 0 | 5.0 |
+| **at a pause, frozen text keeping its last marks (shipped)** | ×1 | **0.08** | **0** | **0** | **5.0** |
+|  | ×4 | **0.11** | **0** | **0** | **6.7** |
 
-The same 60 sentences converted whole get 10.0 marks per 100 sentences:
-with the rule a typist ends with as many marks as the measurement of the
-threshold assumes, and none of them came and went on the way. The settled
-text is the same in the three rows (marks do not change text). The 60
-AJIMEE-Bench sentences and 60 made-up ones end with no mark at all. The
-live study (`live-study.yml`) prints the same line for each of its
-policies and paces.
+Shown at once (×1), nine in ten of the marks that appeared were gone
+again before the end: a third while their text stood, the rest with
+their text. With the rule none went away, and the typist ends with as
+many marks as when they are shown at once. At ×4 the model answers later
+and more text has frozen when the user stops: without the frozen text's
+marks, one of them is lost. The settled text is
+the same in every row (marks do not change text). On the 60 AJIMEE-Bench
+sentences the shipped rule ends with 1.7 marks per 100 sentences at
+every pace the study types (60, 120 and 250 ms per key), with none taken
+away. A typist who pauses in the middle of a sentence (`bursty`) sees
+the marks at each pause, and a later pause can take one back: 0.03 per
+100 keys, one mark in the 60 sentences.
 
 **What is not known.** Whether the marks help anybody: nobody has typed
 with them. The probe photographs how the mark looks in a few programs
@@ -1300,7 +1311,7 @@ with them. The probe photographs how the mark looks in a few programs
 programs draw no line styles at all. The figures are for one corpus of
 blog text; on the AJIMEE-Bench sentences the model hesitates less. CI
 fails if the marks on KNB dev go over 12 per 100 sentences or the marked
-phrases that are wrong fall under 38% ([ci.md](ci.md)).
+phrases that are wrong fall under 35% ([ci.md](ci.md)).
 
 ## In the engine host
 

@@ -1444,12 +1444,12 @@ pub(crate) fn measure(
             .count();
     }
 
-    // Marks under unsure phrases, from one display to the next.
+    // Marks under unsure phrases, from one display to the next. One that
+    // goes away on the typist's own action (typing over it, a choice) is
+    // not counted as taken away; one that appears on it (Enter) is shown.
     for pair in frames.windows(2) {
         let (old, new) = (&pair[0], &pair[1]);
-        if new.cause == Cause::User {
-            continue;
-        }
+        let by_user = new.cause == Cause::User;
         let (same_start, same_end) = unchanged(&old.reading, &new.reading);
         let shift = new.n as isize - old.n as isize;
         // Where each old mark is in the new reading, if its reading is
@@ -1481,7 +1481,7 @@ pub(crate) fn measure(
                 totals.marks_shown += 1;
             }
         }
-        for (mark, text_stands) in &moved {
+        for (mark, text_stands) in moved.iter().filter(|_| !by_user) {
             if !marks.contains(mark) {
                 if *text_stands {
                     totals.marks_withdrawn += 1;

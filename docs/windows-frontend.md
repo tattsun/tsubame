@@ -2404,6 +2404,25 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   conversion on set `live.enter` to `convert`: each word is committed by
   its one Enter, with the round trip the default's first Enter makes.
 
+* *Marks under unsure phrases* (`marks`, with the model installed,
+  TSU-77): the probe types 「とてもきれいな字ですね」 (or the next of three
+  like it, if the model on the runner's processor does not hesitate over
+  the first) with live conversion waiting for the model, and checks in its
+  rich edit and plain edit controls that the text service drew the mark
+  (`unsure_drawn`) and that Ctrl+. opened the candidates (`unsure_jumps`,
+  the list on screen); then it types the same sentence into Microsoft
+  Edge (a `textarea`) and Notepad and photographs each, before and after
+  Ctrl+. (`marks-*.bmp` in the evidence). In the first run (an AI model
+  looked at the pictures; no person has): Edge draws the dashed line
+  under きれい between the dotted kana and the solid line under 字, and so
+  does the plain edit control (its composition is drawn by the
+  compatibility layer); the rich edit control draws it too small to tell
+  from the dotted line at its default font. After Ctrl+. the list opens on
+  きれいな with 綺麗な second, in the probe's controls and in Edge.
+  Notepad's picture showed the probe's own window over Notepad's text (it
+  stays on top); the probe now moves Notepad below it, as it starts Edge.
+  Nobody has looked at the mark in Word or in a Store application.
+
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches
 the user's host one conversion and switches live conversion on (`eager`;
