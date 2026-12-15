@@ -15,8 +15,12 @@ read it, how to delete it, and what happens when a file is damaged.
 
 In short:
 
-* The data never leaves the machine. tsubame has no network code, and the
-  installer excludes its programs from Windows' crash reports
+* The data never leaves the machine. The engine, the engine host, the
+  text service and the settings program have no network code. The one
+  program that connects is the updater, which asks this project's GitHub
+  Releases for a newer version and sends nothing of this data
+  ([updater.md](updater.md#what-it-contacts-and-what-it-sends)). The
+  installer excludes tsubame's programs from Windows' crash reports
   ([Crash reports](#crash-reports); those of the applications typed in are
   the applications' own).
 * It is in one directory that only the user can read, kept by the engine

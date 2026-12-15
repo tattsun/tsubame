@@ -159,11 +159,11 @@ only a person can judge:
   your own words and settings are still there.
 - **Updates**: the settings window's 更新 page shows the version, your
   answer and the last check. Press 今すぐ確認する (also as a standard
-  user): within a minute the last check should change. Until a release
-  with a signed update manifest is published it says that no release
-  offers updates yet (更新を配布しているリリースはまだありません); after
-  that, with an older build installed, it should download the newer one,
-  install it with no window, and say so. Is what it says clear? Switch it
+  user): within a minute the last check should change. Releases offer
+  updates since v0.1.0 (2026-12-14, with a signed update manifest): with
+  an older build installed it should download the newer one, install it
+  with no window, and say so. (Before that release it said
+  更新を配布しているリリースはまだありません.) Is what it says clear? Switch it
   off: 今すぐ確認する is greyed out and nothing is asked for. Task
   Scheduler has the task `tsubame-update`, and, for an administrator,
   `C:\Program Files\tsubame\updates\update.log` says what each check did
