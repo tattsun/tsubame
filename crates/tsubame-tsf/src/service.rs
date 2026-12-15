@@ -105,7 +105,7 @@ use crate::modebar::{self, Action, ModeButton};
 use crate::ticker::{Alarm, Ticker};
 use crate::tools::{self, Tool};
 use crate::trace::{self, Counter, Gauges, Timer};
-use crate::window::CandidateWindow;
+use crate::window::{CandidateWindow, OnPick, Pick};
 use crate::{guard, host, keys, modes};
 
 /// Most pieces of committed text that may wait for an edit session.
@@ -570,6 +570,9 @@ struct State {
     /// What waits for an edit session, in order, each with its document.
     commits: Vec<(ITfContext, Pending)>,
     window: Option<CandidateWindow>,
+    /// What a click in the candidate window does ([`Core::pointed`]),
+    /// given to the window when it is made.
+    on_pick: Option<OnPick>,
     /// The composition the list of suggestions on screen was drawn for;
     /// `None` while the window is hidden or lists candidates.
     listed_for: Option<ITfComposition>,
@@ -1018,6 +1021,7 @@ impl Core {
                 doc: None,
                 commits: Vec::new(),
                 window: None,
+                on_pick: None,
                 listed_for: None,
                 list_timer: false,
                 list_since: None,
@@ -1211,6 +1215,15 @@ impl Core {
                 }
             }
         }));
+        // What a click in the candidate window does. Weakly, as the
+        // button: the window lives until deactivation, and a click may come
+        // after.
+        let weak = Rc::downgrade(self);
+        let on_pick: OnPick = Rc::new(move |pick| {
+            if let Some(core) = weak.upgrade() {
+                core.pointed(pick);
+            }
+        });
         let atoms = register_atoms();
 
         {
@@ -1246,6 +1259,7 @@ impl Core {
                 ticker.start(Alarm::Poll, WARM_UP_AFTER_MS);
             }
             state.ticker = ticker;
+            state.on_pick = Some(on_pick);
             state.list_timer = false;
             state.list_since = None;
             state.listed_for = None;
@@ -1301,6 +1315,7 @@ impl Core {
         let button = state.button.take();
         let language_bar = state.language_bar.take();
         let ticker = state.ticker.take();
+        state.on_pick = None;
         state.list_timer = false;
         state.list_since = None;
         let listed_for = state.listed_for.take();
@@ -1848,11 +1863,50 @@ impl Core {
         self.apply(guard, out);
     }
 
+    /// The candidate window was clicked, or its wheel turned: what the
+    /// keys that do the same would do. An entry is taken only if it is
+    /// still the one the user saw there (a list of suggestions can be a
+    /// key behind, [`Alarm::List`]).
+    fn pointed(self: &Rc<Self>, pick: Pick) {
+        if guard::poisoned() {
+            return;
+        }
+        let Some(mut guard) = self.active() else {
+            return;
+        };
+        let state = &mut *guard;
+        if !state.foreground || state.doc.is_none() {
+            return;
+        }
+        let before = state.machine.stats();
+        let out = match pick {
+            Pick::Entry(index, text) => {
+                let shown = match state.machine.candidates() {
+                    Some(page) => page.items.get(index).cloned(),
+                    None => state
+                        .machine
+                        .suggestions()
+                        .and_then(|list| list.items.get(index).cloned()),
+                };
+                if shown.as_deref() != Some(text.as_str()) {
+                    return;
+                }
+                state.machine.choose(index, &mut state.engine)
+            }
+            Pick::Page(by) => state.machine.turn_candidate_page(by, &mut state.engine),
+        };
+        state.account(before);
+        if out.changed || out.commit.is_some() {
+            trace::count(Counter::WindowPicks);
+            self.apply(guard, out);
+        }
+    }
+
     /// Prepares the candidate window, so that the first conversion does
     /// not wait for it. Called from the timer, when the application's
     /// message loop has nothing else to do.
     fn warm_up(self: &Rc<Self>) {
-        let window = {
+        let (window, on_pick) = {
             let Some(mut state) = self.active() else {
                 return;
             };
@@ -1860,11 +1914,11 @@ impl Core {
                 return;
             }
             state.warm = true;
-            state.window.take()
+            (state.window.take(), state.on_pick.clone())
         };
         // Not while the state is borrowed: creating a window calls out.
         let started = Instant::now();
-        let window = window.or_else(CandidateWindow::create);
+        let window = window.or_else(|| CandidateWindow::create(on_pick));
         if let Some(window) = &window {
             window.warm();
         }
@@ -2680,7 +2734,7 @@ impl Core {
         focused: bool,
         later: bool,
     ) {
-        let (page, span, window, previous, since) = {
+        let (page, span, window, previous, since, on_pick) = {
             let Some(mut guard) = self.active() else {
                 return;
             };
@@ -2731,6 +2785,7 @@ impl Core {
                 state.window.take(),
                 state.anchor,
                 state.list_since.take(),
+                state.on_pick.clone(),
             )
         };
 
@@ -2754,7 +2809,7 @@ impl Core {
                     }
                 }
                 let started = Instant::now();
-                let window = window.or_else(CandidateWindow::create);
+                let window = window.or_else(|| CandidateWindow::create(on_pick));
                 if let (Some(window), Some(anchor)) = (&window, anchor) {
                     match &page {
                         Listed::Candidates(page) => window.show(page, anchor),

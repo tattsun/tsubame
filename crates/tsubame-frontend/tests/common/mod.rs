@@ -1039,6 +1039,26 @@ impl Rig {
             .join("|")
     }
 
+    /// Points at entry `index` of the list on screen, as a click on it
+    /// does, and lets the document take what that commits.
+    pub fn choose(&mut self, index: usize) -> Outcome {
+        let out = self.machine.choose(index, &mut self.engine);
+        assert!(!out.eaten && out.reconvert.is_none() && out.retract.is_none());
+        self.apply(&out);
+        self.check_display();
+        out
+    }
+
+    /// Turns the candidate window's page, as its page controls and the
+    /// mouse wheel do.
+    pub fn turn(&mut self, by: isize) -> Outcome {
+        let out = self.machine.turn_candidate_page(by, &mut self.engine);
+        assert!(!out.eaten && out.commit.is_none());
+        self.apply(&out);
+        self.check_display();
+        out
+    }
+
     pub fn page(&self) -> CandidatePage {
         self.machine
             .candidates()

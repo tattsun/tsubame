@@ -122,9 +122,8 @@ been verified and by whom. For installing and trying a build, see
   after installation; a private mode for the whole engine. See
   [The settings program](#the-settings-program).
 
-Not in this milestone: a menu on the mode indicator, clicking in the
-candidate window, drawing
-the candidates inside applications that ask for that (UI-less mode), and the
+Not in this milestone: drawing the candidates inside applications that
+ask for that (UI-less mode), and the
 things listed under [Required for the product, not in this
 milestone](#required-for-the-product-not-in-this-milestone).
 
@@ -329,6 +328,27 @@ keep the keyboard), topmost, without an owner window.
   their own menus dark. Drawing a menu of our own (owner-drawn items, or a
   window of the text service's) is possible and would have to bring its
   own keyboard handling and accessibility; it was not done.
+* **The mouse** (TSU-22, part 2). A click on a candidate takes it as its
+  digit does (the phrase takes it, the window closes, the next phrase has
+  the focus); a click on a suggestion commits it as its digit does once
+  the list is entered. A list of more than one page has two buttons under
+  its entries, an up and a down chevron, for the page before and after,
+  as PageUp and PageDown (a button with no page there is greyed and does nothing), and
+  the wheel over the window turns pages too, a notch towards the user to
+  the next. A click counts where the button is released, on what it was
+  pressed on, as Windows' buttons do; the window keeps the pointer while
+  the button is held. What the pointer is over is shaded (outlined in the
+  highlight colour in high contrast). The window answers
+  `WM_MOUSEACTIVATE` with `MA_NOACTIVATE` and has `WS_EX_NOACTIVATE`, so
+  a click never takes the foreground or the keyboard from the
+  application. The wheel reaches the window when Windows sends it to the
+  window under the pointer ("Scroll inactive windows", on by default in
+  Windows 10 and 11); otherwise it goes to the application, as before. A
+  click is passed to the text service with the text of the entry that was
+  under the pointer, and is dropped if the list has moved on since it was
+  drawn (a list of suggestions can be a key behind); what it does then is
+  what the keys do, through the same state machine, edit session and
+  window update.
 
 * **Position** comes from `ITfContextView::GetTextExt` for the focused
   segment. When the application answers `TS_E_NOLAYOUT` (it has not laid the
@@ -1866,6 +1886,17 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   photographed (`*-richedit-dark.png`, `*-richedit-hc.png`). In the
   sandboxed runs the probe notes whether the user's choice could be read
   from inside the sandbox.
+* *The mouse in the candidate window*, in the rich edit control, with
+  real pointer input (`SendInput`) where the window's layout at its DPI
+  puts its entries and buttons: the entry under the pointer is shaded and
+  is not once the pointer has left (pixels, in light and dark); a click
+  on the first candidate gives what its digit gives; the down, down and up
+  buttons and a click on the second entry give what PageDown and 2 give; a wheel
+  notch and 2 give the same (asserted when Windows sends the wheel to the
+  window under the pointer, noted otherwise); a click on the first
+  suggestion gives what Tab and Enter give. After each, the probe's
+  window still has the foreground and the control the keyboard. The page
+  buttons are photographed (`*-richedit-pages.png`).
 * *The mode*: a new thread starts in direct input; writing the framework's
   compartment switches it; the language bar has tsubame's input-mode item,
   a click on it switches, its two icons differ and are painted into the
@@ -2435,9 +2466,8 @@ Stated plainly, for whoever reviews this:
 * **A hung host** costs one bounded stall (100 ms), then nothing is tried
   for a second, doubling up to a minute; conversion comes back that much
   later after the host recovers. The host has no watchdog.
-* **The candidate window** is not clickable, and is invisible to
-  applications that want to draw candidates themselves (full-screen
-  games).
+* **The candidate window** is invisible to applications that want to
+  draw candidates themselves (full-screen games).
 * **Uninstalling leaves the DLL loaded** in running programs until they
   exit, because it pins itself.
 * **Hand-written COM** shifts a maintenance burden onto this repository: a
