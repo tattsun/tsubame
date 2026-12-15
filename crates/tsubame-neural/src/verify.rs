@@ -101,6 +101,9 @@ pub struct VerifyOptions {
     /// Do not apply a constraint that brings in a word the user has
     /// corrected away from.
     pub refuse_corrected: bool,
+    /// Which of the model's hesitations the result reports
+    /// ([`Verified::doubts`]).
+    pub doubts: DoubtOptions,
 }
 
 impl Default for VerifyOptions {
@@ -115,8 +118,93 @@ impl Default for VerifyOptions {
             admission: Admission::default(),
             taught_margin: f32::INFINITY,
             refuse_corrected: true,
+            doubts: DoubtOptions::default(),
         }
     }
+}
+
+/// Which places of a result count as doubts: where the model would have
+/// written something else and the result was not changed. See
+/// docs/live-conversion.md ("Unsure phrases") for how the defaults were
+/// measured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoubtOptions {
+    /// A near-tie, an objection weaker than [`VerifyOptions::min_margin`],
+    /// is a doubt if its margin is at least this. Infinite: none is.
+    pub near_tie: f32,
+    /// An objection that was strong enough to act on but could not be
+    /// followed (the lattice cannot write what the model wants) is a
+    /// doubt.
+    pub unresolved: bool,
+    /// A doubt between two ways of writing the same words, one of them
+    /// the reading itself in kana (`時に`/`ときに`), is reported.
+    pub spelling: bool,
+}
+
+impl DoubtOptions {
+    /// No doubts are reported.
+    pub const OFF: DoubtOptions = DoubtOptions {
+        near_tie: f32::INFINITY,
+        unresolved: false,
+        spelling: false,
+    };
+
+    /// Every hesitation is reported, for a benchmark to choose from.
+    pub const ALL: DoubtOptions = DoubtOptions {
+        near_tie: 0.0,
+        unresolved: true,
+        spelling: true,
+    };
+
+    /// Whether any doubt can be reported.
+    pub fn is_off(&self) -> bool {
+        !self.near_tie.is_finite() && !self.unresolved
+    }
+}
+
+impl Default for DoubtOptions {
+    /// Near-ties of at least 0.6, spellings included, and no unresolved
+    /// objections: chosen on KNB dev so that marks stay rare (about 8 in
+    /// 100 sentences) and a marked phrase is wrong more than four times in
+    /// ten, five times as often as one without a mark.
+    fn default() -> Self {
+        DoubtOptions {
+            near_tie: 0.6,
+            unresolved: false,
+            spelling: true,
+        }
+    }
+}
+
+/// Why the result was not changed where the model hesitated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoubtKind {
+    /// The model preferred something else by less than
+    /// [`VerifyOptions::min_margin`].
+    NearTie,
+    /// The model's objection was strong enough, but nothing the lattice
+    /// can write (or admit) follows it.
+    Unresolved,
+}
+
+/// A place in a result where the model hesitated. See
+/// [`Verified::doubts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doubt {
+    /// Byte offset into the result's text: the model, given the text up to
+    /// here, would have written `proposal` next.
+    pub at: usize,
+    pub proposal: String,
+    /// How much more likely the model found `proposal` than the result's
+    /// continuation (natural log).
+    pub margin: f32,
+    pub kind: DoubtKind,
+    /// True if the result and the alternative write the same words, one of
+    /// them as the reading in kana.
+    pub spelling: bool,
+    /// The words of the result it covers, and how the model would write
+    /// them.
+    pub mark: tsubame_core::live::Doubt,
 }
 
 /// A request to verify the conversion of a reading.
@@ -141,6 +229,9 @@ pub struct VerifyRequest {
     /// The time this request may take, overriding
     /// [`VerifyOptions::time_budget`] when set.
     pub time_budget: Option<Duration>,
+    /// Report where the model hesitated ([`Verified::doubts`]), as
+    /// [`VerifyOptions::doubts`] says.
+    pub doubts: bool,
 }
 
 /// How a verification ended.
@@ -205,6 +296,15 @@ pub struct Verified {
     /// taught otherwise.
     pub kept: u32,
     pub usage: Usage,
+    /// Where the model hesitated in the result, in order and not
+    /// overlapping, if the request asked ([`VerifyRequest::doubts`]) and as
+    /// [`VerifyOptions::doubts`] says which count: never in the locked
+    /// text, never on a word the user has taught or registered, and none
+    /// for a result that was not verified. Computed from the model's
+    /// answers alone, kept in memory, and never stored.
+    pub doubts: Vec<Doubt>,
+    /// The doubts as the display policy takes them.
+    marks: Vec<tsubame_core::live::Doubt>,
 }
 
 impl Verified {
@@ -241,6 +341,7 @@ impl Verified {
             words: &candidate.segments,
             confirmed: self.confirmed,
             complete,
+            doubts: &self.marks,
         })
     }
 
@@ -397,6 +498,9 @@ struct Step {
     /// objections to it.
     before: Candidate,
     remaining: Vec<Disagreement>,
+    /// What is known of the model's objections to `before` (see `known` in
+    /// [`run`]).
+    known_before: Vec<Disagreement>,
     confirmed_before: usize,
     /// Where in `before` the model disagreed.
     at: usize,
@@ -579,6 +683,8 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
         passes: 0,
         kept: 0,
         usage: Usage::default(),
+        doubts: Vec::new(),
+        marks: Vec::new(),
     };
     let Some(sync_draft) = sync_draft else {
         *carry_slot = None;
@@ -642,6 +748,10 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     // Objections to the current draft that have not been looked at; set
     // when a step is taken back, so that no forward pass is repeated.
     let mut pending: Option<Vec<Disagreement>> = None;
+    // The model's objections to the current draft that are known to hold
+    // for it: all of them once it was read, and those it shares with the
+    // draft it came from until then. The doubts are found among them.
+    let mut known: Vec<Disagreement> = Vec::new();
     let mut unresolved = false;
 
     'passes: loop {
@@ -669,6 +779,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                     Ok(score) => {
                         result.passes += 1;
                         result.usage.add(score.usage);
+                        known.clone_from(&score.disagreements);
                         score.disagreements
                     }
                     Err(error) => {
@@ -749,9 +860,12 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                 continue;
             }
             if let Some(candidate) = found {
+                let known_before = std::mem::take(&mut known);
+                known = still_applying(&known_before, &draft.text, &candidate.text);
                 steps.push(Step {
                     before: std::mem::replace(&mut draft, candidate),
                     remaining: disagreements[index + 1..].to_vec(),
+                    known_before,
                     confirmed_before: confirmed,
                     at: disagreement.at,
                     constraint: constraint.clone(),
@@ -796,6 +910,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                 let first = steps.len() - chain;
                 let step = steps.drain(first..).next().expect("chain is not empty");
                 draft = step.before;
+                known = step.known_before;
                 confirmed = step.confirmed_before;
                 if is_settled(&draft, step.at) {
                     settled.insert(step.constraint.clone());
@@ -825,6 +940,7 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
                 ) {
                     Ok(Some(admission)) => {
                         steps.clear();
+                        known = still_applying(&known, &draft.text, &admission.candidate.text);
                         draft = admission.candidate;
                         confirmed = admission.confirmed;
                         if !admitted.contains(&admission.word) {
@@ -863,6 +979,15 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     if lattice.is_stale() {
         status = Status::Cancelled;
     }
+    if matches!(
+        status,
+        Status::Agreed | Status::Unresolved | Status::LimitReached
+    ) && request.doubts
+        && !options.doubts.is_off()
+    {
+        result.doubts = doubts(&mut *lattice, options, &draft, &known, locked, confirmed);
+        result.marks = result.doubts.iter().map(|d| d.mark.clone()).collect();
+    }
     *carry_slot = match status {
         Status::Agreed | Status::Unresolved | Status::LimitReached => Some(Carry {
             left_context: request.left_context.clone(),
@@ -880,6 +1005,180 @@ fn run<L: Lattice + ?Sized, S: Scorer>(
     result.confirmed = confirmed;
     result.admitted = admitted;
     result
+}
+
+/// The objections in `known`, made to a draft with text `old`, that still
+/// hold for a draft with text `new`: the two agree up to and including the
+/// character each one is about.
+fn still_applying(known: &[Disagreement], old: &str, new: &str) -> Vec<Disagreement> {
+    known
+        .iter()
+        .filter(|d| {
+            old.get(d.at..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|c| {
+                    let end = d.at + c.len_utf8();
+                    new.as_bytes().get(..end) == old.as_bytes().get(..end)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Where each word of `candidate` ends: characters of the reading and
+/// bytes of the text, from (0, 0).
+fn boundaries(candidate: &Candidate) -> Vec<(usize, usize)> {
+    let mut out = vec![(0, 0)];
+    let (mut chars, mut bytes) = (0, 0);
+    for segment in &candidate.segments {
+        chars += segment.reading.chars().count();
+        bytes += segment.surface.len();
+        out.push((chars, bytes));
+    }
+    out
+}
+
+/// The stretch of `draft` around byte `at` that `other`, a conversion of
+/// the same reading that agrees with it before `at`, writes differently:
+/// the words of `draft` it covers, as a range of indices, and `other`'s
+/// text for the same part of the reading. The stretch begins and ends
+/// where both have a word boundary. `None` if `other` writes it the same.
+fn differing_stretch(
+    draft: &Candidate,
+    other: &Candidate,
+    at: usize,
+) -> Option<(std::ops::Range<usize>, String)> {
+    let ours = boundaries(draft);
+    let theirs = boundaries(other);
+    // The last boundary both have, at the same place in both texts, at or
+    // before the start of the word `at` is in.
+    let word = ours.iter().rposition(|&(_, bytes)| bytes <= at)?;
+    let first = (0..=word).rev().find(|&i| theirs.contains(&ours[i]))?;
+    let start_bytes = ours[first].1;
+    let their_start = theirs.iter().position(|&b| b == ours[first])?;
+    // The first boundary after `at` that both have in the reading.
+    let last = (word + 1..ours.len())
+        .find(|&i| ours[i].1 > at && theirs[their_start + 1..].iter().any(|b| b.0 == ours[i].0))?;
+    let (end_chars, end_bytes) = ours[last];
+    let their_end = theirs.iter().find(|b| b.0 == end_chars)?.1;
+    let mine = draft.text.get(start_bytes..end_bytes)?;
+    let alternative = other.text.get(theirs[their_start].1..their_end)?;
+    (mine != alternative).then(|| (first..last, alternative.to_string()))
+}
+
+/// The reading of words `range` of `candidate`.
+fn reading_of(candidate: &Candidate, range: std::ops::Range<usize>) -> String {
+    candidate.segments[range]
+        .iter()
+        .map(|segment| segment.reading.as_str())
+        .collect()
+}
+
+/// The text of words `range` of `candidate`.
+fn text_of_words(candidate: &Candidate, range: std::ops::Range<usize>) -> String {
+    candidate.segments[range]
+        .iter()
+        .map(|segment| segment.surface.as_str())
+        .collect()
+}
+
+/// The doubts of the final draft, from the objections `known` to hold for
+/// it: see [`Verified::doubts`]. Only objections before `confirmed` and
+/// not before `locked` count.
+fn doubts<L: Lattice + ?Sized>(
+    lattice: &mut L,
+    options: &VerifyOptions,
+    draft: &Candidate,
+    known: &[Disagreement],
+    locked: usize,
+    confirmed: usize,
+) -> Vec<Doubt> {
+    let wanted = &options.doubts;
+    let mut out: Vec<Doubt> = Vec::new();
+    for objection in known {
+        let at = objection.at;
+        if at < locked
+            || at >= confirmed
+            || !draft.text.is_char_boundary(at)
+            || objection.proposal.is_empty()
+        {
+            continue;
+        }
+        let kind = if objection.margin < options.min_margin {
+            if objection.margin < wanted.near_tie {
+                continue;
+            }
+            DoubtKind::NearTie
+        } else {
+            if !wanted.unresolved {
+                continue;
+            }
+            DoubtKind::Unresolved
+        };
+        // What the user taught stands; it is not to be doubted either.
+        if word_at(draft, at).is_some_and(|word| lattice.taught(&word.reading, &word.surface) < 0) {
+            continue;
+        }
+        let mut constraint = draft.text[..at].to_string();
+        constraint.push_str(&objection.proposal);
+        let cuts_a_word =
+            is_digit_at(&objection.proposal, 0) && !begins_word_or_continues_number(draft, at);
+        let other = lattice
+            .constrained(&constraint)
+            .filter(|candidate| !(cuts_a_word && spells_number_at(candidate, at)));
+        let (words, alternative) = match &other {
+            Some(other) => {
+                if options.refuse_corrected
+                    && word_at(other, at)
+                        .is_some_and(|word| lattice.taught(&word.reading, &word.surface) > 0)
+                {
+                    continue;
+                }
+                match differing_stretch(draft, other, at) {
+                    Some((words, text)) => (words, Some(text)),
+                    // The best path that follows the model writes this
+                    // part as the draft does: nothing to doubt here.
+                    None => continue,
+                }
+            }
+            None => {
+                let index = boundaries(draft)
+                    .iter()
+                    .rposition(|&(_, bytes)| bytes <= at)
+                    .unwrap_or(0);
+                if index >= draft.segments.len() {
+                    continue;
+                }
+                (index..index + 1, None)
+            }
+        };
+        let spelling = alternative.as_ref().is_some_and(|alternative| {
+            let reading = reading_of(draft, words.clone());
+            let kana = |text: &str| tsubame_core::kana::to_hiragana(text) == reading;
+            kana(&text_of_words(draft, words.clone())) != kana(alternative)
+        });
+        if spelling && !wanted.spelling {
+            continue;
+        }
+        let doubt = Doubt {
+            at,
+            proposal: objection.proposal.clone(),
+            margin: objection.margin,
+            kind,
+            spelling,
+            mark: tsubame_core::live::Doubt { words, alternative },
+        };
+        // One doubt per stretch: the surer objection of two that overlap.
+        match out.last_mut() {
+            Some(last) if last.mark.words.end > doubt.mark.words.start => {
+                if doubt.margin > last.margin {
+                    *last = doubt;
+                }
+            }
+            _ => out.push(doubt),
+        }
+    }
+    out
 }
 
 fn is_digit(c: char) -> bool {

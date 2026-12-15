@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use tsubame_core::live::{Config, Live, Tuner};
 use tsubame_ipc::proto::{Display, LiveStatus, MAX_POLICY_BYTES, Suggestion};
-use tsubame_ipc::settings::{self, LIVE, LIVE_POLICY, LIVE_PRESET};
+use tsubame_ipc::settings::{self, LIVE, LIVE_POLICY, LIVE_PRESET, LIVE_UNSURE};
 
 use crate::conn::Conn;
 use crate::settings::Settings;
@@ -51,6 +51,8 @@ pub(crate) struct Chosen {
     /// The display policy: `live.policy` if it is set and parses, else
     /// `live.preset`.
     pub(crate) policy: String,
+    /// The setting `live.unsure`: mark what the model was unsure of.
+    pub(crate) unsure: bool,
 }
 
 impl Chosen {
@@ -71,6 +73,7 @@ impl Chosen {
             } else {
                 get(LIVE_PRESET)
             },
+            unsure: get(LIVE_UNSURE) == "on",
         }
     }
 }
@@ -253,11 +256,16 @@ pub(crate) struct Composing {
     /// The suggestions of the last edit, which every display of the
     /// composition carries until the next one.
     pub(crate) suggestions: Vec<Suggestion>,
+    /// Whether the display marks what the model was unsure of: the user
+    /// has `live.unsure` on and the frontend speaks protocol 10, which has
+    /// the mark. Set when the composition starts.
+    pub(crate) unsure: bool,
 }
 
 impl Composing {
-    pub(crate) fn new(config: Option<Config>, verification: bool) -> Composing {
+    pub(crate) fn new(config: Option<Config>, verification: bool, unsure: bool) -> Composing {
         Composing {
+            unsure: unsure && config.is_some(),
             policy: config.map(|config| Live::new(config, verification)),
             seq: 0,
             last_key: None,
@@ -314,6 +322,7 @@ mod tests {
             Chosen {
                 enabled: true,
                 policy: "steady".to_string(),
+                unsure: true,
             }
         );
         let hub = LiveHub::new();
@@ -324,6 +333,9 @@ mod tests {
         // Switched off, it is off.
         settings.set(LIVE, "off").unwrap();
         assert!(!Chosen::of(Some(&settings)).enabled);
+        // The marks too.
+        settings.set(LIVE_UNSURE, "off").unwrap();
+        assert!(!Chosen::of(Some(&settings)).unsure);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -335,6 +347,7 @@ mod tests {
             Chosen {
                 enabled: false,
                 policy: "steady".to_string(),
+                unsure: true,
             }
         );
         let hub = LiveHub::new();
@@ -342,6 +355,7 @@ mod tests {
         let on = Chosen {
             enabled: true,
             policy: "eager".to_string(),
+            unsure: true,
         };
         assert_eq!(hub.config_for_new_composition(&on), Some(Config::eager()));
         // Parsed once, and again when the policy changes.
@@ -349,6 +363,7 @@ mod tests {
         let calm = Chosen {
             enabled: true,
             policy: "calm".to_string(),
+            unsure: false,
         };
         assert_eq!(hub.config_for_new_composition(&calm), Some(Config::calm()));
         let status = hub.status(&calm);
@@ -358,7 +373,7 @@ mod tests {
 
     #[test]
     fn answers_are_matched_to_their_orders() {
-        let mut composing = Composing::new(Some(Config::steady()), true);
+        let mut composing = Composing::new(Some(Config::steady()), true, true);
         let start = Instant::now();
         composing.ordered(1, start);
         composing.ordered(2, start + Duration::from_millis(10));

@@ -69,8 +69,9 @@ use crate::transport::{Connection, Endpoint, TransportError};
 /// through) are answered with [`ErrorCode::Unsupported`] and the
 /// connection stays usable; [`InlineClient::protocol_version`] says which
 /// it is. Versions 3 and 9 added nothing a frontend sends (9: the lists of
-/// what was learned, for the settings program).
-const MAX_VERSION: u16 = 9;
+/// what was learned, for the settings program); version 10 lets the host
+/// mark the phrases the model was unsure of in a display.
+const MAX_VERSION: u16 = 10;
 
 /// Most reads [`InlineClient::poll_update`] does in one go. A host that
 /// pushes faster than the frontend polls must not keep the caller's thread

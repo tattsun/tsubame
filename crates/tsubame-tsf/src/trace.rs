@@ -239,9 +239,15 @@ pub enum Counter {
     /// An edit session granted for later ran. Fewer than
     /// [`Counter::EditsQueued`] means some are still waiting, or never ran.
     EditsQueuedRan,
+    /// The key that goes to a phrase the model was unsure of opened its
+    /// candidates (protocol 10).
+    UnsureJumps,
+    /// An edit session drew part of a live composition with the attribute
+    /// of what the model was unsure of.
+    UnsureDrawn,
 }
 
-const COUNTERS: usize = Counter::EditsQueuedRan as usize + 1;
+const COUNTERS: usize = Counter::UnsureDrawn as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -321,6 +327,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "host_failures_refused",
     "edits_queued",
     "edits_queued_ran",
+    "unsure_jumps",
+    "unsure_drawn",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

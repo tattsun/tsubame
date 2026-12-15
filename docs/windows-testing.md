@@ -967,8 +967,8 @@ second or so later). `live status` shows whether it is on, the preset,
 what Enter does, and the waiting times the host has adapted to your typing
 and to the model. These are settings like the key table's (`tsubame
 settings` lists them all: `live`, `live.preset`, `live.policy`,
-`live.enter`); the settings window has the switch, the preset and Enter on
-its 入力 page (設定 in the input indicator's menu). Others, each taking
+`live.enter`, `live.unsure`); the settings window has the switch, the
+preset, Enter and the marks on its 入力 page (設定 in the input indicator's menu). Others, each taking
 effect the same way:
 
 ```powershell
@@ -991,6 +991,7 @@ Microsoft IME's, the default:
 | Space, 変換 | convert what is shown, phrase by phrase, with candidates | next candidate, as without live conversion |
 | Enter | as the setting `live.enter` says: `twice` (the default) converts what is still kana and shows it, a second Enter commits (with nothing left in kana, the first commits); `shown` commits what is shown; `convert` converts what is still kana and commits | commit |
 | Esc | discard | close the list; again: back to live typing |
+| Ctrl+. | go to the next phrase with a dashed underline (the model was unsure of it), candidates open | the same, from the focused phrase |
 | F6–F10, 無変換 | as without live conversion; the text goes on as an ordinary composition (shown as kana) | the same, for the focused phrase |
 
 Please try, in Notepad and in a browser at least:
@@ -1072,6 +1073,19 @@ Please try, in Notepad and in a browser at least:
 1. **In an elevated program** (an administrator PowerShell): no live
     conversion there, whatever the setting says, because the user's
     settings cannot be read there. The text should stay kana until Space.
+1. **Marks under unsure phrases** (with the model installed; [The language
+    model](#the-language-model-optional)): type a few ordinary sentences.
+    Now and then a phrase should get a dashed underline instead of the
+    solid one: the model hesitated over it. Is the mark easy to see, and
+    easy to ignore? Did a sentence have more marks than you would want?
+    Press Ctrl+.: the candidates of the marked phrase open with what is
+    shown selected; is the model's choice, right after it, the one you
+    wanted? In which programs do you see a dashed line, and in which one
+    like the rest (some programs draw every underline the same: a rich
+    edit control draws the dashed line like the dotted one)?
+    The setting `live.unsure` (the settings window's 入力 page) switches
+    the marks off. There are none without the model, in password fields,
+    in private mode or in sandboxed applications.
 
 Afterwards `settings reset live` puts the default back (on).
 

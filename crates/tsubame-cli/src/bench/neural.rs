@@ -9,7 +9,7 @@ use std::time::Instant;
 use super::accuracy::{ErrorKind, Options, Outcome, Report, classify, min_cer};
 use super::latency::{Samples, format_ns};
 use super::stats::sign_test;
-use super::{Item, machine};
+use super::{Item, machine, unsure};
 use tsubame_core::{Dictionary, Request, Session};
 use tsubame_neural::{CompleteRequest, ScoreRequest, Scorer, Status, Verifier, VerifyRequest};
 
@@ -53,6 +53,9 @@ pub struct Run {
     tokens_evaluated: u64,
     tokens_reused: u64,
     times: Samples,
+    /// Where the model hesitated, per item, if the verifier was asked to
+    /// say ([`tsubame_neural::VerifyOptions::doubts`]).
+    unsure: Option<Vec<unsure::Sentence>>,
 }
 
 /// True if some path through the lattice of the session's reading spells
@@ -92,6 +95,7 @@ pub fn evaluate<S: Scorer>(
         tokens_evaluated: 0,
         tokens_reused: 0,
         times: Samples::default(),
+        unsure: (!verifier.options().doubts.is_off()).then(Vec::new),
     };
     for (number, item) in items.iter().enumerate() {
         let context = if options.use_context {
@@ -104,6 +108,7 @@ pub fn evaluate<S: Scorer>(
             revision: number as u64,
             left_context: context.to_string(),
             reading: item.reading.clone(),
+            doubts: true,
             ..VerifyRequest::default()
         };
         let started = Instant::now();
@@ -191,6 +196,9 @@ pub fn evaluate<S: Scorer>(
             kind,
             detail,
         });
+        if let Some(unsure) = &mut run.unsure {
+            unsure.push(unsure::record(&mut session, item, &verified));
+        }
         run.causes.push(cause);
         run.statuses.push(verified.status);
     }
@@ -392,6 +400,9 @@ impl Run {
                 self.tokens_evaluated as f64 / n as f64,
                 self.tokens_reused as f64 / n as f64
             );
+        }
+        if let Some(sentences) = &self.unsure {
+            out.push_str(&unsure::render(sentences));
         }
         if timed {
             let (p50, p95, max) = self.times.summary();

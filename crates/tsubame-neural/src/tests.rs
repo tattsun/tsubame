@@ -584,6 +584,30 @@ mod taught {
     }
 
     #[test]
+    fn a_spelling_the_user_chose_is_not_doubted() {
+        let (user, mut session) = learner();
+        session.set_reading("てんき");
+        session.commit("転機");
+        session.clear();
+        assert!(user.taught("てんき", "転機") < 0);
+        // The model hesitates over the user's word: no mark on it.
+        let scorer = Hesitant(vec![("転機", 0, "天", 0.9)]);
+        let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
+        session.set_reading("てんき");
+        let result = verifier.verify_on(&mut session, &doubting("てんき"));
+        assert_eq!(result.text(), "転機");
+        assert!(result.doubts.is_empty(), "{:?}", result.doubts);
+        // A word nobody taught is.
+        let scorer = Hesitant(vec![("天気", 0, "転", 0.9)]);
+        let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
+        let result = verifier.verify(&doubting("てんき"));
+        assert_eq!(result.text(), "天気");
+        assert_eq!(result.doubts.len(), 1);
+        assert_eq!(result.doubts[0].mark.alternative.as_deref(), Some("転機"));
+        assert!(!result.doubts[0].spelling);
+    }
+
+    #[test]
     fn a_word_the_user_registered_is_not_changed() {
         let (user, mut session) = learner();
         user.add_entry(UserEntry::new("てんき", "典気", "名詞").unwrap())
@@ -1049,4 +1073,136 @@ fn a_queued_request_waits_for_the_one_that_is_running() {
     let second = lane.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(second.revision, 3);
     assert!(lane.try_recv().is_none());
+}
+
+/// A model that hesitates: for the drafts it knows it would have written
+/// something else at some places, each by the margin given, and agrees
+/// otherwise.
+#[derive(Default)]
+struct Hesitant(Vec<(&'static str, usize, &'static str, f32)>);
+
+impl Scorer for Hesitant {
+    fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
+        let mut score = Score::default();
+        for &(draft, at, proposal, margin) in &self.0 {
+            if request.draft == draft {
+                score.disagreements.push(crate::scorer::Disagreement {
+                    at,
+                    proposal: proposal.to_string(),
+                    margin,
+                });
+            }
+        }
+        Ok(score)
+    }
+
+    fn complete(&mut self, _: &CompleteRequest) -> Result<Completion, ScoreError> {
+        Ok(Completion::default())
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller::default()
+    }
+}
+
+fn doubting(reading: &str) -> VerifyRequest {
+    VerifyRequest {
+        doubts: true,
+        ..request(1, reading)
+    }
+}
+
+#[test]
+fn a_near_tie_is_reported_as_a_doubt_and_changes_nothing() {
+    const DRAFT: &str = "今日はいい天気";
+    let at = "今日は".len();
+    let verify = |margin: f32, request: &VerifyRequest| {
+        let scorer = Hesitant(vec![(DRAFT, at, "良", margin)]);
+        Verifier::new(dictionary(), scorer, VerifyOptions::default()).verify(request)
+    };
+    let result = verify(0.8, &doubting("きょうはいいてんき"));
+    assert_eq!(result.text(), DRAFT);
+    assert_eq!(result.status, Status::Agreed);
+    let [doubt] = &result.doubts[..] else {
+        panic!("{:?}", result.doubts);
+    };
+    assert_eq!((doubt.at, doubt.proposal.as_str()), (at, "良"));
+    assert_eq!(doubt.kind, crate::DoubtKind::NearTie);
+    // いい against 良い: the same word, once in kana.
+    assert!(doubt.spelling);
+    assert_eq!(doubt.mark.words, 2..3);
+    assert_eq!(doubt.mark.alternative.as_deref(), Some("良い"));
+    let verification = result.verification().unwrap();
+    assert_eq!(verification.doubts, std::slice::from_ref(&doubt.mark));
+
+    // Weaker than the threshold, or not asked for: nothing.
+    assert!(
+        verify(0.3, &doubting("きょうはいいてんき"))
+            .doubts
+            .is_empty()
+    );
+    let result = verify(0.8, &request(1, "きょうはいいてんき"));
+    assert!(result.doubts.is_empty());
+    assert!(result.verification().unwrap().doubts.is_empty());
+
+    // Spellings can be left out.
+    let scorer = Hesitant(vec![(DRAFT, at, "良", 0.8)]);
+    let options = VerifyOptions {
+        doubts: crate::DoubtOptions {
+            spelling: false,
+            ..crate::DoubtOptions::default()
+        },
+        ..VerifyOptions::default()
+    };
+    let result =
+        Verifier::new(dictionary(), scorer, options).verify(&doubting("きょうはいいてんき"));
+    assert!(result.doubts.is_empty(), "{:?}", result.doubts);
+}
+
+#[test]
+fn what_is_locked_or_followed_is_not_doubted() {
+    const DRAFT: &str = "今日はいい天気";
+    let at = "今日は".len();
+    // A near-tie inside the locked text is passed over; one after it is
+    // reported.
+    let scorer = Hesitant(vec![(DRAFT, 0, "教", 0.9), (DRAFT, at, "良", 0.8)]);
+    let mut verifier = Verifier::new(dictionary(), scorer, VerifyOptions::default());
+    let result = verifier.verify(&VerifyRequest {
+        locked: "今日".to_string(),
+        ..doubting("きょうはいいてんき")
+    });
+    let places: Vec<usize> = result.doubts.iter().map(|doubt| doubt.at).collect();
+    assert_eq!(places, [at]);
+
+    // An objection the loop followed is no doubt: the result already says
+    // what the model wanted.
+    let oracle = OracleScorer::new().with("きょうはいいてんき", "今日は良い天気");
+    let mut verifier = Verifier::new(dictionary(), oracle, VerifyOptions::default());
+    let result = verifier.verify(&doubting("きょうはいいてんき"));
+    assert_eq!(result.text(), "今日は良い天気");
+    assert!(result.doubts.is_empty(), "{:?}", result.doubts);
+}
+
+#[test]
+fn an_objection_the_lattice_cannot_follow_is_a_doubt_only_when_asked() {
+    // The model wants ゑ, which the lattice cannot write here.
+    const DRAFT: &str = "今日はいい天気";
+    let scorer = || Hesitant(vec![(DRAFT, 0, "ゑ", 5.0)]);
+    let result = Verifier::new(dictionary(), scorer(), VerifyOptions::default())
+        .verify(&doubting("きょうはいいてんき"));
+    assert_eq!(result.text(), DRAFT);
+    assert_eq!(result.status, Status::Unresolved);
+    assert!(result.doubts.is_empty());
+    let options = VerifyOptions {
+        doubts: crate::DoubtOptions::ALL,
+        ..VerifyOptions::default()
+    };
+    let result =
+        Verifier::new(dictionary(), scorer(), options).verify(&doubting("きょうはいいてんき"));
+    let [doubt] = &result.doubts[..] else {
+        panic!("{:?}", result.doubts);
+    };
+    assert_eq!(doubt.kind, crate::DoubtKind::Unresolved);
+    assert_eq!(doubt.mark.words, 0..1);
+    assert_eq!(doubt.mark.alternative, None);
 }

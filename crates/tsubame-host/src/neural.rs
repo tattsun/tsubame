@@ -233,6 +233,9 @@ pub(crate) struct LiveOrder {
     pub interrupt: bool,
     /// How long this one may take.
     pub budget: Option<Duration>,
+    /// Whether the composition marks what the model was unsure of: the
+    /// result then says where (`Verified::doubts`).
+    pub doubts: bool,
 }
 
 /// The lane's own lattice of a connection's reading, as the verification
@@ -882,6 +885,7 @@ impl NeuralLane {
                     reading: job.request.reading,
                     locked: order.locked.clone(),
                     time_budget: order.budget,
+                    doubts: order.doubts,
                 },
                 // Nothing is locked and the request brings no budget of its
                 // own; the verifier's budget applies.

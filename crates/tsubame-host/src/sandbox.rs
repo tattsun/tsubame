@@ -493,8 +493,8 @@ mod tests {
     use super::*;
     use tsubame_ipc::proto::{Edit, FixedPhrase, LessonKind, UserEntry, Want};
     use tsubame_ipc::settings::{
-        LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY,
-        SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
+        LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, LIVE_UNSURE, PRIVATE, SUGGEST_COUNT,
+        SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
     };
     use tsubame_ipc::transport::PeerInfo;
 
@@ -776,6 +776,8 @@ mod tests {
         (LIVE_PRESET, false),
         (LIVE_POLICY, false),
         (LIVE_ENTER, false),
+        // Marks come from the model, which a sandbox never reaches.
+        (LIVE_UNSURE, false),
     ];
 
     #[test]

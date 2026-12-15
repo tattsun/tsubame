@@ -32,7 +32,8 @@ use std::collections::BTreeMap;
 use tsubame_ipc::proto::NeuralState;
 use tsubame_ipc::settings::{
     self as user_settings, INPUT_METHOD, KEYS_PRESET, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
-    PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS, SUGGEST_SHOW,
+    LIVE_UNSURE, PRIVATE, SUGGEST_COUNT, SUGGEST_DICTIONARY, SUGGEST_HISTORY, SUGGEST_MIN_CHARS,
+    SUGGEST_SHOW,
 };
 use tsubame_ipc::worker::restriction;
 
@@ -51,6 +52,9 @@ pub enum Toggle {
     /// Live conversion (the setting `live`): the text converts while it is
     /// typed.
     LiveConversion,
+    /// Marks under the phrases of a live conversion that the language
+    /// model was unsure of (`live.unsure`).
+    LiveUnsure,
     /// Suggestions while typing (`suggest.show`).
     Suggest,
     /// Suggestions from the input history and the user dictionary
@@ -68,6 +72,7 @@ impl Toggle {
             Toggle::Learning => None,
             Toggle::PrivateMode => Some(PRIVATE),
             Toggle::LiveConversion => Some(LIVE),
+            Toggle::LiveUnsure => Some(LIVE_UNSURE),
             Toggle::Suggest => Some(SUGGEST_SHOW),
             Toggle::SuggestHistory => Some(SUGGEST_HISTORY),
             Toggle::SuggestDictionary => Some(SUGGEST_DICTIONARY),
@@ -240,6 +245,7 @@ pub const PAGES: &[Page] = &[
                 Item::Toggle(Toggle::LiveConversion),
                 Item::Choice(Choice::LivePreset),
                 Item::Choice(Choice::LiveEnter),
+                Item::Toggle(Toggle::LiveUnsure),
             ],
         }],
     },
@@ -416,6 +422,7 @@ const SHOWN: &[&str] = &[
     LIVE_PRESET,
     LIVE_ENTER,
     LIVE_POLICY,
+    LIVE_UNSURE,
     SUGGEST_SHOW,
     SUGGEST_COUNT,
     SUGGEST_MIN_CHARS,
@@ -622,6 +629,12 @@ impl Settings {
         // The choices of what is suggested mean nothing while nothing is.
         let suggesting = || self.toggle(Toggle::Suggest) == Some(true);
         match item {
+            // Marks are part of live conversion.
+            Item::Toggle(Toggle::LiveUnsure) => {
+                keeps
+                    && self.toggle(Toggle::LiveUnsure).is_some()
+                    && self.toggle(Toggle::LiveConversion) == Some(true)
+            }
             Item::Toggle(toggle @ (Toggle::SuggestHistory | Toggle::SuggestDictionary)) => {
                 keeps && self.toggle(toggle).is_some() && suggesting()
             }
@@ -782,6 +795,7 @@ mod tests {
             Item::Toggle(Toggle::Learning),
             Item::Toggle(Toggle::PrivateMode),
             Item::Toggle(Toggle::LiveConversion),
+            Item::Toggle(Toggle::LiveUnsure),
             Item::Toggle(Toggle::Suggest),
             Item::Toggle(Toggle::SuggestHistory),
             Item::Toggle(Toggle::SuggestDictionary),

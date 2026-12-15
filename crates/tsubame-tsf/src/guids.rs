@@ -30,6 +30,10 @@ pub const DISPLAY_CONVERTED: GUID = GUID::from_u128(0x227efd89_cd42_4d28_9972_45
 /// Display attribute of the segment whose candidates are being chosen.
 pub const DISPLAY_FOCUSED: GUID = GUID::from_u128(0x47f745e6_258b_4c80_868a_b6c55da6b81f);
 
+/// Display attribute of converted text the language model was unsure of,
+/// in a live conversion: `{C9D58345-57A9-435A-96EB-96E349E7113F}`.
+pub const DISPLAY_UNSURE: GUID = GUID::from_u128(0xc9d58345_57a9_435a_96eb_96e349e7113f);
+
 /// What the candidate window is to an application that draws it itself
 /// (`ITfUIElement::GetGUID`): `{4C218512-6FDF-45C5-82AD-E4DC75368D21}`.
 pub const ELEMENT_CANDIDATES: GUID = GUID::from_u128(0x4c218512_6fdf_45c5_82ad_e4dc75368d21);

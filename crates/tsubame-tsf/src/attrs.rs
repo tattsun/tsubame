@@ -1,19 +1,23 @@
 //! Display attributes: how applications should draw the composition.
 //!
-//! tsubame marks the text of a composition with one of three attributes
+//! tsubame marks the text of a composition with one of four attributes
 //! and applications ask this provider what each means. The answers follow
 //! the customary look: a dotted underline for what is typed, a solid one
 //! for what is converted, a bold one for the segment whose candidates are
-//! being chosen. No colours are set, so the application's own text and
-//! background colours (and any high-contrast theme) are kept.
+//! being chosen. The fourth is tsubame's own: a dashed underline for
+//! converted text the language model was unsure of in a live conversion,
+//! fainter than the solid line and unlike the dots of typed text (a wavy
+//! line would read as a spelling error). No colours are set, so the
+//! application's own text and background colours (and any high-contrast
+//! theme) are kept.
 
 use core::ffi::c_void;
 use std::cell::Cell;
 
 use windows_sys::Win32::Foundation::SysAllocString;
 use windows_sys::Win32::UI::TextServices::{
-    TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_DISPLAYATTRIBUTE, TF_LS_DOT,
-    TF_LS_SOLID,
+    TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_DISPLAYATTRIBUTE, TF_LS_DASH,
+    TF_LS_DOT, TF_LS_SOLID,
 };
 
 use crate::com::{
@@ -23,13 +27,14 @@ use crate::com::{
     object_add_ref, object_data, object_query_interface, object_release, same_guid, wide,
 };
 use crate::guard;
-use crate::guids::{DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT};
+use crate::guids::{DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, DISPLAY_UNSURE};
 
-/// The three attributes, in the order they are enumerated.
-const ATTRIBUTES: [(GUID, &str); 3] = [
+/// The four attributes, in the order they are enumerated.
+const ATTRIBUTES: [(GUID, &str); 4] = [
     (DISPLAY_INPUT, "tsubame: input"),
     (DISPLAY_CONVERTED, "tsubame: converted"),
     (DISPLAY_FOCUSED, "tsubame: focused segment"),
+    (DISPLAY_UNSURE, "tsubame: converted, the model was unsure"),
 ];
 
 fn appearance(index: usize) -> TF_DISPLAYATTRIBUTE {
@@ -42,6 +47,10 @@ fn appearance(index: usize) -> TF_DISPLAYATTRIBUTE {
         }
         1 => {
             attribute.lsStyle = TF_LS_SOLID;
+            attribute.bAttr = TF_ATTR_CONVERTED;
+        }
+        3 => {
+            attribute.lsStyle = TF_LS_DASH;
             attribute.bAttr = TF_ATTR_CONVERTED;
         }
         _ => {

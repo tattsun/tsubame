@@ -1,4 +1,4 @@
-//! The tsubame IPC protocol, versions 1 to 9: message types and limits.
+//! The tsubame IPC protocol, versions 1 to 10: message types and limits.
 //!
 //! The normative description is `docs/ipc-protocol.md`; this module and
 //! [`codec`] are its implementation. Everything here is plain data and safe
@@ -17,7 +17,11 @@ pub mod frame;
 use std::fmt;
 
 /// Protocol version this build speaks by default.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
+/// The first protocol version whose [`DisplayPiece`] may be
+/// [`DisplayPiece::unsure`]: the host sets the flag only on a connection
+/// that agreed on this version or a later one.
+pub const UNSURE_VERSION: u16 = 10;
 /// Oldest protocol version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 /// First bytes of the `Hello` payload; lets either side reject a peer that is
@@ -558,6 +562,10 @@ pub struct DisplayPiece {
     pub state: PieceState,
     /// Nothing automatic changes it any more: decided by hand, or frozen.
     pub settled: bool,
+    /// Protocol 10. The language model was unsure of it: the frontend
+    /// marks it. Only ever set on a converted piece, and only on a
+    /// connection of protocol 10 or later ([`UNSURE_VERSION`]).
+    pub unsure: bool,
     /// What to show.
     pub text: String,
 }
@@ -568,6 +576,7 @@ impl fmt::Debug for DisplayPiece {
             .field("chars", &self.chars)
             .field("state", &self.state)
             .field("settled", &self.settled)
+            .field("unsure", &self.unsure)
             .field("text", &Size(&self.text))
             .finish()
     }
@@ -1969,6 +1978,7 @@ mod tests {
                     chars: 3,
                     state: PieceState::Draft,
                     settled: false,
+                    unsure: false,
                     text: SECRET.to_string(),
                 }],
                 suggestions: vec![Suggestion {

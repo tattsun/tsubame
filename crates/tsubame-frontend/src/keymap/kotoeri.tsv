@@ -115,3 +115,9 @@ Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl n	PredictAndConvert
 Suggestion	Down	PredictAndConvert
 Suggestion	Shift Enter	CommitFirstSuggestion
+# tsubame's own: in a live conversion, Ctrl+. goes to the next phrase the
+# language model was unsure of and opens its candidates. No preset binds
+# Ctrl+. at any stage, and a composition takes every Ctrl key the table
+# leaves unbound, so no application loses a shortcut while composing.
+Composition	Ctrl .	FocusUnsurePhrase
+Conversion	Ctrl .	FocusUnsurePhrase

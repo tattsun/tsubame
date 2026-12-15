@@ -285,8 +285,11 @@ answer, so the two must agree, and the document may only be changed inside an
   document.
 
 Display attributes: typed text gets a dotted underline, converted text a solid
-one, the focused segment a bold one. No colours are set, so applications'
-themes and high-contrast modes are respected.
+one, the focused segment a bold one, and a phrase of a live conversion that
+the language model was unsure of a dashed one (`TF_LS_DASH`; [Live
+conversion](#live-conversion)). No colours are set, so applications'
+themes and high-contrast modes are respected. A squiggle was not used for
+the last: it reads as a spelling mistake.
 
 ### Candidate window
 
@@ -835,6 +838,27 @@ the DLL shows what it says:
 * **The keystroke.** A key of a live composition is one request, as an
   ordinary key is; the host runs the policy before it replies. `bench ipc`
   times both ([live-conversion.md](live-conversion.md#with-edits-and-through-the-host)).
+* **Phrases the model was unsure of** ([live-conversion.md](live-conversion.md#unsure-phrases);
+  TSU-77). A piece the host marks `unsure` (protocol 10) is drawn with the
+  fourth display attribute, a dashed underline in the application's
+  colour, instead of the solid one; a phrase that holds one is drawn so in
+  the conversion after Space as well, until the user changes it. The key
+  `FocusUnsurePhrase`, Ctrl+. in every preset, goes to the next marked
+  phrase with its candidates open, what is shown selected and the model's
+  alternative right after it; from a live composition it first converts it
+  as Space does. With nothing marked the key does nothing. Choosing the
+  alternative is an ordinary choice, committed and learned as any other.
+  Why Ctrl+.: no preset binds it, in any stage; while something is being
+  composed the text service already keeps every Ctrl key the table has no
+  line for, so binding it takes nothing from the application (which still
+  gets Ctrl+. when nothing is composed); and the common shortcuts on it
+  (Quick Fix in some code editors, the next item in some mail programs)
+  are not used in the middle of typing a Japanese sentence. It is a line
+  of the key table like any other, so a user who wants another key puts it
+  in their own table. The text service counts the drawn marks and the jumps
+  (`unsure_drawn`, `unsure_jumps`, never what was marked); the CI probe's
+  `marks` step photographs the mark ([What has been
+  verified](#what-has-been-verified)).
 
 ### Password and private fields
 
@@ -1132,7 +1156,8 @@ list of suggestions; `Ctrl Shift Henkan`; `ConvertToHiragana`), so that a
 table exported from it can be read as it is, plus a few commands of
 tsubame's own for what Microsoft's templates do and Google's tables have no
 name for (`ToggleAlphanumericWidth`, `CycleAlphanumericMode`,
-`IMEOnAndReconvertSelection`, `PredictAndConvertPrev`, `ToggleKanaInput`),
+`IMEOnAndReconvertSelection`, `PredictAndConvertPrev`, `ToggleKanaInput`,
+`FocusUnsurePhrase`),
 and `None`, which removes a binding. As in Google Japanese Input,
 `Suggestion` (the list is shown, nothing in it selected) falls back to
 `Composition`, and `Prediction` (an entry is selected) to `Conversion`; what
@@ -2378,6 +2403,26 @@ the DLL counted a panic or a call on the wrong thread. What they cover:
   dictionary-only path. The key-timing runs (`timing`) with live
   conversion on set `live.enter` to `convert`: each word is committed by
   its one Enter, with the round trip the default's first Enter makes.
+
+* *Marks under unsure phrases* (`marks`, with the model installed,
+  TSU-77): the probe types 「とてもきれいな字ですね」 (or the next of three
+  like it, if the model on the runner's processor does not hesitate over
+  the first) with live conversion waiting for the model, and checks in its
+  rich edit and plain edit controls that the text service drew the mark
+  (`unsure_drawn`) and that Ctrl+. opened the candidates (`unsure_jumps`,
+  the list on screen); then it types the same sentence into Microsoft
+  Edge (a `textarea`) and Notepad and photographs each, before and after
+  Ctrl+. (`marks-*.bmp` in the evidence). What the pictures show (an AI
+  model read them, pixel by pixel where the lines are small; no person
+  has looked): Edge, Notepad and the plain edit control (whose
+  composition the compatibility layer draws) draw the mark as a dashed
+  line under きれい, plainly longer than the dots under the kana around it
+  and different from the solid line under 字. The rich edit control
+  draws the dotted and the dashed line alike (3 pixels on, 3 off, at
+  100%), so the mark cannot be seen there; its counter says it
+  was asked for. After Ctrl+. the list opens on きれいな with 綺麗な
+  second, in all four. Nobody has looked at the mark in Word or in a
+  Store application.
 
 **Sandboxed processes**, in two more runs of the installed probe. As an
 ordinary program it adds a made-up word to the user dictionary, teaches
