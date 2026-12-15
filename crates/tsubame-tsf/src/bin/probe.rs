@@ -114,7 +114,7 @@ mod probe {
         INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
         ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
-    use tsubame_ipc::transport::{Endpoint, pipe_name, spawn_host};
+    use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
     use tsubame_look::{Palette, Rgb, SystemColors};
     use tsubame_tsf::com::{
         BOOL, ComClass, GUID, HRESULT, HWND, IEnumTfInputProcessorProfiles, ITfCompartment,
@@ -1924,6 +1924,80 @@ mod probe {
             .is_some_and(|status| status.success())
     }
 
+    /// The programs that run, as (id, parent's id, program).
+    fn processes() -> Vec<(u32, u32, String)> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut found = Vec::new();
+        // SAFETY: a snapshot of this moment, closed below; the entry's size
+        // is set as the calls require.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                found.push((
+                    entry.th32ProcessID,
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..len]),
+                ));
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        found
+    }
+
+    /// Watches the programs every 10 ms until `watching` is cleared, and
+    /// returns the engine hosts that appeared meanwhile that this process
+    /// did not start, each as "id from the parent's program (its id)". The
+    /// parent is named as it was last seen: the helpers that load the text
+    /// service may be gone again by the next look.
+    fn hosts_started_elsewhere(watching: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            let me = std::process::id();
+            let mut seen = processes();
+            let mut found = Vec::new();
+            while watching.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                let now = processes();
+                for (id, parent, name) in &now {
+                    if seen.iter().any(|(other, _, _)| other == id) {
+                        continue;
+                    }
+                    if name.eq_ignore_ascii_case("tsubame-host.exe") && *parent != me {
+                        let from = now
+                            .iter()
+                            .chain(seen.iter())
+                            .find(|(other, _, _)| other == parent)
+                            .map_or("a program that is gone", |(_, _, name)| name.as_str());
+                        found.push(format!("{id} from {from} ({parent})"));
+                    }
+                }
+                for entry in now {
+                    if !seen.iter().any(|(other, _, _)| *other == entry.0) {
+                        seen.push(entry);
+                    }
+                }
+            }
+            found
+        })
+    }
+
     /// Ends every engine host this process may end. Whether that worked,
     /// and how long it took.
     fn kill_host() -> (bool, Duration) {
@@ -2446,6 +2520,12 @@ mod probe {
             self.theme_picture(kind, "dark");
 
             // High contrast with the window open, as Windows switches it.
+            // Windows runs its accessibility helper for that (`sethc.exe`,
+            // in a job of `winlogon.exe`'s that it ends about five minutes
+            // later), which loads the text service: that must not start an
+            // engine host, which would die with the job.
+            let watching = Arc::new(AtomicBool::new(true));
+            let watcher = hosts_started_elsewhere(Arc::clone(&watching));
             let on = set_high_contrast(true);
             let (contrast, how) = self.theme_shown(control, "high-contrast");
             self.check(
@@ -2462,6 +2542,23 @@ mod probe {
                 off && back && restored,
                 format!(
                     "high contrast off: {off}; AppsUseLightTheme back to {was:?}: {back}; {how}"
+                ),
+            );
+            watching.store(false, Ordering::Relaxed);
+            let elsewhere = watcher
+                .join()
+                .unwrap_or_else(|_| vec!["(the watch failed)".into()]);
+            self.check(
+                &format!("{kind}/theme-starts-no-host"),
+                elsewhere.is_empty(),
+                format!(
+                    "engine hosts started by other programs while high contrast was switched on \
+                     and off: {}",
+                    if elsewhere.is_empty() {
+                        "none".to_string()
+                    } else {
+                        elsewhere.join(", ")
+                    }
                 ),
             );
             press(VK_ESCAPE);
@@ -8407,13 +8504,24 @@ mod probe {
         }
 
         // Nothing has started the host: the text service must, on its own.
+        // In a job that keeps the programs it starts (the CI runner's may
+        // be one), it does so only once a key is typed, and holds that key
+        // until the host is there.
         let started = Instant::now();
+        let keeps = children_stay_in_job();
+        let first_key = keeps && !probe.wait_for_engine(Duration::from_secs(2));
+        if first_key {
+            probe.japanese();
+            type_text("a");
+        }
         let ready = probe.wait_for_engine(Duration::from_secs(90));
         probe.check(
             "setup/engine",
             ready,
             format!(
-                "engine ready={ready} after {} ms; link `{}`, host starts by this process: {}",
+                "engine ready={ready} after {} ms; link `{}`, host starts by this process: {}; \
+                 in a job that keeps what it starts: {keeps}, so started at the first key: \
+                 {first_key}",
                 started.elapsed().as_millis(),
                 diagnostic("link").unwrap_or_default(),
                 counter("host_starts")
@@ -8421,6 +8529,20 @@ mod probe {
         );
         if !ready {
             return finish(probe);
+        }
+        if first_key {
+            let kept = wait_for(Duration::from_secs(5), || text_of(rich) == "\u{3042}");
+            probe.check(
+                "setup/first-key-kept",
+                kept,
+                format!(
+                    "the key that started the host is in the composition: the control has {}",
+                    code_points(&text_of(rich))
+                ),
+            );
+            press(VK_ESCAPE);
+            press(VK_ESCAPE);
+            probe.clear(rich);
         }
         match Framework::open() {
             Ok(framework) => probe.framework = Some(framework),
