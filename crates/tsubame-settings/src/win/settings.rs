@@ -89,6 +89,7 @@ fn item_icon(item: Item) -> char {
         Item::Toggle(Toggle::LiveConversion) => '\u{E945}', // LightningBolt
         Item::Choice(Choice::LivePreset) => '\u{E823}',  // Recent
         Item::Choice(Choice::LiveEnter) => '\u{E751}',   // ReturnKey
+        Item::Toggle(Toggle::LiveUnsure) => '\u{E7C1}',  // Flag
         Item::Toggle(Toggle::Suggest) | Item::Choice(Choice::SuggestCount) => '\u{E8FD}', // BulletedList
         Item::Choice(Choice::SuggestMinChars) => '\u{E8D2}',                              // Font
         Item::Toggle(Toggle::SuggestHistory) | Item::Count(Count::History) => '\u{E81C}', // History

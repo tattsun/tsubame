@@ -951,6 +951,23 @@ jobs:
           foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
             if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
           }
+      # How the mark under a phrase the model was unsure of looks (TSU-77):
+      # with the model installed, the probe types a sentence the model
+      # hesitates over into its own controls, Edge and Notepad, and
+      # photographs each (evidence/marks-*.bmp). In its own controls it
+      # checks that the mark was drawn and that Ctrl+. opened the list.
+      - name: "Type through it with the model: marks under unsure phrases"
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-marks.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+          & "$dir\tools\tsubame-tsf-probe.exe" marks --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\marks.bmp" |
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
+          if ($LASTEXITCODE) { exit 1 }
       # The host registers an AppContainer profile for each start of the
       # inference process and deletes it before that process runs: after the
       # starts above, none is left, neither its folder nor its registration.

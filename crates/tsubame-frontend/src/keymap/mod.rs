@@ -255,6 +255,10 @@ pub enum Action {
     /// In the list: remove the selected entry from the input history, if
     /// it came from there.
     DeleteSelectedCandidate,
+    /// In a live conversion: go to the next phrase the language model was
+    /// unsure of, with its candidates open (the model's alternative just
+    /// below what is shown). Does nothing where nothing is marked.
+    NextUnsure,
 }
 
 const DIRECT: u8 = 1 << Stage::Direct as u8;
@@ -423,6 +427,14 @@ const ACTIONS: &[(Action, &str, &[&str], u8)] = &[
         "DeleteSelectedCandidate",
         &[],
         PREDICTION,
+    ),
+    // tsubame's own: the phrases of a live conversion that the model was
+    // unsure of.
+    (
+        Action::NextUnsure,
+        "FocusUnsurePhrase",
+        &[],
+        COMPOSING | CONVERTING,
     ),
 ];
 
@@ -1529,6 +1541,39 @@ mod tests {
                 .action(Stage::Suggestion, &event(Key::Enter, false, true, false)),
             Some(Action::CommitFirstSuggestion)
         );
+    }
+
+    #[test]
+    fn every_preset_jumps_to_an_unsure_phrase_with_a_key_no_one_else_uses() {
+        let jump = event(Key::Char('.'), false, true, false);
+        for preset in [Preset::MsIme, Preset::Atok, Preset::Kotoeri] {
+            let keymap = preset.keymap();
+            let name = preset.name();
+            for stage in [Stage::Composing, Stage::Converting] {
+                assert_eq!(
+                    keymap.action(stage, &jump),
+                    Some(Action::NextUnsure),
+                    "{name} {stage:?}"
+                );
+            }
+            // Without a composition the key is the application's.
+            for stage in [Stage::Direct, Stage::Idle] {
+                assert_eq!(keymap.action(stage, &jump), None, "{name} {stage:?}");
+            }
+            // The preset binds the key to nothing else, and nothing else to
+            // the command.
+            for (stage, chord, action) in keymap.bindings() {
+                if action == Action::NextUnsure {
+                    assert!(
+                        matches!(stage, Stage::Composing | Stage::Converting),
+                        "{name} {stage:?}"
+                    );
+                    assert_eq!(chord.to_string(), "Ctrl .", "{name}");
+                } else {
+                    assert_ne!(chord.to_string(), "Ctrl .", "{name} {action:?}");
+                }
+            }
+        }
     }
 
     #[test]

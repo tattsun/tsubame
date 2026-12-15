@@ -30,15 +30,15 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::Client;
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
-    Composition, Display, Edit, EngineState, LessonKind, NeuralState, NeuralStatus, PieceState,
-    Setting, Update, UpdateSource, Want,
+    Composition, Display, Edit, EngineState, FixedPhrase, LessonKind, NeuralState, NeuralStatus,
+    PieceState, Setting, Update, UpdateSource, Want,
 };
 use tsubame_ipc::worker::{self, restriction};
 use tsubame_neural::serve::{announce, refuse, serve};
 use tsubame_neural::wire::{Ready, StartFailure, WIRE_VERSION};
 use tsubame_neural::{
-    Canceller, CompleteRequest, Completion, OracleScorer, Score, ScoreError, ScoreRequest, Scorer,
-    Verifier, VerifyOptions, VerifyRequest,
+    Canceller, CompleteRequest, Completion, Disagreement, OracleScorer, Score, ScoreError,
+    ScoreRequest, Scorer, Verifier, VerifyOptions, VerifyRequest,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -154,6 +154,10 @@ fn main() {
             "live_conversion_by_default_without_a_model_shows_the_dictionary",
             live_conversion_by_default_without_a_model_shows_the_dictionary,
         ),
+        (
+            "a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs",
+            a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs,
+        ),
     ];
     // Arguments that are not options select tests by substring, as with
     // the standard harness.
@@ -183,6 +187,8 @@ struct StandIn {
     /// Asked about this reading, the process never answers and does not
     /// react to being told to stop.
     hang_on: Option<String>,
+    /// The model hesitates over `魚`: it would almost have written `肴`.
+    hesitant: bool,
 }
 
 impl StandIn {
@@ -201,7 +207,15 @@ impl StandIn {
 impl Scorer for StandIn {
     fn score(&mut self, request: &ScoreRequest) -> Result<Score, ScoreError> {
         self.check(&request.reading);
-        self.oracle.score(request)
+        let mut score = self.oracle.score(request)?;
+        if self.hesitant && request.draft == "魚" {
+            score.disagreements.push(Disagreement {
+                at: 0,
+                proposal: "肴".to_string(),
+                margin: 0.8,
+            });
+        }
+        Ok(score)
     }
 
     fn complete(&mut self, request: &CompleteRequest) -> Result<Completion, ScoreError> {
@@ -281,6 +295,7 @@ fn stand_in(args: &[String]) -> ! {
         oracle,
         crash_on: (mode == "crash-on").then(|| argument.to_string()),
         hang_on: (mode == "hang-on").then(|| argument.to_string()),
+        hesitant: mode == "hesitant",
     };
     let ready = Ready {
         version: WIRE_VERSION,
@@ -1685,4 +1700,109 @@ fn live_conversion_by_default_without_a_model_shows_the_dictionary() {
     assert_eq!(shown.pieces[0].state, PieceState::Draft);
     client.commit("猫").unwrap();
     assert_eq!(status(&client).starts, 0);
+}
+
+/// The stand-in hesitates over 魚 (it would almost have written 肴). A live
+/// composition shows 魚, marked, and the candidates of the phrase have 肴
+/// first. Nowhere the lane does not run, and for nobody who did not ask
+/// for marks, is there one.
+fn a_phrase_the_model_was_unsure_of_is_marked_where_the_lane_runs() {
+    let fixture = Fixture::new();
+    let _host = learning_host(&fixture, lane(&fixture, "hesitant"));
+    let client = fixture.client();
+    wait_for_state(&client, NeuralState::Ready);
+    client.set_setting("live", "on").unwrap();
+    client
+        .set_setting("live.policy", "steady,burst=off,pause=200,patience=5000")
+        .unwrap();
+    client.set_learning(false).unwrap();
+    let unsure = |display: &Display| display.pieces.iter().any(|piece| piece.unsure);
+    let verified = |display: &Display| {
+        display.text() == "魚" && display.pieces[0].state == PieceState::Verified
+    };
+    let type_sakana = |client: &Client| {
+        for key in "sakana".chars() {
+            client.edit(Edit::Insert(key.to_string())).unwrap();
+        }
+    };
+
+    // The setting's default is on.
+    let setting = client.setting("live.unsure").unwrap();
+    assert_eq!((setting.value.as_str(), setting.user_set), ("on", false));
+    type_sakana(&client);
+    let shown = pushed_display(&client, verified);
+    assert!(shown.pieces[0].unsure, "{:?}", shown.pieces);
+    let phrases = client.phrases(&[]).unwrap();
+    let fixed: Vec<FixedPhrase> = phrases
+        .phrases
+        .iter()
+        .map(|phrase| FixedPhrase {
+            chars: phrase.reading.chars().count() as u16,
+            text: None,
+        })
+        .collect();
+    let texts = client.phrase_candidates(&fixed, 9).unwrap();
+    assert_eq!(texts.texts.first().map(String::as_str), Some("肴"));
+    assert!(texts.texts.iter().any(|text| text == "魚"));
+    let page = client.phrase_page(&fixed, 0, 9).unwrap();
+    assert_eq!(page.texts.first().map(String::as_str), Some("肴"));
+    client.cancel().unwrap();
+
+    // Switched off: the same text, verified, without a mark.
+    client.set_setting("live.unsure", "off").unwrap();
+    type_sakana(&client);
+    let shown = pushed_display(&client, verified);
+    assert!(!unsure(&shown), "{:?}", shown.pieces);
+    let texts = client.phrase_candidates(&fixed, 9).unwrap();
+    assert_eq!(texts.texts.first().map(String::as_str), Some("魚"));
+    client.cancel().unwrap();
+    client.set_setting("live.unsure", "").unwrap();
+
+    // A frontend of protocol 9 cannot read the flag and is never sent it.
+    let mut old = tsubame_ipc::inline::InlineClient::connect_up_to(
+        &fixture.endpoint,
+        InlineOptions {
+            call_timeout: WAIT,
+            connect_timeout: WAIT,
+        },
+        9,
+    )
+    .unwrap();
+    assert_eq!(old.protocol_version(), 9);
+    for key in "sakana".chars() {
+        old.edit(Edit::Insert(key.to_string())).unwrap();
+    }
+    let mut found = None;
+    assert!(wait_for(WAIT, || {
+        while let Some(display) = old.poll_display() {
+            if verified(&display) {
+                found = Some(display);
+            }
+        }
+        found.is_some()
+    }));
+    assert!(!unsure(&found.unwrap()));
+    drop(old);
+
+    // In secure input, and in private mode, the model is asked nothing:
+    // the dictionary's draft shows, with no mark.
+    client.configure(Setting::SecureInput(true)).unwrap();
+    type_sakana(&client);
+    let shown = pushed_display(&client, |display| display.text() != "さかな");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    assert!(!unsure(&shown));
+    client.cancel().unwrap();
+    client.configure(Setting::SecureInput(false)).unwrap();
+    let settings = fixture.client();
+    settings.set_setting("private", "on").unwrap();
+    type_sakana(&client);
+    let shown = pushed_display(&client, |display| display.text() != "さかな");
+    assert_eq!(shown.pieces[0].state, PieceState::Draft);
+    assert!(!unsure(&shown));
+    std::thread::sleep(Duration::from_millis(300));
+    while let Some(display) = client.take_display() {
+        assert!(!unsure(&display));
+    }
+    client.cancel().unwrap();
+    settings.set_setting("private", "off").unwrap();
 }

@@ -1192,6 +1192,114 @@ engine concludes. Three checks:
   because the request for key *k* is what makes the answer for the word
   before it arrive in time.
 
+## Unsure phrases
+
+Since TSU-77 a phrase that the model nearly wrote another way gets a faint
+mark while it is shown: a dashed underline in the application's colour
+([windows-frontend.md](windows-frontend.md#live-conversion)). Ctrl+.
+goes to the next marked phrase with its candidates open, what is shown
+selected and the model's alternative right after it. Most sentences have
+no mark. The setting `live.unsure` switches the marks off; it is on by
+default. The measurements and choices below were made by the AI model
+that built the feature, on the dev half of the KNB set; the held-out half
+was not run.
+
+**Where a mark comes from.** The model scores every token of the draft. An
+objection whose margin is under `VerifyOptions::min_margin` (1.0) is not
+followed: the model would have written something else, by too little to
+change the text. Such a near-tie on the final draft is a doubt
+(`Verified::doubts`, `DoubtOptions`). It is marked when its margin is 0.6
+or more. Never doubted: what the user taught or registered (the objections
+the loop keeps for that reason), the locked text, and a phrase the user
+decided. The marks come only from the model: none in secure input or
+private mode, none in a sandboxed application (it has no live
+conversion), none while the lane is off or has not answered.
+
+Three possible sources were considered:
+
+* **Near-ties** (above): marked.
+* **Objections the loop could not follow** (the model wanted a word the
+  lattice cannot spell, or a constraint was taken back): measured and not
+  marked. Only 12.5% of the phrases they cover are wrong, which is not
+  much more than the 8.8% of all phrases.
+* **Close agreements** (the model agrees, but its second choice is close):
+  not built. They need the scorer to report a second figure, a change of
+  the inference process's wire format, and the near-ties alone already
+  give about as many marks as the owner wanted. They were not measured.
+
+**The threshold.** `bench accuracy --neural` reports, for every threshold,
+how many phrases would be marked and how many of those are wrong against
+the reference (`--summary` still prints it; [benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)).
+KNB dev, 2,167 sentences, 16,107 phrases of which 1,424 (8.8%) are wrong;
+"unmarked wrong" is the error rate of the phrases without a mark, "one key
+fixes" the sentences that become right by taking the alternative at a
+mark:
+
+| Near-ties marked | Marks per 100 sentences | Sentences marked | Marked phrases wrong | Wrong phrases marked | Unmarked wrong | Right sentences marked | One key fixes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| all (margin 0 or more) | 22.7 | 18.9% | 43.5% | 15.0% | 7.7% | 9.8% | 76 |
+| 0.4 or more | 12.3 | 10.9% | 46.6% | 8.7% | 8.2% | 5.2% | 50 |
+| 0.5 or more | 10.5 | 9.2% | 46.3% | 7.4% | 8.3% | 4.3% | 41 |
+| **0.6 or more (shipped)** | **8.1** | **7.4%** | **48.0%** | **5.9%** | **8.4%** | **3.3%** | **34** |
+| 0.7 or more | 5.5 | 5.1% | 47.1% | 3.9% | 8.6% | 2.4% | 23 |
+| 0.8 or more | 3.3 | 3.1% | 49.3% | 2.5% | 8.7% | 1.1% | 14 |
+| 0.6 or more, spellings left out | 4.1 | 3.7% | 38.6% | 2.4% | 8.7% | 2.1% | 14 |
+| objections the loop could not follow | 20.2 | 3.0% | 12.5% | 2.5% | 8.8% | 1.7% | 0 |
+
+The owner asked for marks on by default if they stay under about one in
+ten sentences and are worth looking at. A marked phrase is wrong about
+half the time at every threshold from 0.4 up, and an unmarked one about
+one time in twelve: a marked phrase is wrong 5.7 times as often as an
+unmarked one. The precision hardly changes with the threshold; the number of
+marks does. 0.6 is the lowest threshold under the limit with room to
+spare: 8.1 marks per 100 sentences, on 7.4% of the sentences, and 1 right
+sentence in 30 carries a mark it did not need. The recall is low on
+purpose: 94% of the wrong phrases have no mark, most of them because the
+model was sure of a wrong answer.
+
+**Spellings.** Many near-ties are two spellings of one word, one of them
+the reading in kana (`時`/`とき`, `綺麗`/`きれい`). TSU-76 (writing habits)
+was not adopted, so nothing removes them first. They are marked: leaving
+them out halves the marks (4.1 per 100 sentences) and lowers the share of
+marked phrases that are wrong from 48.0% to 38.6%, and the sentences one
+key fixes from 34 to 14. "Wrong" means "not what this author wrote": for a
+spelling, the mark says the model could have gone either way, which a
+writer with a habit of their own can settle with one key.
+
+**Marks wait for a pause.** The reading comes first in the model's prompt,
+so every key changes the margins of the whole draft, also of the words
+already typed. Shown as each result came, marks appeared and went away
+under text that did not change. The rule now: a complete verification of
+the reading as it is puts its marks in place when the user pauses
+(`pause`) or presses Enter; while the user types, the marks shown stay as
+long as their words do, and a key drops what the last result said about
+the words still in play. Text that freezes while the user types keeps the
+model's last marks on it (the model does not read locked text again) and
+shows them at the next pause. `bench typing` counts it (60 KNB sentences,
+`steady`, one key every 120 ms, model cost ×1):
+
+| Marks | Shown per 100 keys | Taken away while their text stayed | Gone with their text | Marks per 100 sentences at the end |
+| --- | ---: | ---: | ---: | ---: |
+| shown as each result came | 0.88 | 0.31 | 0.40 | 10.0 |
+| at a pause only | 0.08 | 0 | 0 | 5.0 |
+| **at a pause, frozen text keeping its last marks (shipped)** | **0.17** | **0** | **0** | **10.0** |
+
+The same 60 sentences converted whole get 10.0 marks per 100 sentences:
+with the rule a typist ends with as many marks as the measurement of the
+threshold assumes, and none of them came and went on the way. The settled
+text is the same in the three rows (marks do not change text). The 60
+AJIMEE-Bench sentences and 60 made-up ones end with no mark at all. The
+live study (`live-study.yml`) prints the same line for each of its
+policies and paces.
+
+**What is not known.** Whether the marks help anybody: nobody has typed
+with them. The probe photographs how the mark looks in a few programs
+([windows-frontend.md](windows-frontend.md#what-has-been-verified)); some
+programs draw no line styles at all. The figures are for one corpus of
+blog text; on the AJIMEE-Bench sentences the model hesitates less. CI
+fails if the marks on KNB dev go over 12 per 100 sentences or the marked
+phrases that are wrong fall under 38% ([ci.md](ci.md)).
+
 ## In the engine host
 
 The host runs one `Live` per composition, next to the `Session` it reads, so
@@ -1248,6 +1356,12 @@ in short:
 * **Commit.** Committing exactly what was shown, with words still in kana
   that the policy would have converted, teaches the learner nothing
   ([learning.md](learning.md#with-the-neural-lane)).
+* **Marks.** With `live.unsure` on and a frontend of protocol 10, the
+  host asks the lane for its doubts, and the display marks the pieces
+  `Live::unsure` gives ([Unsure phrases](#unsure-phrases)). The candidates
+  of a phrase that holds one (`PHRASE_CANDIDATES`, the first page of
+  `PHRASE_PAGE`) start with the model's alternative. A frontend of an
+  older version gets no marks and the lists as before.
 * **Reconversion** ([reconversion.md](reconversion.md)) is a conversion the
   user asked for by hand. It gives up a live composition under way, and
   the composition it makes is not live: no policy runs on it, nothing is
@@ -1257,7 +1371,8 @@ in short:
 * **The settings** are the user's, kept with the others
   ([user-data.md](user-data.md#settings)): `live` (on by default since
   TSU-51; off before), `live.preset`, `live.policy` (a policy in full, used
-  instead of the preset while it is set) and `live.enter`. `tsubame live off`, `tsubame
+  instead of the preset while it is set), `live.enter` and `live.unsure`
+  ([the marks](#unsure-phrases), on by default). `tsubame live off`, `tsubame
   live preset calm`, `tsubame live enter twice` and `tsubame live policy
   calm,pause=500` change them ([user-data.md](user-data.md#live-conversion)),
   as `tsubame settings set` does. The host reads them when a composition

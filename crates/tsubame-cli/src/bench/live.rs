@@ -596,6 +596,51 @@ fn is_kana(piece: &Piece) -> bool {
     piece.text == piece.reading
 }
 
+/// A run of marked pieces: characters of the reading, and the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+fn marks_of(pieces: &[Piece]) -> Vec<Mark> {
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut previous_end = None;
+    for piece in pieces.iter().filter(|piece| piece.unsure) {
+        match marks.last_mut() {
+            Some(mark) if previous_end == Some(piece.start) => {
+                mark.end = piece.end;
+                mark.text.push_str(&piece.text);
+            }
+            _ => marks.push(Mark {
+                start: piece.start,
+                end: piece.end,
+                text: piece.text.clone(),
+            }),
+        }
+        previous_end = Some(piece.end);
+    }
+    marks
+}
+
+/// The text shown over characters `start..end` of the reading, if pieces
+/// begin and end there.
+fn text_over(pieces: &[Piece], start: usize, end: usize) -> Option<String> {
+    let first = pieces.iter().position(|piece| piece.start == start)?;
+    let mut text = String::new();
+    for piece in &pieces[first..] {
+        text.push_str(&piece.text);
+        if piece.end == end {
+            return Some(text);
+        }
+        if piece.end > end {
+            return None;
+        }
+    }
+    None
+}
+
 /// What the lane did during a run.
 #[derive(Debug, Default, Clone)]
 struct LaneStats {
@@ -632,6 +677,7 @@ impl<S: Scorer> Lane<'_, S> {
             reading: reading.to_string(),
             locked: order.locked,
             time_budget: order.budget,
+            doubts: true,
         };
         self.stats.requests += 1;
         if self.running.is_some() {
@@ -1204,6 +1250,13 @@ pub struct Totals {
     /// What the policy's time constants were adapted to by the end, and
     /// from how many answers and key gaps.
     pub adapted: Option<(Config, usize, usize)>,
+    /// Marks under unsure phrases: shown where the display before had
+    /// none; taken away while the text under them stayed (flicker); gone
+    /// with their text; and shown when the sentence ended.
+    pub marks_shown: usize,
+    pub marks_withdrawn: usize,
+    pub marks_rewritten: usize,
+    pub marks_at_end: usize,
 }
 
 impl Totals {
@@ -1390,6 +1443,55 @@ pub(crate) fn measure(
             })
             .count();
     }
+
+    // Marks under unsure phrases, from one display to the next.
+    for pair in frames.windows(2) {
+        let (old, new) = (&pair[0], &pair[1]);
+        if new.cause == Cause::User {
+            continue;
+        }
+        let (same_start, same_end) = unchanged(&old.reading, &new.reading);
+        let shift = new.n as isize - old.n as isize;
+        // Where each old mark is in the new reading, if its reading is
+        // untouched.
+        let moved: Vec<(Mark, bool)> = marks_of(&old.pieces)
+            .into_iter()
+            .filter_map(|mark| {
+                if mark.end <= same_start {
+                    Some(mark)
+                } else if mark.start >= old.n - same_end {
+                    Some(Mark {
+                        start: (mark.start as isize + shift) as usize,
+                        end: (mark.end as isize + shift) as usize,
+                        text: mark.text,
+                    })
+                } else {
+                    None
+                }
+            })
+            .map(|mark| {
+                let text_stands = text_over(&new.pieces, mark.start, mark.end)
+                    .is_some_and(|text| text == mark.text);
+                (mark, text_stands)
+            })
+            .collect();
+        let marks = marks_of(&new.pieces);
+        for mark in &marks {
+            if !moved.iter().any(|(old, _)| old == mark) {
+                totals.marks_shown += 1;
+            }
+        }
+        for (mark, text_stands) in &moved {
+            if !marks.contains(mark) {
+                if *text_stands {
+                    totals.marks_withdrawn += 1;
+                } else {
+                    totals.marks_rewritten += 1;
+                }
+            }
+        }
+    }
+    totals.marks_at_end += marks_of(&last.pieces).len();
 
     // The result.
     let settled = shown_text(&last.pieces);
@@ -1833,7 +1935,8 @@ pub fn trace<S: Scorer>(
                 };
                 let open = if piece.state == State::Kana { "(" } else { "" };
                 let close = if piece.state == State::Kana { ")" } else { "" };
-                format!("{open}{}{mark}{close}", piece.text)
+                let unsure = if piece.unsure { "~" } else { "" };
+                format!("{open}{}{mark}{unsure}{close}", piece.text)
             })
             .collect::<Vec<_>>()
             .join(" ");
@@ -1971,6 +2074,9 @@ fn notes_on(label: &str, totals: &Totals, typist: Typist) -> Vec<String> {
             config.pause.as_millis()
         ));
     }
+    if let Some(note) = marks_note(label, totals) {
+        notes.push(note);
+    }
     if typist == Typist::Editing {
         notes.push(format!(
             "{label}: {} typos fixed at once, {} with the caret; chose from the candidates {} \
@@ -1988,6 +2094,26 @@ fn notes_on(label: &str, totals: &Totals, typist: Typist) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// The marks under unsure phrases, if any were shown: per 100 keys, how
+/// many appeared, how many were taken away while their text stayed, and
+/// how many went with their text; and per 100 sentences, how many were
+/// left at the end.
+pub(crate) fn marks_note(label: &str, totals: &Totals) -> Option<String> {
+    if totals.marks_shown == 0 && totals.marks_at_end == 0 {
+        return None;
+    }
+    let keys = totals.keys.max(1) as f64;
+    let per_key = |count: usize| 100.0 * count as f64 / keys;
+    Some(format!(
+        "{label}: unsure marks per 100 keys: {:.2} shown, {:.2} taken away while their text \
+         stayed, {:.2} gone with their text; {:.1} per 100 sentences at the end",
+        per_key(totals.marks_shown),
+        per_key(totals.marks_withdrawn),
+        per_key(totals.marks_rewritten),
+        100.0 * totals.marks_at_end as f64 / totals.sentences.max(1) as f64,
+    ))
 }
 
 /// A stand-in model that knows the reference of every sentence *as it is
@@ -2032,6 +2158,7 @@ mod tests {
             text: text.to_string(),
             state,
             settled: false,
+            unsure: false,
         }
     }
 

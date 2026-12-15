@@ -179,9 +179,15 @@ pub enum Counter {
     /// The application selected, chose or left an entry of a list it
     /// draws (`ITfCandidateListUIElementBehavior`).
     ElementActs,
+    /// The key that goes to a phrase the model was unsure of opened its
+    /// candidates (protocol 10).
+    UnsureJumps,
+    /// An edit session drew part of a live composition with the attribute
+    /// of what the model was unsure of.
+    UnsureDrawn,
 }
 
-const COUNTERS: usize = Counter::ElementActs as usize + 1;
+const COUNTERS: usize = Counter::UnsureDrawn as usize + 1;
 
 const COUNTER_NAMES: [&str; COUNTERS] = [
     "activations",
@@ -242,6 +248,8 @@ const COUNTER_NAMES: [&str; COUNTERS] = [
     "elements_drawn_by_app",
     "element_updates",
     "element_acts",
+    "unsure_jumps",
+    "unsure_drawn",
 ];
 
 static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];

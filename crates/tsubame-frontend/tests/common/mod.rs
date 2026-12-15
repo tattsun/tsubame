@@ -18,7 +18,7 @@ use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::inline::{InlineOptions, LinkOptions};
 use tsubame_ipc::proto::{
     Candidate, CandidateList, Composition, Display, Edit, EngineState, EnterMode, FixedPhrase,
-    PhraseList, Reconversion, Segment, SettingValue, TextPage, Update, UpdateSource,
+    PhraseList, PieceState, Reconversion, Segment, SettingValue, TextPage, Update, UpdateSource,
     UserDataStatus, Want,
 };
 use tsubame_ipc::transport::Endpoint;
@@ -130,9 +130,22 @@ pub struct Spy {
     pub live_asked_on_key: usize,
     /// A display to hand out as if the host had pushed it.
     pub pushed_display: Option<Display>,
+    /// Converted pieces with this text are marked unsure in every display
+    /// the host sends, as a host with a model that was unsure of them
+    /// would.
+    pub unsure: Option<String>,
 }
 
 impl Spy {
+    fn mark(&self, mut display: Display) -> Display {
+        if let Some(unsure) = &self.unsure {
+            for piece in &mut display.pieces {
+                piece.unsure = piece.text == *unsure && piece.state != PieceState::Kana;
+            }
+        }
+        display
+    }
+
     fn intercept<R>(
         &mut self,
         call: Call,
@@ -317,13 +330,13 @@ impl Engine for Spy {
     fn edit(&mut self, edit: Edit) -> Result<Display, EngineError> {
         let reply = self.intercept(Call::Edit(Change::from(&edit)), |e| e.edit(edit))?;
         self.revision = reply.revision;
-        Ok(reply)
+        Ok(self.mark(reply))
     }
 
     fn converting(&mut self, on: bool) -> Result<Display, EngineError> {
         let reply = self.intercept(Call::Converting(on), |e| e.converting(on))?;
         self.revision = reply.revision;
-        Ok(reply)
+        Ok(self.mark(reply))
     }
 
     fn poll_display(&mut self) -> Option<(u64, Display)> {
@@ -334,7 +347,8 @@ impl Engine for Spy {
         if let Some(display) = self.pushed_display.take() {
             return Some((self.inner.link().generation(), display));
         }
-        self.inner.poll_display()
+        let (generation, display) = self.inner.poll_display()?;
+        Some((generation, self.mark(display)))
     }
 }
 
@@ -543,6 +557,7 @@ impl Rig {
                 live_asked: 0,
                 live_asked_on_key: 0,
                 pushed_display: None,
+                unsure: None,
             },
             machine: Machine::new(true),
             document: String::new(),

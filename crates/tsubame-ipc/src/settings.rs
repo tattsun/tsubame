@@ -40,6 +40,9 @@ pub const LIVE_POLICY: &str = "live.policy";
 pub const LIVE_ENTER: &str = "live.enter";
 /// Longest display policy, in bytes.
 pub const MAX_LIVE_POLICY_BYTES: usize = 512;
+/// Name of the setting that marks, during live conversion, the phrases the
+/// language model was unsure of (`on`, the default) or not.
+pub const LIVE_UNSURE: &str = "live.unsure";
 /// Name of the setting that chooses how keys type kana: `romaji` (the
 /// default) or `kana`, the kana printed on the keys of a Japanese
 /// keyboard.
@@ -188,6 +191,13 @@ pub const ALL: &[Spec] = &[
         // as the settings window lists it.
         default: "twice",
         summary: "Enter while part of a live conversion is kana: commit it as shown, convert and commit, or convert and commit at a second Enter",
+        saved: true,
+    },
+    Spec {
+        name: LIVE_UNSURE,
+        kind: Kind::Choice(ON_OFF),
+        default: "on",
+        summary: "live conversion: a faint mark under the phrases the language model was unsure of",
         saved: true,
     },
     Spec {

@@ -121,6 +121,8 @@ Latency of the dictionary lane has no limit.
 | KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
+| KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.1 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.9 marks |
+| KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 38% | 48.0% | 10 points (about 17 of 175 marks) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -460,6 +462,12 @@ summary:
 - the time spent in the text service per key, from the probe's runs;
 - the settings program's checks;
 - the neural lane through the installed host.
+
+The artifact also has the probe's photographs of the mark under a phrase
+the model was unsure of, in the probe's own controls, Edge and Notepad
+(`marks-*.bmp`, with what the probe found in `probe-marks.txt`; see
+[live-conversion.md](live-conversion.md#unsure-phrases)). They are not in the
+summary.
 
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`

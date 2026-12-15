@@ -99,8 +99,8 @@ use crate::com::{
 use crate::edit::{self, Atoms, Doc, same_context};
 use crate::elements::{self, Act, Element, Kind, OnAct};
 use crate::guids::{
-    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, PRESERVED_ADD_WORD,
-    PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
+    CLSID_TSUBAME, DISPLAY_CONVERTED, DISPLAY_FOCUSED, DISPLAY_INPUT, DISPLAY_UNSURE,
+    PRESERVED_ADD_WORD, PRESERVED_ALT_GRAVE, PRESERVED_ALT_IME_ON, PRESERVED_KANJI,
 };
 use crate::modebar::{self, Action, ModeButton};
 use crate::ticker::{Alarm, Ticker};
@@ -691,6 +691,7 @@ fn register_atoms() -> Atoms {
         input: atom(&DISPLAY_INPUT),
         converted: atom(&DISPLAY_CONVERTED),
         focused: atom(&DISPLAY_FOCUSED),
+        unsure: atom(&DISPLAY_UNSURE),
     }
 }
 
@@ -1068,6 +1069,9 @@ impl State {
         }
         if now.pages != before.pages {
             trace::count(Counter::CandidatePages);
+        }
+        if now.unsure_jumps != before.unsure_jumps {
+            trace::count(Counter::UnsureJumps);
         }
     }
 }

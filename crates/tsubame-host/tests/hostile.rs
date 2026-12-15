@@ -166,7 +166,7 @@ fn the_handshake_is_mandatory_and_happens_once() {
         1,
         &Request::Hello {
             min_version: 1,
-            max_version: 9,
+            max_version: PROTOCOL_VERSION + 2,
         },
     );
     assert!(matches!(

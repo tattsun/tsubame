@@ -31,6 +31,7 @@ use crate::com::{
     ITfRange, ITfReadOnlyProperty, Interface, RECT, check, variant_as_i32, variant_i32,
 };
 use crate::diff;
+use crate::trace::{self, Counter};
 
 /// Input scopes of fields that hold secrets: passwords, PINs, and the field
 /// where a new PIN with letters is set (`IS_ALPHANUMERIC_PIN_SET`, missing
@@ -68,6 +69,8 @@ pub struct Atoms {
     pub converted: u32,
     /// The focused segment.
     pub focused: u32,
+    /// Converted, and the model was unsure of it.
+    pub unsure: u32,
 }
 
 /// A composition tsubame started in a document.
@@ -536,6 +539,10 @@ pub fn render(ec: u32, doc: &Doc, preedit: &Preedit, atoms: Atoms) -> Result<(),
                 SpanStyle::Input => atoms.input,
                 SpanStyle::Converted => atoms.converted,
                 SpanStyle::Focused => atoms.focused,
+                SpanStyle::Unsure => {
+                    trace::count(Counter::UnsureDrawn);
+                    atoms.unsure
+                }
             };
             if atom != 0
                 && let Ok(part) = sub_range(ec, &range, at, at + len)

@@ -197,7 +197,10 @@ fn surface(segments: &[Segment]) -> String {
 }
 
 /// Splits two segmentations of the same reading at the boundaries they share.
-fn chunks<'a>(a: &'a [Segment], b: &'a [Segment]) -> Vec<(&'a [Segment], &'a [Segment])> {
+pub(crate) fn chunks<'a>(
+    a: &'a [Segment],
+    b: &'a [Segment],
+) -> Vec<(&'a [Segment], &'a [Segment])> {
     let len = |s: &Segment| s.reading.chars().count();
     let (mut i, mut j, mut i0, mut j0) = (0, 0, 0, 0);
     let (mut end_a, mut end_b) = (0, 0);
