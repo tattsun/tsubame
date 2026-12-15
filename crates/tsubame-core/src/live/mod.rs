@@ -1116,20 +1116,10 @@ impl Live {
     /// Freezes the words after the frozen prefix that the rules say are
     /// done. Relies on `shown` being composed from the current layers.
     fn freeze(&mut self, now: Duration) {
-        let before = self.lock_end();
+        // Experiment: text that freezes keeps no marks of its own; only a
+        // complete result at a pause puts marks in place (and it does not
+        // read locked text).
         self.freeze_words(now);
-        let after = self.lock_end();
-        if after > before
-            && let Some(waiting) = &mut self.waiting
-        {
-            let (froze, rest) = std::mem::take(&mut waiting.marks)
-                .into_iter()
-                .partition(|mark: &Mark| mark.start >= before && mark.end <= after);
-            waiting.marks = rest;
-            let (from, marks) = self.settled.get_or_insert((before, Vec::new()));
-            *from = (*from).min(before);
-            marks.extend(froze);
-        }
     }
 
     fn freeze_words(&mut self, now: Duration) {
