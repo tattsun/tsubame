@@ -464,10 +464,12 @@ jobs:
             if ($LASTEXITCODE) { Write-Host "class not registered in the $view-bit view"; exit 1 }
             reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID" /reg:$view | Out-Null
             if ($LASTEXITCODE) { Write-Host "profile not registered in the $view-bit view"; exit 1 }
-            # System tray support (claimed before) and immersive support,
+            # System tray support (claimed before), immersive support,
             # without which Windows does not offer tsubame in sandboxed
-            # applications.
-            foreach ($category in '{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}', '{13A016DF-560B-46CD-947A-4C3AF1E0E35D}') {
+            # applications, and UI element enabled, which a thread that
+            # takes only text services whose lists it can draw (a game)
+            # asks for.
+            foreach ($category in '{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}', '{13A016DF-560B-46CD-947A-4C3AF1E0E35D}', '{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}') {
               reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\$env:TSUBAME_CLSID\Category\Category\$category" /reg:$view | Out-Null
               if ($LASTEXITCODE) { Write-Host "category $category not registered in the $view-bit view"; exit 1 }
             }

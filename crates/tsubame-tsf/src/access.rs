@@ -95,8 +95,8 @@ const CANDIDATES_ID: &str = "IME_Candidate_Window";
 const PREDICTIONS_ID: &str = "IME_Prediction_Window";
 
 /// The lists' names, as the settings program calls them.
-const CANDIDATES_NAME: &str = "変換候補";
-const PREDICTIONS_NAME: &str = "サジェスト";
+pub(crate) const CANDIDATES_NAME: &str = "変換候補";
+pub(crate) const PREDICTIONS_NAME: &str = "サジェスト";
 
 /// What the providers read of the window, at the moment they are asked.
 #[derive(Clone, Default)]

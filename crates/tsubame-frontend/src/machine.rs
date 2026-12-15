@@ -222,7 +222,7 @@ use crate::kana_input::{is_sound_mark, with_sound_mark};
 use crate::key::{Key, KeyEvent};
 use crate::keymap::{Action, Keymap, Preset, Stage};
 use crate::mode::InputMode;
-use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle, SuggestionList};
+use crate::view::{CandidatePage, Preedit, Size, Span, SpanStyle, SuggestionList, WholeList};
 
 /// Candidates shown at once, and suggestions at most. They are picked with
 /// the keys 1 to 9.
@@ -1874,6 +1874,22 @@ impl Machine {
         })
     }
 
+    /// The whole list of the focused segment while the candidate window is
+    /// open, for an application that draws it itself: every candidate the
+    /// machine has, not only the page [`Machine::candidates`] shows.
+    pub fn candidate_list(&self) -> Option<WholeList> {
+        let State::Converting(conversion) = &self.state else {
+            return None;
+        };
+        conversion.listing?;
+        let segment = conversion.segments.get(conversion.focus)?;
+        Some(WholeList {
+            items: segment.candidates.clone(),
+            selected: segment.selected,
+            more: segment.more.is_some(),
+        })
+    }
+
     /// The suggestions to display under the composition, if there are any.
     /// Only while typing in an ordinary field: never in a private one.
     pub fn suggestions(&self) -> Option<SuggestionList> {
@@ -1930,6 +1946,69 @@ impl Machine {
             }
             other => other,
         };
+        out
+    }
+
+    /// Selects entry `index` of the list on screen without choosing it, as
+    /// the arrow keys move the selection: in the candidate window,
+    /// candidate `index` of the whole list ([`Machine::candidate_list`]),
+    /// which the phrase shows while the window stays open; in the list of
+    /// suggestions, that suggestion, as Tab moves into the list. An index
+    /// past the list does nothing.
+    pub fn select_listed(&mut self, index: usize) -> Outcome {
+        let mut out = Outcome::default();
+        let listing_typing =
+            matches!(&self.state, State::Composing(typing) if self.listing(typing));
+        let listing_live = matches!(&self.state, State::Live(live) if self.listing_live(live));
+        let (chosen, total) = match &mut self.state {
+            State::Converting(conversion) if conversion.listing.is_some() => {
+                if let Some(segment) = conversion.segments.get_mut(conversion.focus)
+                    && index < segment.candidates.len()
+                    && segment.selected != index
+                {
+                    segment.selected = index;
+                    conversion.touched = true;
+                    out.changed = true;
+                }
+                return out;
+            }
+            State::Composing(typing) if listing_typing => {
+                (&mut typing.chosen, typing.suggestions.len())
+            }
+            State::Live(live) if listing_live => (&mut live.chosen, live.display.suggestions.len()),
+            _ => return out,
+        };
+        if index < total && *chosen != Some(index) {
+            *chosen = Some(index);
+            out.changed = true;
+        }
+        out
+    }
+
+    /// Leaves the list on screen as Escape does: the candidate window
+    /// closes, the phrase written as it was before it opened, and the
+    /// conversion goes on; out of the list of suggestions, back to what was
+    /// typed, the list still shown.
+    pub fn leave_list(&mut self) -> Outcome {
+        let mut out = Outcome::default();
+        match &mut self.state {
+            State::Converting(conversion) => {
+                if let Some(before) = conversion.listing.take() {
+                    if let Some(segment) = conversion.focused()
+                        && before < segment.candidates.len()
+                    {
+                        segment.selected = before;
+                    }
+                    out.changed = true;
+                }
+            }
+            State::Composing(Typing { chosen, .. }) | State::Live(Live { chosen, .. }) => {
+                if chosen.take().is_some() {
+                    out.changed = true;
+                }
+            }
+            State::Idle => {}
+        }
         out
     }
 

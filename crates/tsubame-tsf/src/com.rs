@@ -314,7 +314,7 @@ interface!(ITfContext, ITfContextVtbl, 0xaa80e7fd_2021_11d2_93e0_0060b067b86e;
     fn GetAppProperty(guidprop: *const GUID, ppprop: *mut *mut c_void) -> HRESULT;
     skip TrackProperties;
     skip EnumProperties;
-    skip GetDocumentMgr;
+    fn GetDocumentMgr(ppdm: *mut *mut c_void) -> HRESULT;
     skip CreateRangeBackup;
 );
 
@@ -490,10 +490,73 @@ interface!(ITfLangBarItemSink, ITfLangBarItemSinkVtbl, 0x57dbe1a0_de25_11d2_afdd
     fn OnUpdate(dwflags: u32) -> HRESULT;
 );
 
+// UI elements: how the lists on screen are announced to an application
+// that may draw them itself, a full-screen game in UI-less mode
+// (crates/tsubame-tsf/src/elements.rs). The probe calls the methods the
+// application calls.
+
+interface!(ITfUIElementMgr, ITfUIElementMgrVtbl, 0xea1ea135_19df_11d7_a6d2_00065b84435c;
+    fn BeginUIElement(pelement: *mut c_void, pbshow: *mut BOOL, pdwuielementid: *mut u32) -> HRESULT;
+    fn UpdateUIElement(dwuielementid: u32) -> HRESULT;
+    fn EndUIElement(dwuielementid: u32) -> HRESULT;
+    fn GetUIElement(dwuielementid: u32, ppelement: *mut *mut c_void) -> HRESULT;
+    skip EnumUIElements;
+);
+
 // -- Interfaces tsubame implements --------------------------------------------
 //
 // For these the vtable structure is what matters; the pointer types and
 // their wrappers exist only because the same macro declares them.
+
+interface!(ITfUIElement, ITfUIElementVtbl, 0xea1ea137_19df_11d7_a6d2_00065b84435c;
+    fn GetDescription(pbstrdescription: *mut BSTR) -> HRESULT;
+    fn GetGUID(pguid: *mut GUID) -> HRESULT;
+    fn Show(bshow: BOOL) -> HRESULT;
+    fn IsShown(pbshow: *mut BOOL) -> HRESULT;
+);
+
+// `ITfCandidateListUIElement` extends `ITfUIElement`, and
+// `ITfCandidateListUIElementBehavior` extends it: one table of all three
+// is what the lists on screen are (crates/tsubame-tsf/src/elements.rs).
+interface!(ITfCandidateListUIElement, ITfCandidateListUIElementVtbl, 0xea1ea138_19df_11d7_a6d2_00065b84435c;
+    fn GetDescription(pbstrdescription: *mut BSTR) -> HRESULT;
+    fn GetGUID(pguid: *mut GUID) -> HRESULT;
+    fn Show(bshow: BOOL) -> HRESULT;
+    fn IsShown(pbshow: *mut BOOL) -> HRESULT;
+    fn GetUpdatedFlags(pdwflags: *mut u32) -> HRESULT;
+    fn GetDocumentMgr(ppdim: *mut *mut c_void) -> HRESULT;
+    fn GetCount(pucount: *mut u32) -> HRESULT;
+    fn GetSelection(puindex: *mut u32) -> HRESULT;
+    fn GetString(uindex: u32, pstr: *mut BSTR) -> HRESULT;
+    fn GetPageIndex(pindex: *mut u32, size: u32, pupagecnt: *mut u32) -> HRESULT;
+    fn SetPageIndex(pindex: *const u32, upagecnt: u32) -> HRESULT;
+    fn GetCurrentPage(pupage: *mut u32) -> HRESULT;
+);
+
+interface!(ITfCandidateListUIElementBehavior, ITfCandidateListUIElementBehaviorVtbl, 0x85fad185_58ce_497a_9460_355366b64b9a;
+    fn GetDescription(pbstrdescription: *mut BSTR) -> HRESULT;
+    fn GetGUID(pguid: *mut GUID) -> HRESULT;
+    fn Show(bshow: BOOL) -> HRESULT;
+    fn IsShown(pbshow: *mut BOOL) -> HRESULT;
+    fn GetUpdatedFlags(pdwflags: *mut u32) -> HRESULT;
+    fn GetDocumentMgr(ppdim: *mut *mut c_void) -> HRESULT;
+    fn GetCount(pucount: *mut u32) -> HRESULT;
+    fn GetSelection(puindex: *mut u32) -> HRESULT;
+    fn GetString(uindex: u32, pstr: *mut BSTR) -> HRESULT;
+    fn GetPageIndex(pindex: *mut u32, size: u32, pupagecnt: *mut u32) -> HRESULT;
+    fn SetPageIndex(pindex: *const u32, upagecnt: u32) -> HRESULT;
+    fn GetCurrentPage(pupage: *mut u32) -> HRESULT;
+    fn SetSelection(nindex: u32) -> HRESULT;
+    fn Finalize() -> HRESULT;
+    fn Abort() -> HRESULT;
+);
+
+// Implemented by the probe, as an application in UI-less mode does.
+interface!(ITfUIElementSink, ITfUIElementSinkVtbl, 0xea1ea136_19df_11d7_a6d2_00065b84435c;
+    fn BeginUIElement(dwuielementid: u32, pbshow: *mut BOOL) -> HRESULT;
+    fn UpdateUIElement(dwuielementid: u32) -> HRESULT;
+    fn EndUIElement(dwuielementid: u32) -> HRESULT;
+);
 
 interface!(IClassFactory, IClassFactoryVtbl, 0x00000001_0000_0000_c000_000000000046;
     fn CreateInstance(punkouter: *mut c_void, riid: *const GUID, ppvobject: *mut *mut c_void) -> HRESULT;
