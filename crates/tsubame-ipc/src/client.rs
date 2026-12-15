@@ -39,11 +39,46 @@ use crate::proto::codec::{EncodeError, decode_reply, encode_request};
 use crate::proto::frame::FrameBuffer;
 use crate::proto::{
     CandidateList, Composition, Display, Edit, EngineState, EntryList, ErrorCode, FixedPhrase,
-    LiveStatus, MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList,
-    Reconversion, Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList,
-    TextPage, Update, UserDataStatus, UserEntry, Want,
+    HistoryEntry, HistoryPage, LessonKind, LessonPage, ListedLesson, LiveStatus, MAX_PAGE_ITEMS,
+    MIN_PROTOCOL_VERSION, NeuralStatus, PROTOCOL_VERSION, PUSH_SEQ, PhraseList, Reconversion,
+    Reply, Request, Setting, SettingValue, Status, SuggestionStatus, TextList, TextPage, Update,
+    UserDataStatus, UserEntry, Want,
 };
 use crate::transport::{self, Connection, Endpoint, SpawnedHost, TransportError};
+
+/// Most pairs [`Client::lessons`] and [`Client::history_entries`] take from
+/// a host: more than either list holds (21,250 lessons and 10,312 pairs of
+/// history at most), so that a host that keeps sending cannot fill memory.
+const MAX_LISTED_PAIRS: usize = 1 << 16;
+
+/// Every page of a list (protocol 9). `fetch(start)` gives a page as
+/// (generation, total, pairs). The pages are fetched again from the start,
+/// twice at most, when the generation moves between them; the third time
+/// whatever comes is taken.
+fn all_pages<T>(
+    fetch: impl Fn(u32) -> Result<(u32, u32, Vec<T>), ClientError>,
+) -> Result<Vec<T>, ClientError> {
+    let mut attempt = 0;
+    'again: loop {
+        attempt += 1;
+        let strict = attempt < 3;
+        let (generation, total, mut items) = fetch(0)?;
+        let total = (total as usize).min(MAX_LISTED_PAIRS);
+        while items.len() < total {
+            let (now, _, more) = fetch(items.len() as u32)?;
+            if more.is_empty() {
+                // Fewer than the first page said: some went meanwhile.
+                break;
+            }
+            if strict && now != generation {
+                continue 'again;
+            }
+            items.extend(more);
+        }
+        items.truncate(MAX_LISTED_PAIRS);
+        return Ok(items);
+    }
+}
 
 /// A callback invoked from the client's reader thread or, for a
 /// disconnect, from whichever thread noticed it first (which can be the one
@@ -605,6 +640,82 @@ impl Client {
         }
     }
 
+    /// Protocol 9. One page of what was learned, of one kind: the pairs
+    /// whose reading or spelling contains `search`, most recently used
+    /// first, from the `start`th, at most `count` (fewer if they would not
+    /// fit in a frame; 0 for the total alone).
+    pub fn list_lessons(
+        &self,
+        kind: LessonKind,
+        search: &str,
+        start: u32,
+        count: u16,
+    ) -> Result<LessonPage, ClientError> {
+        let request = Request::ListLessons {
+            kind,
+            search: search.to_string(),
+            start,
+            count,
+        };
+        match self.call(&request)? {
+            Reply::Lessons(page) => Ok(page),
+            _ => Err(self.protocol_error("unexpected reply to a list request")),
+        }
+    }
+
+    /// Protocol 9. Every pair of one kind that matches `search`, fetched
+    /// page by page, in the list's order. If what was learned changes while
+    /// the pages are fetched (the user commits in another application), the
+    /// list is fetched again, so that it is one list and not two halves.
+    pub fn lessons(
+        &self,
+        kind: LessonKind,
+        search: &str,
+    ) -> Result<Vec<ListedLesson>, ClientError> {
+        all_pages(|start| {
+            let page = self.list_lessons(kind, search, start, MAX_PAGE_ITEMS as u16)?;
+            Ok((page.generation, page.total, page.lessons))
+        })
+    }
+
+    /// Protocol 9. Forgets what was learned about writing `reading` as
+    /// `surface`. Returns 1, or 0 if nothing was learned about the pair.
+    pub fn forget_lesson(&self, reading: &str, surface: &str) -> Result<u32, ClientError> {
+        self.count(&Request::ForgetLesson {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+        })
+    }
+
+    /// Protocol 9. One page of the input history, as
+    /// [`Client::list_lessons`] is of what was learned. A pair is forgotten
+    /// with [`Client::forget_suggestion`].
+    pub fn list_history(
+        &self,
+        search: &str,
+        start: u32,
+        count: u16,
+    ) -> Result<HistoryPage, ClientError> {
+        let request = Request::ListHistory {
+            search: search.to_string(),
+            start,
+            count,
+        };
+        match self.call(&request)? {
+            Reply::History(page) => Ok(page),
+            _ => Err(self.protocol_error("unexpected reply to a list request")),
+        }
+    }
+
+    /// Protocol 9. Every pair of the input history that matches `search`,
+    /// as [`Client::lessons`] fetches what was learned.
+    pub fn history_entries(&self, search: &str) -> Result<Vec<HistoryEntry>, ClientError> {
+        all_pages(|start| {
+            let page = self.list_history(search, start, MAX_PAGE_ITEMS as u16)?;
+            Ok((page.generation, page.total, page.entries))
+        })
+    }
+
     /// The newest pushed update for the composition as the frontend last saw
     /// it, if one arrived. Updates for earlier revisions have already been
     /// discarded.
@@ -896,6 +1007,8 @@ fn deliver(shared: &Shared, seq: u32, reply: Reply) -> Result<(), &'static str> 
         | Reply::NeuralStatus(_)
         | Reply::Setting(_)
         | Reply::Suggestions(_)
+        | Reply::Lessons(_)
+        | Reply::History(_)
         | Reply::Error(_) => {}
     }
     state.reply = Some(reply);

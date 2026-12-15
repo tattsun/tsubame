@@ -19,7 +19,8 @@ use tsubame_ipc::transport::Endpoint;
 use tsubame_settings::dictionary::{Column, DictionaryTool, EditError};
 use tsubame_settings::host::{HostError, UserDataHost, connect};
 use tsubame_settings::import::Import;
-use tsubame_settings::settings::{Action, Choice, Count, Item, Settings, Toggle};
+use tsubame_settings::learned::{Column as ListColumn, LearnedList, List, Mark};
+use tsubame_settings::settings::{Action, Choice, Count, Item, ModelSafety, Settings, Toggle};
 use tsubame_settings::table::{self, ExportError, InUse, Preview, Report, Table};
 use tsubame_settings::word::{Registered, WordForm};
 
@@ -422,10 +423,15 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
     )));
     assert_eq!(settings.choice(Choice::KeyPreset), Some(0));
     assert!(!settings.enabled(tsubame_settings::settings::Item::Choice(Choice::KeyPreset)));
-    // Nor are the tables, nor the input history, which it does not keep.
+    // Nor are the tables, nor the input history, which it does not keep,
+    // nor the lists of what was learned.
     assert!(!settings.enabled(Item::Action(Action::RomajiTable)));
     assert!(!settings.enabled(Item::Action(Action::ClearHistory)));
     assert_eq!(settings.count(Count::History), None);
+    assert!(!settings.enabled(Item::Action(Action::ShowLearned(List::Spellings))));
+    assert_eq!(settings.learned(List::Spellings), None);
+    let mut list = LearnedList::new(List::Spellings);
+    assert_eq!(list.load(&host), Err(HostError::NoUserData));
     assert_eq!(
         Preview::romaji("ka\tか\n".to_string()).apply(&host),
         Err(HostError::NoUserData)
@@ -447,6 +453,70 @@ fn a_host_without_user_data_or_no_host_at_all_is_reported() {
         .unwrap()
         .with_base_dir(rig.dir.join("empty"));
     assert_eq!(connect(&nowhere).err(), Some(HostError::NotRunning));
+}
+
+/// The page 「覚えたこと」 and its lists, through the host: the sizes, the
+/// rows the last used first, a search, and forgetting rows (the conversion
+/// is the dictionary's again; that it lasts is the host's tests').
+#[test]
+fn what_was_learned_is_listed_searched_and_forgotten() {
+    let rig = Rig::new();
+    let host = rig.client();
+    let typist = Client::connect(&rig.endpoint, ClientOptions::default()).unwrap();
+    let first = |reading: &str| {
+        let text = typist.set_reading(reading, Want::BEST).unwrap().candidates[0]
+            .text
+            .clone();
+        typist.cancel().unwrap();
+        text
+    };
+    let dictionarys = first("ねこ");
+    // Teach the other spelling of ねこ, and さかな's.
+    for reading in ["ねこ", "さかな"] {
+        let composition = typist.set_reading(reading, Want::top(2)).unwrap();
+        let second = composition.candidates[1].text.clone();
+        typist.commit(&second).unwrap();
+    }
+    assert_ne!(first("ねこ"), dictionarys);
+
+    let mut settings = Settings::new();
+    settings.refresh(&host);
+    assert_eq!(settings.learned(List::Spellings), Some(4));
+    assert_eq!(settings.learned(List::Words), Some(0));
+    assert!(settings.learned(List::History).unwrap() >= 2);
+    assert!(settings.enabled(Item::Learned));
+    // The host of this test runs no language model.
+    assert_eq!(settings.model_safety(), ModelSafety::Off);
+
+    let mut spellings = LearnedList::new(List::Spellings);
+    spellings.load(&host).unwrap();
+    assert_eq!(spellings.total(), 4);
+    let readings: Vec<&str> = (0..spellings.len())
+        .map(|i| spellings.cell(i, ListColumn::Reading))
+        .collect();
+    assert_eq!(
+        readings,
+        ["さかな", "さかな", "ねこ", "ねこ"],
+        "the last used first"
+    );
+    let marks: Vec<Mark> = (0..4).filter_map(|i| spellings.row(i)?.mark).collect();
+    assert_eq!(marks.len(), 4);
+    assert!(marks.contains(&Mark::Preferred) && marks.contains(&Mark::Avoided));
+
+    spellings.set_search(&host, "ネコ").unwrap();
+    assert_eq!((spellings.len(), spellings.total()), (2, 4));
+    assert_eq!(spellings.forget(&host, &[0, 1]).unwrap(), 2);
+    assert!(spellings.is_empty());
+    assert_eq!(first("ねこ"), dictionarys, "the dictionary's again");
+
+    let mut history = LearnedList::new(List::History);
+    history.set_search(&host, "さかな").unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.row(0).unwrap().mark, None);
+    assert_eq!(history.forget(&host, &[0]).unwrap(), 1);
+    assert!(history.is_empty());
+    settings.refresh(&host);
+    assert_eq!(settings.learned(List::Spellings), Some(2));
 }
 
 #[test]

@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use tsubame_core::UserEntry;
 use tsubame_ipc::client::{Client, ClientError, ClientOptions};
-use tsubame_ipc::proto::{self, ErrorCode, NeuralState};
+use tsubame_ipc::proto::{self, ErrorCode, LessonKind, NeuralState};
 use tsubame_ipc::transport::{Endpoint, TransportError};
+
+use crate::learned::{List, Mark, Row};
 
 /// What the host keeps for the user, in counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,6 +40,9 @@ pub struct Neural {
     /// The model's name in the list the host pins (printable ASCII), if
     /// the host reports one.
     pub model: String,
+    /// What was taken away from the inference process, as it reports it
+    /// (the bits of `tsubame_ipc::worker::restriction`); 0 unless it runs.
+    pub restrictions: u16,
 }
 
 /// Why a request to the host failed, in the terms a window explains to the
@@ -129,6 +134,36 @@ pub trait UserDataHost {
     fn clear_history(&self) -> Result<(), HostError> {
         Err(HostError::TooOld)
     }
+    /// One of the lists of what was learned, whole, the last used first,
+    /// with the rows that match `search` only (protocol version 9:
+    /// `LIST_LESSONS`, `LIST_HISTORY`). [`HostError::TooOld`] from an older
+    /// host; the default says the same.
+    fn learned(&self, list: List, search: &str) -> Result<Vec<Row>, HostError> {
+        let _ = (list, search);
+        Err(HostError::TooOld)
+    }
+    /// How many pairs a list has, whatever a search would show.
+    fn learned_total(&self, list: List) -> Result<u32, HostError> {
+        let _ = list;
+        Err(HostError::TooOld)
+    }
+    /// Forgets one pair of a list (`FORGET_LESSON`, or `FORGET_SUGGESTION`
+    /// for the input history). Returns how many pairs went: 0 if the host
+    /// had no such pair.
+    fn forget(&self, list: List, reading: &str, text: &str) -> Result<u32, HostError> {
+        let _ = (list, reading, text);
+        Err(HostError::TooOld)
+    }
+}
+
+/// The kind of lesson a list of what was learned shows; `None` for the
+/// input history.
+fn kind_of(list: List) -> Option<LessonKind> {
+    match list {
+        List::Spellings => Some(LessonKind::Spellings),
+        List::Words => Some(LessonKind::Words),
+        List::History => None,
+    }
 }
 
 /// Connects to the user's engine host (or the one of `endpoint`), with
@@ -205,6 +240,7 @@ impl UserDataHost for Client {
         Ok(Neural {
             state: status.state,
             model: status.model,
+            restrictions: status.restrictions,
         })
     }
 
@@ -238,5 +274,51 @@ impl UserDataHost for Client {
             return Err(HostError::TooOld);
         }
         Ok(Client::clear_history(self)?)
+    }
+
+    fn learned(&self, list: List, search: &str) -> Result<Vec<Row>, HostError> {
+        if self.protocol_version() < 9 {
+            return Err(HostError::TooOld);
+        }
+        Ok(match kind_of(list) {
+            Some(kind) => self
+                .lessons(kind, search)?
+                .into_iter()
+                .map(|lesson| Row {
+                    mark: (list == List::Spellings).then(|| Mark::of(lesson.weight)),
+                    reading: lesson.reading,
+                    text: lesson.surface,
+                })
+                .collect(),
+            None => self
+                .history_entries(search)?
+                .into_iter()
+                .map(|entry| Row {
+                    reading: entry.reading,
+                    text: entry.text,
+                    mark: None,
+                })
+                .collect(),
+        })
+    }
+
+    fn learned_total(&self, list: List) -> Result<u32, HostError> {
+        if self.protocol_version() < 9 {
+            return Err(HostError::TooOld);
+        }
+        Ok(match kind_of(list) {
+            Some(kind) => self.list_lessons(kind, "", 0, 0)?.total,
+            None => self.list_history("", 0, 0)?.total,
+        })
+    }
+
+    fn forget(&self, list: List, reading: &str, text: &str) -> Result<u32, HostError> {
+        if self.protocol_version() < 9 {
+            return Err(HostError::TooOld);
+        }
+        Ok(match kind_of(list) {
+            Some(_) => self.forget_lesson(reading, text)?,
+            None => self.forget_suggestion(reading, text)?,
+        })
     }
 }

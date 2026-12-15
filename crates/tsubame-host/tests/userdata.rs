@@ -16,7 +16,7 @@ use tsubame_host::userdata::{
 use tsubame_host::{Host, HostOptions};
 use tsubame_ipc::client::{Client, ClientError};
 use tsubame_ipc::inline::{InlineClient, InlineOptions};
-use tsubame_ipc::proto::{ErrorCode, FixedPhrase, UserEntry, Want};
+use tsubame_ipc::proto::{ErrorCode, FixedPhrase, LessonKind, ListedLesson, UserEntry, Want};
 use tsubame_ipc::settings::PRIVATE;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -828,6 +828,165 @@ fn a_directory_that_is_not_private_is_narrowed_or_refused() {
     assert!(!elsewhere.join(LEARNING_FILE).exists());
 }
 
+/// The pairs of a list of what was learned, as the settings program shows
+/// them: reading, spelling, and whether it is the one used more.
+fn shown(lessons: &[ListedLesson]) -> Vec<(&str, &str, bool)> {
+    lessons
+        .iter()
+        .map(|lesson| {
+            (
+                lesson.reading.as_str(),
+                lesson.surface.as_str(),
+                lesson.weight < 0,
+            )
+        })
+        .collect()
+}
+
+/// The settings program's lists (protocol 9): what was learned and what
+/// was committed, read a page at a time, and one pair forgotten for good:
+/// in conversions, on disk and after a restart. A damaged file's copy is
+/// not touched by it (forgetting one pair is not clearing).
+#[test]
+fn what_was_learned_is_listed_and_one_pair_is_forgotten_for_good() {
+    let fixture = Fixture::new();
+    let first = host(&fixture);
+    let client = fixture.client();
+    commit(&client, "さかな", "肴");
+    assert!(wait_for(WAIT, || exists(&fixture, LEARNING_FILE)));
+    drop(client);
+    first.shutdown();
+    let whole = std::fs::read(user_dir(&fixture).join(LEARNING_FILE)).unwrap();
+    std::fs::write(
+        user_dir(&fixture).join(LEARNING_FILE),
+        &whole[..whole.len() / 2],
+    )
+    .unwrap();
+
+    let second = host(&fixture);
+    assert!(exists(&fixture, DAMAGED_LEARNING_FILE));
+    let client = fixture.client();
+    commit(&client, "ねこ", "ネコ");
+    commit(&client, "さかな", "肴");
+    assert_eq!(best(&client, "ねこ"), "ネコ");
+    client.cancel().unwrap();
+
+    // Spellings, the last used first, and paged as asked.
+    let all = client.lessons(LessonKind::Spellings, "").unwrap();
+    let readings: Vec<&str> = all.iter().map(|lesson| lesson.reading.as_str()).collect();
+    assert_eq!(
+        readings,
+        ["さかな", "さかな", "ねこ", "ねこ"],
+        "{:?}",
+        shown(&all)
+    );
+    assert!(shown(&all).contains(&("ねこ", "ネコ", true)));
+    assert!(shown(&all).contains(&("ねこ", "猫", false)));
+    let page = client
+        .list_lessons(LessonKind::Spellings, "", 1, 2)
+        .unwrap();
+    assert_eq!((page.total, page.start), (4, 1));
+    assert_eq!(page.lessons, all[1..3]);
+    let counted = client
+        .list_lessons(LessonKind::Spellings, "", 0, 0)
+        .unwrap();
+    assert_eq!((counted.total, counted.lessons.len()), (4, 0));
+    // Searched by reading, in either kana, or by spelling.
+    let found = client.lessons(LessonKind::Spellings, "ネコ").unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|lesson| lesson.reading == "ねこ"));
+    assert_eq!(
+        shown(&client.lessons(LessonKind::Spellings, "肴").unwrap()),
+        [("さかな", "肴", true)]
+    );
+    // What was committed, the last first.
+    let history = client.history_entries("").unwrap();
+    let committed: Vec<(&str, &str)> = history
+        .iter()
+        .map(|entry| (entry.reading.as_str(), entry.text.as_str()))
+        .collect();
+    assert_eq!(committed[..2], [("さかな", "肴"), ("ねこ", "ネコ")]);
+    assert_eq!(
+        client.history_entries("さか").unwrap().len(),
+        1,
+        "searched as the lessons are"
+    );
+
+    // Forgotten: both pairs of ねこ, and the dictionary's choice is back.
+    let before = client.user_data().unwrap().lessons;
+    assert_eq!(client.forget_lesson("ねこ", "ネコ").unwrap(), 1);
+    assert_eq!(client.forget_lesson("ねこ", "ネコ").unwrap(), 0, "once");
+    assert_eq!(client.forget_lesson("ねこ", "猫").unwrap(), 1);
+    assert_eq!(client.forget_lesson("いぬ", "犬").unwrap(), 0);
+    assert_eq!(client.user_data().unwrap().lessons, before - 2);
+    assert_eq!(best(&client, "ねこ"), "猫");
+    client.cancel().unwrap();
+    assert_eq!(best(&client, "さかな"), "肴", "the rest is kept");
+    client.cancel().unwrap();
+    assert!(
+        client
+            .lessons(LessonKind::Spellings, "ねこ")
+            .unwrap()
+            .is_empty()
+    );
+    // An entry of the history is forgotten as a suggestion is.
+    assert_eq!(client.forget_suggestion("さかな", "肴").unwrap(), 1);
+    assert!(client.history_entries("さか").unwrap().is_empty());
+
+    // On disk at once, and the copy of the damaged file is still there.
+    assert!(wait_for(WAIT, || file(&fixture, LEARNING_FILE)
+        .is_some_and(|text| !text.contains("ネコ"))));
+    assert!(exists(&fixture, DAMAGED_LEARNING_FILE));
+    drop(client);
+    second.shutdown();
+
+    let third = host(&fixture);
+    let client = fixture.client();
+    assert!(
+        client
+            .lessons(LessonKind::Spellings, "ねこ")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !client
+            .lessons(LessonKind::Spellings, "さかな")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(client.history_entries("さか").unwrap().is_empty());
+    assert_eq!(best(&client, "ねこ"), "猫");
+    client.cancel().unwrap();
+    drop(client);
+    third.shutdown();
+}
+
+/// What the 「安全のしくみ」 card says about private mode and password
+/// fields, as the lists see it: what is typed there is in none of them.
+#[test]
+fn private_mode_and_password_fields_add_nothing_to_the_lists() {
+    let fixture = Fixture::new();
+    let host = host(&fixture);
+    let settings = fixture.client();
+    let typing = fixture.client();
+
+    typing.set_secure_input(true).unwrap();
+    commit(&typing, "ねこ", "ネコ");
+    typing.set_secure_input(false).unwrap();
+    settings.set_setting(PRIVATE, "on").unwrap();
+    commit(&typing, "さかな", "肴");
+    settings.set_setting(PRIVATE, "off").unwrap();
+
+    assert_eq!(settings.user_data().unwrap().lessons, 0);
+    for kind in [LessonKind::Spellings, LessonKind::Words] {
+        assert_eq!(settings.list_lessons(kind, "", 0, 0).unwrap().total, 0);
+    }
+    assert_eq!(settings.list_history("", 0, 0).unwrap().total, 0);
+    drop(typing);
+    drop(settings);
+    host.shutdown();
+}
+
 #[test]
 fn a_host_without_user_data_says_so() {
     let fixture = Fixture::new();
@@ -844,6 +1003,11 @@ fn a_host_without_user_data_says_so() {
         client.list_entries(0).map(|_| ()),
         client.set_learning(true),
         client.clear_learning(),
+        client
+            .list_lessons(LessonKind::Spellings, "", 0, 1)
+            .map(|_| ()),
+        client.forget_lesson("ねこ", "ネコ").map(|_| ()),
+        client.list_history("", 0, 1).map(|_| ()),
     ] {
         assert!(matches!(
             result,
