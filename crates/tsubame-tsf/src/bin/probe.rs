@@ -7460,8 +7460,6 @@ mod probe {
         }
     }
 
-    /// The candidate window's DPI and its height in its own pixels (read
-    /// in its awareness), if it is up.
     /// How often the probe's witness window was told that its DPI changed.
     static WITNESS_TOLD: AtomicU32 = AtomicU32::new(0);
 
@@ -7516,6 +7514,8 @@ mod probe {
         }
     }
 
+    /// The candidate window's DPI and its height in its own pixels (read
+    /// in its awareness), if it is up.
     fn candidate_dpi_and_height() -> Option<(u32, i32)> {
         let class = wide(CANDIDATE_WINDOW_CLASS);
         // SAFETY: plain window queries; the thread's awareness is put back.
