@@ -1000,7 +1000,10 @@ fn bench_accuracy(raw: &[String]) -> Result<(), String> {
             failures = run.render_failures(&items);
         }
         run.verified
-    } else if let Some(config) = config {
+    } else if let Some(mut config) = config {
+        // Every hesitation of the model, with its margin: the report of
+        // unsure phrases chooses among them (bench/unsure.rs).
+        config.verify.doubts = tsubame_neural::DoubtOptions::ALL;
         let mut verifier = neural::open(&config, &dict)?;
         if args.flag("model-alone") {
             println!("tsubame accuracy benchmark: {data}, the model alone (greedy, no dictionary)");

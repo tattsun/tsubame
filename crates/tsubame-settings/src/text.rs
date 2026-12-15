@@ -93,6 +93,8 @@ pub enum T {
     LivePresetHelp,
     LiveEnterLabel,
     LiveEnterHelp,
+    LiveUnsureToggle,
+    LiveUnsureHelp,
     NeuralHelp,
     NeuralHowToGet,
     LearningToggle,
@@ -301,6 +303,13 @@ impl T {
             }
             T::LiveEnterLabel => "Enter キー(&E):",
             T::LiveEnterHelp => "かなのままの部分が残っているときに Enter を押したときの動きです。",
+            T::LiveUnsureToggle => "言語モデルが迷った語句に印をつける(&T)",
+            T::LiveUnsureHelp => {
+                "言語モデルがほかの書き方とどちらにするか迷った語句の下に、破線を表示します。Ctrl+. を\
+                 押すと、印のある語句に移って候補を開きます。このキーは「自分のキー設定」で変えられます。\
+                 印がつくのは言語モデルが動いているときだけで、パスワードの欄とプライベート モードでは\
+                 つきません。既定ではオンです。"
+            }
             T::NeuralHelp => {
                 "辞書による変換の結果を、小さな言語モデルが確かめて直します。モデルはこのコンピューターの中で\
                  動き、入力した内容が外に出ることはありません。モデルがないときや遅すぎるときは、辞書だけで\
@@ -562,6 +571,7 @@ pub fn item_label(lang: Lang, item: Item) -> &'static str {
         Item::Toggle(Toggle::Learning) => T::LearningToggle,
         Item::Toggle(Toggle::PrivateMode) => T::PrivateModeToggle,
         Item::Toggle(Toggle::LiveConversion) => T::LiveToggle,
+        Item::Toggle(Toggle::LiveUnsure) => T::LiveUnsureToggle,
         Item::Toggle(Toggle::Suggest) => T::SuggestToggle,
         Item::Toggle(Toggle::SuggestHistory) => T::SuggestHistoryToggle,
         Item::Toggle(Toggle::SuggestDictionary) => T::SuggestDictionaryToggle,
@@ -650,6 +660,7 @@ pub fn item_help(lang: Lang, item: Item) -> Option<&'static str> {
         Item::Toggle(Toggle::LiveConversion) => Some(T::LiveHelp.get(lang)),
         Item::Choice(Choice::LivePreset) => Some(T::LivePresetHelp.get(lang)),
         Item::Choice(Choice::LiveEnter) => Some(T::LiveEnterHelp.get(lang)),
+        Item::Toggle(Toggle::LiveUnsure) => Some(T::LiveUnsureHelp.get(lang)),
         Item::Choice(Choice::InputMethod) => Some(T::InputMethodHelp.get(lang)),
         Item::Toggle(Toggle::Suggest) => Some(T::SuggestHelp.get(lang)),
         Item::NeuralLane => Some(T::NeuralHelp.get(lang)),
@@ -1917,6 +1928,7 @@ mod tests {
             T::LiveToggle,
             T::LivePresetLabel,
             T::LiveEnterLabel,
+            T::LiveUnsureToggle,
             T::ClearLearning,
             T::AddWord,
             T::OpenDictionary,
@@ -1974,6 +1986,7 @@ mod tests {
                 T::LiveToggle,
                 T::LivePresetLabel,
                 T::LiveEnterLabel,
+                T::LiveUnsureToggle,
                 T::ClearLearning,
                 T::AddWord,
                 T::OpenDictionary,

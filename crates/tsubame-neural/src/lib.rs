@@ -105,5 +105,6 @@ pub use scorer::{
     Usage,
 };
 pub use verify::{
-    AdmittedWord, Clock, Lattice, Status, Verified, Verifier, VerifyOptions, VerifyRequest,
+    AdmittedWord, Clock, Doubt, DoubtKind, DoubtOptions, Lattice, Status, Verified, Verifier,
+    VerifyOptions, VerifyRequest,
 };

@@ -18,6 +18,9 @@ pub enum SpanStyle {
     Converted,
     /// Converted, and the segment whose candidates are being chosen.
     Focused,
+    /// Converted, and the language model was unsure of it: drawn with a
+    /// faint mark of its own, unlike both the typed and the converted text.
+    Unsure,
 }
 
 /// A stretch of the composition with one style.

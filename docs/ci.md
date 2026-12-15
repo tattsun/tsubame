@@ -10,7 +10,7 @@ from, and what they cannot see.
 | Workflow | Pull request | Push to `main` | Every night (UTC) | By hand |
 | --- | --- | --- | --- | --- |
 | `CI` (`ci.yml`) | checks every change needs (below) | everything, with the held-out half of the evaluation set | 17:41, everything except the held-out half | `-f measure=in-process`, `through-host` or `both`; `-f measure=contention`, optionally with `-f compare=<ref>`: only typing beside busy threads ([below](#the-lane-beside-busy-threads)) |
-| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on |
+| `Windows frontend` (`windows.yml`) | everything | everything | | `-f compare=<ref>`: everything, then keys timed through `<ref>`'s text service and this one's, alternately ([below](#key-handling-in-the-windows-text-service)); `-f compare-live=true`: the same through this one with live conversion off and on; `-f repeat-delete=N`: everything, then the Delete key in the settings' list of spellings N times with tsubame and N times with the US keyboard ([below](#a-program-that-stops-answering)) |
 | `Live conversion study` (`live-study.yml`) | | when the display policy, the verifier or the simulation changes | 17:53 | yes |
 | `Fuzz` (`fuzz.yml`) | 60 s per target, when the protocol code, the host or the import changes | | 18:07, 600 s per target | `-f seconds=N -f targets="..."` |
 | `macOS` (`macos.yml`) | | | 17:17 | yes |
@@ -125,6 +125,8 @@ Latency of the dictionary lane has no limit.
 | KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
+| KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |
+| KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 35% | 43.6% (79 of 181) | 8.6 points (about 16 of 181 marks) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -142,6 +144,14 @@ Latency of the dictionary lane has no limit.
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
 | Learning with verification, KNB dev: gain of learning added to verification | at least +0.5 points | +1.25 (82 fixed, 55 broken) | 0.75 points (16 sentences) |
 | Learning, lane off: the host's answers that differ from one process (without; with learning) | exactly 0 | 0 | none |
+
+The two limits on the marks of [unsure
+phrases](live-conversion.md#unsure-phrases) keep them rare and worth
+looking at. The owner asked for about one mark in ten sentences or fewer;
+the ceiling of 12 leaves room for runs on other processors. With 181 marks the share that is wrong is known to
+about ±7 points: the floor of 35% lies that far under the recorded 43.6%
+and still four times above the share of all phrases that are wrong
+(8.8%), so marks that no longer follow the model's hesitations trip it.
 
 ### How the latency limits were chosen, and what they cannot see
 
@@ -465,6 +475,12 @@ summary:
 - the settings program's checks;
 - the neural lane through the installed host.
 
+The artifact also has the probe's photographs of the mark under a phrase
+the model was unsure of, in the probe's own controls, Edge and Notepad
+(`marks-*.bmp`, with what the probe found in `probe-marks.txt`; see
+[live-conversion.md](live-conversion.md#unsure-phrases)). They are not in the
+summary.
+
 These files are UTF-8 without a byte-order mark. The step "Text under
 evidence is UTF-8" fails on one that is not, and the top of `windows.yml`
 says how a PowerShell step writes them.
@@ -475,6 +491,52 @@ which in Windows PowerShell 5.1 writes UTF-16. In the summary:
   replacement mark;
 - the per-key section had been empty since the job was added: its `grep`
   found nothing in UTF-16.
+
+### A program that stops answering
+
+Twice in about 50 runs (2026-12-15, TSU-81), the settings program stopped
+answering after the checker pressed Delete in the list of spellings: no
+question came, and for the next 40 s the program read no message. The
+checker now writes down what such a program was doing, in the run itself
+and with Windows' own functions only:
+- the keyboard layout and focus of the window's thread, and whether
+  tsubame's text service was loaded in the program;
+- every thread's stack and what Windows says it waits for (its wait chain),
+  in `<name>-hang-stacks.txt`;
+- a dump of the program's threads, `<name>-hang.dmp`, to open in a
+  debugger. It holds each thread's registers and stack, the modules
+  loaded, the handles and the threads' times, and nothing else of the
+  program's memory: not its heap, and not its environment block. It stays
+  in the run's evidence (`windows-probe-evidence`), kept for 30 days like
+  the rest, which anyone can download.
+
+Every run also notes, in `learned-spellings/question`, how long the question
+took after Delete and how many times Home was pressed before the list said
+a row was chosen. It is the first task dialog of the run. Before this was
+measured, the logs showed that in 5 of 50 passing runs, Home and the
+question together took 3.5 to 10.2 s instead of under 1.3 s. The later
+questions of `-f repeat-delete` came within 120 ms (TSU-81).
+
+The settings program the checker drives gets only a few named variables of
+the checker's environment, which on CI is the workflow step's
+(`crates/tsubame-settings/src/bin/check/environment.rs`). These are where
+Windows is, `LOCALAPPDATA`, where temporary files go, and where to write a
+note of a crash. Nothing of the runner's (`GITHUB_*`, `RUNNER_*`) and no
+token can be in its memory. `setup/environment` starts the checker itself
+the same way and fails if it gets any other variable. A note names the
+variables that were left out, without their values.
+
+`-f repeat-delete=N` (`windows.yml`, by hand only) runs, after the usual
+checks, what the check of that list does around the Delete key N times. Each
+attempt uses a program started for it. The first N attempts run with tsubame
+selected for the program's thread. For the next N, Japanese is taken out of
+the user's languages and put back afterwards, so the text service is not
+loaded at all. That way a hang with the text service and one without it can
+be told apart. Asking the window for the US keyboard did not switch it. The job
+may then take up to 150 minutes. Every attempt's line says how long the
+question took and which keyboard layout the thread had. The files of an
+attempt without a question are in `evidence/repeat-tsubame/` or
+`evidence/repeat-us/`, with a dump for the first two of each.
 
 ### Without limits
 

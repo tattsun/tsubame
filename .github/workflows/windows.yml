@@ -38,6 +38,10 @@ on:
         description: "Time keys through this version with live conversion off and on, alternately"
         type: boolean
         default: false
+      repeat-delete:
+        description: "Delete in the settings' list of spellings this many times, with tsubame and with the US keyboard (TSU-81); empty for none"
+        type: string
+        default: ""
 
 # Read-only token, no secrets: safe to run on pull requests from forks.
 permissions:
@@ -108,7 +112,8 @@ jobs:
   frontend:
     name: build, install, type through it (Windows)
     runs-on: windows-latest
-    timeout-minutes: 40
+    # Longer only when the Delete key is repeated on request (below).
+    timeout-minutes: ${{ inputs.repeat-delete != '' && 150 || 40 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -616,7 +621,15 @@ jobs:
             Write-Host 'diagnose.ps1 raised an error'
             exit 1
           }
-          foreach ($expected in 'debug output: off', 'tsubame-host 0.1.0: ready', '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on', 'suggestions: on',
+          # The installed host is this version: the workspace's in Cargo.toml.
+          $version = ''
+          $inWorkspace = $false
+          foreach ($line in Get-Content -LiteralPath Cargo.toml) {
+            if ($line -match '^\[') { $inWorkspace = ($line.Trim() -eq '[workspace.package]') }
+            if ($inWorkspace -and $line -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1]; break }
+          }
+          if (-not $version) { Write-Host 'no version in Cargo.toml'; exit 1 }
+          foreach ($expected in 'debug output: off', "tsubame-host ${version}: ready", '<- tsubame', '== User data', 'directory: %LOCALAPPDATA%\tsubame (present)', 'learning: on', 'suggestions: on',
               'Smart App Control:', 'Visual C++ runtime DLLs (not needed by tsubame): 64-bit absent, 32-bit absent',
               'x64\tsubame_tsf.dll: can be loaded', 'x86\tsubame_tsf.dll: can be loaded', 'tsubame-host.exe: the DLLs it needs are here',
               'tsubame-infer.exe: the DLLs it needs are here',
@@ -683,6 +696,54 @@ jobs:
       # prints each start's own parts, the ratio against one thread alone,
       # and where a host that verified the parts one after the other would
       # be.
+      # On request (repeat-delete): the settings check's Delete key in the
+      # list of spellings, again and again, each time in a program started
+      # for it; first with tsubame selected for the program's thread, then
+      # with Japanese taken out of the user's languages (and put back after),
+      # so that the text service is not even loaded. Asking the window for
+      # the US keyboard alone did not switch it (run 49614376002).
+      # A program that does not ask within 10 s gets its input method and
+      # focus, every thread's stack and wait chain and (the first two) a
+      # dump of its threads written under evidence/repeat-*/ (TSU-81: the
+      # program stopped answering after Delete, twice in about 50 runs).
+      # The checker gives the program only a few named variables of this
+      # step's environment (check/environment.rs).
+      - name: "On request: Delete in the list of what was learned, again and again"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.repeat-delete != '' }}
+        shell: powershell
+        env:
+          ATTEMPTS: ${{ inputs.repeat-delete }}
+        run: |
+          $env:PATH = $env:BARE_PATH
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $failed = $false
+          $languages = Get-WinUserLanguageList
+          Write-Host "the user's languages: $(($languages | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" }) -join ', ')"
+          foreach ($input in 'tsubame', 'us') {
+            if ($input -eq 'us') {
+              $list = Get-WinUserLanguageList
+              foreach ($language in @($list | Where-Object { $_.LanguageTag -eq 'ja' -or $_.LanguageTag -like 'ja-*' })) { [void]$list.Remove($language) }
+              if ($list.Count -eq 0) { $list = New-WinUserLanguageList en-US }
+              Set-WinUserLanguageList -LanguageList $list -Force
+              Write-Host "for the US keyboard: $(@(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag }) -join ', ')"
+              Start-Sleep -Seconds 2
+            }
+            $out = "$PWD\evidence\repeat-$input"
+            New-Item -ItemType Directory -Force -Path $out | Out-Null
+            $log = New-Object IO.StreamWriter -ArgumentList "$out\check.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+            & "target\x86_64-pc-windows-msvc\release\tsubame-settings-check.exe" --integrity medium `
+                --program "$env:ProgramFiles\tsubame\tsubame-settings.exe" --out $out `
+                --repeat-delete $env:ATTEMPTS --input $input |
+              ForEach-Object { $log.WriteLine($_); $_ }
+            if ($LASTEXITCODE) { $failed = $true }
+            $log.Close()
+            $summary = @(Get-Content -Encoding UTF8 "$out\check.txt" | Where-Object { $_ -match '^check: (FAILED|note    repeat-[a-z]+:)' })
+            $text = "### Delete, again and again ($input)`n`n``````n" + ($summary -join "`n") + "`n``````n"
+            [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $text, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          Set-WinUserLanguageList -LanguageList $languages -Force
+          Write-Host "put back: $(@(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag) [$(@($_.InputMethodTips) -join ' ')]" }) -join ', ')"
+          if ($failed) { exit 1 }
       - name: Start-up of the installed host
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: powershell
@@ -951,6 +1012,23 @@ jobs:
           foreach ($expected in 'as an ordinary program', 'without: files, sockets, new processes, normal priority') {
             if (-not $output.Contains($expected)) { Write-Host "not in the output: $expected"; exit 1 }
           }
+      # How the mark under a phrase the model was unsure of looks (TSU-77):
+      # with the model installed, the probe types a sentence the model
+      # hesitates over into its own controls, Edge and Notepad, and
+      # photographs each (evidence/marks-*.bmp). In its own controls it
+      # checks that the mark was drawn and that Ctrl+. opened the list.
+      - name: "Type through it with the model: marks under unsure phrases"
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $env:PATH = $env:BARE_PATH
+          $dir = "$env:ProgramFiles\tsubame"
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          $log = New-Object IO.StreamWriter -ArgumentList "$PWD\evidence\probe-marks.txt" -Property @{ AutoFlush = $true; NewLine = "`n" }
+          & "$dir\tools\tsubame-tsf-probe.exe" marks --integrity medium --host "$dir\tsubame-host.exe" --screenshot "$PWD\evidence\marks.bmp" |
+            ForEach-Object { $log.WriteLine($_); $_ }
+          $log.Close()
+          if ($LASTEXITCODE) { exit 1 }
       # The host registers an AppContainer profile for each start of the
       # inference process and deletes it before that process runs: after the
       # starts above, none is left, neither its folder nor its registration.

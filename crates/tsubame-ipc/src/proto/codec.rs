@@ -134,6 +134,7 @@ const FLAG_CHANGED: u8 = 0x01;
 const FLAG_MORE: u8 = 0x02;
 const FLAG_LIVE: u8 = 0x04;
 const FLAG_SETTLED: u8 = 0x01;
+const FLAG_UNSURE: u8 = 0x02;
 const FLAG_PAGE_MORE: u8 = 0x01;
 
 // Kinds of lessons (protocol 9).
@@ -833,7 +834,14 @@ pub fn encode_reply(seq: u32, reply: &Reply, out: &mut Vec<u8>) -> Result<(), En
             for piece in &display.pieces {
                 w.u16(piece.chars);
                 w.u8(piece_state_to_wire(piece.state));
-                w.u8(if piece.settled { FLAG_SETTLED } else { 0 });
+                let mut flags = 0;
+                if piece.settled {
+                    flags |= FLAG_SETTLED;
+                }
+                if piece.unsure {
+                    flags |= FLAG_UNSURE;
+                }
+                w.u8(flags);
                 w.string("piece.text", &piece.text, MAX_TEXT_BYTES)?;
             }
             w.suggestions(&display.suggestions)
@@ -915,12 +923,13 @@ fn is_list_shape(total: u32, start: u32, count: usize) -> bool {
 }
 
 /// Whether the pieces of `display` cover its reading exactly, each at least
-/// one character, and the caret lies within it.
+/// one character, and the caret lies within it; and no piece in kana is
+/// marked as unsure (protocol 10).
 fn display_is_consistent(display: &Display) -> bool {
     let chars = display.reading.chars().count();
     let mut covered = 0usize;
     for piece in &display.pieces {
-        if piece.chars == 0 {
+        if piece.chars == 0 || (piece.unsure && piece.state == PieceState::Kana) {
             return false;
         }
         covered += usize::from(piece.chars);
@@ -1849,11 +1858,12 @@ pub fn decode_reply(body: &[u8]) -> Result<(u32, Reply), DecodeError> {
             for _ in 0..count {
                 let chars = r.u16()?;
                 let state = piece_state_from_wire(r.u8()?)?;
-                let settled = r.flags(FLAG_SETTLED)? & FLAG_SETTLED != 0;
+                let flags = r.flags(FLAG_SETTLED | FLAG_UNSURE)?;
                 pieces.push(DisplayPiece {
                     chars,
                     state,
-                    settled,
+                    settled: flags & FLAG_SETTLED != 0,
+                    unsure: flags & FLAG_UNSURE != 0,
                     text: r.string(MAX_TEXT_BYTES)?,
                 });
             }
@@ -2342,18 +2352,21 @@ mod tests {
                         chars: 3,
                         state: PieceState::Verified,
                         settled: true,
+                        unsure: true,
                         text: "今日".to_string(),
                     },
                     DisplayPiece {
                         chars: 1,
                         state: PieceState::Manual,
                         settled: true,
+                        unsure: false,
                         text: "は".to_string(),
                     },
                     DisplayPiece {
                         chars: 2,
                         state: PieceState::Kana,
                         settled: false,
+                        unsure: false,
                         text: "いい".to_string(),
                     },
                 ],
@@ -2371,6 +2384,7 @@ mod tests {
                     chars: 1,
                     state: PieceState::Draft,
                     settled: false,
+                    unsure: false,
                     text: "亜".to_string(),
                 }],
                 suggestions: vec![
@@ -3004,7 +3018,12 @@ mod tests {
             with(T_DISPLAY, &rest)
         };
         assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 1, 1, "胃")])).is_ok());
+        // Protocol 10: a converted piece the model was unsure of.
+        assert!(decode_reply(&display(1, "あい", &[(1, 0, 0, "あ"), (1, 2, 3, "胃")])).is_ok());
         for body in [
+            // Unsure, but in kana; an unknown flag bit.
+            display(0, "あい", &[(2, 0, 2, "あい")]),
+            display(0, "あい", &[(2, 2, 4, "愛")]),
             display(0, "あい", &[(1, 0, 0, "あ")]),
             display(0, "あい", &[(3, 0, 0, "あい")]),
             display(0, "あい", &[(0, 0, 0, ""), (2, 0, 0, "あい")]),

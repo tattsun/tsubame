@@ -16,6 +16,7 @@ pub mod simmodel;
 pub mod stats;
 pub mod suggest;
 pub mod typing;
+pub mod unsure;
 
 use crate::json;
 use tsubame_core::kana::to_hiragana;

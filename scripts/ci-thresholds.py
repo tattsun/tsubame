@@ -170,6 +170,24 @@ CHECKS = {
             "unit": "%",
             "recorded": "98.1 to 100%",
         },
+        {
+            "file": "neural-knbc-dev.txt",
+            "what": "Unsure phrases as shipped, KNB corpus dev: marks per 100 sentences",
+            "pattern": r"^  default\s+([\d.]+)",
+            "kind": "max",
+            "limit": 12,
+            "unit": "",
+            "recorded": "8.4",
+        },
+        {
+            "file": "neural-knbc-dev.txt",
+            "what": "Unsure phrases as shipped, KNB corpus dev: marked phrases that are wrong",
+            "pattern": r"^  default\s+[\d.]+\s+[\d.]+%\s+\d+\s+([\d.]+)%",
+            "kind": "min",
+            "limit": 35,
+            "unit": "%",
+            "recorded": "43.6%",
+        },
     ],
     "neural-host": [
         {

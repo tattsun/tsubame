@@ -142,6 +142,24 @@ pub struct Piece {
     /// True if nothing automatic will change this word any more: it was
     /// decided by hand or is frozen.
     pub settled: bool,
+    /// True if the model was unsure of it: it is shown as a verification
+    /// wrote it, and that verification had a [`Doubt`] about it. Never
+    /// for a word in kana or decided by hand.
+    pub unsure: bool,
+}
+
+/// A stretch of the display that the model was unsure of, as
+/// [`Live::unsure`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsure {
+    /// It covers characters `start..end` of the reading.
+    pub start: usize,
+    /// See `start`.
+    pub end: usize,
+    /// Where it is in [`Live::planned_text`], in bytes.
+    pub bytes: std::ops::Range<usize>,
+    /// How the model would write it, if the dictionary can.
+    pub alternative: Option<String>,
 }
 
 /// A result of the neural lane, as the policy needs it. Plain borrowed data:
@@ -160,6 +178,25 @@ pub struct Verification<'a> {
     /// False if the request ran out of time or passes before the model had
     /// agreed with everything.
     pub complete: bool,
+    /// Where the model hesitated, in order: stretches of `words` it would
+    /// have written otherwise, by too little to change them. The display
+    /// marks them ([`Piece::unsure`]) while they are shown as verified:
+    /// those of a complete verification of the reading as it is, once the
+    /// user pauses.
+    pub doubts: &'a [Doubt],
+}
+
+/// A stretch of a verified conversion that the model was unsure of.
+///
+/// Plain data, made by the neural lane from the model's own figures; the
+/// policy only keeps it with the words it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubt {
+    /// The words it covers: indices into [`Verification::words`].
+    pub words: std::ops::Range<usize>,
+    /// How the model would write those words, if the dictionary can: a
+    /// text for the same part of the reading. `None` if it cannot.
+    pub alternative: Option<String>,
 }
 
 /// A request for a verification of the current reading.
@@ -229,6 +266,28 @@ struct Word {
     ready: Option<Duration>,
 }
 
+/// A doubt of a verification, laid over the reading.
+#[derive(Clone, PartialEq, Eq)]
+struct Mark {
+    /// It covers characters `start..end` of the reading.
+    start: usize,
+    end: usize,
+    /// As the verification wrote them.
+    text: String,
+    alternative: Option<String>,
+}
+
+/// The marks of a verification, waiting for the user to pause.
+#[derive(Clone)]
+struct Waiting {
+    /// Where the locked text ended when the verification came: the marks
+    /// lie after it.
+    lock_end: usize,
+    marks: Vec<Mark>,
+    /// The reading has not changed since.
+    current: bool,
+}
+
 fn end_of(words: &[Word]) -> usize {
     words.last().map_or(0, |word| word.end)
 }
@@ -259,6 +318,21 @@ pub struct Live {
     /// The word a verification ended with, set aside when the reading grew
     /// past it ([`Config::keep_last_word`]).
     tentative: Option<Word>,
+    /// The doubts of the verifications behind `verified` and `frozen`, in
+    /// order. One counts only while the display has its words as the
+    /// verification wrote them ([`Live::unsure`]).
+    marks: Vec<Mark>,
+    /// The doubts of the newest complete verification. The model's margins
+    /// move with every key (the whole reading is in its prompt), so marks
+    /// change only while nobody types: these replace the marks after the
+    /// locked text when the user pauses or asks to see everything, if the
+    /// reading is still the one the verification read.
+    waiting: Option<Waiting>,
+    /// Where text has frozen since the marks were last put in place, and
+    /// the marks of [`Live::waiting`] over it when it froze. The model does
+    /// not read locked text again: that was its last word on it, and it
+    /// is shown at the next pause.
+    settled: Option<(usize, Vec<Mark>)>,
     /// The display: covers the whole reading.
     shown: Vec<Word>,
     selecting: bool,
@@ -326,6 +400,9 @@ impl Live {
             run_start: 0,
             burst_from: None,
             owed: false,
+            marks: Vec::new(),
+            waiting: None,
+            settled: None,
         }
     }
 
@@ -372,6 +449,12 @@ impl Live {
     /// The display, word by word. Empty for an empty reading.
     pub fn pieces(&self) -> Vec<Piece> {
         let settled = self.manual.len() + self.frozen.len();
+        let mut unsure = vec![false; self.shown.len()];
+        for (words, _) in self.marked() {
+            for flag in &mut unsure[words] {
+                *flag = true;
+            }
+        }
         self.shown
             .iter()
             .enumerate()
@@ -379,6 +462,7 @@ impl Live {
                 let reading: String = self.reading[word.start..word.end].iter().collect();
                 let shown = self.displays(word);
                 Piece {
+                    unsure: unsure[index],
                     start: word.start,
                     end: word.end,
                     text: if shown {
@@ -397,6 +481,55 @@ impl Live {
                 }
             })
             .collect()
+    }
+
+    /// The marks that count now, each with the words of the display it
+    /// covers: those whose words are displayed, converted, exactly as the
+    /// verification wrote them, and not decided by hand.
+    fn marked(&self) -> Vec<(std::ops::Range<usize>, &Mark)> {
+        let mut out = Vec::new();
+        for mark in &self.marks {
+            let Some(first) = self.shown.iter().position(|word| word.start == mark.start) else {
+                continue;
+            };
+            let mut text = String::new();
+            let mut last = first;
+            while let Some(word) = self.shown.get(last) {
+                if word.source != Source::Verified || !self.displays(word) || word.end > mark.end {
+                    break;
+                }
+                text.push_str(&word.text);
+                last += 1;
+                if word.end == mark.end {
+                    break;
+                }
+            }
+            if last > first && self.shown[last - 1].end == mark.end && text == mark.text {
+                out.push((first..last, mark));
+            }
+        }
+        out
+    }
+
+    /// The stretches of the display that the model was unsure of and that
+    /// are still shown as it read them, in order. The frontend marks them;
+    /// the candidates of a phrase that contains one put its alternative
+    /// first.
+    pub fn unsure(&self) -> Vec<Unsure> {
+        let mut out = Vec::new();
+        for (words, mark) in self.marked() {
+            let before: usize = self.shown[..words.start]
+                .iter()
+                .map(|word| word.text.len())
+                .sum();
+            out.push(Unsure {
+                start: mark.start,
+                end: mark.end,
+                bytes: before..before + mark.text.len(),
+                alternative: mark.alternative.clone(),
+            });
+        }
+        out
     }
 
     /// The displayed text of the reading, without the pending keys.
@@ -650,7 +783,7 @@ impl Live {
             words.push(word);
             at = end;
         }
-        let lock_end = end_of(&self.frozen).max(end_of(&self.manual));
+        let lock_end = self.lock_end();
         if let Some(words) = after(words, lock_end, &self.locked_text()) {
             let old = text_of(&self.verified);
             let new = text_of(&words);
@@ -661,9 +794,23 @@ impl Live {
                     self.config.keep_last_word && word.start == end_of(&words).max(lock_end)
                 });
                 self.verified = words;
+                // The doubts go with the words: those of a complete result
+                // for the reading as it is, for what it decides, and the
+                // earlier ones for what is locked. They wait for a pause.
+                if current && unchanged && result.complete {
+                    let marks = marks_of(result, common)
+                        .filter(|mark| mark.start >= lock_end)
+                        .collect();
+                    self.waiting = Some(Waiting {
+                        lock_end,
+                        marks,
+                        current: true,
+                    });
+                }
             }
             self.applied = result.revision;
             self.compose(now, session);
+            self.show_marks(now);
         }
 
         let mut verify = None;
@@ -693,8 +840,32 @@ impl Live {
         if !self.selecting {
             verify = self.end_burst(now, false);
             self.compose(now, session);
+            self.show_marks(now);
         }
         self.step(now, before, verify)
+    }
+
+    /// Puts the marks that wait in place, unless the user is typing.
+    fn show_marks(&mut self, now: Duration) {
+        if self.typing(now) {
+            return;
+        }
+        if let Some(waiting) = self.waiting.take_if(|waiting| waiting.current) {
+            self.marks.retain(|mark| mark.end <= waiting.lock_end);
+            self.marks.extend(waiting.marks);
+        }
+        if let Some((from, marks)) = self.settled.take() {
+            let to = self.lock_end();
+            self.marks
+                .retain(|mark| mark.end <= from || mark.start >= to);
+            self.marks.extend(marks);
+        }
+        self.marks.sort_by_key(|mark| mark.start);
+    }
+
+    /// Where the text decided by hand or frozen ends.
+    fn lock_end(&self) -> usize {
+        end_of(&self.frozen).max(end_of(&self.manual))
     }
 
     /// The user decided how the start of the composition is written:
@@ -748,6 +919,14 @@ impl Live {
         self.frozen = frozen;
         self.verified = verified;
         self.tentative = None;
+        let decided = end_of(&self.manual);
+        self.marks.retain(|mark| mark.start >= decided);
+        if let Some(waiting) = &mut self.waiting {
+            waiting.marks.retain(|mark| mark.start >= decided);
+        }
+        if let Some((_, marks)) = &mut self.settled {
+            marks.retain(|mark| mark.start >= decided);
+        }
         for flag in &mut self.converted[..end_of(&self.manual)] {
             *flag = true;
         }
@@ -777,6 +956,7 @@ impl Live {
             verify = self.end_burst(now, true);
             self.flushed = true;
             self.compose(now, session);
+            self.show_marks(now);
         }
         self.step(now, before, verify)
     }
@@ -854,6 +1034,9 @@ impl Live {
         if self.burst_from.is_some() {
             consider(self.last_key + self.quiet());
         }
+        if self.waiting.as_ref().is_some_and(|waiting| waiting.current) || self.settled.is_some() {
+            consider(self.last_key + self.config.pause);
+        }
         if self.reading.len() < self.config.min_chars {
             return next;
         }
@@ -914,11 +1097,42 @@ impl Live {
         }
         self.shown.retain(|word| word.end <= common);
         self.converted.truncate(common);
+        self.marks.retain(|mark| mark.end <= common);
+        // What the model said was about the reading before the change: only
+        // its marks over text that freezes before the next pause still
+        // count.
+        if let Some(waiting) = &mut self.waiting {
+            waiting.marks.retain(|mark| mark.end <= common);
+            waiting.current = false;
+        }
+        if let Some((from, marks)) = &mut self.settled {
+            marks.retain(|mark| mark.end <= common);
+            if *from >= common {
+                self.settled = None;
+            }
+        }
     }
 
     /// Freezes the words after the frozen prefix that the rules say are
     /// done. Relies on `shown` being composed from the current layers.
     fn freeze(&mut self, now: Duration) {
+        let before = self.lock_end();
+        self.freeze_words(now);
+        let after = self.lock_end();
+        if after > before
+            && let Some(waiting) = &mut self.waiting
+        {
+            let (froze, rest) = std::mem::take(&mut waiting.marks)
+                .into_iter()
+                .partition(|mark: &Mark| mark.start >= before && mark.end <= after);
+            waiting.marks = rest;
+            let (from, marks) = self.settled.get_or_insert((before, Vec::new()));
+            *from = (*from).min(before);
+            marks.extend(froze);
+        }
+    }
+
+    fn freeze_words(&mut self, now: Duration) {
         let n = self.reading.len();
         let mut index = self.manual.len() + self.frozen.len();
         while let Some(word) = self.shown.get(index) {
@@ -1173,6 +1387,36 @@ impl Live {
         self.shown = plan;
         self.freeze(now);
     }
+}
+
+/// The doubts of a verification as marks over the reading: those the model
+/// read (`confirmed`) and that lie before the point where the reading has
+/// changed since (`common`).
+fn marks_of<'a>(result: &'a Verification<'_>, common: usize) -> impl Iterator<Item = Mark> + 'a {
+    result.doubts.iter().filter_map(move |doubt| {
+        let words = result.words.get(doubt.words.clone())?;
+        if words.is_empty() {
+            return None;
+        }
+        let chars = |words: &[Segment]| -> usize {
+            words.iter().map(|word| word.reading.chars().count()).sum()
+        };
+        let start = chars(&result.words[..doubt.words.start]);
+        let end = start + chars(words);
+        let bytes: usize = result.words[..doubt.words.end]
+            .iter()
+            .map(|word| word.surface.len())
+            .sum();
+        if bytes > result.confirmed || end > common {
+            return None;
+        }
+        Some(Mark {
+            start,
+            end,
+            text: words.iter().map(|word| word.surface.as_str()).collect(),
+            alternative: doubt.alternative.clone(),
+        })
+    })
 }
 
 /// The words of a verification after reading position `lock_end`, given the

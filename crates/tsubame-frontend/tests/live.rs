@@ -1090,3 +1090,63 @@ fn kana_input_types_live() {
     rig.key(Key::Enter);
     assert_eq!(rig.document, "猫が魚を");
 }
+
+/// A phrase the model was unsure of is drawn in a style of its own, and
+/// the jump key (Ctrl+. in every preset) goes to it with its candidates
+/// open: what is shown selected, the model's choice next. Without a mark
+/// the key does nothing. (Marks come from the model, which this host does
+/// not have: the spy marks 魚 in what the host sends.)
+#[test]
+fn the_jump_key_opens_the_list_of_the_phrase_the_model_was_unsure_of() {
+    use tsubame_frontend::SpanStyle;
+
+    let mut rig = live(EAGER, EnterMode::Shown);
+    rig.type_keys("nekogasakana");
+    assert_eq!(rig.preedit(), "猫|が|魚");
+    // Nothing marked: the key leaves the composition as it is.
+    let out = rig.press(ctrl(Key::Char('.')));
+    assert!(out.eaten);
+    assert!(rig.machine.is_live());
+    assert_eq!(rig.preedit(), "猫|が|魚");
+    rig.key(Key::Escape);
+
+    rig.engine.unsure = Some("魚".to_string());
+    rig.type_keys("nekogasakana");
+    let styles: Vec<(String, SpanStyle)> = rig
+        .machine
+        .preedit()
+        .unwrap()
+        .spans
+        .iter()
+        .map(|span| (span.text.clone(), span.style))
+        .collect();
+    assert_eq!(
+        styles,
+        [
+            ("猫".to_string(), SpanStyle::Converted),
+            // (Text the same as its reading is drawn as input.)
+            ("が".to_string(), SpanStyle::Input),
+            ("魚".to_string(), SpanStyle::Unsure),
+        ]
+    );
+
+    rig.press(ctrl(Key::Char('.')));
+    assert_eq!(rig.machine.phase(), Phase::Converting);
+    assert_eq!(rig.preedit(), "猫が|[魚]");
+    let page = rig.machine.candidates().expect("the list is open");
+    assert_eq!(page.items[page.selected], "魚");
+    assert_eq!(page.items[page.selected + 1], "肴");
+    assert_eq!(rig.machine.stats().unsure_jumps, 1);
+    // Escape closes the list, and again goes back to typing; the key
+    // goes there once more.
+    rig.key(Key::Escape);
+    assert!(rig.machine.candidates().is_none());
+    rig.key(Key::Escape);
+    assert!(rig.machine.is_live());
+    rig.press(ctrl(Key::Char('.')));
+    assert_eq!(rig.preedit(), "猫が|[魚]");
+    // The model's choice is taken like any other.
+    rig.key(Key::Down);
+    rig.key(Key::Enter);
+    assert_eq!(rig.document, "猫が肴");
+}

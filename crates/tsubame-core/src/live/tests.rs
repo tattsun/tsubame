@@ -106,6 +106,37 @@ impl Desk {
                 words: &segments,
                 confirmed: confirmed.min(text),
                 complete,
+                doubts: &[],
+            },
+        )
+    }
+
+    /// A verification of the current revision, as [`Desk::verify`], that
+    /// was unsure of some of its words: (word indices, alternative).
+    fn verify_doubting(
+        &mut self,
+        words: &[&str],
+        doubts: &[(std::ops::Range<usize>, Option<&str>)],
+    ) -> Step {
+        let segments = segments(words);
+        let reading: String = segments.iter().map(|s| s.reading.as_str()).collect();
+        let doubts: Vec<Doubt> = doubts
+            .iter()
+            .map(|(words, alternative)| Doubt {
+                words: words.clone(),
+                alternative: alternative.map(str::to_string),
+            })
+            .collect();
+        self.live.verified(
+            self.now,
+            &mut self.session,
+            &Verification {
+                revision: self.revision,
+                reading: &reading,
+                words: &segments,
+                confirmed: usize::MAX,
+                complete: true,
+                doubts: &doubts,
             },
         )
     }
@@ -115,7 +146,8 @@ impl Desk {
     }
 
     /// The display with its words separated and marked: `-` kana, `?` draft,
-    /// `+` verified, `!` manual, and `#` appended when settled.
+    /// `+` verified, `!` manual, then `#` when settled and `~` when the
+    /// model was unsure of it.
     fn marked(&self) -> String {
         self.live
             .pieces()
@@ -128,9 +160,10 @@ impl Desk {
                     State::Manual => '!',
                 };
                 format!(
-                    "{}{mark}{}",
+                    "{}{mark}{}{}",
                     piece.text,
-                    if piece.settled { "#" } else { "" }
+                    if piece.settled { "#" } else { "" },
+                    if piece.unsure { "~" } else { "" }
                 )
             })
             .collect::<Vec<_>>()
@@ -199,6 +232,7 @@ fn the_promises_hold_whatever_happens() {
     for (number, spec) in specs.iter().enumerate() {
         for seed in 1..=6u64 {
             let mut rng = Rng(seed * 0x9e37_79b9 + number as u64);
+            let mut unsure = Rng(seed * 0x85eb_ca6b + number as u64);
             let mut desk = Desk::with(Config::parse(spec).unwrap(), seed % 3 != 0);
             // The readings that had a revision, for late verifications.
             let mut history: Vec<(u64, String)> = Vec::new();
@@ -263,12 +297,25 @@ fn the_promises_hold_whatever_happens() {
                         } else {
                             candidate.text.len()
                         };
+                        // Now and then the model is unsure of a word or two
+                        // (drawn apart, so the events stay as they were).
+                        let words = candidate.segments.len();
+                        let mut doubts = Vec::new();
+                        if words > 0 && unsure.below(2) == 0 {
+                            let first = unsure.below(words);
+                            let end = first + 1 + unsure.below(words - first);
+                            doubts.push(Doubt {
+                                words: first..end,
+                                alternative: (unsure.below(2) == 0).then(|| "別".to_string()),
+                            });
+                        }
                         let result = Verification {
                             revision,
                             reading: &reading,
                             words: &candidate.segments,
                             confirmed,
                             complete: confirmed == candidate.text.len() && rng.below(4) != 0,
+                            doubts: &doubts,
                         };
                         let step = desk.live.verified(desk.now, &mut desk.session, &result);
                         if selecting {
@@ -331,6 +378,11 @@ fn the_promises_hold_whatever_happens() {
                     if piece.state == State::Kana {
                         assert_eq!(piece.text, piece.reading, "{context}");
                         assert!(!piece.settled, "{context}");
+                    }
+                    // A mark is on what the model read, never on kana or
+                    // on what the user decided.
+                    if piece.unsure {
+                        assert_eq!(piece.state, State::Verified, "{context}");
                     }
                     at = piece.end;
                 }
@@ -1107,4 +1159,131 @@ fn the_words_at_the_caret_are_the_ones_held_back() {
     desk.now += ms(100);
     desk.set();
     assert!(!desk.text().contains('天'), "{}", desk.marked());
+}
+
+#[test]
+fn what_the_model_was_unsure_of_is_marked_while_it_stands() {
+    let mut desk = Desk::new("held");
+    desk.kana("きょうはいいてんき");
+    // The model reads 今日は良い天気 and would almost have written いい.
+    let words = ["きょう/今日", "は/は", "いい/良い", "てんき/天気"];
+    desk.verify_doubting(&words, &[(2..3, Some("いい"))]);
+    // Marks wait for a pause: the model's margins move with every key.
+    assert_eq!(desk.marked(), "今日+ は+ 良い+ 天気+");
+    assert!(desk.live.unsure().is_empty());
+    assert!(desk.wait(ms(400)));
+    assert_eq!(desk.marked(), "今日+ は+ 良い+~ 天気+");
+    assert_eq!(
+        desk.live.unsure(),
+        [Unsure {
+            start: 4,
+            end: 6,
+            bytes: 9..15,
+            alternative: Some("いい".to_string()),
+        }]
+    );
+    assert_eq!(&desk.live.planned_text()[9..15], "良い");
+    // Typing on leaves it where it is (the last word is drafted again
+    // with what follows), and so does what the model says meanwhile; the
+    // next pause decides.
+    desk.kana("です");
+    assert_eq!(desk.marked(), "今日+ は+ 良い+~ 天気? です?");
+    desk.verify(&[
+        "きょう/今日",
+        "は/は",
+        "いい/良い",
+        "てんき/天気",
+        "です/です",
+    ]);
+    assert_eq!(desk.marked(), "今日+ は+ 良い+~ 天気+ です+");
+    assert!(desk.wait(ms(400)));
+    assert_eq!(desk.marked(), "今日+ は+ 良い+ 天気+ です+");
+    assert!(desk.live.unsure().is_empty());
+
+    // What the model said about a reading that has changed since waits
+    // for nothing: the next key drops it.
+    let mut desk = Desk::new("held");
+    desk.kana("きょうはいいてんき");
+    desk.verify_doubting(&words, &[(2..3, Some("いい"))]);
+    desk.kana("で");
+    desk.wait(ms(400));
+    assert!(desk.live.unsure().is_empty(), "{}", desk.marked());
+    // Enter shows the marks at once.
+    let mut desk = Desk::new("held");
+    desk.kana("きょうはいいてんき");
+    desk.verify_doubting(&words, &[(2..3, Some("いい"))]);
+    assert!(desk.live.flush(desk.now, &mut desk.session).changed);
+    assert_eq!(desk.marked(), "今日+ は+ 良い+~ 天気+");
+
+    // A word the draft writes again, or the user decides, has no mark.
+    let mut desk = Desk::new("held");
+    desk.kana("きょうはいいてんき");
+    desk.verify_doubting(&words, &[(0..1, None), (3..4, Some("転機"))]);
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日+~ は+ 良い+ 天気+~");
+    // (Deleting 天気 drafts the word before the change again.)
+    for _ in 0..3 {
+        desk.backspace();
+    }
+    assert_eq!(desk.marked(), "今日+~ は+ いい?");
+    desk.live.decide(
+        desk.now,
+        &mut desk.session,
+        &[Decided {
+            chars: 3,
+            text: "今日",
+        }],
+    );
+    assert_eq!(desk.marked(), "今日!# は+ いい?");
+    // Several words, one mark.
+    desk.kana("てんき");
+    desk.verify_doubting(&words, &[(1..3, Some("は良い"))]);
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日!# は+~ 良い+~ 天気+");
+    assert_eq!(desk.live.unsure().len(), 1);
+    // A doubt about the decided text is not taken.
+    desk.verify_doubting(&words, &[(0..1, Some("京"))]);
+    assert_eq!(desk.marked(), "今日!# は+ 良い+ 天気+");
+}
+
+#[test]
+fn a_mark_stays_when_its_word_freezes_and_waits_with_it_in_kana() {
+    // Frozen text keeps the mark it had: nothing flickers.
+    let mut desk = Desk::new("held,freeze-verified=on");
+    desk.kana("きょうはいい");
+    desk.verify_doubting(
+        &["きょう/今日", "は/は", "いい/良い"],
+        &[(0..1, Some("京"))],
+    );
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日+#~ は+# 良い+");
+    desk.kana("てんき");
+    desk.verify(&["きょう/今日", "は/は", "いい/良い", "てんき/天気"]);
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日+#~ は+# 良い+# 天気+");
+
+    // Text that freezes while the user types keeps what the model last
+    // said about it, and shows it at the next pause: the model does not
+    // read locked text again.
+    let mut desk = Desk::new("held,window=4");
+    desk.kana("きょうはいい");
+    desk.verify_doubting(
+        &["きょう/今日", "は/は", "いい/良い"],
+        &[(0..1, Some("京")), (2..3, Some("いい"))],
+    );
+    desk.kana("てんき");
+    desk.verify(&["きょう/今日", "は/は", "いい/良い", "てんき/天気"]);
+    assert!(desk.live.unsure().is_empty(), "{}", desk.marked());
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日+#~ は+# 良い+ 天気+");
+
+    // A word still held back in kana shows no mark; once shown, it has it.
+    let mut desk = Desk::new("steady");
+    desk.kana("きょう");
+    desk.verify_doubting(&["きょう/今日"], &[(0..1, Some("京"))]);
+    assert_eq!(desk.marked(), "きょう-");
+    desk.kana("は");
+    desk.verify_doubting(&["きょう/今日", "は/は"], &[(0..1, Some("京"))]);
+    desk.wait(ms(400));
+    assert_eq!(desk.marked(), "今日+~ は+");
 }

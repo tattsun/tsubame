@@ -42,6 +42,8 @@
 //! tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>]
 //!                       [--rounds <n>] [--pause-ms <ms>] [--live <on|off>]
 //!                       [--integrity medium]
+//! tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>]
+//!                       [--integrity medium]
 //! tsubame-tsf-probe exports <tsubame_tsf.dll>
 //! tsubame-tsf-probe ordinary <program> [<argument>...]
 //! ```
@@ -57,6 +59,18 @@
 //! `run` changes too (learning is off while it types). With `--live` it
 //! types with live conversion on or off, whatever the user's setting, and
 //! puts the setting back after, so that one build can be timed both ways.
+//!
+//! `marks` shows how the mark under a phrase the language model was unsure
+//! of looks. It needs the model installed (CI runs it after fetching the
+//! model): it types a sentence the model hesitates over (the first of a
+//! few that it marks) into its own rich
+//! edit and plain edit controls, into Microsoft Edge and into Notepad, with
+//! live conversion waiting for the model, and photographs each, then goes
+//! to the marked phrase with Ctrl+. and photographs its candidates. In its
+//! own controls it checks, from the text service's counters, that the mark
+//! was drawn and the key opened the list; in the other programs it can
+//! only take the pictures. Learning is off while it types, and the live
+//! conversion settings are put back after.
 //!
 //! `ordinary` runs another program the way an ordinary program runs when
 //! the user is an administrator but has not chosen "Run as administrator":
@@ -110,12 +124,12 @@ mod probe {
     use tsubame_ipc::client::{Client, ClientError, ClientOptions};
     use tsubame_ipc::inline::{InlineClient, InlineOptions};
     use tsubame_ipc::proto::{
-        Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, Setting, UserDataStatus, UserEntry,
-        Want,
+        Edit, EngineState, EnterMode, ErrorCode, FixedPhrase, NeuralState, Setting, UserDataStatus,
+        UserEntry, Want,
     };
     use tsubame_ipc::settings::{
-        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET, PRIVATE,
-        ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
+        INPUT_METHOD, KEYS_PRESET, KEYS_TABLE, LIVE, LIVE_ENTER, LIVE_POLICY, LIVE_PRESET,
+        LIVE_UNSURE, PRIVATE, ROMAJI_TABLE, SUGGEST_SHOW, Suggest,
     };
     use tsubame_ipc::transport::{Endpoint, children_stay_in_job, pipe_name, spawn_host};
     use tsubame_look::{Palette, Rgb, SystemColors};
@@ -289,6 +303,7 @@ mod probe {
     const VK_OEM_5: u16 = 0xDC;
     const VK_OEM_102: u16 = 0xE2;
     const VK_OEM_COMMA: u16 = 0xBC;
+    const VK_OEM_PERIOD: u16 = 0xBE;
     const EM_GETSEL: u32 = 0x00B0;
     const EM_SETSEL: u32 = 0x00B1;
     /// Asks a popup menu's window for its menu.
@@ -9546,6 +9561,335 @@ mod probe {
         finish(probe)
     }
 
+    /// What `marks` types, in order until the model is unsure of one:
+    /// 「とてもきれいな字ですね」 and three like it, over which the model
+    /// hesitates between きれい and 綺麗 (typed, its margins were 0.84,
+    /// 0.74, 0.73 and 0.72, where 0.6 is marked and 1.0 would change the
+    /// text; a runner's processor may give slightly different ones).
+    const MARKS_TEXTS: &[&str] = &[
+        "totemokireinajidesune",
+        "totemokireinatedesune",
+        "totemokireinakeshikidesune",
+        "totemokireinaumidesune",
+    ];
+
+    /// Whether the neural lane of the host of this process's kind is
+    /// ready. Asking is what makes the host look for the model.
+    fn neural_ready() -> bool {
+        Client::connect(&Endpoint::new(), ClientOptions::default())
+            .ok()
+            .and_then(|client| client.neural_status().ok())
+            .is_some_and(|status| status.state == NeuralState::Ready)
+    }
+
+    /// Writes a picture of `window` (and of the candidate window, if it is
+    /// open) next to the probe's `--screenshot` file, named after it with
+    /// `name` added.
+    fn marks_picture(probe: &Probe, window: HWND, name: &str) {
+        let Some(path) = probe.screenshot.clone() else {
+            return;
+        };
+        let path = path.with_file_name(format!(
+            "{}-{name}.bmp",
+            path.file_stem().and_then(|s| s.to_str()).unwrap_or("marks")
+        ));
+        let list = list_visible().then(list_rect);
+        match screenshot(window, list, &path) {
+            Ok(()) => println!("probe: screenshot written to {}", path.display()),
+            Err(error) => println!("probe: no screenshot: {error}"),
+        }
+    }
+
+    /// Types `text` into the window of another program that has
+    /// the keyboard, waits for the model, and photographs it; then Ctrl+.
+    /// and another picture. Nothing can be read of that program's text
+    /// service from here: the pictures are the result.
+    fn marks_elsewhere(probe: &mut Probe, name: &str, window: HWND, text: &str) {
+        // Below the probe's own window, which stays on top of everything:
+        // where Edge is started, and where Notepad is put.
+        // SAFETY: moves a top-level window of this desktop; a window that
+        // has gone makes the call fail, nothing more.
+        unsafe {
+            SetWindowPos(window, null_mut(), 40, 440, 640, 280, SWP_NOZORDER);
+        }
+        let foreground = take_foreground(window);
+        pump(Duration::from_millis(800));
+        // Japanese input on in that program; then a key and Escape, so that
+        // a program that hands its text box to the text service late has
+        // done so before the sentence.
+        press(VK_KANJI);
+        type_text("a");
+        pump(Duration::from_millis(500));
+        press(VK_ESCAPE);
+        pump(Duration::from_millis(300));
+        type_text(text);
+        // The model's answer, and the display it changes.
+        pump(Duration::from_secs(8));
+        marks_picture(probe, window, name);
+        chord(VK_CONTROL, VK_OEM_PERIOD);
+        pump(Duration::from_secs(1));
+        let listed = list_visible();
+        marks_picture(probe, window, &format!("{name}-jump"));
+        probe.note(
+            &format!("marks/{name}"),
+            format!(
+                "in the foreground: {foreground}; after Ctrl+. a candidate list is on \
+                 screen: {listed}; see the pictures"
+            ),
+        );
+        press(VK_ESCAPE);
+        press(VK_ESCAPE);
+        press(VK_ESCAPE);
+    }
+
+    /// See the module's documentation.
+    fn marks(host: Option<PathBuf>, screenshot: PathBuf) -> i32 {
+        let mut probe = new_probe(host, Some(screenshot));
+        let frame = probe.frame;
+        let rich = probe.control("RICHEDIT50W", ES_MULTILINE, 0);
+        // SAFETY: a message to our own control.
+        unsafe {
+            SendMessageW(rich, EM_SETEDITSTYLE, SES_USECTF as WPARAM, SES_USECTF);
+        }
+        let plain = probe.control("EDIT", 0, 1);
+        pump(Duration::from_millis(200));
+        let foreground = take_foreground(frame);
+        probe.focus(rich);
+        let selected = select_tsubame();
+        probe.focus(plain);
+        probe.focus(rich);
+        let loaded = wait_for(Duration::from_secs(10), || counter("activations") > 0);
+        let ready = loaded && probe.wait_for_engine(Duration::from_secs(90));
+        if !foreground || selected.is_err() || !ready {
+            probe.check(
+                "marks/setup",
+                false,
+                format!(
+                    "foreground: {foreground}; tsubame selected: {selected:?}; loaded: \
+                     {loaded}; engine ready: {ready}"
+                ),
+            );
+            return finish(probe);
+        }
+        match Framework::open() {
+            Ok(framework) => probe.framework = Some(framework),
+            Err(reason) => {
+                probe.check("marks/setup", false, reason);
+                return finish(probe);
+            }
+        }
+        let Some(status) = user_data().filter(|status| status.available) else {
+            probe.check(
+                "marks/setup",
+                false,
+                "this host keeps nothing for the user, settings included".into(),
+            );
+            return finish(probe);
+        };
+        let off = set_learning(false);
+        probe.learning_was = Some(status.learning);
+        probe.check(
+            "marks/learning-off",
+            off,
+            format!("learning switched off while the probe types: {off}"),
+        );
+        let lane = wait_for(Duration::from_secs(120), neural_ready);
+        probe.check(
+            "marks/model",
+            lane,
+            format!("the neural lane is ready: {lane}"),
+        );
+        let (Some(live_was), Some(unsure_was)) = (live_settings(), user_setting(LIVE_UNSURE))
+        else {
+            probe.check(
+                "marks/settings",
+                false,
+                "the host did not say what its live conversion settings are".into(),
+            );
+            return finish(probe);
+        };
+        if !lane {
+            return finish(probe);
+        }
+        // Live conversion that waits for the model before it converts, and
+        // the marks at their default (on).
+        let on = set_live(&vec![
+            (LIVE, Some("on".to_string())),
+            (LIVE_PRESET, None),
+            (
+                LIVE_POLICY,
+                Some("steady,burst=off,adapt=off,patience=5000".to_string()),
+            ),
+            (LIVE_ENTER, Some(EnterMode::Shown.name().to_string())),
+        ]) && set_live(&vec![(LIVE_UNSURE, None)]);
+        probe.check(
+            "marks/settings",
+            on,
+            format!("live conversion on, waiting for the model: {on}"),
+        );
+
+        // The first sentence the model is unsure of is the one typed
+        // everywhere else.
+        let mut chosen = None;
+        for (kind, control, other) in [("richedit", rich, plain), ("edit", plain, rich)] {
+            let texts: Vec<&str> = match chosen {
+                Some(text) => vec![text],
+                None => MARKS_TEXTS.to_vec(),
+            };
+            let mut marked = false;
+            let mut seen = Vec::new();
+            for text in texts {
+                probe.focus(other);
+                probe.focus(control);
+                probe.japanese();
+                probe.clear(control);
+                let drawn = counter("unsure_drawn");
+                type_text(text);
+                marked = wait_for(Duration::from_secs(20), || counter("unsure_drawn") > drawn);
+                pump(Duration::from_millis(300));
+                seen.push(format!(
+                    "{text}: {} (drawn with the mark {} times)",
+                    code_points(&text_of(control)),
+                    counter("unsure_drawn") - drawn
+                ));
+                if marked {
+                    chosen = Some(text);
+                    break;
+                }
+                press(VK_ESCAPE);
+                probe.clear(control);
+            }
+            probe.check(
+                &format!("marks/{kind}-marked"),
+                marked,
+                format!("the composition showed {}", seen.join("; ")),
+            );
+            marks_picture(&probe, frame, kind);
+            let jumps = counter("unsure_jumps");
+            chord(VK_CONTROL, VK_OEM_PERIOD);
+            let jumped = wait_for(Duration::from_secs(3), || {
+                counter("unsure_jumps") > jumps && list_visible()
+            });
+            probe.check(
+                &format!("marks/{kind}-jump"),
+                !marked || jumped,
+                format!("Ctrl+. opened the candidates of the marked phrase: {jumped}"),
+            );
+            marks_picture(&probe, frame, &format!("{kind}-jump"));
+            probe.clear(control);
+        }
+
+        // Other programs: the session's input method is tsubame while they
+        // type.
+        if let Err(error) = select_tsubame_for(TF_IPPMF_FORSESSION) {
+            probe.note(
+                "marks/elsewhere",
+                format!("tsubame could not be selected for the session: {error}"),
+            );
+        } else {
+            match (edge(), scratch_dir("tsubame-probe-marks")) {
+                (Some(edge), Ok(profile)) => {
+                    let page = "data:text/html,<title>ready</title><textarea autofocus \
+                                style=font-size:24px;width:90%;height:80%></textarea>";
+                    let started = std::process::Command::new(&edge)
+                        .arg(format!("--user-data-dir={}", profile.display()))
+                        .args([
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            "--disable-sync",
+                            "--disable-extensions",
+                            "--disable-background-networking",
+                            "--disable-component-update",
+                            "--window-position=40,440",
+                            "--window-size=640,280",
+                        ])
+                        .arg(format!("--app={page}"))
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    if let Ok(mut child) = started {
+                        let mut window = None;
+                        wait_for(Duration::from_secs(30), || {
+                            window = find_window("Chrome_WidgetWin_1", "ready");
+                            window.is_some()
+                        });
+                        match window {
+                            Some(window) => marks_elsewhere(
+                                &mut probe,
+                                "edge",
+                                window,
+                                chosen.unwrap_or(MARKS_TEXTS[0]),
+                            ),
+                            None => probe
+                                .note("marks/edge", "its window did not appear within 30 s".into()),
+                        }
+                        succeeds(
+                            "taskkill",
+                            std::process::Command::new("taskkill").args([
+                                "/F",
+                                "/T",
+                                "/PID",
+                                &child.id().to_string(),
+                            ]),
+                        );
+                        let _ = child.wait();
+                    } else {
+                        probe.note("marks/edge", "Microsoft Edge could not be started".into());
+                    }
+                    let _ = std::fs::remove_dir_all(&profile);
+                }
+                _ => probe.note("marks/edge", "Microsoft Edge is not installed here".into()),
+            }
+            match std::process::Command::new("notepad.exe").spawn() {
+                Ok(mut child) => {
+                    let mut window = None;
+                    wait_for(Duration::from_secs(20), || {
+                        window = find_window("Notepad", "");
+                        window.is_some()
+                    });
+                    match window {
+                        Some(window) => marks_elsewhere(
+                            &mut probe,
+                            "notepad",
+                            window,
+                            chosen.unwrap_or(MARKS_TEXTS[0]),
+                        ),
+                        None => probe.note(
+                            "marks/notepad",
+                            "its window did not appear within 20 s".into(),
+                        ),
+                    }
+                    succeeds(
+                        "taskkill",
+                        std::process::Command::new("taskkill").args([
+                            "/F",
+                            "/T",
+                            "/PID",
+                            &child.id().to_string(),
+                        ]),
+                    );
+                    let _ = child.wait();
+                }
+                Err(error) => probe.note("marks/notepad", format!("not started: {error}")),
+            }
+            if let Err(error) = select_tsubame() {
+                probe.note(
+                    "marks/elsewhere",
+                    format!("tsubame could not be selected for this process again: {error}"),
+                );
+            }
+        }
+
+        probe.restore_live(Some(live_was));
+        let unsure_back = set_live(&vec![(LIVE_UNSURE, unsure_was.1.then_some(unsure_was.0))]);
+        probe.check(
+            "cleanup/marks",
+            unsure_back,
+            format!("live.unsure is as it was: {unsure_back}"),
+        );
+        finish(probe)
+    }
+
     fn finish(mut probe: Probe) -> i32 {
         if let Some(on) = probe.learning_was {
             // The host may be starting: one of the tests replaces it.
@@ -10630,6 +10974,35 @@ mod probe {
                 }
                 timing(host, &label, rounds, pause, live)
             }
+            Some("marks") => {
+                let mut host = None;
+                let mut screenshot = None;
+                let mut medium = false;
+                let mut passed_on = Vec::new();
+                for pair in arguments[1..].chunks(2) {
+                    let [option, value] = pair else {
+                        return usage();
+                    };
+                    match option.as_str() {
+                        "--host" => host = Some(PathBuf::from(value)),
+                        "--screenshot" => screenshot = Some(PathBuf::from(value)),
+                        "--integrity" if value == "medium" => {
+                            medium = true;
+                            continue;
+                        }
+                        "--integrity" if value == "is-medium" => continue,
+                        _ => return usage(),
+                    }
+                    passed_on.extend([option.clone(), value.clone()]);
+                }
+                let Some(screenshot) = screenshot else {
+                    return usage();
+                };
+                if medium {
+                    return run_at_medium_integrity("marks", &passed_on);
+                }
+                marks(host, screenshot)
+            }
             Some("sandboxed-child") if arguments.len() == 6 => sandboxed_child(&arguments[1..]),
             Some("ordinary") if arguments.len() >= 2 => {
                 run_as_ordinary_program(&arguments[1], &arguments[2..])
@@ -10646,6 +11019,8 @@ mod probe {
              [--integrity medium]\n       \
              tsubame-tsf-probe timing [--host <tsubame-host.exe>] [--label <name>] \
              [--rounds <n>] [--pause-ms <ms>] [--live <on|off>] [--integrity medium]\n       \
+             tsubame-tsf-probe marks --screenshot <file.bmp> [--host <tsubame-host.exe>] \
+             [--integrity medium]\n       \
              tsubame-tsf-probe exports <tsubame_tsf.dll>\n       \
              tsubame-tsf-probe ordinary <program> [<argument>...]"
         );

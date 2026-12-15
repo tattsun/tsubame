@@ -44,7 +44,7 @@ use tsubame_ipc::proto::{
     MAX_PHRASES, MAX_READING_BYTES, MAX_SUGGESTION_BYTES, MAX_TEXT_BYTES, MIN_PROTOCOL_VERSION,
     PROTOCOL_VERSION, PUSH_SEQ, Phrase, PhraseList, PieceState, Reconversion, Reply, Request,
     Segment, Setting, SettingValue, Status, Suggestion, SuggestionSource, SuggestionStatus,
-    TextList, TextPage, Update, UpdateSource, UserDataStatus, UserEntry, Want,
+    TextList, TextPage, UNSURE_VERSION, Update, UpdateSource, UserDataStatus, UserEntry, Want,
 };
 use tsubame_ipc::settings::{ROMAJI_TABLE, Suggest};
 use tsubame_ipc::transport::Connection;
@@ -712,6 +712,7 @@ fn lane_request(session: &Session, composing: &mut Composing, order: Order) -> N
             locked: order.locked,
             interrupt: order.interrupt,
             budget: order.budget,
+            doubts: composing.unsure,
         }),
     }
 }
@@ -1003,6 +1004,7 @@ impl State {
             .as_ref()
             .and_then(|composing| composing.policy.as_ref())
             .filter(|policy| policy.reading() == reading);
+        let unsure = self.live.as_ref().is_some_and(|composing| composing.unsure);
         let pieces = match policy {
             Some(policy) => policy
                 .pieces()
@@ -1011,6 +1013,7 @@ impl State {
                     chars: (piece.end - piece.start) as u16,
                     state: piece_state(piece.state),
                     settled: piece.settled,
+                    unsure: unsure && piece.unsure,
                     text: piece.text,
                 })
                 .collect(),
@@ -1019,6 +1022,7 @@ impl State {
                 chars: reading.chars().count() as u16,
                 state: PieceState::Kana,
                 settled: false,
+                unsure: false,
                 text: reading.clone(),
             }],
         };
@@ -1114,8 +1118,11 @@ impl State {
             return Outcome::error(code);
         }
         if self.live.is_none() {
-            let config = shared.live.config_for_new_composition(&live_chosen(shared));
-            self.live = Some(Composing::new(config, self.verification(shared)));
+            let chosen = live_chosen(shared);
+            let config = shared.live.config_for_new_composition(&chosen);
+            // The marks need a frontend that knows the flag.
+            let unsure = chosen.unsure && self.version.is_some_and(|v| v >= UNSURE_VERSION);
+            self.live = Some(Composing::new(config, self.verification(shared), unsure));
         }
         let core = self.core.as_mut().expect("the core was just created");
         let saved = (self.base.clone(), core.composer.clone(), self.after.clone());
@@ -1306,6 +1313,53 @@ impl State {
         core.session
             .phrases_spelled(&decided, &planned)
             .or_else(|| core.session.phrases_spelled(&[], &planned))
+    }
+
+    /// The model's alternative for the last phrase of `fixed` (protocol
+    /// 10): in a live composition whose display marks a stretch of that
+    /// phrase as one the model was unsure of, the phrase as planned with
+    /// that stretch written as the model would write it. It goes first in
+    /// the phrase's candidates, so that the next one after what is shown
+    /// is the model's. `None` if there is no such stretch, or the phrases
+    /// asked about are not the ones the display has.
+    fn unsure_alternative(&mut self, fixed: &[FixedPhrase]) -> Option<String> {
+        let composing = self.live.as_ref()?;
+        if !composing.unsure {
+            return None;
+        }
+        let (last, before) = fixed.split_last()?;
+        let start: usize = before.iter().map(|phrase| usize::from(phrase.chars)).sum();
+        let end = start + usize::from(last.chars);
+        let policy = composing.policy.as_ref()?;
+        let planned = policy.planned_text();
+        let mark = policy
+            .unsure()
+            .into_iter()
+            .find(|mark| start <= mark.start && mark.end <= end && mark.alternative.is_some())?;
+        let phrases = self.live_phrases()?;
+        if phrases
+            .iter()
+            .map(|phrase| phrase.text.as_str())
+            .collect::<String>()
+            != planned
+        {
+            return None;
+        }
+        let (mut chars, mut bytes) = (0, 0);
+        for phrase in phrases {
+            let length = phrase.reading.chars().count();
+            if chars == start && chars + length == end {
+                let from = mark.bytes.start.checked_sub(bytes)?;
+                let to = mark.bytes.end.checked_sub(bytes)?;
+                let mut text = phrase.text.get(..from)?.to_string();
+                text.push_str(mark.alternative.as_deref()?);
+                text.push_str(phrase.text.get(to..)?);
+                return (text != phrase.text).then_some(text);
+            }
+            chars += length;
+            bytes += phrase.text.len();
+        }
+        None
     }
 
     /// The user's suggestion settings, read again only after a change.
@@ -1670,16 +1724,20 @@ impl State {
             }
             Request::PhraseCandidates { fixed, count } => {
                 let revision = self.revision;
-                let core = match self.core(shared, conn) {
-                    Ok(core) => core,
-                    Err(code) => return Outcome::error(code),
-                };
+                if let Err(code) = self.core(shared, conn) {
+                    return Outcome::error(code);
+                }
+                let alternative = self.unsure_alternative(&fixed);
+                let core = self.core.as_mut().expect("the core was just created");
                 let mut texts = if count == 0 {
                     Vec::new()
                 } else {
                     core.session
                         .phrase_candidates(&fixed_of(&fixed), usize::from(count))
                 };
+                if count > 0 {
+                    put_first(&mut texts, alternative, usize::from(count));
+                }
                 let truncated = fit_texts(&mut texts);
                 Outcome::reply(Reply::Texts(TextList {
                     revision,
@@ -1702,11 +1760,17 @@ impl State {
                         .paged
                         .as_ref()
                         .is_some_and(|paged| paged.revision == revision && paged.fixed == fixed);
+                let alternative = if continued {
+                    None
+                } else {
+                    self.unsure_alternative(&fixed)
+                };
                 let core = self.core.as_mut().expect("the core was just created");
                 if !continued {
                     // A first page, of a new list: what PHRASE_CANDIDATES
                     // gives, at its cost.
                     let mut texts = core.session.phrase_candidates(&fixed_of(&fixed), count);
+                    put_first(&mut texts, alternative, count);
                     let full = texts.len() >= count;
                     texts.retain(|text| !text.is_empty() && text.len() <= MAX_TEXT_BYTES);
                     let sent = fit_page(&texts);
@@ -2126,6 +2190,16 @@ impl State {
                 }
             }
         }
+    }
+}
+
+/// Puts `first`, if there is one, at the start of `texts`, which then has
+/// it once and at most `count` texts.
+fn put_first(texts: &mut Vec<String>, first: Option<String>, count: usize) {
+    if let Some(first) = first {
+        texts.retain(|text| *text != first);
+        texts.insert(0, first);
+        texts.truncate(count);
     }
 }
 

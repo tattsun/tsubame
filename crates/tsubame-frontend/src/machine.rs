@@ -503,6 +503,8 @@ pub struct Stats {
     /// Pages of a candidate list after its first that brought candidates
     /// (protocol 8): the user moved past the last there was.
     pub pages: u32,
+    /// Jumps to a phrase the model was unsure of (protocol 10).
+    pub unsure_jumps: u32,
 }
 
 /// The keys that produced a stretch of kana.
@@ -1144,6 +1146,25 @@ impl Conversion {
         Some(fixed)
     }
 
+    /// Which segments lie over a stretch the model was unsure of, in the
+    /// live composition this conversion was opened from, and still have
+    /// the text that composition showed. None for any other conversion.
+    fn unsure(&self) -> Vec<bool> {
+        let Some(live) = &self.live else {
+            return vec![false; self.segments.len()];
+        };
+        let marks = live.unsure();
+        let mut at = 0;
+        self.segments
+            .iter()
+            .map(|segment| {
+                let (start, end) = (at, at + segment.chars());
+                at = end;
+                segment.selected == 0 && marks.iter().any(|&(from, to)| from < end && start < to)
+            })
+            .collect()
+    }
+
     /// Whether the segments still add up to the reading.
     fn adds_up(&self) -> bool {
         !self.segments.is_empty()
@@ -1247,15 +1268,10 @@ impl Live {
     /// The spans to display and where the caret is in them, in characters:
     /// the pieces in order, the pending keys at the caret.
     fn spans(&self) -> (Vec<Span>, usize) {
-        fn push(spans: &mut Vec<Span>, text: String, kana: bool) {
+        fn push(spans: &mut Vec<Span>, text: String, style: SpanStyle) {
             if text.is_empty() {
                 return;
             }
-            let style = if kana {
-                SpanStyle::Input
-            } else {
-                SpanStyle::Converted
-            };
             match spans.last_mut() {
                 Some(last) if last.style == style && style == SpanStyle::Input => {
                     last.text.push_str(&text);
@@ -1271,20 +1287,29 @@ impl Live {
         let mut caret_at = None;
         for ((text, kana), piece) in self.texts().into_iter().zip(&self.display.pieces) {
             let chars = usize::from(piece.chars);
+            // What the model was unsure of is marked, also where it is
+            // written as its own reading.
+            let style = if piece.unsure && piece.state != PieceState::Kana {
+                SpanStyle::Unsure
+            } else if kana {
+                SpanStyle::Input
+            } else {
+                SpanStyle::Converted
+            };
             if caret_at.is_none() && at < caret && caret < at + chars {
                 // The caret is inside a word (shown as kana, as the host
                 // shows a word the caret is in).
                 let split = caret - at;
-                push(&mut spans, text.chars().take(split).collect(), kana);
-                push(&mut spans, pending.clone(), true);
+                push(&mut spans, text.chars().take(split).collect(), style);
+                push(&mut spans, pending.clone(), SpanStyle::Input);
                 caret_at = Some(shown + split + count(pending));
-                push(&mut spans, text.chars().skip(split).collect(), kana);
+                push(&mut spans, text.chars().skip(split).collect(), style);
             } else {
                 if caret_at.is_none() && at == caret {
-                    push(&mut spans, pending.clone(), true);
+                    push(&mut spans, pending.clone(), SpanStyle::Input);
                     caret_at = Some(shown + count(pending));
                 }
-                push(&mut spans, text, kana);
+                push(&mut spans, text, style);
             }
             at += chars;
             shown = spans.iter().map(|span| count(&span.text)).sum();
@@ -1292,11 +1317,30 @@ impl Live {
         let caret_at = match caret_at {
             Some(caret_at) => caret_at,
             None => {
-                push(&mut spans, pending.clone(), true);
+                push(&mut spans, pending.clone(), SpanStyle::Input);
                 spans.iter().map(|span| count(&span.text)).sum()
             }
         };
         (spans, caret_at)
+    }
+
+    /// The stretches of the reading the model was unsure of, in
+    /// characters, in order: converted pieces marked as such, side by side
+    /// ones together.
+    fn unsure(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        for piece in &self.display.pieces {
+            let end = at + usize::from(piece.chars);
+            if piece.unsure && piece.state != PieceState::Kana {
+                match out.last_mut() {
+                    Some(last) if last.1 == at => last.1 = end,
+                    _ => out.push((at, end)),
+                }
+            }
+            at = end;
+        }
+        out
     }
 
     /// The edit that puts `c` into the reading as it is, if it belongs to a
@@ -1844,22 +1888,27 @@ impl Machine {
                     )
                 }
             },
-            State::Converting(conversion) => (
-                conversion
-                    .segments
-                    .iter()
-                    .enumerate()
-                    .map(|(index, segment)| Span {
-                        text: segment.text().to_string(),
-                        style: if index == conversion.focus {
-                            SpanStyle::Focused
-                        } else {
-                            SpanStyle::Converted
-                        },
-                    })
-                    .collect(),
-                None,
-            ),
+            State::Converting(conversion) => {
+                let unsure = conversion.unsure();
+                (
+                    conversion
+                        .segments
+                        .iter()
+                        .enumerate()
+                        .map(|(index, segment)| Span {
+                            text: segment.text().to_string(),
+                            style: if index == conversion.focus {
+                                SpanStyle::Focused
+                            } else if unsure[index] {
+                                SpanStyle::Unsure
+                            } else {
+                                SpanStyle::Converted
+                            },
+                        })
+                        .collect(),
+                    None,
+                )
+            }
             State::Live(live) => match live.suggestion() {
                 // As in an ordinary composition.
                 Some(suggestion) => (
@@ -3406,6 +3455,17 @@ impl Machine {
                 return State::Idle;
             }
             Action::Convert => return self.live_convert(live, input, engine, out),
+            // Nothing marked: nothing to go to.
+            Action::NextUnsure if live.unsure().is_empty() => return State::Live(live),
+            Action::NextUnsure => {
+                return match self.live_convert(live, input, engine, out) {
+                    State::Converting(mut conversion) => {
+                        self.next_unsure(&mut conversion, None, engine, out);
+                        State::Converting(conversion)
+                    }
+                    state => state,
+                };
+            }
             // The reading written another way: as in any composition.
             Action::ToHiragana
             | Action::ToKatakana
@@ -3720,6 +3780,10 @@ impl Machine {
             }
             Action::FocusFirst => move_focus(&mut conversion, |_| 0, out),
             Action::FocusLast => move_focus(&mut conversion, |_| last, out),
+            Action::NextUnsure => {
+                let from = Some(conversion.focus);
+                self.next_unsure(&mut conversion, from, engine, out);
+            }
             Action::ToHiragana
             | Action::ToKatakana
             | Action::ToHalfKatakana
@@ -3794,6 +3858,39 @@ impl Machine {
         // composition.
         self.commit_conversion(conversion, engine, out);
         self.start_typing(c, kana, engine, out)
+    }
+
+    /// Focuses the first segment after `from` (from the start if `None`,
+    /// round to the start after the last) that the model was unsure of, and
+    /// opens its candidates with what is shown selected: the host lists
+    /// the model's alternative first, so it is the next one. Nothing
+    /// happens if no segment is marked.
+    fn next_unsure(
+        &mut self,
+        conversion: &mut Conversion,
+        from: Option<usize>,
+        engine: &mut dyn Engine,
+        out: &mut Outcome,
+    ) {
+        let unsure = conversion.unsure();
+        let count = unsure.len();
+        let start = from.map_or(0, |focus| focus + 1);
+        let Some(target) = (0..count)
+            .map(|offset| (start + offset) % count)
+            .find(|&index| unsure[index])
+        else {
+            return;
+        };
+        if target != conversion.focus {
+            move_focus(conversion, |_| target, out);
+        }
+        self.load_candidates(conversion, engine);
+        if let Some(segment) = conversion.segments.get(conversion.focus) {
+            conversion.listing = Some(segment.selected);
+        }
+        conversion.touched = true;
+        out.changed = true;
+        self.stats.unsure_jumps += 1;
     }
 
     /// Moves the selection of the focused segment by one, opening the

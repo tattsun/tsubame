@@ -20,8 +20,8 @@ use super::Item;
 use super::hosted::{Launch, POLL, Running, call};
 use super::latency::{Samples, format_ns};
 use super::live::{
-    AtEnter, Cause, Frame, Pace, Reference, Script, Totals, Typist, actions, choice, measure,
-    print_header, print_legend, print_row, shows_choice,
+    AtEnter, Cause, Frame, Pace, Reference, Script, Totals, Typist, actions, choice, marks_note,
+    measure, print_header, print_legend, print_row, shows_choice,
 };
 use super::machine;
 use tsubame_core::live::{Piece, State};
@@ -67,6 +67,7 @@ fn pieces_of(display: &Display) -> Vec<Piece> {
                     PieceState::Manual => State::Manual,
                 },
                 settled: piece.settled,
+                unsure: piece.unsure,
             }
         })
         .collect()
@@ -379,6 +380,7 @@ pub fn typing(launch: &Launch, items: &[Item], options: &LiveOptions) -> Result<
                 print_row(policy, width, &totals);
                 let status = call("live status", client.live_status())?;
                 notes.push(format!("{policy}: {}", describe(&status)));
+                notes.extend(marks_note(policy, &totals));
                 if *typist == Typist::Editing {
                     notes.push(format!(
                         "{policy}: {} typos fixed at once, {} with the caret; chose from the \

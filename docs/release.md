@@ -108,8 +108,11 @@ administrators may create, move or delete one: the owner's decision of
 *ruleset*, a setting of the repository, not of a workflow. The agent that
 did the rest of that work could not create it: GitHub refused its token
 ("Resource not accessible by personal access token"), and it was not
-worked around. **Until the owner sets it, it is not set.** The steps, in
-GitHub's web interface, as someone who administers the repository:
+worked around. **The owner set it on 2026-12-12**, before the first
+release: the ruleset `Release tags`, active, as the check below
+describes (checked by an AI agent with those commands on 2026-12-15). The
+steps, to make it again, in GitHub's web interface, as someone who
+administers the repository:
 
 1. The repository → **Settings** → in the sidebar, under "Code and
    automation", **Rules** → **Rulesets**.
@@ -496,8 +499,9 @@ All decided by the owner on 2026-12-12.
    together with signing (steps 11 and 14 above); `release.yml` gets
    `environment: release` in that change.
 5. **A ruleset for `v*` tags** (second security review, N3). Yes: only the
-   repository's administrators create, move or delete them. The owner's
-   to set: [Protecting the release tags](#protecting-the-release-tags).
+   repository's administrators create, move or delete them. Set by the
+   owner on 2026-12-12:
+   [Protecting the release tags](#protecting-the-release-tags).
 6. **The publisher's name in the release steps' logs** (second security
    review, N5). Accepted: it stays a variable, printed once it is set; it
    is public in every signed file.

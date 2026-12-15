@@ -71,7 +71,7 @@ rest of the connection, or answers `ERROR VersionUnsupported` and closes.
 `state` is the engine state (below), so that a frontend knows at once
 whether conversions will work.
 
-This document describes versions 1 to 8. A later version may add message
+This document describes versions 1 to 10. A later version may add message
 types, settings and error codes; it does not change the framing or the
 handshake, and it does not change what an existing message means. A
 frontend that only knows version 1 keeps working against a newer host; a
@@ -169,6 +169,18 @@ read the files they come from ([ipc-security.md](ipc-security.md)), and the
 sandboxed endpoint refuses them. On an older connection they are refused
 with `Unsupported` and the connection stays open; the settings program
 then shows the counts only. Nothing existing was renumbered or changed.
+
+**Version 10** adds one flag, marked (10) below: bit 1 of a `DISPLAY`
+piece, `unsure`, on a phrase of a live composition that the language model
+was unsure of ([live-conversion.md](live-conversion.md#unsure-phrases)).
+No message is new. A decoder refuses flag bits it does not know, so the
+host sets the bit only on a connection that agreed on version 10 or later;
+an older frontend gets the same displays as before, without marks. On a
+version 10 connection the host also puts the model's alternative first in
+the list of a marked phrase (`PHRASE_CANDIDATES`, and the first page of
+`PHRASE_PAGE`), so that it comes right after what is shown. The user turns
+the marks off with the setting `live.unsure` of version 5
+([user-data.md](user-data.md#settings)).
 
 If the host does not receive `HELLO` within its handshake timeout (2 s by
 default) it closes the connection. Any other frame sent first, of a type
@@ -312,6 +324,9 @@ What they do:
 * **`PHRASE_CANDIDATES`** (2) lists what else the *last* phrase of `fixed`
   could be: up to `count` spellings, best first, always including the
   reading in hiragana and in katakana. The phrases before it are context.
+  In a live composition on a version 10 connection, for a phrase that is
+  displayed with an `unsure` piece, the phrase as the model would have
+  written it comes first.
 * **`PHRASE_PAGE`** (8) is the same list in pages: up to `count` texts of
   the list of the last phrase of `fixed`, from index `start`. The list is
   one long list, as if one request could carry it all: its first page is
@@ -681,6 +696,7 @@ suggestion  = text:string reading:string source:u8
 
   ```
   piece = chars:u16 state:u8 flags:u8 text:string     flag bit 0: settled
+                                                      flag bit 1: unsure (10)
   ```
 
   `reading` is the whole reading, before and after the caret, without the
@@ -690,7 +706,12 @@ suggestion  = text:string reading:string source:u8
   characters (at least 1) and shows `text`; their `chars` add up to the
   length of the reading. `state` is 0 kana (as typed), 1 the dictionary's
   conversion, 2 verified by the model, 3 decided by the user; `settled`
-  says nothing automatic will change the piece any more. Flags of the
+  says nothing automatic will change the piece any more. `unsure` (10)
+  marks a piece the model read and would almost have written otherwise:
+  only a piece of state 2, only on a connection of version 10 or later, and
+  never in secure input, in private mode or without the lane; the decoder
+  refuses it on any other state. Neighbouring unsure pieces form one
+  marked stretch. Flags of the
   message: bit 0 `changed` (not what the previous display of this
   composition showed), bit 1 `more` (the host may still push a display
   without a key: a timer is armed or a result is awaited), bit 2 `live`
@@ -972,7 +993,7 @@ A frontend, about the host. There are two reference clients in
   host that died while the frontend was idle is noticed by the next call or
   poll.
 
-`Client` and `InlineClient` speak versions 1 to 9. `InlineClient` has the
+`Client` and `InlineClient` speak versions 1 to 10. `InlineClient` has the
 requests the Windows text service needs: the version 1 requests; of
 version 2 `PHRASES`, `PHRASE_CANDIDATES`, `UNDO_COMMIT`, secure input, the
 user data status and pushed updates; `RECONVERT` of version 4;
@@ -990,7 +1011,7 @@ settings are their defaults; without version 6, no list of suggestions
 appears; without version 7, the text stays kana until Space whatever the
 settings; without version 8, a phrase's list ends at 64 candidates;
 without version 9, the settings program shows how much was learned but not
-what).
+what; without version 10, nothing is marked).
 
 A host that does not answer in time is treated differently from one that is
 absent. `Link` then tries nothing for a second, then for twice as long, up

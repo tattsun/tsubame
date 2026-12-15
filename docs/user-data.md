@@ -185,9 +185,9 @@ user that could read the files anyway; the sandboxed endpoint refuses
 ## Live conversion
 
 Whether text converts while it is typed, and how
-([live-conversion.md](live-conversion.md)), is four of the user's
+([live-conversion.md](live-conversion.md)), is five of the user's
 [settings](#settings) (`live`, `live.preset`, `live.policy`,
-`live.enter`), kept by the host for every application. `tsubame live` is a
+`live.enter`, `live.unsure`), kept by the host for every application. `tsubame live` is a
 shorter way to change them, and says what the host does with them:
 
 ```sh
@@ -221,6 +221,15 @@ has `twice` after updating and chooses `shown` once more (no release had
 been made then). What the host measures to adapt the policy (how
 long the model takes to answer, the gaps between keys) is kept in memory
 only and is lost when the host stops; it contains no text.
+
+The marks under the phrases the language model was unsure of
+([live-conversion.md](live-conversion.md#unsure-phrases); TSU-77) are on
+unless the user switches them off (`tsubame settings set live.unsure off`,
+or the settings window). Where they are and what the model would have
+written there is computed in memory for the display of the composition and
+sent only to the frontend over the local pipe; it is never stored or
+logged, and nothing about it is in any file. Choosing the model's
+alternative is an ordinary commit, learned as any other.
 
 ## Secure input
 
@@ -425,6 +434,7 @@ does below).
 | `live.preset` | `steady`, `eager`, `calm`, `held`, `raw` | `steady` | How live conversion shows what it converts: the display policy, by name ([live-conversion.md](live-conversion.md#settings-and-presets)). |
 | `live.policy` | one line of printable ASCII, at most 512 bytes | empty | A display policy in full, a preset with settings changed (`calm,pause=500`); used instead of `live.preset` while it is set. The host refuses one that does not parse. |
 | `live.enter` | `twice`, `shown`, `convert` | `twice` (`shown` before TSU-60) | Enter while part of a live conversion is still kana: convert it and show it, and commit on a second Enter (with nothing left in kana, the first commits); commit what is shown; convert what is left and commit. |
+| `live.unsure` | `off`, `on` | `on` | Marks under the phrases of a live conversion that the language model was unsure of, for frontends of protocol 10 ([Live conversion](#live-conversion)). |
 
 ```sh
 tsubame settings                      # every setting, its value and what it takes
