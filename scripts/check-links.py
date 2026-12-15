@@ -250,7 +250,9 @@ class Checker:
                 errors.append((1, "a page of the site without the Content-Security-Policy `default-src 'none'`"))
             targets = html_targets(text)
         elif suffix == ".svg":
-            targets = html_targets(text)
+            # Links, and the style sheet's `url()`s: in a <style> or in an
+            # attribute such as fill="url(#gradient)".
+            targets = html_targets(text) + [(number, "url", target) for number, target in css_targets(text)]
         else:
             targets = [(number, "url", target) for number, target in css_targets(text)]
         for number, tag, target in targets:
@@ -451,6 +453,14 @@ def self_test():
         (site / "mark.svg").write_text("<svg/>", encoding="utf-8")
         (site / "bad.svg").write_text('<svg><image href="https://example.com/x.png"/></svg>', encoding="utf-8")
         assert [n for n, _ in Checker(root).check_file(site / "bad.svg")] == [1]
+        (site / "gradient.svg").write_text(
+            '<svg><style>.b{fill:url(#g)}</style><linearGradient id="g"/>\n<path fill="url(#g)"/></svg>',
+            encoding="utf-8")
+        assert Checker(root).check_file(site / "gradient.svg") == [], Checker(root).check_file(site / "gradient.svg")
+        (site / "far.svg").write_text(
+            "<svg><style>@import 'https://example.com/x.css';</style>\n"
+            '<path fill="url(https://example.com/p.svg#g)"/></svg>', encoding="utf-8")
+        assert [n for n, _ in Checker(root).check_file(site / "far.svg")] == [1, 2], Checker(root).check_file(site / "far.svg")
         (site / "en" / "index.html").write_text(csp + '<h1 id="top">x</h1>', encoding="utf-8")
         page = "\n".join([
             csp,
