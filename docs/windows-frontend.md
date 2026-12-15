@@ -1633,15 +1633,19 @@ The profile's icon is the DLL's own icon group ([The icon](#the-icon)):
 `RegisterProfile` gets the DLL's path and the index -101, which Windows'
 functions for icons read as resource number 101 (a positive index would be
 a position). Microsoft's sample input method registers its icon the same
-way. Not -1: `ExtractIconEx` gave no icon for it on CI's Windows, as -1 is
-also how that function is asked for the number of icons in a file.
-Windows keeps both under the profile's key
+way. Windows keeps both under the profile's key
 (`HKLM\SOFTWARE\Microsoft\CTF\TIP\{class}\LanguageProfile\0x00000411\{profile}`,
 values `IconFile` and `IconIndex`). That key is one for both registry views:
 whichever DLL registers last, both views read its path, and both DLLs hold
-the same icon. The list of input methods that Win+Space opens shows no
-input method's icon, only each language's short name and the input
-method's name (seen on CI's Windows, build 26100).
+the same icon.
+
+The list of input methods that Win+Space opens shows the profile's icon in
+front of the language and the input method's name, and the language's
+short name (日本) when it cannot load the icon. On CI's Windows (build
+26100) it showed the short name while the icon group was number 1 and the
+profile named it -1, and the swallow with -101. `ExtractIconEx` too gave no
+icon for -1, which is also how that function is asked for the number of
+icons in a file; hence 101.
 
 Categories claimed: *keyboard text service*, *display attribute provider*,
 *COM-less* (the DLL does not rely on COM being initialized in the
@@ -1658,11 +1662,11 @@ claimed, with the consequence that Windows does not load tsubame there:
 
 tsubame's icon is the swallow of the official site, `site/mark.svg`, the
 mark the owner chose (2026-12-15; where it comes from:
-[site.md](site.md#the-mark-and-the-mascot)). It is the input profile's icon
-(above), and Windows shows it for every program and DLL of the package (in
-Explorer, Task Manager), on the Start menu's shortcuts, in the settings
-program's title bar and taskbar button, and for the installer's entry in
-Settings > Apps ([installer.md](installer.md#installing)). Not for the mode
+[site.md](site.md#the-mark-and-the-mascot)). Windows shows it for the input
+profile in the list of Win+Space (above), for every program and DLL of the
+package (in Explorer, Task Manager), on the Start menu's shortcuts, in the
+settings program's title bar and taskbar button, and for the installer's
+entry in Settings > Apps ([installer.md](installer.md#installing)). Not for the mode
 indicator in the taskbar, which shows the mode ([Input modes](#input-modes)).
 
 **The picture.** `packaging/windows/icon/tsubame.ico`, eight sizes: 16, 20,

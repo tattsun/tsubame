@@ -21,8 +21,9 @@ use std::path::PathBuf;
 /// profile with this icon (`register.rs`) and the settings program loads it
 /// for its windows (`win/mod.rs`); Explorer shows the first group of a
 /// program, which this is. Not 1: the profile names its icon by minus this
-/// number, and `ExtractIconEx` gave no icon for an index of -1 on CI's
-/// Windows (-1 is also how it is asked for the number of icons in a file).
+/// number, and on CI's Windows neither the list of Win+Space nor
+/// `ExtractIconEx` showed an icon for -1 (-1 is also how that function is
+/// asked for the number of icons in a file).
 /// 101 is where Visual Studio starts numbering resources.
 #[allow(dead_code)]
 pub const ICON_ID: u16 = 101;

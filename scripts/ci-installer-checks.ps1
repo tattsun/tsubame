@@ -35,13 +35,12 @@
 #                                   the input profile, the programs, the
 #                                   shortcuts and that entry; diagnose.ps1
 #   -Step pictures                  pictures of the screen where Windows
-#                                   shows tsubame's icon, or might, for a
-#                                   person to look at: the settings
-#                                   program's window and the taskbar, the
-#                                   list of input methods (Win+Space),
-#                                   tsubame's entry in Settings > Apps, the
-#                                   desktop language bar. A picture that
-#                                   cannot be taken is reported, not failed.
+#                                   shows tsubame's icon, for a person to
+#                                   look at: the settings program's window
+#                                   and the taskbar, the list of input
+#                                   methods (Win+Space), tsubame's entry in
+#                                   Settings > Apps. A picture that cannot
+#                                   be taken is reported, not failed.
 #   -Step updater                   the updater and its scheduled task: a
 #                                   standard user may start the task and
 #                                   not delete it; with no answer it touches
@@ -1026,9 +1025,10 @@ function Test-PageSays($Page, [string]$Language, [string[]]$Names, [string]$What
 # tsubame's icon (packaging\windows\icon\tsubame.ico, drawn from the site's
 # mark by scripts/make-icon.py), as Windows takes it out of the installed
 # files: ExtractIconEx, the shell's function for taking an icon out of a
-# file, at the large and small icon sizes, compared pixel for pixel with the committed icon file as Windows reads it
-# at the same size (LoadImage). Both come from the same images, so they are
-# equal exactly when the file holds tsubame's icon.
+# file, at the large and small icon sizes, compared pixel for pixel with
+# the committed icon file as Windows reads it at the same size (LoadImage).
+# Both come from the same images, so they are equal exactly when the file
+# holds tsubame's icon.
 $IconFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging\windows\icon\tsubame.ico'
 function Use-Icons {
     Add-Type -TypeDefinition @'
@@ -1634,110 +1634,6 @@ public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder nam
                 Save-Screen 'icon-apps-window' (New-Object System.Drawing.Rectangle ([int]$bounds.X), ([int]$bounds.Y), ([int]$bounds.Width), ([int]$bounds.Height))
             }
             Get-Process -Name 'SystemSettings' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        }
-
-        # The desktop language bar, floating, with tsubame in use: the list
-        # of Win+Space shows no input method's icon, and this bar is where
-        # Windows may still show the profile's. Windows has it off since
-        # Windows 8; it is turned on for the picture and put back after.
-        $option = $null
-        $settings = $null
-        $switched = $false
-        try {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-// ITfLangBarMgr (msctf.h); only the last two methods are called.
-[ComImport, Guid("87955690-E627-11D2-8DDB-00105A2799B5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface ITsubameLangBarMgr {
-    void AdviseEventSink(IntPtr sink, IntPtr window, uint flags, IntPtr cookie);
-    void UnadviseEventSink(uint cookie);
-    void GetThreadMarshalInterface(uint thread, uint type, ref Guid iid, out IntPtr unknown);
-    void GetThreadLangBarItemMgr(uint thread, out IntPtr items, out uint threadOut);
-    void GetInputProcessorProfiles(uint thread, out IntPtr profiles, out uint threadOut);
-    void RestoreLastFocus(out uint thread, int previous);
-    void SetModalInput(IntPtr sink, uint thread, uint flags);
-    void ShowFloating(uint flags);
-    void GetShowFloatingStatus(out uint flags);
-}
-public static class TsubameLanguageBar {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindowW(string className, string title);
-    [DllImport("user32.dll")]
-    public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")]
-    public static extern bool GetWindowRect(IntPtr window, out Rect rect);
-    // Shows the language bar as flags (TF_SFT_*) say; what it was before.
-    // (PowerShell cannot call a COM interface without IDispatch itself.)
-    public static uint ShowFloating(uint flags) {
-        // CLSID_TF_LangBarMgr
-        ITsubameLangBarMgr manager = (ITsubameLangBarMgr)Activator.CreateInstance(
-            Type.GetTypeFromCLSID(new Guid("EBB08C45-6C4A-4FDC-AE53-4EB8C4C7DB8E")));
-        try {
-            uint was;
-            manager.GetShowFloatingStatus(out was);
-            manager.ShowFloating(flags);
-            return was;
-        } finally {
-            Marshal.ReleaseComObject(manager);
-        }
-    }
-}
-'@
-            $option = Get-WinLanguageBarOption
-            Write-Host "the language bar's options: $(($option | Format-List | Out-String).Trim() -replace '\s+', ' ')"
-            Set-WinLanguageBarOption -UseLegacySwitchMode:$option.IsLegacySwitchMode -UseLegacyLanguageBar
-
-            $settings = Start-Process -FilePath (Join-Path $Dir 'tsubame-settings.exe') -PassThru
-            $window = [IntPtr]::Zero
-            for ($i = 0; $i -lt 40 -and $window -eq [IntPtr]::Zero; $i++) {
-                Start-Sleep -Milliseconds 500
-                $settings.Refresh()
-                $window = $settings.MainWindowHandle
-            }
-            if ($window -ne [IntPtr]::Zero) { [void][TsubamePictures.Native]::SetForegroundWindow($window) }
-            Start-Sleep -Seconds 1
-            Send-WinSpace $false
-            $switched = $true
-            Start-Sleep -Seconds 1
-
-            # TF_SFT_SHOWNORMAL | TF_SFT_NOTRANSPARENCY | TF_SFT_LABELS
-            $was = [TsubameLanguageBar]::ShowFloating(0x91)
-            Start-Sleep -Seconds 2
-            $bar = [TsubameLanguageBar]::FindWindowW('CiceroUIWndFrame', 'TF_FloatingLangBar_WndTitle')
-            $rect = New-Object TsubameLanguageBar+Rect
-            if ($bar -ne [IntPtr]::Zero -and [TsubameLanguageBar]::IsWindowVisible($bar) -and
-                    [TsubameLanguageBar]::GetWindowRect($bar, [ref]$rect) -and $rect.Right -gt $rect.Left) {
-                Write-Host "the language bar: $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom) (it was 0x$('{0:x}' -f $was))"
-                $width = $rect.Right - $rect.Left + 80
-                $height = $rect.Bottom - $rect.Top + 80
-                Save-Screen 'icon-language-bar' (New-Object System.Drawing.Rectangle ($rect.Left - 40), ($rect.Top - 40), $width, $height)
-            } else {
-                Write-Host "no picture icon-language-bar (no language bar to be seen; it was 0x$('{0:x}' -f $was))"
-            }
-            Save-Screen 'icon-language-bar-screen'
-            # As it was, or TF_SFT_HIDDEN.
-            [void][TsubameLanguageBar]::ShowFloating($(if ($was) { $was } else { 0x8 }))
-        } catch {
-            Write-Host "no picture icon-language-bar ($($_.Exception.Message))"
-        }
-        # Back to the input method it was, and the options as they were.
-        try {
-            if ($switched) {
-                Send-WinSpace $false
-                Start-Sleep -Seconds 1
-            }
-            if ($option) {
-                Set-WinLanguageBarOption -UseLegacySwitchMode:$option.IsLegacySwitchMode -UseLegacyLanguageBar:$option.IsLegacyLanguageBar
-            }
-            if ($settings -and -not $settings.HasExited) {
-                [void]$settings.CloseMainWindow()
-                if (-not $settings.WaitForExit(5000)) { Stop-Process -Id $settings.Id -Force -ErrorAction SilentlyContinue }
-            }
-        } catch {
-            Write-Host "could not put everything back after the language bar ($($_.Exception.Message))"
         }
     }
 
