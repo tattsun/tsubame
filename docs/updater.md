@@ -129,7 +129,8 @@ then to `release-assets.githubusercontent.com` (the host observed on
 `release-assets.githubusercontent.com`; an organisation's firewall needs
 both. WinHTTP's own redirects are off: the updater follows at most five by
 hand, and at every hop requires `https` on port 443 to one of those two
-hosts, no user name in the address (security review, item 4).
+hosts, no user name in the address (security review, item 4), and at most
+4,096 bytes for the address written out in full.
 
 What it sends: HTTPS `GET` requests with a fixed `User-Agent:
 tsubame-update/<version>`, no cookies, no query string of its own (the
@@ -578,7 +579,7 @@ All three are in the installer, and the model is pinned twice (by
   to at its next start. That needs a change in the host (which file to
   open) and no network code in it.
 
-Every update downloads the whole installer, about 120 MB with the model.
+Every update downloads the whole installer, about 90 MB with the model.
 Smaller updates (an installer without the model for machines that have
 it, or MSI patches) are possible and not worth their complexity until
 there is a reason.

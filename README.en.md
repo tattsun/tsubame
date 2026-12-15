@@ -38,7 +38,7 @@ A macOS version is planned.
 
 ## Install
 
-1. Download `tsubame-<version>-x64.msi` (about 120 MB) from the
+1. Download `tsubame-<version>-x64.msi` (about 90 MB) from the
    [latest release](https://github.com/tattsun/tsubame/releases/latest) and
    open it.
 2. It is not code-signed yet, so Windows shows "**Windows protected your
