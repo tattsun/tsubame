@@ -9605,6 +9605,13 @@ mod probe {
     /// and another picture. Nothing can be read of that program's text
     /// service from here: the pictures are the result.
     fn marks_elsewhere(probe: &mut Probe, name: &str, window: HWND, text: &str) {
+        // Below the probe's own window, which stays on top of everything:
+        // where Edge is started, and where Notepad is put.
+        // SAFETY: moves a top-level window of this desktop; a window that
+        // has gone makes the call fail, nothing more.
+        unsafe {
+            SetWindowPos(window, null_mut(), 40, 440, 640, 280, SWP_NOZORDER);
+        }
         let foreground = take_foreground(window);
         pump(Duration::from_millis(800));
         // Japanese input on in that program; then a key and Escape, so that

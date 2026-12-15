@@ -165,7 +165,8 @@ impl DoubtOptions {
 impl Default for DoubtOptions {
     /// Near-ties of at least 0.6, spellings included, and no unresolved
     /// objections: chosen on KNB dev so that marks stay rare (about 8 in
-    /// 100 sentences) and a marked phrase is wrong about half the time.
+    /// 100 sentences) and a marked phrase is wrong more than four times in
+    /// ten, five times as often as one without a mark.
     fn default() -> Self {
         DoubtOptions {
             near_tie: 0.6,

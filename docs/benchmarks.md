@@ -151,9 +151,10 @@ How to read this:
   marked, how many of those are wrong, how many wrong phrases are marked,
   and in how many sentences the alternative at a mark gives the reference;
   then the objections the loop could not follow, and the shipped choice
-  (`default`). On KNB dev the shipped choice marks 8.1 phrases per 100
-  sentences, 48.0% of them wrong, against 8.4% of the phrases without a
-  mark (a local run; the figure CI recorded is in [ci.md](ci.md)).
+  (`default`). On KNB dev the shipped choice marks 8.4 phrases per 100
+  sentences, 43.6% of them wrong, against 8.4% of the phrases without a
+  mark (CI's `neural lane (ubuntu-latest)` job; its limits are in
+  [ci.md](ci.md)).
 * Admitting words the dictionary lacks was used in 16 of the 2,167 KNB results
   and 7 of the 200 AJIMEE-Bench ones (numerals, mostly). Numerals no longer
   need it (see [The neural lane](architecture.md#the-neural-lane)): in the CI run of the pull

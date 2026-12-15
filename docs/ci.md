@@ -125,8 +125,8 @@ Latency of the dictionary lane has no limit.
 | KNB dev, oracle for a model, top-1 | at least 98.5% | 99.1% (2,148) | 0.6 points (13 sentences) |
 | Typing, key to verified result, p95 of all 1,682 keys | at most 120 ms | 41.8 to 83.4 ms | 44% over the slowest run |
 | Typing at one key every 120 ms: results that arrived while current | at least 95% | 98.1 to 100% | 3 points |
-| KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.1 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.9 marks |
-| KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 38% | 48.0% | 10 points (about 17 of 175 marks) |
+| KNB dev, unsure phrases as shipped: marks per 100 sentences | at most 12 | 8.4 ([live-conversion.md](live-conversion.md#unsure-phrases)) | 3.6 marks per 100 sentences (about 78 marks) |
+| KNB dev, unsure phrases as shipped: marked phrases that are wrong | at least 35% | 43.6% (79 of 181) | 8.6 points (about 16 of 181 marks) |
 
 ### Neural lane through the engine host (`neural lane through the engine host`)
 
@@ -144,6 +144,14 @@ Latency of the dictionary lane has no limit.
 | Special conversions: the expected candidate among the first ten | 100% | 100% | none |
 | Learning with verification, KNB dev: gain of learning added to verification | at least +0.5 points | +1.25 (82 fixed, 55 broken) | 0.75 points (16 sentences) |
 | Learning, lane off: the host's answers that differ from one process (without; with learning) | exactly 0 | 0 | none |
+
+The two limits on the marks of [unsure
+phrases](live-conversion.md#unsure-phrases) keep them rare and worth
+looking at. The owner asked for about one mark in ten sentences or fewer;
+the ceiling of 12 leaves room for runs on other processors. With 181 marks the share that is wrong is known to
+about ±7 points: the floor of 35% lies that far under the recorded 43.6%
+and still four times above the share of all phrases that are wrong
+(8.8%), so marks that no longer follow the model's hesitations trip it.
 
 ### How the latency limits were chosen, and what they cannot see
 

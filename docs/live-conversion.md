@@ -1220,7 +1220,7 @@ Three possible sources were considered:
 * **Near-ties** (above): marked.
 * **Objections the loop could not follow** (the model wanted a word the
   lattice cannot spell, or a constraint was taken back): measured and not
-  marked. Only 12.5% of the phrases they cover are wrong, which is not
+  marked. Only 12.1% of the phrases they cover are wrong, which is not
   much more than the 8.8% of all phrases.
 * **Close agreements** (the model agrees, but its second choice is close):
   not built. They need the scorer to report a second figure, a change of
@@ -1230,39 +1230,41 @@ Three possible sources were considered:
 **The threshold.** `bench accuracy --neural` reports, for every threshold,
 how many phrases would be marked and how many of those are wrong against
 the reference (`--summary` still prints it; [benchmarks.md](benchmarks.md#accuracy-with-the-neural-lane)).
-KNB dev, 2,167 sentences, 16,107 phrases of which 1,424 (8.8%) are wrong;
-"unmarked wrong" is the error rate of the phrases without a mark, "one key
-fixes" the sentences that become right by taking the alternative at a
-mark:
+KNB dev in CI's `neural lane (ubuntu-latest)` job (AMD EPYC 7763), 2,167
+sentences, 16,109 phrases of which 1,415 (8.8%) are wrong; "unmarked
+wrong" is the error rate of the phrases without a mark, "one key fixes"
+the sentences that become right by taking the alternative at a mark:
 
 | Near-ties marked | Marks per 100 sentences | Sentences marked | Marked phrases wrong | Wrong phrases marked | Unmarked wrong | Right sentences marked | One key fixes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| all (margin 0 or more) | 22.7 | 18.9% | 43.5% | 15.0% | 7.7% | 9.8% | 76 |
-| 0.4 or more | 12.3 | 10.9% | 46.6% | 8.7% | 8.2% | 5.2% | 50 |
-| 0.5 or more | 10.5 | 9.2% | 46.3% | 7.4% | 8.3% | 4.3% | 41 |
-| **0.6 or more (shipped)** | **8.1** | **7.4%** | **48.0%** | **5.9%** | **8.4%** | **3.3%** | **34** |
-| 0.7 or more | 5.5 | 5.1% | 47.1% | 3.9% | 8.6% | 2.4% | 23 |
-| 0.8 or more | 3.3 | 3.1% | 49.3% | 2.5% | 8.7% | 1.1% | 14 |
-| 0.6 or more, spellings left out | 4.1 | 3.7% | 38.6% | 2.4% | 8.7% | 2.1% | 14 |
-| objections the loop could not follow | 20.2 | 3.0% | 12.5% | 2.5% | 8.8% | 1.7% | 0 |
+| all (margin 0 or more) | 22.6 | 18.8% | 44.0% | 15.3% | 7.7% | 9.3% | 73 |
+| 0.4 or more | 13.0 | 11.0% | 45.7% | 9.0% | 8.1% | 4.7% | 48 |
+| 0.5 or more | 10.6 | 9.4% | 45.7% | 7.4% | 8.2% | 4.1% | 42 |
+| **0.6 or more (shipped)** | **8.4** | **7.5%** | **43.6%** | **5.6%** | **8.4%** | **3.2%** | **30** |
+| 0.7 or more | 5.8 | 5.4% | 42.1% | 3.7% | 8.5% | 2.5% | 20 |
+| 0.8 or more | 3.4 | 3.1% | 45.2% | 2.3% | 8.6% | 0.9% | 13 |
+| 0.6 or more, spellings left out | 4.1 | 3.5% | 33.7% | 2.1% | 8.6% | 1.6% | 10 |
+| objections the loop could not follow | 20.4 | 3.0% | 12.1% | 2.5% | 8.7% | 1.8% | 0 |
 
 The owner asked for marks on by default if they stay under about one in
-ten sentences and are worth looking at. A marked phrase is wrong about
-half the time at every threshold from 0.4 up, and an unmarked one about
-one time in twelve: a marked phrase is wrong 5.7 times as often as an
-unmarked one. The precision hardly changes with the threshold; the number of
-marks does. 0.6 is the lowest threshold under the limit with room to
-spare: 8.1 marks per 100 sentences, on 7.4% of the sentences, and 1 right
-sentence in 30 carries a mark it did not need. The recall is low on
-purpose: 94% of the wrong phrases have no mark, most of them because the
-model was sure of a wrong answer.
+ten sentences and are worth looking at. A marked phrase is wrong 42 to
+46% of the time at every threshold from 0.4 up, and an unmarked one about
+one time in twelve: at 0.6, a marked phrase is wrong 5.2 times as often
+as an unmarked one. The precision hardly changes with the threshold; the
+number of marks does. 0.6 is the lowest threshold under the limit with
+room to spare: 8.4 marks per 100 sentences, on 7.5% of the sentences, and
+about 1 right sentence in 30 carries a mark it did not need. With 181 marks the
+share that is wrong is known to about ±7 points, so the thresholds from
+0.4 up cannot be told apart by it. The recall is low on purpose: 94% of
+the wrong phrases have no mark, most of them because the model was sure
+of a wrong answer.
 
 **Spellings.** Many near-ties are two spellings of one word, one of them
 the reading in kana (`時`/`とき`, `綺麗`/`きれい`). TSU-76 (writing habits)
 was not adopted, so nothing removes them first. They are marked: leaving
 them out halves the marks (4.1 per 100 sentences) and lowers the share of
-marked phrases that are wrong from 48.0% to 38.6%, and the sentences one
-key fixes from 34 to 14. "Wrong" means "not what this author wrote": for a
+marked phrases that are wrong from 43.6% to 33.7%, and the sentences one
+key fixes from 30 to 10. "Wrong" means "not what this author wrote": for a
 spelling, the mark says the model could have gone either way, which a
 writer with a habit of their own can settle with one key.
 
